@@ -16,7 +16,11 @@ import { activeSidebarTab } from "./sidebar-tabs.ts";
 import type { RightSidebarTabs } from "./use-right-sidebar-tabs.ts";
 import { UsagePanel } from "./UsagePanel.tsx";
 import { Button } from "@/components/ui/button";
-import { layoutSpring, panelTransition, quickTransition } from "../../motion.ts";
+import {
+    layoutSpring,
+    panelTransition,
+    quickTransition
+} from "../../motion.ts";
 
 type RightSidebarProps = {
     variant: "panel" | "overlay";
@@ -55,6 +59,13 @@ export function RightSidebar({
     }, [onClose]);
 
     const activeTab = activeSidebarTab(tabs.state);
+    const closeTab = (id: string): void => {
+        const closesSidebar = tabs.state.tabs.length === 1;
+        tabs.closeTab(id);
+        if (closesSidebar) {
+            onClose();
+        }
+    };
 
     return (
         <>
@@ -75,7 +86,7 @@ export function RightSidebar({
                 data-testid="right-sidebar"
                 initial={variant === "overlay"
                     ? { opacity: 0, clipPath: "inset(0 0 0 100%)" }
-                    : { opacity: 0 }}
+                    : false}
                 animate={variant === "overlay"
                     ? { opacity: 1, clipPath: "inset(0 0 0 0%)" }
                     : { opacity: 1 }}
@@ -85,7 +96,7 @@ export function RightSidebar({
                         clipPath: "inset(0 0 0 100%)",
                         transition: quickTransition
                     }
-                    : { opacity: 0, transition: quickTransition }}
+                    : undefined}
                 transition={panelTransition}
                 className={cn(
                     "flex h-full min-h-0 w-full flex-col bg-sidebar",
@@ -156,7 +167,7 @@ export function RightSidebar({
                                             </button>
                                             <button
                                                 type="button"
-                                                onClick={() => tabs.closeTab(tab.id)}
+                                                onClick={() => closeTab(tab.id)}
                                                 aria-label={t("rightSidebar.closeTab", { name: label })}
                                                 title={t("rightSidebar.closeTab", { name: label })}
                                                 className="relative ml-1 inline-flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/25"

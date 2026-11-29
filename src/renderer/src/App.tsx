@@ -10,10 +10,8 @@ import {
 import { CreateProjectDialog } from "./components/projects/CreateProjectDialog.tsx";
 import { ProjectDetailsDialog } from "./components/projects/ProjectDetailsDialog.tsx";
 import { RightSidebar } from "./components/right-sidebar/RightSidebar.tsx";
-import {
-    RIGHT_SIDEBAR_PANEL_ID,
-    useRightSidebarLayout
-} from "./components/right-sidebar/use-right-sidebar-layout.ts";
+import { RightSidebarPanel } from "./components/right-sidebar/RightSidebarPanel.tsx";
+import { useRightSidebarLayout } from "./components/right-sidebar/use-right-sidebar-layout.ts";
 import { useRightSidebarTabs } from "./components/right-sidebar/use-right-sidebar-tabs.ts";
 import { SettingsDialog } from "./components/settings/SettingsDialog.tsx";
 import { Sidebar } from "./components/sidebar/Sidebar.tsx";
@@ -46,6 +44,7 @@ export function App() {
     const {
         open: rightSidebarOpen,
         inPanel: rightSidebarInPanel,
+        panelPresent: rightSidebarPanelPresent,
         panelIds,
         openSidebar: openRightSidebar,
         closeSidebar: closeRightSidebar,
@@ -342,30 +341,18 @@ export function App() {
                             </main>
                         </ResizablePanel>
 
-                        {rightSidebarInPanel ? (
-                            <>
-                                <ResizableHandle data-testid="right-sidebar-resize-handle" />
-                                <ResizablePanel
-                                    id={RIGHT_SIDEBAR_PANEL_ID}
-                                    defaultSize={480}
-                                    minSize={320}
-                                    maxSize={720}
-                                    groupResizeBehavior="preserve-pixel-size"
-                                    style={{ overflow: "hidden" }}
-                                >
-                                    <RightSidebar
-                                        variant="panel"
-                                        tabs={rightSidebarTabs}
-                                        sessionId={activeSessionId}
-                                        providerContextRevision={providerContextRevision}
-                                        contextUsage={contextUsage}
-                                        config={config}
-                                        sessions={sessions}
-                                        onConfigChange={handleConfigChange}
-                                        onClose={closeRightSidebar}
-                                    />
-                                </ResizablePanel>
-                            </>
+                        {rightSidebarPanelPresent ? (
+                            <RightSidebarPanel
+                                open={rightSidebarInPanel}
+                                tabs={rightSidebarTabs}
+                                sessionId={activeSessionId}
+                                providerContextRevision={providerContextRevision}
+                                contextUsage={contextUsage}
+                                config={config}
+                                sessions={sessions}
+                                onConfigChange={handleConfigChange}
+                                onClose={closeRightSidebar}
+                            />
                         ) : null}
                     </ResizablePanelGroup>
                 </div>

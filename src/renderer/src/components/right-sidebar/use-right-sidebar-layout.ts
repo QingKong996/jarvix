@@ -36,12 +36,21 @@ export function useRightSidebarLayout() {
     }, []);
 
     const inPanel = desktop && open;
+    const panelPresent = desktop;
     const panelIds = useMemo(
-        () => inPanel
+        () => panelPresent
             ? ["sidebar", "content", RIGHT_SIDEBAR_PANEL_ID]
             : ["sidebar", "content"],
-        [inPanel]
+        [panelPresent]
     );
 
-    return { open, inPanel, panelIds, openSidebar, closeSidebar, triggerRef };
+    return {
+        open,
+        inPanel,
+        panelPresent,
+        panelIds,
+        openSidebar,
+        closeSidebar,
+        triggerRef
+    };
 }
