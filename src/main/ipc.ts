@@ -28,6 +28,7 @@ import { completePaths, describePaths } from "./services/path-completion.ts";
 import type { SandboxSetupService } from "./services/sandbox-setup.ts";
 import type { UsageStatsService } from "./services/usage-stats.ts";
 import type { MainWindowController } from "./window.ts";
+import type { SandboxActivityService } from "./services/sandbox-activity.ts";
 
 const SLOW_IPC_MS = 1_000;
 const log = mainLogger("ipc");
@@ -39,6 +40,7 @@ export type IpcDependencies = {
     catalog: ModelCatalogService;
     usage: UsageStatsService;
     sandboxSetup: SandboxSetupService;
+    sandboxActivity: SandboxActivityService;
     getConfig(): JarvixConfig;
     updateConfig(payload: unknown): JarvixConfig | Promise<JarvixConfig>;
 };
@@ -166,6 +168,7 @@ export function registerIpc(dependencies: IpcDependencies): void {
         catalog,
         usage,
         sandboxSetup,
+        sandboxActivity,
         getConfig,
         updateConfig
     } = dependencies;
@@ -455,6 +458,11 @@ export function registerIpc(dependencies: IpcDependencies): void {
     handle(IPC_CHANNELS.sandboxStatus, async (event) => {
         assertSender(event);
         return sandboxSetup.status();
+    });
+
+    handle(IPC_CHANNELS.sandboxActivityGet, (event) => {
+        assertSender(event);
+        return sandboxActivity.get();
     });
 
     handle(IPC_CHANNELS.sandboxInstall, async (event) => {

@@ -516,6 +516,10 @@
         "cancel": "Cancel"
     },
     "sandbox": {
+        "activity": {
+            "prewarming": "Prewarming sandbox {{completed}}/{{total}}",
+            "preparing": "Preparing sandbox…"
+        },
         "setup": {
             "title": "Windows sandbox setup required",
             "message": "Administrator permission is required to install the Windows sandbox.",

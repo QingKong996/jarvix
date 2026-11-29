@@ -11,6 +11,11 @@ export type SandboxRunnerLaunch = {
 
 export type SandboxRunnerRequest =
     | {
+        type: "prewarm";
+        requestId: string;
+        config: SandboxRuntimeConfig;
+    }
+    | {
         type: "prepare";
         requestId: string;
         config: SandboxRuntimeConfig;
@@ -36,6 +41,10 @@ export type SandboxRunnerViolation = {
 };
 
 export type SandboxRunnerMessage =
+    | {
+        type: "prewarmed";
+        requestId: string;
+    }
     | {
         type: "prepared";
         requestId: string;
@@ -68,6 +77,9 @@ export function isSandboxRunnerMessage(message: unknown): message is SandboxRunn
         return false;
     }
     const value = message as Record<string, unknown>;
+    if (value.type === "prewarmed") {
+        return typeof value.requestId === "string";
+    }
     if (value.type === "prepared") {
         return (
             typeof value.requestId === "string"

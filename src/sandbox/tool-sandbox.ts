@@ -24,6 +24,7 @@ import { createSandboxPolicy } from "./policy.ts";
 export type ToolSandboxAdapterOptions = {
     preflight?: () => Promise<SandboxReadiness>;
     runnerPath?: string;
+    onPrepareStart?: () => (() => void) | undefined;
 };
 
 export function createToolSandboxFactory(
@@ -53,14 +54,19 @@ export function createToolSandbox(
             host ??= new SandboxRunnerHost({
                 runnerPath: options.runnerPath
             });
-            const launch = await createSandboxLaunch(host, {
-                command: input.command,
-                cwd: input.cwd,
-                commandId: input.commandId,
-                policy: current,
-                binShell: toSandboxBinShell(input.binShell)
-            }, signal);
-            return toSandboxedCommand(launch);
+            const finishPreparation = options.onPrepareStart?.();
+            try {
+                const launch = await createSandboxLaunch(host, {
+                    command: input.command,
+                    cwd: input.cwd,
+                    commandId: input.commandId,
+                    policy: current,
+                    binShell: toSandboxBinShell(input.binShell)
+                }, signal);
+                return toSandboxedCommand(launch);
+            } finally {
+                finishPreparation?.();
+            }
         },
         dispose() {
             host?.dispose();

@@ -127,6 +127,22 @@ async function runSandboxRunner(): Promise<void> {
             await shutdown(value.requestId);
             return;
         }
+        if (value.type === "prewarm") {
+            try {
+                await ensureInitialized(value.config);
+                sendMessage({
+                    type: "prewarmed",
+                    requestId: value.requestId
+                });
+            } catch (error) {
+                sendMessage({
+                    type: "error",
+                    requestId: value.requestId,
+                    message: errorMessage(error)
+                });
+            }
+            return;
+        }
         if (value.type === "complete") {
             const violations = flush(value.commandId);
             activeCommands.delete(value.commandId);
@@ -200,7 +216,8 @@ function isRequest(value: unknown): value is SandboxRunnerRequest {
     return (
         typeof request.requestId === "string"
         && (
-            request.type === "prepare"
+            request.type === "prewarm"
+            || request.type === "prepare"
             || request.type === "complete"
             || request.type === "shutdown"
         )
