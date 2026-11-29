@@ -1,10 +1,5 @@
 import { resolve } from "node:path";
 import type { LlmToolCallBlock } from "../../../protocol/llm.ts";
-import type {
-    CommandSandbox,
-    SandboxedCommand
-} from "../../../core/execution/sandbox.ts";
-import { appendSandboxViolations } from "../../../core/permissions/violations.ts";
 import { formatTruncatedOutput } from "../output.ts";
 import type {
     ToolExecutionResult,
@@ -19,9 +14,6 @@ import {
     writeStdinArguments,
     SHELL_TOOL_DEFINITIONS
 } from "./definitions.ts";
-import {
-    sandboxBinShell
-} from "./launch.ts";
 import { DEFAULT_MAX_SHELL_SESSIONS } from "./limits.ts";
 import {
     STOP_GRACE_MS,
@@ -31,20 +23,17 @@ import {
     abortedExecResult,
     finishedResult,
     invalidArgumentsResult,
-    sandboxPreflightResult,
     sessionLimitResult,
     sharedSessionLimitResult,
     timedOutContent,
     writeResultContent
 } from "./results.ts";
 import {
-    appendViolationContent,
     enqueueCommand,
     interruptSession,
     sessionDisplayOutput,
     sessionStatus,
     stopSession,
-    takeViolations,
     taskSnapshot,
     waitForSession,
     type ShellSession,
@@ -73,7 +62,6 @@ const DEFAULT_CWD = process.cwd();
 
 export type ShellToolOptions = {
     defaultCwd?: string | (() => string | undefined);
-    sandbox?: CommandSandbox;
     maxSessions?: number;
     sharedBudget?: ShellSessionBudget;
 };
@@ -82,7 +70,6 @@ export type ShellToolOptions = {
 export class ShellTool implements ToolExecutor {
     readonly definitions = SHELL_TOOL_DEFINITIONS;
     private readonly defaultCwd?: string | (() => string | undefined);
-    private readonly sandbox?: CommandSandbox;
     private readonly maxSessions: number;
     private startingSessions = 0;
     readonly sharedBudget?: ShellSessionBudget;
@@ -91,7 +78,6 @@ export class ShellTool implements ToolExecutor {
 
     constructor(options: ShellToolOptions = {}) {
         this.defaultCwd = options.defaultCwd;
-        this.sandbox = options.sandbox;
         this.maxSessions = normalizeSessionLimit(options.maxSessions);
         this.sharedBudget = options.sharedBudget;
     }
@@ -141,7 +127,6 @@ export class ShellTool implements ToolExecutor {
         }
         this.children.clear();
         this.addressableSessions.clear();
-        this.sandbox?.dispose();
     }
 
     async stop(): Promise<readonly ToolStopEvent[]> {
@@ -204,9 +189,7 @@ export class ShellTool implements ToolExecutor {
                 exitCode: session.exitCode,
                 error: session.error,
                 unreadOutput: session.output.slice(session.readOffset),
-                truncatedCharacters: session.truncatedCharacters,
-                intercepted: session.sandbox?.intercepted ?? false,
-                violations: takeViolations(session)
+                truncatedCharacters: session.truncatedCharacters
             });
         };
         const pending = session.output.slice(session.broadcastOffset);
@@ -258,28 +241,16 @@ export class ShellTool implements ToolExecutor {
         if (this.sessionCount() >= this.maxSessions) {
             return sessionLimitResult(command, this.maxSessions);
         }
-        if (this.sandbox?.active) {
-            const preflight = await this.sandbox.preflight();
-            if (!preflight.ready) {
-                return sandboxPreflightResult(command, preflight);
-            }
-        }
-        if (signal?.aborted) {
-            return abortedExecResult(command);
-        }
-        if (this.sessionCount() >= this.maxSessions) {
-            return sessionLimitResult(command, this.maxSessions);
-        }
         if (this.sharedBudget && !this.sharedBudget.tryAcquire()) {
             return sharedSessionLimitResult(command, this.sharedBudget.capacity);
         }
         let session: ShellSession;
         try {
             this.startingSessions += 1;
-            session = await this.start(command, this.resolveCwd(parsed.data.cwd), (chunk) => {
+            session = this.start(command, this.resolveCwd(parsed.data.cwd), (chunk) => {
                 session.broadcastOffset = session.output.length;
                 observer.onOutput({ kind: "shell.exec_command", output: chunk });
-            }, call.id, this.sharedBudget !== undefined, signal);
+            }, this.sharedBudget !== undefined);
         } catch (error) {
             this.sharedBudget?.release();
             if (signal?.aborted) {
@@ -301,29 +272,27 @@ export class ShellTool implements ToolExecutor {
         const outcome = await waitForSession(session, timeoutMs, signal);
         if (outcome === "aborted") {
             await interruptSession(session);
-            const violations = takeViolations(session);
-            const output = appendSandboxViolations(sessionDisplayOutput(session), violations);
-            return abortedExecResult(command, output, violations);
+            return abortedExecResult(command, sessionDisplayOutput(session));
         }
 
         if (outcome === "timeout" && !session.ended) {
             session.listener = null;
             session.readOffset = session.output.length;
-            const violations = takeViolations(session);
             session.retained = true;
             this.addressableSessions.set(session.id, session);
             return {
-                content: appendViolationContent(
-                    timedOutContent(session.id, timeoutMs, sessionDisplayOutput(session)),
-                    violations
+                content: timedOutContent(
+                    session.id,
+                    timeoutMs,
+                    sessionDisplayOutput(session)
                 ),
                 data: {
                     kind: "shell.exec_command",
                     command,
-                    output: appendSandboxViolations(sessionDisplayOutput(session), violations),
-                    status: violations.length > 0 ? "failed" : "timed_out"
+                    output: sessionDisplayOutput(session),
+                    status: "timed_out"
                 },
-                isError: violations.length > 0,
+                isError: false,
                 endReason: "background",
                 task: taskSnapshot(session)
             };
@@ -396,7 +365,6 @@ export class ShellTool implements ToolExecutor {
 
         const buffered = session.output.slice(session.readOffset);
         session.readOffset = session.output.length;
-        const violations = takeViolations(session);
         let commandState: WriteCommandState = "none";
         if (command.length > 0) {
             if (!session.ended && session.child.stdin.writable) {
@@ -407,7 +375,6 @@ export class ShellTool implements ToolExecutor {
         }
 
         const processStatus = sessionStatus(session);
-        const status = violations.length > 0 ? "failed" : processStatus;
         const output = buffered.length > 0
             ? formatTruncatedOutput(buffered, session.truncatedCharacters)
             : "";
@@ -415,81 +382,50 @@ export class ShellTool implements ToolExecutor {
             kind: "shell.write_stdin",
             sessionId,
             command,
-            output: appendSandboxViolations(output, violations),
-            status
+            output,
+            status: processStatus
         };
         return {
-            content: appendViolationContent(
-                writeResultContent(sessionId, processStatus, session.exitCode, session.error, output, commandState),
-                violations
+            content: writeResultContent(
+                sessionId,
+                processStatus,
+                session.exitCode,
+                session.error,
+                output,
+                commandState
             ),
             data,
-            isError: status === "failed" || commandState === "overflowed",
+            isError: processStatus === "failed" || commandState === "overflowed",
             endReason: processStatus === "running" ? "background" : "exited",
             task: taskSnapshot(session)
         };
     }
 
-    private async start(
+    private start(
         command: string,
         cwd: string,
         listener: (chunk: string) => void,
-        toolCallId: string,
-        sharedSlotHeld: boolean,
-        signal?: AbortSignal
-    ): Promise<ShellSession> {
-        let sandboxed: SandboxedCommand | null;
+        sharedSlotHeld: boolean
+    ): ShellSession {
         try {
-            sandboxed = await this.sandboxLaunch(command, cwd, toolCallId, signal);
+            return startShellSession({
+                command,
+                cwd,
+                listener,
+                sharedSlotHeld,
+                register: (session) => {
+                    this.children.add(session);
+                },
+                onFinished: (session) => {
+                    this.children.delete(session);
+                    if (!session.retained) {
+                        this.releaseSharedSlot(session);
+                    }
+                }
+            });
         } finally {
             this.startingSessions -= 1;
         }
-        return this.startWithSandbox(
-            command,
-            cwd,
-            listener,
-            sandboxed,
-            sharedSlotHeld
-        );
-    }
-
-    private startWithSandbox(
-        command: string,
-        cwd: string,
-        listener: (chunk: string) => void,
-        sandboxed: SandboxedCommand | null,
-        sharedSlotHeld: boolean
-    ): ShellSession {
-        return startShellSession({
-            command,
-            cwd,
-            listener,
-            sandboxed,
-            sharedSlotHeld,
-            register: (session) => {
-                this.children.add(session);
-            },
-            onFinished: (session) => {
-                this.children.delete(session);
-                if (!session.retained) {
-                    this.releaseSharedSlot(session);
-                }
-            }
-        });
-    }
-
-    private async sandboxLaunch(
-        command: string,
-        cwd: string,
-        toolCallId: string,
-        signal?: AbortSignal
-    ): Promise<SandboxedCommand | null> {
-        return this.sandbox?.prepareCommand({
-            command,
-            cwd,
-            commandId: toolCallId,
-            binShell: sandboxBinShell()
-        }, signal) ?? null;
     }
 
     private releaseSharedSlot(session: ShellSession): void {

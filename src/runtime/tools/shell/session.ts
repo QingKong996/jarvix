@@ -1,9 +1,5 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import {
-    formatSandboxViolations,
-    rememberSandboxViolation
-} from "../../../core/permissions/violations.ts";
-import {
     MAX_TOOL_OUTPUT_CHARS,
     OUTPUT_TRUNCATION_NOTICE,
     formatTruncatedOutput
@@ -19,8 +15,6 @@ import {
     forceTerminateProcessTree,
     terminateProcessTree
 } from "./process-tree.ts";
-
-const MAX_PENDING_SANDBOX_VIOLATIONS = 100;
 
 export type ShellSession = {
     id: string;
@@ -44,20 +38,11 @@ export type ShellSession = {
     ended: boolean;
     exitCode: number | null;
     error: string | null;
-    sandbox: SandboxSessionState | null;
     done: Promise<void>;
     finish(): void;
     cleanup?: () => void;
     listener: ((chunk: string) => void) | null;
     exitListener: (() => void) | null;
-};
-
-type SandboxSessionState = {
-    commandId: string;
-    violations: string[];
-    seenViolations: Set<string>;
-    omittedViolations: number;
-    intercepted: boolean;
 };
 
 export type WriteCommandState = "none" | "queued" | "rejected" | "overflowed";
@@ -68,10 +53,6 @@ export type ShellSessionExit = {
     error: string | null;
     unreadOutput: string;
     truncatedCharacters: number;
-    /** Whether this sandbox session has produced any violation. */
-    intercepted: boolean;
-    /** Violations not yet included in a previous tool result. */
-    violations: readonly string[];
 };
 
 export function appendOutput(session: ShellSession, chunk: string): void {
@@ -88,44 +69,6 @@ export function appendOutput(session: ShellSession, chunk: string): void {
         session.truncationNoticeSent = session.listener !== null;
     }
     session.listener?.(chunk);
-}
-
-export function addSandboxViolations(
-    sandbox: SandboxSessionState,
-    violations: readonly { line: string }[]
-): void {
-    for (const violation of violations) {
-        const line = violation.line.trim();
-        if (line.length === 0 || !rememberSandboxViolation(sandbox.seenViolations, line)) {
-            continue;
-        }
-        sandbox.intercepted = true;
-        sandbox.violations.push(line);
-        if (sandbox.violations.length > MAX_PENDING_SANDBOX_VIOLATIONS) {
-            sandbox.violations.shift();
-            sandbox.omittedViolations += 1;
-        }
-    }
-}
-
-export function takeViolations(session: ShellSession): string[] {
-    const sandbox = session.sandbox;
-    if (!sandbox) {
-        return [];
-    }
-    const violations = sandbox.violations.splice(0);
-    if (sandbox.omittedViolations > 0) {
-        violations.unshift(
-            `[${sandbox.omittedViolations} earlier sandbox violations omitted]`
-        );
-        sandbox.omittedViolations = 0;
-    }
-    return violations;
-}
-
-export function appendViolationContent(content: string, violations: readonly string[]): string {
-    const block = formatSandboxViolations(violations);
-    return block.length > 0 ? `${content}\n\n${block}` : content;
 }
 
 export function enqueueCommand(session: ShellSession, command: string): boolean {
@@ -200,9 +143,7 @@ export async function stopSession(session: ShellSession): Promise<ShellSessionEx
         exitCode: session.exitCode,
         error: session.error,
         unreadOutput: session.output.slice(session.readOffset),
-        truncatedCharacters: session.truncatedCharacters,
-        intercepted: session.sandbox?.intercepted ?? false,
-        violations: takeViolations(session)
+        truncatedCharacters: session.truncatedCharacters
     };
 }
 

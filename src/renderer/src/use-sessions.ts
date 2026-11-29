@@ -2,8 +2,7 @@ import { useCallback, useRef, useState } from "react";
 import type { JarvixContextUsage } from "../../protocol/context-usage.ts";
 import {
     DEFAULT_PERMISSION_MODE,
-    type PermissionMode,
-    type PermissionRequest
+    type PermissionMode
 } from "../../protocol/permission.ts";
 import type { JarvixProject } from "../../protocol/project.ts";
 import {
@@ -14,10 +13,6 @@ import {
     type JarvixSessionSummary
 } from "../../protocol/session.ts";
 import { hydrate } from "./components/transcript/state/transcript-store.ts";
-import {
-    isCurrentPermissionRequest,
-    type ActivePermissionRequest
-} from "./permission-request-state.ts";
 import { RequestEventGate } from "./request-event-gate.ts";
 import {
     loadArchivedSessions,
@@ -43,7 +38,6 @@ export function useSessions() {
     const [contextUsage, setContextUsage] = useState<JarvixContextUsage | null>(null);
     const [goal, setGoal] = useState<JarvixGoal | null>(null);
     const [providerContextRevision, setProviderContextRevision] = useState(0);
-    const [permissionRequest, setPermissionRequest] = useState<PermissionRequest | null>(null);
     const [busy, setBusy] = useState(false);
     const [running, setRunning] = useState(false);
     const [ready, setReady] = useState(false);
@@ -55,7 +49,6 @@ export function useSessions() {
     const sessionContextRef = useRef<JarvixSessionContext>({});
     const sessionPermissionRef = useRef<PermissionMode>(DEFAULT_PERMISSION_MODE);
     const goalRef = useRef<JarvixGoal | null>(null);
-    const permissionRequestRef = useRef<ActivePermissionRequest | null>(null);
     const hasUserMessagesRef = useRef(false);
 
     const updateContextState = useCallback((context: JarvixSessionContext): void => {
@@ -79,18 +72,6 @@ export function useSessions() {
         setGoal(next);
     }, []);
 
-    const clearPermissionRequest = useCallback((
-        sessionId?: string,
-        requestId?: string
-    ): void => {
-        const current = permissionRequestRef.current;
-        if (!isCurrentPermissionRequest(current, sessionId, requestId)) {
-            return;
-        }
-        permissionRequestRef.current = null;
-        setPermissionRequest(null);
-    }, []);
-
     const releaseSession = useCallback((sessionId: string | null): void => {
         if (!bridge || !sessionId) {
             return;
@@ -111,10 +92,8 @@ export function useSessions() {
         updatePermissionState(session?.meta.permission ?? DEFAULT_PERMISSION_MODE);
         updateGoalState(session?.meta.goal ?? null);
         setContextUsage(session?.contextUsage ?? null);
-        clearPermissionRequest();
         hydrate(session?.messages ?? []);
     }, [
-        clearPermissionRequest,
         updateContextState,
         updateGoalState,
         updatePermissionState
@@ -150,9 +129,7 @@ export function useSessions() {
         setContextUsage,
         activeSessionIdRef,
         hasUserMessagesRef,
-        permissionRequestRef,
         activateSession,
-        clearPermissionRequest,
         releaseSession,
         updateContextState,
         updateGoalState,
@@ -166,10 +143,8 @@ export function useSessions() {
     useSessionEvents({
         bridge,
         activeSessionIdRef,
-        permissionRequestRef,
         requestEventGate,
         activateSession,
-        clearPermissionRequest,
         updateGoalState,
         updateSessionName,
         setProjects,
@@ -177,7 +152,6 @@ export function useSessions() {
         setArchivedSessions,
         setContextUsage,
         setProviderContextRevision,
-        setPermissionRequest,
         setReady
     });
 
@@ -198,7 +172,6 @@ export function useSessions() {
         hasUserMessagesRef,
         requestEventGate,
         activateSession,
-        clearPermissionRequest,
         refreshSessions
     });
 
@@ -211,7 +184,6 @@ export function useSessions() {
         contextUsage,
         goal,
         providerContextRevision,
-        permissionRequest,
         activeSessionId,
         busy,
         running,

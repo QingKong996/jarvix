@@ -136,21 +136,13 @@
             "title": "How should Jarvix approve actions?",
             "updateFailed": "Could not update the session permission.",
             "options": {
-                "readOnly": {
-                    "label": "Read only",
-                    "description": "View files and run read-only commands without changing them"
-                },
-                "projectReadWrite": {
-                    "label": "Project read-write",
-                    "description": "Read and edit files in the current project"
+                "autoReview": {
+                    "label": "Auto review",
+                    "description": "Review state-changing actions automatically before execution"
                 },
                 "fullAccess": {
                     "label": "Full access",
                     "description": "Access the internet and any file on your computer without restrictions"
-                },
-                "autoReview": {
-                    "label": "Auto review",
-                    "description": "Run in the project sandbox and automatically review requests for additional access"
                 }
             }
         }
@@ -327,28 +319,6 @@
         "streaming": "Thinking…",
         "label": "Thought process"
     },
-    "permissionRequest": {
-        "title": "Additional access requested",
-        "description": "The agent requests temporary access changes for these domains and directories. Approval applies only to this session and is discarded when the app exits.",
-        "domains": "Domains",
-        "directories": "Directories",
-        "action": {
-            "enable": "Enable",
-            "disable": "Disable"
-        },
-        "access": {
-            "read": "Read",
-            "write": "Write"
-        },
-        "approve": "Approve",
-        "cancel": "Cancel",
-        "respondFailed": "Could not submit the permission decision.",
-        "status": {
-            "pending": "Waiting for approval…",
-            "approved": "Approved",
-            "cancelled": "Cancelled"
-        }
-    },
     "tools": {
         "execCommand": "Run command",
         "writeStdin": "Write to shell",
@@ -514,21 +484,6 @@
         },
         "save": "Save",
         "cancel": "Cancel"
-    },
-    "sandbox": {
-        "activity": {
-            "prewarming": "Prewarming sandbox {{completed}}/{{total}}",
-            "preparing": "Preparing sandbox…"
-        },
-        "setup": {
-            "title": "Windows sandbox setup required",
-            "message": "Administrator permission is required to install the Windows sandbox.",
-            "install": "Install",
-            "installing": "Installing…",
-            "dismiss": "Later",
-            "cancelledMessage": "The Windows sandbox was not installed and no changes were made.",
-            "failedMessage": "The installer could not finish configuring the Windows sandbox."
-        }
     },
     "markdown": {
         "footnoteLabel": "Footnotes",

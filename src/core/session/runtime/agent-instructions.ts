@@ -235,20 +235,6 @@ export function agentInstructionPathsForToolCall(
         }
     } else if (call.name === "view_image" && typeof arguments_.path === "string") {
         add(arguments_.path);
-    } else if (call.name === "request_permission") {
-        const directories = arguments_.directories;
-        if (Array.isArray(directories)) {
-            for (const directory of directories) {
-                if (
-                    typeof directory === "object"
-                    && directory !== null
-                    && "path" in directory
-                    && typeof directory.path === "string"
-                ) {
-                    add(directory.path);
-                }
-            }
-        }
     }
 
     return [...paths.values()];

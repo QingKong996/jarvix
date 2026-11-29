@@ -4,12 +4,10 @@ import { Jarvix } from "../core/index.ts";
 import { McpRuntime } from "../mcp/runtime.ts";
 import { createPiAdapter } from "../llm/pi.ts";
 import type { JarvixConfig } from "../protocol/config.ts";
-import { IPC_CHANNELS } from "../protocol/ipc.ts";
 import {
     createMcpToolManager,
     MCP_TOOL_MANAGER_ID
 } from "../runtime/tools/index.ts";
-import { createToolSandboxFactory } from "../sandbox/index.ts";
 import { attachEventBridge } from "./event-bridge.ts";
 import {
     createHeadlessConfig,
@@ -26,12 +24,6 @@ import {
 } from "./observability/index.ts";
 import { configPaths, loadConfig, parseConfig, saveConfig, systemDefaults } from "./services/config.ts";
 import { ModelCatalogService } from "./services/model-catalog.ts";
-import { SandboxActivityService } from "./services/sandbox-activity.ts";
-import {
-    prewarmSandboxDirectory,
-    SandboxPrewarmService
-} from "./services/sandbox-prewarm.ts";
-import { SandboxSetupService } from "./services/sandbox-setup.ts";
 import { UsageStatsService } from "./services/usage-stats.ts";
 import { MainWindowController } from "./window.ts";
 import { SkillCatalog } from "../core/skills/skill-catalog.ts";
@@ -136,19 +128,6 @@ function startDesktop(): void {
 
         let config = loadConfig(paths, defaults, mainLogger("config"));
         log.info("Configuration loaded", configDetails(config));
-        const sandboxSetup = new SandboxSetupService({
-            notifyRequired: () => windows.send(IPC_CHANNELS.sandboxSetupRequired, {}),
-            windowAvailable: () => windows.current !== null,
-            logger: mainLogger("sandbox")
-        });
-        const sandboxActivity = new SandboxActivityService();
-        sandboxActivity.subscribe((activity) => {
-            windows.send(IPC_CHANNELS.sandboxActivity, activity);
-        });
-        const sandboxFactory = createToolSandboxFactory({
-            preflight: () => sandboxSetup.preflight(),
-            onPrepareStart: () => sandboxActivity.beginPreparation()
-        });
         const databasePath = observabilityDatabasePath();
         const observer = createSqliteAgentObserver({
             databasePath,
@@ -169,7 +148,6 @@ function startDesktop(): void {
         const jarvix = new Jarvix({
             llm: createPiAdapter({ providers: () => config.providers }),
             config,
-            sandboxFactory,
             logger: mainLogger("core"),
             observer,
             skillCatalog,
@@ -187,14 +165,6 @@ function startDesktop(): void {
             getConfig: () => config,
             logger: mainLogger("usage")
         });
-        const sandboxPrewarm = new SandboxPrewarmService({
-            listProjects: () => jarvix.listProjects(),
-            readiness: () => sandboxSetup.status(),
-            prewarm: prewarmSandboxDirectory,
-            activity: sandboxActivity,
-            logger: mainLogger("sandbox")
-        });
-
         const updateConfig = async (payload: unknown): Promise<typeof config> => {
             const next = parseConfig(payload, defaults);
             const reconnectMcp = mcpServersChanged(
@@ -237,17 +207,10 @@ function startDesktop(): void {
             windows,
             catalog,
             usage,
-            sandboxSetup,
-            sandboxActivity,
             getConfig: () => config,
             updateConfig
         });
         windows.ensureOpen();
-        if (process.platform === "win32") {
-            void sandboxPrewarm.run().catch((error: unknown) => {
-                log.error("Failed to prewarm sandbox projects", error);
-            });
-        }
 
         app.on("activate", () => {
             log.info("Application activate event received");
@@ -267,7 +230,6 @@ function startDesktop(): void {
                 return;
             }
             shutdownStarted = true;
-            sandboxPrewarm.stop();
             log.info("Application shutdown started");
             void jarvix.shutdown()
                 .catch((error: unknown) => {

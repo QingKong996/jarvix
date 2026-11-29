@@ -44,7 +44,7 @@ test("registers managers and passes the session execution context", async () => 
     };
     const registry = new ToolManagerRegistry({
         sessionId: "session-1",
-        permission: () => "read-only",
+        permission: () => "auto-review",
         workingDirectories: () => ["C:\\workspace"]
     });
     const signal = new AbortController().signal;
@@ -63,7 +63,7 @@ test("registers managers and passes the session execution context", async () => 
     });
     expect(contexts[0]).toMatchObject({
         sessionId: "session-1",
-        permission: "read-only",
+        permission: "auto-review",
         workingDirectories: ["C:\\workspace"],
         signal
     });
@@ -105,7 +105,7 @@ test("waits for an active tool call before disposing an unloaded manager", async
     };
     const registry = new ToolManagerRegistry({
         sessionId: "session-1",
-        permission: () => "read-only",
+        permission: () => "auto-review",
         workingDirectories: () => []
     });
     registry.registerManager(manager);
@@ -170,11 +170,11 @@ test("searches and loads deferred tools through the built-in loader", async () =
     };
     const registry = new ToolManagerRegistry({
         sessionId: "session-1",
-        permission: () => "read-only",
+        permission: () => "auto-review",
         workingDirectories: () => []
     }, [tool]);
 
-    expect(registry.getRegisteredTools("read-only").map((item) => item.name)).toEqual([
+    expect(registry.getRegisteredTools("auto-review").map((item) => item.name)).toEqual([
         "tool_search",
         "load_tool"
     ]);
@@ -201,18 +201,18 @@ test("searches and loads deferred tools through the built-in loader", async () =
         arguments: { name: "external/lookup" }
     }, observer);
     expect(load.isError).toBe(false);
-    expect(registry.getRegisteredTools("read-only").map((item) => item.name))
+    expect(registry.getRegisteredTools("auto-review").map((item) => item.name))
         .toContain("external_lookup");
 });
 
 test("does not advertise deferred tools when none are available", () => {
     const registry = new ToolManagerRegistry({
         sessionId: "session-1",
-        permission: () => "read-only",
+        permission: () => "auto-review",
         workingDirectories: () => []
     });
 
-    expect(registry.getRegisteredTools("read-only")).toEqual([]);
+    expect(registry.getRegisteredTools("auto-review")).toEqual([]);
     expect(registry.definitions.map((item) => item.name)).toEqual([
         "tool_search",
         "load_tool"
@@ -243,7 +243,7 @@ test("rejects duplicate deferred tool names across owners", () => {
 
     expect(() => new ToolManagerRegistry({
         sessionId: "session-1",
-        permission: () => "read-only",
+        permission: () => "auto-review",
         workingDirectories: () => []
     }, [owner(), owner()])).toThrow(
         "Duplicate deferred tool definition: shared_lookup"

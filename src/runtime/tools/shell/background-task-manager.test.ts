@@ -3,21 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import type { LlmToolCallBlock } from "../../../protocol/llm.ts";
-import type { SandboxReadiness } from "../../../core/execution/sandbox.ts";
-import { createPermissionRules } from "../../../core/permissions/rules.ts";
-import { createToolSandbox } from "../../../sandbox/tool-sandbox.ts";
 import {
     BackgroundTaskManager,
     MAX_BACKGROUND_SUBSCRIPTIONS
 } from "./background-task-manager.ts";
-import { writeFakeSandboxRunner } from "../../../sandbox/fake-runner.ts";
 import { ShellSessionBudget, ShellTool } from "./shell.ts";
 import type { ToolBackgroundEnd, ToolTaskEvent } from "../types.ts";
-
-const readySandboxPreflight = async (): Promise<SandboxReadiness> => ({
-    ready: true,
-    warnings: []
-});
 
 test("keeps streaming a timed-out task and isolates it from other managers", async () => {
     const directory = mkdtempSync(join(tmpdir(), "jarvix-background-"));
@@ -383,56 +374,6 @@ test("evicts only the oldest completed unread task when the shared budget is ful
         await removeTemporaryDirectory(directory);
     }
 }, 15_000);
-
-test("keeps a timed-out task failed without repeating reported violations", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "jarvix-background-sandbox-"));
-    const runner = writeFakeSandboxRunner(directory, {
-        launch: {
-            command: process.execPath,
-            args: ["-e", "setTimeout(() => process.exit(0), 2_000)"]
-        },
-        immediateViolations: ["blocked before timeout"],
-        delayedViolations: [{
-            delayMs: 1_500,
-            line: "blocked after timeout"
-        }]
-    });
-    const manager = new BackgroundTaskManager(new ShellTool({
-        sandbox: createToolSandbox({
-            permissionRules: () => createPermissionRules("read-only", [directory])
-        }, {
-            preflight: readySandboxPreflight,
-            runnerPath: runner
-        }).command
-    }));
-    const completed: ToolBackgroundEnd[] = [];
-
-    try {
-        const started = await manager.execute(call("exec_command", {
-            command: "ignored",
-            cwd: directory,
-            timeoutMs: 1_000
-        }), {
-            onOutput: () => undefined,
-            onBackgroundEnd: (result) => {
-                completed.push(result);
-            }
-        });
-        expect(started.data.status).toBe("failed");
-        expect(started.data.output).toContain("blocked before timeout");
-
-        await vi.waitFor(() => {
-            expect(completed).toHaveLength(1);
-        }, { timeout: 5_000 });
-        const result = completed[0]!;
-        expect(result.isError).toBe(true);
-        expect(result.data.status).toBe("failed");
-        expect(result.data.output.match(/blocked before timeout/g)).toHaveLength(1);
-    } finally {
-        manager.dispose();
-        await removeTemporaryDirectory(directory);
-    }
-});
 
 async function removeTemporaryDirectory(directory: string): Promise<void> {
     const deadline = Date.now() + 5_000;

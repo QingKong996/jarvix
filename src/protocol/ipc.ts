@@ -5,7 +5,6 @@ import type { PermissionMode } from "./permission.ts";
 import type { JarvixProject } from "./project.ts";
 import type { JarvixProviderContext } from "./provider-context.ts";
 import type { ModelCatalog, ModelDefinition, ProviderModelSyncRequest } from "./providers.ts";
-import type { SandboxActivity } from "./sandbox-activity.ts";
 import type {
     JarvixGoal,
     JarvixSession,
@@ -39,7 +38,6 @@ export const IPC_CHANNELS = {
     sessionCreate: "jarvix:session:create",
     sessionUpdateContext: "jarvix:session:update-context",
     permissionSet: "jarvix:permission:set",
-    permissionRespond: "jarvix:permission:respond",
     sessionRename: "jarvix:session:rename",
     sessionAutoName: "jarvix:session:auto-name",
     sessionArchive: "jarvix:session:archive",
@@ -51,13 +49,7 @@ export const IPC_CHANNELS = {
     sessionRelease: "jarvix:session:release",
     sessionProviderContext: "jarvix:session:provider-context",
     sessionsList: "jarvix:sessions:list",
-    sessionsListArchived: "jarvix:sessions:list-archived",
-    sandboxStatus: "jarvix:sandbox:status",
-    sandboxInstall: "jarvix:sandbox:install",
-    sandboxDismiss: "jarvix:sandbox:dismiss",
-    sandboxSetupRequired: "jarvix:sandbox:setup-required",
-    sandboxActivity: "jarvix:sandbox:activity",
-    sandboxActivityGet: "jarvix:sandbox:activity:get"
+    sessionsListArchived: "jarvix:sessions:list-archived"
 } as const;
 
 export type JarvixEventBatch = {
@@ -65,23 +57,12 @@ export type JarvixEventBatch = {
     events: JarvixEvent[];
 };
 
-export type SandboxStatus = {
-    ready: boolean;
-    warnings: string[];
-};
-
-export type SandboxInstallOutcome =
-    | { status: "installed" }
-    | { status: "cancelled" }
-    | { status: "failed"; errors: string[] };
-
 export type JarvixBridge = {
-    request(question: string, sessionId: string, sandboxPaths?: readonly string[]): Promise<void>;
+    request(question: string, sessionId: string): Promise<void>;
     injectPrompt(
         question: string,
         sessionId: string,
-        promptId: string,
-        sandboxPaths?: readonly string[]
+        promptId: string
     ): Promise<boolean>;
     stopRequest(sessionId: string): Promise<void>;
     completePaths(
@@ -117,11 +98,6 @@ export type JarvixBridge = {
         sessionId: string,
         permission: PermissionMode
     ): Promise<PermissionMode>;
-    respondPermission(
-        sessionId: string,
-        requestId: string,
-        approved: boolean
-    ): Promise<boolean>;
     renameSession(sessionId: string, name: string): Promise<string>;
     autoNameSession(sessionId: string, firstPrompt?: string): Promise<string>;
     archiveSession(sessionId: string): Promise<void>;
@@ -134,10 +110,4 @@ export type JarvixBridge = {
     getProviderContext(sessionId: string): Promise<JarvixProviderContext>;
     listSessions(): Promise<JarvixSessionSummary[]>;
     listArchivedSessions(): Promise<JarvixSessionSummary[]>;
-    getSandboxStatus(): Promise<SandboxStatus>;
-    getSandboxActivity(): Promise<SandboxActivity>;
-    installSandbox(): Promise<SandboxInstallOutcome>;
-    dismissSandboxSetup(): Promise<void>;
-    onSandboxSetupRequired(listener: () => void): () => void;
-    onSandboxActivity(listener: (activity: SandboxActivity) => void): () => void;
 };

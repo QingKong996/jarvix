@@ -52,9 +52,9 @@ test("does not compact when every message fits in the retention window", () => {
 test("never selects the leading environment context", () => {
     const history: LlmMessage[] = [{
         role: "system",
-        content: "<environment_context>\n- permission: read-only\n</environment_context>",
+        content: "<environment_context>\n- permission: auto-review\n</environment_context>",
         context: "environment",
-        environmentKey: "[\"read-only\",[]]",
+        environmentKey: "[\"auto-review\",[]]",
         timestamp: 0
     }, ...Array.from({ length: 5 }, (_, index): LlmMessage => ({
         role: "user",

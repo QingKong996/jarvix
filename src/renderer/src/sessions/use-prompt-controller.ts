@@ -38,7 +38,6 @@ export type PromptControllerOptions = {
     hasUserMessagesRef: RefObject<boolean>;
     requestEventGate: RequestEventGate;
     activateSession: (session: JarvixSession | null) => void;
-    clearPermissionRequest: (sessionId?: string, requestId?: string) => void;
     refreshSessions: () => Promise<void>;
 };
 
@@ -60,15 +59,13 @@ export function usePromptController(options: PromptControllerOptions) {
         hasUserMessagesRef,
         requestEventGate,
         activateSession,
-        clearPermissionRequest,
         refreshSessions
     } = options;
 
     const runPrompt = useCallback(async (
         question: string,
         initialSessionId: string | null,
-        goalContent?: string,
-        sandboxPaths: readonly string[] = []
+        goalContent?: string
     ): Promise<void> => {
         if (!bridge) {
             return;
@@ -104,7 +101,7 @@ export function usePromptController(options: PromptControllerOptions) {
                 void bridge.autoNameSession(sessionId, namingPrompt).catch(() => undefined);
             }
             try {
-                await bridge.request(question, sessionId, sandboxPaths);
+                await bridge.request(question, sessionId);
             } catch (error) {
                 failRequest(error instanceof Error ? error.message : String(error));
             }
@@ -136,11 +133,10 @@ export function usePromptController(options: PromptControllerOptions) {
     const startRequest = useCallback(async (
         question: string,
         sessionId: string | null,
-        goalContent?: string,
-        sandboxPaths: readonly string[] = []
+        goalContent?: string
     ): Promise<void> => {
         requestInFlightRef.current = true;
-        const request = runPrompt(question, sessionId, goalContent, sandboxPaths);
+        const request = runPrompt(question, sessionId, goalContent);
         requestCompletionRef.current = request;
         try {
             await request;
@@ -151,10 +147,7 @@ export function usePromptController(options: PromptControllerOptions) {
         }
     }, [requestCompletionRef, requestInFlightRef, runPrompt]);
 
-    const send = useCallback(async (
-        question: string,
-        sandboxPaths: readonly string[] = []
-    ): Promise<void> => {
+    const send = useCallback(async (question: string): Promise<void> => {
         const normalized = question.trim();
         if ((!normalized && !goalRef.current) || !bridge || !ready) {
             return;
@@ -169,8 +162,7 @@ export function usePromptController(options: PromptControllerOptions) {
                 if (await bridge.injectPrompt(
                     normalized,
                     activeRequestSessionId,
-                    promptId,
-                    sandboxPaths
+                    promptId
                 )) {
                     return;
                 }
@@ -186,9 +178,7 @@ export function usePromptController(options: PromptControllerOptions) {
             }
             await startRequest(
                 normalized,
-                activeSessionIdRef.current,
-                undefined,
-                sandboxPaths
+                activeSessionIdRef.current
             );
             return;
         }
@@ -197,9 +187,7 @@ export function usePromptController(options: PromptControllerOptions) {
         }
         await startRequest(
             normalized,
-            activeSessionIdRef.current,
-            undefined,
-            sandboxPaths
+            activeSessionIdRef.current
         );
     }, [
         activeSessionIdRef,
@@ -213,10 +201,7 @@ export function usePromptController(options: PromptControllerOptions) {
         startRequest
     ]);
 
-    const submitGoal = useCallback(async (
-        content: string,
-        sandboxPaths: readonly string[] = []
-    ): Promise<void> => {
+    const submitGoal = useCallback(async (content: string): Promise<void> => {
         const normalized = content.trim();
         if (!normalized || !bridge || !ready || busy || requestInFlightRef.current) {
             return;
@@ -224,8 +209,7 @@ export function usePromptController(options: PromptControllerOptions) {
         await startRequest(
             "",
             activeSessionIdRef.current,
-            normalized,
-            sandboxPaths
+            normalized
         );
     }, [
         activeSessionIdRef,
@@ -278,7 +262,6 @@ export function usePromptController(options: PromptControllerOptions) {
             return;
         }
         stopTurn();
-        clearPermissionRequest(sessionId);
         requestEventGate.pause(sessionId);
         setRunning(false);
         try {
@@ -290,7 +273,6 @@ export function usePromptController(options: PromptControllerOptions) {
         }
     }, [
         bridge,
-        clearPermissionRequest,
         requestEventGate,
         requestSessionIdRef,
         setRunning
@@ -305,7 +287,6 @@ export function usePromptController(options: PromptControllerOptions) {
         }
         if (requestSessionIdRef.current === sessionId) {
             stopTurn();
-            clearPermissionRequest(sessionId);
             requestEventGate.pause(sessionId);
             setRunning(false);
             try {
@@ -325,7 +306,6 @@ export function usePromptController(options: PromptControllerOptions) {
     }, [
         activeSessionIdRef,
         bridge,
-        clearPermissionRequest,
         goalRef,
         refreshSessions,
         requestEventGate,

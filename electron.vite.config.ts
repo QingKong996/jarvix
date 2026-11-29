@@ -19,10 +19,7 @@ export default defineConfig({
         build: {
             rollupOptions: {
                 input: {
-                    index: fileURLToPath(new URL("./src/main/index.ts", import.meta.url)),
-                    "sandbox-runner": fileURLToPath(
-                        new URL("./src/sandbox/runner.ts", import.meta.url)
-                    )
+                    index: fileURLToPath(new URL("./src/main/index.ts", import.meta.url))
                 }
             }
         }

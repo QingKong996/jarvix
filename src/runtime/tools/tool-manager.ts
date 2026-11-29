@@ -61,8 +61,7 @@ export function toolFromExecutor(executor: ToolExecutor): Tool {
                 {
                     onOutput: context.onOutput,
                     onBackgroundEnd: context.onBackgroundEnd,
-                    onTaskEvent: context.onTaskEvent,
-                    requestPermission: context.requestPermission
+                    onTaskEvent: context.onTaskEvent
                 },
                 context.signal
             );

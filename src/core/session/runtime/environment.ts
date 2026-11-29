@@ -25,7 +25,7 @@ export const SYSTEM_PROMPT = [
     "- Batch independent read-only tool calls when the runtime permits.",
     "- Prefer existing scripts and test harnesses over ad-hoc replacements.",
     "- Stop exploring once you have enough evidence. Do not keep making tool calls after the task is complete.",
-    "- Respect the active permission mode and sandbox. Never bypass an approval or sandbox restriction.",
+    "- Respect the active permission mode. Never bypass an automatic review denial.",
     "- Do not run destructive filesystem or git commands without explicit approval. Never expose secrets, credentials, or unrelated private data.",
     "",
     "## Repository instructions",
@@ -48,33 +48,17 @@ export function environmentContextFor(
     permission: PermissionMode,
     workingDirectories: readonly string[] = []
 ): LlmSystemMessage {
-    const writableRoots = permission === "project-read-write" || permission === "auto-review"
-        ? workingDirectories
-        : [];
     const access = permission === "full-access"
         ? [
             `- permission: ${permission}`,
-            "- sandbox: off",
+            "- review: off",
             "- access: OS permissions only"
         ]
         : [
             `- permission: ${permission}`,
-            ...(permission === "auto-review"
-                ? ["- review: additional access requests are decided automatically; review failures deny access"]
-                : []),
-            "- sandbox: on",
-            writableRoots.length > 0
-                ? "- writes: writable roots and the sandbox's private temp only"
-                : "- writes: denied except the sandbox's private temp",
-            "- reads: not restricted by Jarvix; sandbox/OS rules apply",
-            "- To enable or disable network domains or filesystem read/write access for this session, call request_permission with absolute directory paths.",
-            "- Permission grants are in-memory only, are not restored after Jarvix restarts, and are cleared when the permission mode changes."
+            "- review: state-changing and external tool calls are reviewed automatically before execution; review failures deny execution",
+            "- access: OS permissions only"
         ];
-    const writableRootsLine = permission === "full-access"
-        ? null
-        : writableRoots.length === 0
-            ? "- writable roots: none"
-            : "- writable roots:";
     const workingDirectoriesLines = workingDirectories.length === 0
         ? ["Working directories:", "- none"]
         : [
@@ -89,8 +73,6 @@ export function environmentContextFor(
             "<environment_context>",
             "Access control:",
             ...access,
-            ...(writableRootsLine === null ? [] : [writableRootsLine]),
-            ...writableRoots.map((root) => `  - ${root}`),
             ...workingDirectoriesLines,
             "</environment_context>"
         ].join("\n"),

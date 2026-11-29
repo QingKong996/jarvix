@@ -31,7 +31,6 @@ import {
     noopAgentObserver,
     type AgentObserver
 } from "./observability/index.ts";
-import type { ToolSandboxFactory } from "./execution/sandbox.ts";
 import type { ToolManager } from "../runtime/tools/tool-manager.ts";
 import {
     createProject as createStoredProject,
@@ -51,7 +50,6 @@ import type { SkillCatalog } from "./skills/skill-catalog.ts";
 export type JarvixOptions = {
     llm: LlmAdapter;
     config?: JarvixConfig;
-    sandboxFactory?: ToolSandboxFactory;
     contextManagerFactory?: ContextManagerFactory;
     toolManagers?: readonly ToolManager[];
     logger?: JarvixLogger;
@@ -75,7 +73,6 @@ export class Jarvix {
         this.observer = options.observer ?? noopAgentObserver;
         this.skills = options.skillCatalog ?? null;
         this.sessions = new SessionManager(
-            options.sandboxFactory,
             options.contextManagerFactory ?? ((permission) => (
                 createDefaultContextManager(permission, this.skills)
             )),
@@ -240,10 +237,6 @@ export class Jarvix {
             this.emitContextUsage(session);
         }
         return updated;
-    }
-
-    respondPermission(sessionId: string, requestId: string, approved: boolean): boolean {
-        return this.sessions.respondPermission(sessionId, requestId, approved);
     }
 
     async registerToolManager(manager: ToolManager): Promise<void> {
@@ -483,8 +476,7 @@ export class Jarvix {
 
     async request(
         question: string,
-        sessionId: string,
-        sandboxPaths: readonly string[] = []
+        sessionId: string
     ): Promise<void> {
         const session = this.sessions.require(sessionId);
         await session.request(question, {
@@ -492,21 +484,16 @@ export class Jarvix {
             config: this.config,
             workingDirectories: workingDirectoriesFor(session.meta),
             emit: (event) => this.emit(session.meta.id, event)
-        }, sandboxPaths);
+        });
     }
 
     injectPrompt(
         question: string,
         sessionId: string,
-        promptId: string,
-        sandboxPaths: readonly string[] = []
+        promptId: string
     ): boolean {
         const session = this.sessions.require(sessionId);
-        const accepted = session.injectPrompt(question, promptId);
-        if (accepted) {
-            session.exemptSandboxPaths(sandboxPaths);
-        }
-        return accepted;
+        return session.injectPrompt(question, promptId);
     }
 
     stopRequest(sessionId: string): void {

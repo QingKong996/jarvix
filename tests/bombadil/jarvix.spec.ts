@@ -534,10 +534,8 @@ const documentState = extract((state) => {
     );
     const permission = permissionTrigger?.getAttribute("data-permission") ?? "";
     const permissionIsValid = [
-        "read-only",
-        "project-read-write",
-        "full-access",
-        "auto-review"
+        "auto-review",
+        "full-access"
     ].includes(permission);
     const checkedPermission = permissionOptions.find(
         (element) => element.getAttribute("aria-checked") === "true"

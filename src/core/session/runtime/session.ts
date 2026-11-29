@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from "node:crypto";
-import { isAbsolute } from "node:path";
 import type {
     LlmAssistantMessage,
     LlmMessage,
@@ -13,10 +12,7 @@ import type {
 import type { LlmProviderResponse, LlmRequest } from "../../llm/index.ts";
 import type { JarvixContextUsage } from "../../../protocol/context-usage.ts";
 import type { JarvixProviderContext } from "../../../protocol/provider-context.ts";
-import type {
-    PermissionDecision,
-    PermissionMode
-} from "../../../protocol/permission.ts";
+import type { PermissionMode } from "../../../protocol/permission.ts";
 import type {
     JarvixGoal,
     JarvixSession,
@@ -40,7 +36,6 @@ import {
     type GoalFinishResult,
     type ToolManager
 } from "../../../runtime/tools/index.ts";
-import { SessionPermissions } from "../../permissions/session-permissions.ts";
 import { AssistantTimingCollector } from "./assistant-timing.ts";
 import { estimateContextBreakdown } from "./context-usage.ts";
 import {
@@ -110,8 +105,6 @@ type TurnContext = {
     request: Omit<LlmRequest, "messages" | "signal" | "tools">;
     run: RunTelemetry;
     autoContinue: boolean;
-    sandboxPaths: readonly string[];
-    sandboxPathsExempted: boolean;
 };
 
 type RunTelemetry = {
@@ -195,7 +188,6 @@ export class Session {
     private readonly contextManager: ContextManager;
     private readonly toolRunner: ToolCallRunner;
     private readonly tools: ToolExecutor;
-    private readonly permissions: SessionPermissions;
     private readonly logger: JarvixLogger;
     private readonly observer: AgentObserver;
     private readonly idleWaiters = new Set<() => void>();
@@ -219,7 +211,6 @@ export class Session {
         meta: JarvixSessionMeta,
         messages: readonly LlmMessage[] = [],
         tools: ToolExecutor = createDefaultTools(),
-        permissions: SessionPermissions = new SessionPermissions(),
         contextManagerFactory: ContextManagerFactory = createDefaultContextManager,
         logger: JarvixLogger = noopLogger,
         observer: AgentObserver = noopAgentObserver
@@ -251,12 +242,10 @@ export class Session {
             this.goalContext = this.meta.goal.content;
             this.goalContextMessage = persistedGoal;
         }
-        this.permissions = permissions;
         this.tools = tools;
         this.persistence = new SessionPersistenceQueue(meta.id);
         this.toolRunner = new ToolCallRunner({
             tools,
-            permissions,
             permission: () => this.meta.permission,
             append: (message) => this.append(message),
             queueBackgroundExitNotice: (runtime, sessionId, exitCode, error, unreadCharacters) => {
@@ -276,8 +265,7 @@ export class Session {
 
     async request(
         question: string,
-        runtime: SessionRuntime,
-        sandboxPaths: readonly string[] = []
+        runtime: SessionRuntime
     ): Promise<void> {
         if (this.running) {
             this.logger.warn("Rejected request because the session is busy", {
@@ -457,9 +445,7 @@ export class Session {
                     maxTokens: definition.maxTokens
                 },
                 run,
-                autoContinue: false,
-                sandboxPaths,
-                sandboxPathsExempted: false
+                autoContinue: false
             };
             stage = "compaction";
             await this.compactContextIfNeeded(turn);
@@ -692,9 +678,7 @@ export class Session {
             llm: runtime.llm,
             config: runtime.config,
             tools: this.tools,
-            permissions: this.permissions,
             signal,
-            emit: runtime.emit,
             logger: this.logger
         });
         if (verification.passed) {
@@ -741,42 +725,6 @@ export class Session {
             sessionId: this.meta.id,
             previous,
             permission
-        });
-        this.permissions.reset();
-    }
-
-    respondPermission(requestId: string, decision: PermissionDecision): boolean {
-        const accepted = this.permissions.respond(requestId, decision);
-        this.logger.info("Permission response received", {
-            sessionId: this.meta.id,
-            requestId,
-            decision,
-            accepted
-        });
-        return accepted;
-    }
-
-    exemptSandboxPaths(paths: readonly string[]): void {
-        const unique = [...new Set(paths)];
-        if (unique.length === 0 || this.meta.permission === "full-access") {
-            return;
-        }
-        const invalid = unique.find((path) => !isAbsolute(path));
-        if (invalid) {
-            throw new Error(`Sandbox path must be absolute: ${invalid}`);
-        }
-        const writable = this.meta.permission === "project-read-write"
-            || this.meta.permission === "auto-review";
-        this.permissions.grantDirectories(unique.flatMap((path) => [
-            { action: "enable" as const, access: "read" as const, path },
-            ...(writable
-                ? [{ action: "enable" as const, access: "write" as const, path }]
-                : [])
-        ]));
-        this.logger.info("Sandbox paths exempted", {
-            sessionId: this.meta.id,
-            pathCount: unique.length,
-            writable
         });
     }
 
@@ -1122,10 +1070,6 @@ export class Session {
             durationMs: elapsedMs(streamStartedAt)
         });
         if (toolCalls.length > 0) {
-            if (!turn.sandboxPathsExempted) {
-                this.exemptSandboxPaths(turn.sandboxPaths);
-                turn.sandboxPathsExempted = true;
-            }
             const toolTelemetry = this.telemetryForToolCalls(
                 run,
                 turnId,
@@ -1231,7 +1175,6 @@ export class Session {
             && this.requestController === null
             && this.pendingMessages.length === 0
             && this.persistence.pendingCount === 0
-            && !this.permissions.hasPending()
             && !this.toolRunner.hasActiveWork;
     }
 
@@ -1251,7 +1194,6 @@ export class Session {
 
     dispose(): void {
         this.abort();
-        this.permissions.dispose();
         this.toolRunner.dispose();
     }
 

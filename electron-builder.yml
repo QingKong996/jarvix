@@ -14,8 +14,6 @@ files:
   - package.json
 
 asar: true
-asarUnpack:
-  - node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win/**
 
 win:
   executableName: Jarvix

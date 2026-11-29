@@ -8,9 +8,7 @@ import type {
 } from "../../../protocol/llm.ts";
 import { toolResultContentText } from "../../../protocol/llm.ts";
 import type {
-    PermissionGrantInput,
-    PermissionMode,
-    PermissionResolution
+    PermissionMode
 } from "../../../protocol/permission.ts";
 import { type JarvixLogger, noopLogger } from "../../logger.ts";
 import {
@@ -18,7 +16,11 @@ import {
     type AgentObserver,
     type AgentToolCategory
 } from "../../observability/index.ts";
-import type { SessionPermissions } from "../../permissions/session-permissions.ts";
+import {
+    reviewToolCall,
+    shouldReviewToolCall,
+    type ToolReviewResult
+} from "../../permissions/permission-reviewer.ts";
 import {
     ToolManagerRegistry,
     type ToolManager,
@@ -32,10 +34,8 @@ import {
     type ToolCallViewData
 } from "../../../runtime/tools/view.ts";
 import type { SessionRuntime } from "./types.ts";
-import { requestSessionPermission } from "./permission-request.ts";
 
 type ToolCallRunnerOptions = {
-    permissions: SessionPermissions;
     append(message: LlmMessage): void;
     queueBackgroundExitNotice(
         runtime: SessionRuntime,
@@ -73,7 +73,6 @@ export type ToolTelemetryContext = {
 export class ToolCallRunner {
     private readonly tools: ToolExecutor;
     private readonly managerRegistry?: ToolManagerRegistry;
-    private readonly permissions: SessionPermissions;
     private readonly append: (message: LlmMessage) => void;
     private readonly queueBackgroundExitNotice: ToolCallRunnerOptions["queueBackgroundExitNotice"];
     private readonly backgroundExitNotices = new Set<string>();
@@ -87,11 +86,10 @@ export class ToolCallRunner {
         this.managerRegistry = this.tools instanceof ToolManagerRegistry
             ? this.tools
             : undefined;
-        this.permissions = options.permissions;
         this.append = options.append;
         this.queueBackgroundExitNotice = options.queueBackgroundExitNotice;
         this.sessionId = options.sessionId;
-        this.permission = options.permission ?? (() => "read-only");
+        this.permission = options.permission ?? (() => "auto-review");
         this.logger = options.logger ?? noopLogger;
         this.observer = options.observer ?? noopAgentObserver;
     }
@@ -167,62 +165,71 @@ export class ToolCallRunner {
             result = failedToolResult(toolCall, `Unknown tool: ${toolCall.name}`);
         } else {
             try {
-                result = await this.tools.execute(
-                    toolCall,
-                    {
-                        onOutput: (data) => {
-                            if (signal.aborted) {
-                                return;
-                            }
-                            runtime.emit({
-                                type: "tool.output",
-                                toolCallId: toolCall.id,
-                                toolName: toolCall.name,
-                                data
-                            });
-                        },
-                        onBackgroundEnd: ({ taskId, exitCode, error, unreadOutput, data, isError }) => {
-                            runtime.emit({
-                                type: "tool.end",
-                                toolCallId: toolCall.id,
-                                toolName: toolCall.name,
-                                data,
-                                isError,
-                                endReason: "exited"
-                            });
-                            if (
-                                unreadOutput.length > 0 &&
-                                !this.backgroundExitNotices.has(taskId)
-                            ) {
-                                this.backgroundExitNotices.add(taskId);
-                                this.queueBackgroundExitNotice(
-                                    runtime,
-                                    taskId,
-                                    exitCode,
-                                    error,
-                                    unreadOutput.length
-                                );
-                            }
-                        },
-                        onTaskEvent: (event) => {
-                            runtime.emit(event);
-                        },
-                        requestPermission: async (request) => {
-                            permissionRequests += 1;
-                            const waitStartedAt = performance.now();
-                            try {
-                                return await this.requestPermission(
-                                    request,
-                                    runtime,
-                                    signal
-                                );
-                            } finally {
-                                permissionWaitMs += performance.now() - waitStartedAt;
-                            }
+                let reviewFailure: string | null = null;
+                if (
+                    this.permission() === "auto-review"
+                    && shouldReviewToolCall(toolCall.name, toolCall.arguments)
+                ) {
+                    permissionRequests += 1;
+                    const waitStartedAt = performance.now();
+                    try {
+                        const review = await this.reviewTool(
+                            toolCall,
+                            runtime,
+                            signal
+                        );
+                        if (!review.approved) {
+                            reviewFailure = review.reason;
                         }
-                    },
-                    signal
-                );
+                    } finally {
+                        permissionWaitMs += performance.now() - waitStartedAt;
+                    }
+                }
+                result = reviewFailure === null
+                    ? await this.tools.execute(
+                        toolCall,
+                        {
+                            onOutput: (data) => {
+                                if (signal.aborted) {
+                                    return;
+                                }
+                                runtime.emit({
+                                    type: "tool.output",
+                                    toolCallId: toolCall.id,
+                                    toolName: toolCall.name,
+                                    data
+                                });
+                            },
+                            onBackgroundEnd: ({ taskId, exitCode, error, unreadOutput, data, isError }) => {
+                                runtime.emit({
+                                    type: "tool.end",
+                                    toolCallId: toolCall.id,
+                                    toolName: toolCall.name,
+                                    data,
+                                    isError,
+                                    endReason: "exited"
+                                });
+                                if (
+                                    unreadOutput.length > 0 &&
+                                    !this.backgroundExitNotices.has(taskId)
+                                ) {
+                                    this.backgroundExitNotices.add(taskId);
+                                    this.queueBackgroundExitNotice(
+                                        runtime,
+                                        taskId,
+                                        exitCode,
+                                        error,
+                                        unreadOutput.length
+                                    );
+                                }
+                            },
+                            onTaskEvent: (event) => {
+                                runtime.emit(event);
+                            }
+                        },
+                        signal
+                    )
+                    : autoReviewDeniedResult(toolCall, reviewFailure);
             } catch (error) {
                 this.logger.error("Tool call failed", error, {
                     sessionId: this.sessionId,
@@ -444,23 +451,30 @@ export class ToolCallRunner {
         this.append(message);
     }
 
-    private async requestPermission(
-        input: PermissionGrantInput,
+    private async reviewTool(
+        toolCall: LlmToolCallBlock,
         runtime: SessionRuntime,
         signal: AbortSignal
-    ): Promise<PermissionResolution> {
-        return requestSessionPermission({
-            request: input,
-            permissions: this.permissions,
-            permission: this.permission(),
+    ): Promise<ToolReviewResult> {
+        const startedAt = performance.now();
+        const result = await reviewToolCall({
+            toolName: toolCall.name,
+            arguments: toolCall.arguments,
             llm: runtime.llm,
             config: runtime.config,
             workingDirectories: runtime.workingDirectories ?? [],
             signal,
-            emit: runtime.emit,
-            sessionId: this.sessionId,
             logger: this.logger
         });
+        this.logger.info("Automatic tool review finished", {
+            sessionId: this.sessionId,
+            toolCallId: toolCall.id,
+            toolName: toolCall.name,
+            approved: result.approved,
+            reason: result.reason,
+            durationMs: elapsedMs(startedAt)
+        });
+        return result;
     }
 }
 
@@ -481,7 +495,6 @@ function toolCategoryFor(name: string): AgentToolCategory {
             return "patch";
         case "view_image":
             return "image";
-        case "request_permission":
         case "get_local_time":
         case "sleep":
             return "meta";
@@ -589,6 +602,27 @@ function failedToolResult(toolCall: LlmToolCallBlock, output: string): ToolExecu
     return {
         content: output,
         data,
+        isError: true,
+        endReason: "exited"
+    };
+}
+
+function autoReviewDeniedResult(
+    toolCall: LlmToolCallBlock,
+    reason: string
+): ToolExecutionResult {
+    const output = [
+        "Automatic review denied this tool call.",
+        `Reason: ${reason}`
+    ].join("\n\n");
+    const data = createToolCallViewData(
+        toolCall.name,
+        toolCall.arguments,
+        "failed"
+    );
+    return {
+        content: output,
+        data: { ...data, output },
         isError: true,
         endReason: "exited"
     };

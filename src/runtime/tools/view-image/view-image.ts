@@ -3,10 +3,6 @@ import { resolve } from "node:path";
 import { z } from "zod";
 import type { LlmToolCallBlock, LlmToolDefinition } from "../../../protocol/llm.ts";
 import type {
-    PathAccessDecision,
-    PathAccessGuard
-} from "../../../core/execution/sandbox.ts";
-import type {
     ToolExecutionObserver,
     ToolExecutionResult,
     ToolExecutor,
@@ -48,18 +44,15 @@ export const VIEW_IMAGE_TOOL_DEFINITIONS: readonly LlmToolDefinition[] = [{
 
 export type ViewImageToolOptions = {
     defaultCwd?: string | (() => string | undefined);
-    sandbox?: PathAccessGuard;
 };
 
 /** Loads a local image and returns it as pi-ai image content. */
 export class ViewImageTool implements ToolExecutor {
     readonly definitions = VIEW_IMAGE_TOOL_DEFINITIONS;
     private readonly defaultCwd?: string | (() => string | undefined);
-    private readonly sandbox?: PathAccessGuard;
 
     constructor(options: ViewImageToolOptions = {}) {
         this.defaultCwd = options.defaultCwd;
-        this.sandbox = options.sandbox;
     }
 
     handles(name: string): boolean {
@@ -85,25 +78,6 @@ export class ViewImageTool implements ToolExecutor {
         }
 
         const path = this.resolvePath(parsed.data.path);
-        let decision: PathAccessDecision;
-        try {
-            decision = this.sandbox
-                ? this.sandbox.authorizeRead(path)
-                : { allowed: true, path };
-        } catch (error) {
-            return failedResult(
-                call,
-                `Failed to check sandbox policy: ${errorMessage(error)}`,
-                path
-            );
-        }
-        if (!decision.allowed) {
-            return failedResult(
-                call,
-                `view_image blocked by the sandbox policy: ${decision.reason}`,
-                path
-            );
-        }
 
         try {
             const metadata = await stat(path);

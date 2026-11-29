@@ -1,5 +1,3 @@
-import type { SandboxReadiness } from "../../../core/execution/sandbox.ts";
-import { appendSandboxViolations } from "../../../core/permissions/violations.ts";
 import type { LlmToolCallBlock } from "../../../protocol/llm.ts";
 import type { ToolExecutionResult } from "../types.ts";
 import { createGenericToolCallViewData } from "../tool-view.ts";
@@ -8,30 +6,23 @@ import {
     type ShellExecCommandView
 } from "./view.ts";
 import {
-    appendViolationContent,
     sessionDisplayOutput,
     sessionStatus,
-    takeViolations,
     type ShellSession,
     type WriteCommandState
 } from "./session.ts";
 
 export function finishedResult(command: string, session: ShellSession): ToolExecutionResult {
-    const violations = takeViolations(session);
-    const status = violations.length > 0 ? "failed" : sessionStatus(session);
+    const status = sessionStatus(session);
     const renderedOutput = sessionDisplayOutput(session);
-    const output = appendSandboxViolations(renderedOutput, violations);
     const details: ShellExecCommandView = {
         kind: "shell.exec_command",
         command,
-        output,
+        output: renderedOutput,
         status
     };
     return {
-        content: appendViolationContent(
-            finishedContent(session.exitCode, session.error, renderedOutput),
-            violations
-        ),
+        content: finishedContent(session.exitCode, session.error, renderedOutput),
         data: details,
         isError: status === "failed",
         endReason: "exited"
@@ -71,30 +62,16 @@ export function sharedSessionLimitResult(
     return failedExecResult(command, message);
 }
 
-export function sandboxPreflightResult(
-    command: string,
-    preflight: Extract<SandboxReadiness, { ready: false }>
-): ToolExecutionResult {
-    const message = [
-        "The command was not executed because the local sandbox is not ready.",
-        ...preflight.errors,
-        "Install or repair the Windows sandbox from Jarvix, then retry.",
-        "This is a host setup problem, not a permission-mode denial."
-    ].join("\n\n");
-    return failedExecResult(command, message);
-}
-
 export function abortedExecResult(
     command: string,
-    output = "",
-    violations: readonly string[] = []
+    output = ""
 ): ToolExecutionResult {
     return {
-        content: appendViolationContent("Command aborted.", violations),
+        content: "Command aborted.",
         data: {
             kind: "shell.exec_command",
             command,
-            output: appendSandboxViolations(output, violations),
+            output,
             status: "failed"
         },
         isError: true,

@@ -44,7 +44,7 @@ test("parses headless options and applies defaults", () => {
             baseUrl: "http://127.0.0.1:8080/v1",
             protocol: "openai-completions",
             workingDirectory: resolve(base),
-            permission: "project-read-write"
+            permission: "auto-review"
         }
     });
 });
@@ -59,7 +59,7 @@ test("accepts aliases, inline values, and explicit execution settings", () => {
         "--protocol=anthropic-messages",
         "--context-window=64000",
         "-C", base,
-        "--permission=project-read-write"
+        "--permission=full-access"
     ], tmpdir(), EMPTY_ENV);
 
     expect(result).toMatchObject({
@@ -69,7 +69,7 @@ test("accepts aliases, inline values, and explicit execution settings", () => {
             protocol: "anthropic-messages",
             contextWindow: 64_000,
             workingDirectory: resolve(base),
-            permission: "project-read-write"
+            permission: "full-access"
         }
     });
 });

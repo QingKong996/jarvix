@@ -9,19 +9,17 @@ import type {
     LlmToolResultMessage
 } from "../../../protocol/llm.ts";
 import type { JarvixConfig } from "../../../protocol/config.ts";
-import type { JarvixEvent } from "../../../protocol/event.ts";
-import type {
-    PermissionGrantInput,
-    PermissionMode,
-    PermissionResolution
-} from "../../../protocol/permission.ts";
+import type { PermissionMode } from "../../../protocol/permission.ts";
 import type { JarvixSessionMeta } from "../../../protocol/session.ts";
 import {
     resolveConfiguredModel,
     resolveReasoningLevel
 } from "../../../protocol/providers.ts";
 import { type JarvixLogger, noopLogger } from "../../logger.ts";
-import type { SessionPermissions } from "../../permissions/session-permissions.ts";
+import {
+    reviewToolCall,
+    shouldReviewToolCall
+} from "../../permissions/permission-reviewer.ts";
 import type {
     ToolExecutor,
     ToolExecutionResult
@@ -35,7 +33,6 @@ import {
     defaultVerifierDirectory,
     verifierFile
 } from "../persistence/paths.ts";
-import { requestSessionPermission } from "../runtime/permission-request.ts";
 
 export const VERIFY_RESULT_TOOL = "verify_result";
 const MAX_VERIFIER_ROUNDS = 64;
@@ -79,7 +76,6 @@ const ALLOWED_TOOL_NAMES = new Set([
     "exec_command",
     "write_stdin",
     "apply_patch",
-    "request_permission",
     "view_image",
     "get_local_time",
     "sleep"
@@ -93,9 +89,7 @@ export type GoalVerificationInput = {
     llm: LlmAdapter;
     config: JarvixConfig;
     tools: ToolExecutor;
-    permissions: SessionPermissions;
     signal: AbortSignal;
-    emit(event: JarvixEvent): void;
     logger?: JarvixLogger;
     verifierDirectory?: string;
 };
@@ -349,16 +343,33 @@ async function executeTool(
     if (!allowedToolNames.has(call.name) || !input.tools.handles(call.name)) {
         return errorResult(call, `Tool is not available to the verifier: ${call.name}`);
     }
+    if (
+        input.permission === "auto-review"
+        && shouldReviewToolCall(call.name, call.arguments)
+    ) {
+        const review = await reviewToolCall({
+            toolName: call.name,
+            arguments: call.arguments,
+            llm: input.llm,
+            config: input.config,
+            workingDirectories: input.workingDirectories,
+            signal: input.signal,
+            logger: input.logger
+        });
+        if (!review.approved) {
+            return errorResult(
+                call,
+                `Automatic review denied this tool call.\n\nReason: ${review.reason}`
+            );
+        }
+    }
     try {
         return await input.tools.execute(
             call,
             {
                 onOutput: () => undefined,
                 onTaskEvent: () => undefined,
-                onBackgroundEnd: () => undefined,
-                requestPermission: async (request) => (
-                    requestPermission(input, request)
-                )
+                onBackgroundEnd: () => undefined
             },
             input.signal
         );
@@ -368,24 +379,6 @@ async function executeTool(
             error instanceof Error ? error.message : String(error)
         );
     }
-}
-
-async function requestPermission(
-    input: GoalVerificationInput,
-    request: PermissionGrantInput
-): Promise<PermissionResolution> {
-    return requestSessionPermission({
-        request,
-        permissions: input.permissions,
-        permission: input.permission,
-        llm: input.llm,
-        config: input.config,
-        workingDirectories: input.workingDirectories,
-        signal: input.signal,
-        emit: input.emit,
-        sessionId: input.sessionId,
-        logger: input.logger
-    });
 }
 
 function toolResultMessage(

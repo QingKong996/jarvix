@@ -10,7 +10,7 @@ export const pathCompletionQuerySchema = z
 export type JarvixPathKind = "file" | "directory";
 
 export type JarvixPathCompletion = {
-    /** Absolute path used for sandbox grants and the model prompt. */
+    /** Absolute path used for the model prompt. */
     path: string;
     /** `./`-prefixed path for relative queries, or an absolute path. */
     relativePath: string;

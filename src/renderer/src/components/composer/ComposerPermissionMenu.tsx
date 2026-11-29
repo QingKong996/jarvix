@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertCircle, Check, Eye, FolderPen, ShieldCheck } from "lucide-react";
+import { AlertCircle, Check, ShieldCheck } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
 import type { PermissionMode } from "../../../../protocol/permission.ts";
@@ -20,38 +20,26 @@ type ComposerPermissionMenuProps = {
 };
 
 type PermissionOption = {
-    icon: typeof Eye;
+    icon: typeof ShieldCheck;
     label: string;
     description: string;
 };
 
 const PERMISSION_ORDER: readonly PermissionMode[] = [
-    "read-only",
-    "project-read-write",
-    "full-access",
-    "auto-review"
+    "auto-review",
+    "full-access"
 ];
 
 const PERMISSION_OPTIONS = {
-    "read-only": {
-        icon: Eye,
-        label: "composer.permissions.options.readOnly.label",
-        description: "composer.permissions.options.readOnly.description"
-    },
-    "project-read-write": {
-        icon: FolderPen,
-        label: "composer.permissions.options.projectReadWrite.label",
-        description: "composer.permissions.options.projectReadWrite.description"
+    "auto-review": {
+        icon: ShieldCheck,
+        label: "composer.permissions.options.autoReview.label",
+        description: "composer.permissions.options.autoReview.description"
     },
     "full-access": {
         icon: AlertCircle,
         label: "composer.permissions.options.fullAccess.label",
         description: "composer.permissions.options.fullAccess.description"
-    },
-    "auto-review": {
-        icon: ShieldCheck,
-        label: "composer.permissions.options.autoReview.label",
-        description: "composer.permissions.options.autoReview.description"
     }
 } as const satisfies Record<PermissionMode, PermissionOption>;
 

@@ -6,17 +6,12 @@ import {
     ViewImageTool,
     type ViewImageToolOptions
 } from "./view-image/view-image.ts";
-import {
-    RequestPermissionTool,
-    type RequestPermissionToolOptions
-} from "./request-permission/request-permission.ts";
 import { ToolRegistry } from "./tool-registry.ts";
 import type { ToolExecutor } from "./types.ts";
 
 export type DefaultToolsOptions = {
     shell?: ShellToolOptions;
     applyPatch?: ApplyPatchToolOptions;
-    requestPermission?: RequestPermissionToolOptions;
     viewImage?: ViewImageToolOptions;
 };
 
@@ -25,7 +20,6 @@ export function createDefaultTools(options: DefaultToolsOptions = {}): ToolExecu
     return new ToolRegistry([
         new BackgroundTaskManager(new ShellTool(options.shell)),
         new ApplyPatchTool(options.applyPatch),
-        new RequestPermissionTool(options.requestPermission),
         new LocalTimeTool(),
         new SleepTool(),
         new ViewImageTool(options.viewImage)

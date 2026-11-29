@@ -20,7 +20,6 @@ import {
     type AgentTurnFinished,
     type AgentTurnStarted
 } from "../../observability/index.ts";
-import { DEFAULT_PERMISSION_MODE } from "../../../protocol/permission.ts";
 import { providerConfigSchema } from "../../../protocol/providers.ts";
 import { Session } from "./session.ts";
 
@@ -36,7 +35,7 @@ const meta: JarvixSessionMeta = {
     name: "Observability",
     createdAt: 1,
     status: "active",
-    permission: DEFAULT_PERMISSION_MODE
+    permission: "full-access"
 };
 const MODEL = {
     provider: "test",
@@ -155,7 +154,6 @@ test("records structured prompt, turn, and tool telemetry", async () => {
         meta,
         [],
         tools,
-        undefined,
         undefined,
         undefined,
         observer
@@ -282,7 +280,6 @@ test("records a failed LLM stream with its error stage", async () => {
         },
         undefined,
         undefined,
-        undefined,
         observer
     );
     const llm: LlmAdapter = {
@@ -330,7 +327,6 @@ test("records an aborted run without classifying it as a failure", async () => {
             stop: async () => [],
             dispose: () => undefined
         },
-        undefined,
         undefined,
         undefined,
         observer
@@ -391,7 +387,6 @@ test("uses structured provider status when classifying LLM failures", async () =
             stop: async () => [],
             dispose: () => undefined
         },
-        undefined,
         undefined,
         undefined,
         observer

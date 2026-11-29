@@ -15,8 +15,6 @@ import {
     useRightSidebarLayout
 } from "./components/right-sidebar/use-right-sidebar-layout.ts";
 import { useRightSidebarTabs } from "./components/right-sidebar/use-right-sidebar-tabs.ts";
-import { SandboxActivityStatus } from "./components/sandbox/SandboxActivityStatus.tsx";
-import { SandboxSetupDialog } from "./components/sandbox/SandboxSetupDialog.tsx";
 import { SettingsDialog } from "./components/settings/SettingsDialog.tsx";
 import { Sidebar } from "./components/sidebar/Sidebar.tsx";
 import { Transcript } from "./components/transcript/Transcript.tsx";
@@ -67,7 +65,6 @@ export function App() {
         contextUsage,
         goal,
         providerContextRevision,
-        permissionRequest,
         activeSessionId,
         busy,
         running,
@@ -76,7 +73,6 @@ export function App() {
         startNewSession,
         updateSessionContext,
         updateSessionPermission,
-        respondPermission,
         renameSession,
         autoNameSession,
         archiveSession,
@@ -322,7 +318,6 @@ export function App() {
                                     sessionId={activeSessionId}
                                     concise={config?.conciseTranscript === true}
                                 />
-                                <SandboxActivityStatus />
                                 <Composer
                                     ref={composerRef}
                                     disabled={!bridge || !ready || (busy && !running)}
@@ -333,7 +328,6 @@ export function App() {
                                     contextUsage={contextUsage}
                                     goal={goal}
                                     skills={skills}
-                                    permissionRequest={permissionRequest}
                                     onSubmit={send}
                                     onGoalSubmit={submitGoal}
                                     onSkillLoad={loadSkill}
@@ -343,7 +337,6 @@ export function App() {
                                     onConfigChange={handleConfigChange}
                                     onContextChange={updateSessionContext}
                                     onPermissionChange={updateSessionPermission}
-                                    onPermissionResponse={respondPermission}
                                     onPathComplete={completePaths}
                                 />
                             </main>
@@ -443,8 +436,6 @@ export function App() {
                 }}
                 onSaved={handleSaved}
             />
-
-            <SandboxSetupDialog />
         </>
     );
 }
