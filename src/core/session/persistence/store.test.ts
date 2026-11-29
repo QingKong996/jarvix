@@ -438,7 +438,7 @@ test("loadSession returns null for an unknown id", () => {
     expect(loadSession("00000000-0000-4000-8000-000000000000", join(base, "missing"))).toBeNull();
 });
 
-test("loadSession defaults legacy sessions to read-only", () => {
+test("loadSession defaults legacy sessions to project-read-write", () => {
     const directory = join(base, "legacy-header");
     const id = "legacy-session";
     mkdirSync(directory, { recursive: true });
@@ -455,7 +455,7 @@ test("loadSession defaults legacy sessions to read-only", () => {
         id,
         name: "Legacy session",
         status: "active",
-        permission: "read-only"
+        permission: "project-read-write"
     });
 });
 

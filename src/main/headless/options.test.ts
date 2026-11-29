@@ -44,7 +44,7 @@ test("parses headless options and applies defaults", () => {
             baseUrl: "http://127.0.0.1:8080/v1",
             protocol: "openai-completions",
             workingDirectory: resolve(base),
-            permission: "read-only"
+            permission: "project-read-write"
         }
     });
 });
