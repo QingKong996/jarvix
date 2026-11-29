@@ -27,7 +27,10 @@ test("registers only while sandbox permissions can change", () => {
 });
 
 test("returns structured approved access", async () => {
-    const requestPermission = vi.fn(async () => "approved" as const);
+    const requestPermission = vi.fn(async () => ({
+        decision: "approved" as const,
+        source: "user" as const
+    }));
     const result = await new RequestPermissionTool().execute(
         call({
             domains: [{ action: "enable", domain: "API.example.com" }],
@@ -53,7 +56,10 @@ test("returns structured approved access", async () => {
 });
 
 test("allows either permission category to be omitted", async () => {
-    const requestPermission = vi.fn(async () => "approved" as const);
+    const requestPermission = vi.fn(async () => ({
+        decision: "approved" as const,
+        source: "user" as const
+    }));
     const tool = new RequestPermissionTool();
 
     await tool.execute(
@@ -105,7 +111,10 @@ test("returns a cancelled result without granting access", async () => {
         }),
         {
             onOutput: () => undefined,
-            requestPermission: async () => "cancelled"
+            requestPermission: async () => ({
+                decision: "cancelled" as const,
+                source: "user" as const
+            })
         }
     );
 
@@ -134,7 +143,10 @@ test("rejects relative directories before prompting", async () => {
 });
 
 test("maps enable and disable changes for every sandbox access type", async () => {
-    const requestPermission = vi.fn(async () => "approved" as const);
+    const requestPermission = vi.fn(async () => ({
+        decision: "approved" as const,
+        source: "user" as const
+    }));
     await new RequestPermissionTool().execute(
         call({
             domains: [
@@ -181,4 +193,27 @@ test("rejects conflicting actions for the same target", async () => {
     expect(requestPermission).not.toHaveBeenCalled();
     expect(result.isError).toBe(true);
     expect(result.content).toContain("enabled and disabled");
+});
+
+test("reports an automatic review denial and its reason", async () => {
+    const result = await new RequestPermissionTool().execute(
+        call({
+            domains: [{ action: "enable", domain: "api.example.com" }],
+            directories: []
+        }),
+        {
+            onOutput: () => undefined,
+            requestPermission: async () => ({
+                decision: "cancelled",
+                source: "auto-review",
+                reason: "The domain is unrelated to the requested task."
+            })
+        }
+    );
+
+    expect(result.isError).toBe(false);
+    expect(result.content).toContain("automatic permission review");
+    expect(result.content).toContain(
+        "The domain is unrelated to the requested task."
+    );
 });

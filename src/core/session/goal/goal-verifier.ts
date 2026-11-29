@@ -11,9 +11,9 @@ import type {
 import type { JarvixConfig } from "../../../protocol/config.ts";
 import type { JarvixEvent } from "../../../protocol/event.ts";
 import type {
-    PermissionDecision,
     PermissionGrantInput,
-    PermissionMode
+    PermissionMode,
+    PermissionResolution
 } from "../../../protocol/permission.ts";
 import type { JarvixSessionMeta } from "../../../protocol/session.ts";
 import {
@@ -35,6 +35,7 @@ import {
     defaultVerifierDirectory,
     verifierFile
 } from "../persistence/paths.ts";
+import { requestSessionPermission } from "../runtime/permission-request.ts";
 
 export const VERIFY_RESULT_TOOL = "verify_result";
 const MAX_VERIFIER_ROUNDS = 64;
@@ -372,24 +373,19 @@ async function executeTool(
 async function requestPermission(
     input: GoalVerificationInput,
     request: PermissionGrantInput
-): Promise<PermissionDecision> {
-    const handle = input.permissions.begin(request, input.signal);
-    input.emit({
-        type: "permission.request",
-        request: handle.request
+): Promise<PermissionResolution> {
+    return requestSessionPermission({
+        request,
+        permissions: input.permissions,
+        permission: input.permission,
+        llm: input.llm,
+        config: input.config,
+        workingDirectories: input.workingDirectories,
+        signal: input.signal,
+        emit: input.emit,
+        sessionId: input.sessionId,
+        logger: input.logger
     });
-    let decision: PermissionDecision;
-    try {
-        decision = await handle.decision;
-    } catch {
-        decision = "cancelled";
-    }
-    input.emit({
-        type: "permission.resolved",
-        requestId: handle.request.id,
-        decision
-    });
-    return decision;
 }
 
 function toolResultMessage(

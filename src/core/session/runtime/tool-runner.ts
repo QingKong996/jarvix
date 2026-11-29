@@ -8,9 +8,9 @@ import type {
 } from "../../../protocol/llm.ts";
 import { toolResultContentText } from "../../../protocol/llm.ts";
 import type {
-    PermissionDecision,
     PermissionGrantInput,
-    PermissionMode
+    PermissionMode,
+    PermissionResolution
 } from "../../../protocol/permission.ts";
 import { type JarvixLogger, noopLogger } from "../../logger.ts";
 import {
@@ -32,6 +32,7 @@ import {
     type ToolCallViewData
 } from "../../../runtime/tools/view.ts";
 import type { SessionRuntime } from "./types.ts";
+import { requestSessionPermission } from "./permission-request.ts";
 
 type ToolCallRunnerOptions = {
     permissions: SessionPermissions;
@@ -45,6 +46,7 @@ type ToolCallRunnerOptions = {
     ): void;
     tools?: ToolExecutor;
     sessionId?: string;
+    permission?: () => PermissionMode;
     logger?: JarvixLogger;
     observer?: AgentObserver;
 };
@@ -76,6 +78,7 @@ export class ToolCallRunner {
     private readonly queueBackgroundExitNotice: ToolCallRunnerOptions["queueBackgroundExitNotice"];
     private readonly backgroundExitNotices = new Set<string>();
     private readonly sessionId: string | undefined;
+    private readonly permission: () => PermissionMode;
     private readonly logger: JarvixLogger;
     private readonly observer: AgentObserver;
 
@@ -88,6 +91,7 @@ export class ToolCallRunner {
         this.append = options.append;
         this.queueBackgroundExitNotice = options.queueBackgroundExitNotice;
         this.sessionId = options.sessionId;
+        this.permission = options.permission ?? (() => "read-only");
         this.logger = options.logger ?? noopLogger;
         this.observer = options.observer ?? noopAgentObserver;
     }
@@ -444,33 +448,19 @@ export class ToolCallRunner {
         input: PermissionGrantInput,
         runtime: SessionRuntime,
         signal: AbortSignal
-    ): Promise<PermissionDecision> {
-        if (signal.aborted) {
-            return "cancelled";
-        }
-        const handle = this.permissions.begin(input, signal);
-        this.logger.info("Tool permission requested", {
+    ): Promise<PermissionResolution> {
+        return requestSessionPermission({
+            request: input,
+            permissions: this.permissions,
+            permission: this.permission(),
+            llm: runtime.llm,
+            config: runtime.config,
+            workingDirectories: runtime.workingDirectories ?? [],
+            signal,
+            emit: runtime.emit,
             sessionId: this.sessionId,
-            requestId: handle.request.id,
-            domainChangeCount: input.domains.length,
-            directoryChangeCount: input.directories.length
+            logger: this.logger
         });
-        runtime.emit({
-            type: "permission.request",
-            request: handle.request
-        });
-        const decision = await handle.decision;
-        this.logger.info("Tool permission resolved", {
-            sessionId: this.sessionId,
-            requestId: handle.request.id,
-            decision
-        });
-        runtime.emit({
-            type: "permission.resolved",
-            requestId: handle.request.id,
-            decision
-        });
-        return decision;
     }
 }
 

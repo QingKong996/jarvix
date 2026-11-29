@@ -5,7 +5,8 @@ import {
     type PermissionAction,
     type PermissionDirectoryChange,
     type PermissionGrantInput,
-    type PermissionMode
+    type PermissionMode,
+    type PermissionResolution
 } from "../../../protocol/permission.ts";
 import { permissionPathKey } from "../../../core/permissions/path-key.ts";
 import type {
@@ -30,7 +31,7 @@ export const REQUEST_PERMISSION_TOOL_DEFINITIONS: readonly LlmToolDefinition[] =
         "Each directory change enables or disables read or write access for an absolute path.",
         "Call this only when the sandbox blocks an operation the user asked for.",
         "Provide at least one domain or directory change.",
-        "The user approves or cancels the request in the app.",
+        "The active permission mode decides whether the user or an automatic reviewer approves it.",
         "Approval applies only to this session and is not saved to disk."
     ].join(" "),
     parameters: {
@@ -168,12 +169,12 @@ export class RequestPermissionTool implements ToolExecutor {
             domains: parsed.data.domains,
             directories: [...directories.values()]
         };
-        const decision = await observer.requestPermission(request);
-        if (decision === "approved") {
+        const resolution = await observer.requestPermission(request);
+        if (resolution.decision === "approved") {
             return result(
                 call,
                 "approved",
-                approvalMessage(request),
+                approvalMessage(request, resolution),
                 false,
                 "completed",
                 request
@@ -192,7 +193,7 @@ export class RequestPermissionTool implements ToolExecutor {
         return result(
             call,
             "cancelled",
-            "The user cancelled the permission request. No permission changes were applied.",
+            denialMessage(resolution),
             false,
             "completed",
             request
@@ -239,9 +240,14 @@ function result(
     };
 }
 
-function approvalMessage(request: PermissionGrantInput): string {
+function approvalMessage(
+    request: PermissionGrantInput,
+    resolution: PermissionResolution
+): string {
     const sections = [
-        "Permission changes approved for the current session and applied to subsequent sandboxed tool calls.",
+        resolution.source === "auto-review"
+            ? "The automatic permission review approved these changes for the current session and applied them to subsequent sandboxed tool calls."
+            : "Permission changes approved for the current session and applied to subsequent sandboxed tool calls.",
         "These changes are kept in memory only and are discarded when Jarvix exits."
     ];
     appendSection(
@@ -274,7 +280,21 @@ function approvalMessage(request: PermissionGrantInput): string {
                 .map((change) => change.path)
         );
     }
+    if (resolution.source === "auto-review" && resolution.reason) {
+        sections.push(`Review reason: ${resolution.reason}`);
+    }
     return sections.join("\n\n");
+}
+
+function denialMessage(resolution: PermissionResolution): string {
+    if (resolution.source === "auto-review") {
+        const review = resolution.reason
+            ? `\n\nReview reason: ${resolution.reason}`
+            : "";
+        return "The automatic permission review did not approve the request. "
+            + `No permission changes were applied.${review}`;
+    }
+    return "The user cancelled the permission request. No permission changes were applied.";
 }
 
 function appendSection(sections: string[], title: string, values: readonly string[]): void {

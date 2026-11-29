@@ -104,6 +104,12 @@ export type PermissionRequest = PermissionGrantInput & {
 };
 
 export type PermissionDecision = "approved" | "cancelled";
+export type PermissionDecisionSource = "user" | "auto-review";
+export type PermissionResolution = {
+    decision: PermissionDecision;
+    source: PermissionDecisionSource;
+    reason?: string;
+};
 export type PermissionRequestStatus = "pending" | PermissionDecision;
 
 function hasConflictingActions<T>(

@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, test, vi } from "vitest";
-import type { LlmAdapter } from "../llm/index.ts";
+import type { LlmAdapter, LlmRequest } from "../llm/index.ts";
 import type {
     LlmAssistantMessage,
     LlmContentBlock,
@@ -125,50 +125,61 @@ test("clears approved access when the permission mode changes", async () => {
     mkdirSync(workspace, { recursive: true });
     mkdirSync(approvedDirectory, { recursive: true });
     let turn = 0;
+    const reviewRequests: LlmRequest[] = [];
+    const permissionEvents: JarvixEvent[] = [];
     const llm: LlmAdapter = {
         getModel: () => MODEL,
-        stream: () => streamTurns(() => {
-            turn += 1;
-            if (turn === 1) {
-                return [toolMessage([
-                    toolCall("grant", "request_permission", {
-                        domains: [],
-                        directories: [{
-                            action: "enable",
-                            access: "write",
-                            path: approvedDirectory
-                        }]
-                    })
-                ])];
+        stream(request) {
+            if (isPermissionReviewRequest(request)) {
+                reviewRequests.push(request);
+                return permissionReviewStream(
+                    true,
+                    "The requested directory is specific and task-scoped."
+                );
             }
-            if (turn === 2) {
-                return [toolMessage([
-                    toolCall("first-patch", "apply_patch", {
-                        cwd: approvedDirectory,
-                        patch: [
-                            "*** Begin Patch",
-                            "*** Add File: first.txt",
-                            "+allowed",
-                            "*** End Patch"
-                        ].join("\n")
-                    })
-                ])];
-            }
-            if (turn === 4) {
-                return [toolMessage([
-                    toolCall("second-patch", "apply_patch", {
-                        cwd: approvedDirectory,
-                        patch: [
-                            "*** Begin Patch",
-                            "*** Add File: second.txt",
-                            "+should not be written",
-                            "*** End Patch"
-                        ].join("\n")
-                    })
-                ])];
-            }
-            return [assistantMessage("done")];
-        })
+            return streamTurns(() => {
+                turn += 1;
+                if (turn === 1) {
+                    return [toolMessage([
+                        toolCall("grant", "request_permission", {
+                            domains: [],
+                            directories: [{
+                                action: "enable",
+                                access: "write",
+                                path: approvedDirectory
+                            }]
+                        })
+                    ])];
+                }
+                if (turn === 2) {
+                    return [toolMessage([
+                        toolCall("first-patch", "apply_patch", {
+                            cwd: approvedDirectory,
+                            patch: [
+                                "*** Begin Patch",
+                                "*** Add File: first.txt",
+                                "+allowed",
+                                "*** End Patch"
+                            ].join("\n")
+                        })
+                    ])];
+                }
+                if (turn === 4) {
+                    return [toolMessage([
+                        toolCall("second-patch", "apply_patch", {
+                            cwd: approvedDirectory,
+                            patch: [
+                                "*** Begin Patch",
+                                "*** Add File: second.txt",
+                                "+should not be written",
+                                "*** End Patch"
+                            ].join("\n")
+                        })
+                    ])];
+                }
+                return [assistantMessage("done")];
+            });
+        }
     };
     const jarvix = new Jarvix({
         llm,
@@ -181,10 +192,11 @@ test("clears approved access when the permission mode changes", async () => {
         "auto-review"
     );
     const toolEnds: Array<Extract<JarvixEvent, { type: "tool.end" }>> = [];
-    const unsubscribe = jarvix.subscribe((event, sessionId) => {
-        if (event.type === "permission.request") {
-            expect(jarvix.respondPermission(sessionId, event.request.id, true)).toBe(true);
-        } else if (event.type === "tool.end") {
+    const unsubscribe = jarvix.subscribe((event) => {
+        if (event.type.startsWith("permission.")) {
+            permissionEvents.push(event);
+        }
+        if (event.type === "tool.end") {
             toolEnds.push(event);
         }
     });
@@ -201,6 +213,94 @@ test("clears approved access when the permission mode changes", async () => {
             data: { status: "failed" }
         });
         expect(existsSync(join(approvedDirectory, "second.txt"))).toBe(false);
+        expect(reviewRequests).toHaveLength(1);
+        expect(reviewRequests[0]?.messages).toHaveLength(1);
+        expect(permissionEvents).not.toContainEqual(
+            expect.objectContaining({ type: "permission.request" })
+        );
+        expect(permissionEvents).toContainEqual(expect.objectContaining({
+            type: "permission.resolved",
+            decision: "approved",
+            source: "auto-review"
+        }));
+    } finally {
+        unsubscribe();
+        await jarvix.shutdown();
+    }
+});
+
+test("denies access when the automatic review rejects a request", async () => {
+    home.path = join(base, "auto-review-denied-home");
+    const workspace = join(base, "auto-review-denied-workspace");
+    const requestedDirectory = join(base, "auto-review-denied-directory");
+    mkdirSync(workspace, { recursive: true });
+    mkdirSync(requestedDirectory, { recursive: true });
+    let turn = 0;
+    const reason = "The directory is unrelated to the requested task.";
+    const llm: LlmAdapter = {
+        getModel: () => MODEL,
+        stream(request) {
+            if (isPermissionReviewRequest(request)) {
+                return permissionReviewStream(false, reason);
+            }
+            return streamTurns(() => {
+                turn += 1;
+                if (turn === 1) {
+                    return [toolMessage([
+                        toolCall("grant", "request_permission", {
+                            domains: [],
+                            directories: [{
+                                action: "enable",
+                                access: "write",
+                                path: requestedDirectory
+                            }]
+                        })
+                    ])];
+                }
+                return [assistantMessage("done")];
+            });
+        }
+    };
+    const jarvix = new Jarvix({
+        llm,
+        config: CONFIG,
+        sandboxFactory: createToolSandboxFactory()
+    });
+    const session = jarvix.createSession(
+        { workingDirectory: workspace },
+        "auto review denied",
+        "auto-review"
+    );
+    let manualRequests = 0;
+    const resolved: Array<Extract<JarvixEvent, { type: "permission.resolved" }>> = [];
+    const toolEnds: Array<Extract<JarvixEvent, { type: "tool.end" }>> = [];
+    const unsubscribe = jarvix.subscribe((event) => {
+        if (event.type === "permission.request") {
+            manualRequests += 1;
+        } else if (event.type === "permission.resolved") {
+            resolved.push(event);
+        } else if (event.type === "tool.end") {
+            toolEnds.push(event);
+        }
+    });
+
+    try {
+        await jarvix.request("request unrelated access", session.meta.id);
+
+        expect(manualRequests).toBe(0);
+        expect(resolved).toContainEqual(expect.objectContaining({
+            decision: "cancelled",
+            source: "auto-review",
+            reason
+        }));
+        expect(toolEnds.find((event) => event.toolName === "request_permission"))
+            .toMatchObject({
+                data: {
+                    kind: "permission.request",
+                    decision: "cancelled",
+                    output: expect.stringContaining(reason)
+                }
+            });
     } finally {
         unsubscribe();
         await jarvix.shutdown();
@@ -293,6 +393,20 @@ function streamTurns(next: () => LlmAssistantMessage[]): AsyncIterable<LlmStream
             yield { type: "done", message };
         }
     })();
+}
+
+function isPermissionReviewRequest(request: LlmRequest): boolean {
+    return request.tools?.length === 0
+        && request.systemPrompt?.includes("independent permission reviewer") === true;
+}
+
+function permissionReviewStream(
+    approved: boolean,
+    reason: string
+): AsyncIterable<LlmStreamEvent> {
+    return streamTurns(() => [
+        assistantMessage(JSON.stringify({ approved, reason }))
+    ]);
 }
 
 function toolCall(
