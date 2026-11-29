@@ -289,3 +289,7 @@
 [data-streamdown="table-row"] > :not(:first-child) {
     border-inline-start: 1px solid var(--border);
 }
+
+[data-panel][id="right-sidebar"][data-sidebar-closed] {
+    flex-grow: 0 !important;
+}
