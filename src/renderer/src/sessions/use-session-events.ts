@@ -14,6 +14,7 @@ import type {
 } from "../../../protocol/session.ts";
 import { ingestBackgroundTasks } from "../background-tasks/store.ts";
 import { ingest } from "../components/transcript/state/transcript-store.ts";
+import { ingestPermissionReviews } from "../permission-reviews/store.ts";
 import type { RequestEventGate } from "../request-event-gate.ts";
 import { loadSessionSnapshot } from "./session-data.ts";
 
@@ -80,6 +81,7 @@ export function useSessionEvents(options: SessionEventsOptions): void {
                 return;
             }
             ingestBackgroundTasks(batch.sessionId, events);
+            ingestPermissionReviews(batch.sessionId, events);
             for (const event of events) {
                 if (event.type === "session.renamed") {
                     updateSessionName(batch.sessionId, event.name);

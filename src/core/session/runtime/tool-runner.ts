@@ -17,6 +17,7 @@ import {
     type AgentToolCategory
 } from "../../observability/index.ts";
 import {
+    permissionReviewTargetInfo,
     reviewToolCall,
     shouldReviewToolCall,
     type ToolReviewResult
@@ -456,23 +457,65 @@ export class ToolCallRunner {
         runtime: SessionRuntime,
         signal: AbortSignal
     ): Promise<ToolReviewResult> {
-        const startedAt = performance.now();
-        const result = await reviewToolCall({
+        const target = permissionReviewTargetInfo(runtime.config);
+        const reviewId = toolCall.id;
+        runtime.emit({
+            type: "permission.review.start",
+            reviewId,
+            toolCallId: toolCall.id,
             toolName: toolCall.name,
-            arguments: toolCall.arguments,
-            llm: runtime.llm,
-            config: runtime.config,
-            workingDirectories: runtime.workingDirectories ?? [],
-            signal,
-            logger: this.logger
+            model: target.model,
+            source: target.source,
+            startedAt: Date.now()
+        });
+        const startedAt = performance.now();
+        let result: ToolReviewResult;
+        try {
+            result = await reviewToolCall({
+                toolName: toolCall.name,
+                arguments: toolCall.arguments,
+                llm: runtime.llm,
+                config: runtime.config,
+                workingDirectories: runtime.workingDirectories ?? [],
+                signal,
+                logger: this.logger
+            });
+        } catch (error) {
+            this.logger.error("Automatic tool review failed", error, {
+                sessionId: this.sessionId,
+                toolCallId: toolCall.id,
+                toolName: toolCall.name
+            });
+            result = {
+                approved: false,
+                reason: "The automatic review could not be completed.",
+                outcome: "failed"
+            };
+        }
+        const durationMs = elapsedMs(startedAt);
+        runtime.emit({
+            type: "permission.review.end",
+            reviewId,
+            toolCallId: toolCall.id,
+            toolName: toolCall.name,
+            outcome: result.outcome,
+            reason: result.reason,
+            ...(result.confidence === undefined
+                ? {}
+                : { confidence: result.confidence }),
+            durationMs,
+            endedAt: Date.now()
         });
         this.logger.info("Automatic tool review finished", {
             sessionId: this.sessionId,
             toolCallId: toolCall.id,
             toolName: toolCall.name,
+            outcome: result.outcome,
             approved: result.approved,
             reason: result.reason,
-            durationMs: elapsedMs(startedAt)
+            model: result.model ?? target.model,
+            source: result.source ?? target.source,
+            durationMs
         });
         return result;
     }

@@ -8,6 +8,7 @@ import type { JarvixContextUsage } from "../../../../protocol/context-usage.ts";
 import type { JarvixSessionSummary } from "../../../../protocol/session.ts";
 import { ContextInspector } from "../context-inspector/ContextInspector.tsx";
 import { BackgroundTasksPanel } from "./BackgroundTasksPanel.tsx";
+import { PermissionReviewPanel } from "./PermissionReviewPanel.tsx";
 import { rightSidebarPanel } from "./panel-registry.ts";
 import { RightSidebarNewTab } from "./RightSidebarNewTab.tsx";
 import { shouldDismissRightSidebar } from "./right-sidebar-escape.ts";
@@ -209,12 +210,14 @@ export function RightSidebar({
                         />
                     ) : activeTab.panel === "background" ? (
                         <BackgroundTasksPanel sessionId={sessionId} />
-                    ) : (
+                    ) : activeTab.panel === "usage" ? (
                         <UsagePanel
                             config={config}
                             sessions={sessions}
                             onConfigChange={onConfigChange}
                         />
+                    ) : (
+                        <PermissionReviewPanel sessionId={sessionId} />
                     )}
                 </motion.div>
             </motion.aside>

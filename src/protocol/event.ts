@@ -2,6 +2,10 @@ import type { LlmStreamEvent, LlmSystemMessage } from "./llm.ts";
 import type { ToolCallEndReason, ToolTaskEvent } from "../runtime/tools/types.ts";
 import type { ToolCallOutputDelta, ToolCallViewData } from "../runtime/tools/view.ts";
 import type { JarvixContextUsage } from "./context-usage.ts";
+import type {
+    PermissionReviewOutcome,
+    PermissionReviewSource
+} from "./permission.ts";
 import type { JarvixGoal } from "./session.ts";
 
 type LogLevel = "log" | "info" | "warn" | "error" | "debug";
@@ -29,6 +33,26 @@ type JarvixToolEvent =
 export type JarvixEvent = LlmStreamEvent
   | JarvixToolEvent
   | ToolTaskEvent
+  | {
+    type: "permission.review.start";
+    reviewId: string;
+    toolCallId: string;
+    toolName: string;
+    model: string;
+    source: PermissionReviewSource;
+    startedAt: number;
+  }
+  | {
+    type: "permission.review.end";
+    reviewId: string;
+    toolCallId: string;
+    toolName: string;
+    outcome: PermissionReviewOutcome;
+    reason: string;
+    confidence?: number;
+    durationMs: number;
+    endedAt: number;
+  }
   | {
     type: "system.message";
     message: LlmSystemMessage;

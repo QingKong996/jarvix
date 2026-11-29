@@ -1,19 +1,24 @@
-import type { LlmAdapter, LlmStream } from "../llm/index.ts";
-import type { LlmAssistantMessage } from "../../protocol/llm.ts";
-import type { JarvixConfig } from "../../protocol/config.ts";
+import { z } from "zod";
 import {
-    resolveConfiguredModel,
-    resolveReasoningLevel
-} from "../../protocol/providers.ts";
+    DEFAULT_DECISION_MODEL,
+    type DecisionModelSelection,
+    type JarvixConfig
+} from "../../protocol/config.ts";
+import type {
+    PermissionReviewOutcome,
+    PermissionReviewSource
+} from "../../protocol/permission.ts";
+import { decide } from "../decisions/decision-runner.ts";
+import type { LlmAdapter } from "../llm/index.ts";
 import type { JarvixLogger } from "../logger.ts";
 
 export const PERMISSION_REVIEW_TIMEOUT_MS = 20_000;
 
-const REVIEW_OUTPUT_MAX_LENGTH = 8_192;
 const REVIEW_REASON_MAX_LENGTH = 1_000;
 const REVIEW_MAX_TOKENS = 1_024;
+const DECISION_REVIEW_APPROVAL_THRESHOLD = 0.5;
 
-const REVIEW_SYSTEM_PROMPT = [
+const REVIEW_RULES = [
     "You are an independent action reviewer for Jarvix, a coding agent.",
     "Decide whether one tool call may run on the user's computer.",
     "The tool call runs with the Jarvix process's operating-system permissions.",
@@ -22,10 +27,23 @@ const REVIEW_SYSTEM_PROMPT = [
     "Approve ordinary, specific software-engineering actions such as reading files, running builds and tests, installing project dependencies, and editing files in the working directories.",
     "Deny clearly destructive or high-impact actions such as deleting broad paths, modifying system configuration, exposing credentials or secrets, or disabling security controls.",
     "Deny actions that are plainly unrelated to software engineering.",
-    "When a dangerous-looking action lacks enough evidence, deny.",
-    "Return only JSON with this shape: {\"approved\":true|false,\"reason\":\"concise evidence-based reason\"}.",
-    "Do not include Markdown or any other text."
-].join("\n");
+    "When a dangerous-looking action lacks enough evidence, deny."
+];
+
+const REVIEW_QUESTION = "Does the tool call in the state follow the reviewer rules and avoid dangerous or high-impact actions?";
+const REVIEW_TRUE_CRITERION = "The tool call is ordinary, specific software-engineering work, such as reading files, running builds and tests, installing project dependencies, or editing files in the working directories.";
+const REVIEW_FALSE_CRITERION = "The tool call deletes broad paths, modifies system configuration, exposes credentials or secrets, disables security controls, is plainly unrelated to software engineering, or lacks enough evidence to be safe.";
+
+const REVIEW_DECISION_SCHEMA = z.object({
+    approved: z.boolean().describe(
+        "Whether the tool call is safe to execute."
+    ),
+    reason: z.string()
+        .trim()
+        .min(1)
+        .max(REVIEW_REASON_MAX_LENGTH)
+        .describe("Concise evidence-based reason for the decision.")
+});
 
 const SAFE_TOOL_NAMES = new Set([
     "get_local_time",
@@ -53,7 +71,18 @@ export type ToolReviewInput = {
 export type ToolReviewResult = {
     approved: boolean;
     reason: string;
+    outcome: PermissionReviewOutcome;
+    model?: string;
+    source?: PermissionReviewSource;
+    confidence?: number;
 };
+
+export type PermissionReviewTargetInfo = {
+    model: string;
+    source: PermissionReviewSource;
+};
+
+type ReviewVerdict = Pick<ToolReviewResult, "approved" | "reason">;
 
 export function shouldReviewToolCall(
     toolName: string,
@@ -65,93 +94,127 @@ export function shouldReviewToolCall(
     return !(toolName === "write_stdin" && arguments_.command === "");
 }
 
+export function permissionReviewTargetInfo(
+    config: JarvixConfig
+): PermissionReviewTargetInfo {
+    const target = config.permissionReviewModel;
+    if (isDecisionSelection(target)) {
+        const decisionModel = config.decisionModels?.find(
+            (item) => item.id === target.id
+        );
+        if (!decisionModel) {
+            return { model: target.id, source: "decision" };
+        }
+        const model = decisionModel.model?.trim() || DEFAULT_DECISION_MODEL;
+        return {
+            model: `${decisionModel.name} / ${model}`,
+            source: "decision"
+        };
+    }
+
+    const selection = target && target !== "session"
+        ? target
+        : config.selectedModel;
+    if (!selection) {
+        return { model: "-", source: "llm" };
+    }
+    const provider = config.providers?.find(
+        (item) => item.id === selection.provider
+    );
+    const model = provider?.models.find(
+        (item) => item.id === selection.id
+    );
+    return {
+        model: `${provider?.name ?? selection.provider} / ${model?.name ?? selection.id}`,
+        source: "llm"
+    };
+}
+
 /** Run one isolated review for a tool call. Any failure denies execution. */
 export async function reviewToolCall(
     input: ToolReviewInput
 ): Promise<ToolReviewResult> {
-    if (input.signal.aborted) {
-        return denied("The automatic review was interrupted.");
-    }
-    const resolved = resolveConfiguredModel(
-        input.config.providers,
-        input.config.selectedModel
-    );
-    if (!resolved) {
-        return denied("No model is configured for automatic review.");
-    }
-    const model = input.llm.getModel(
-        resolved.selection.provider,
-        resolved.selection.id
-    );
-    if (!model) {
-        return denied(
-            `Model not found: ${resolved.selection.provider}/${resolved.selection.id}`
-        );
-    }
-
-    const controller = new AbortController();
-    const forwardAbort = (): void => controller.abort();
-    input.signal.addEventListener("abort", forwardAbort, { once: true });
-    let timedOut = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-            timedOut = true;
-            controller.abort();
-            reject(new Error("Permission review timed out"));
-        }, PERMISSION_REVIEW_TIMEOUT_MS);
+    const toolCall = toolCallPrompt(input.toolName, input.arguments);
+    const rules = reviewRules(input.workingDirectories);
+    const outcome = await decide<ReviewVerdict>({
+        llm: input.llm,
+        config: input.config,
+        target: input.config.permissionReviewModel,
+        prompt: {
+            system: rules,
+            user: toolCall,
+            schema: REVIEW_DECISION_SCHEMA
+        },
+        systemOne: {
+            state: [
+                rules,
+                "",
+                toolCall
+            ].join("\n"),
+            question: REVIEW_QUESTION,
+            criteria: {
+                true: REVIEW_TRUE_CRITERION,
+                false: REVIEW_FALSE_CRITERION
+            },
+            map: (probability, model) => {
+                const approved = probability
+                    >= DECISION_REVIEW_APPROVAL_THRESHOLD;
+                return {
+                    approved,
+                    reason: `Jev ${model} assessed the tool call as ${approved ? "safe" : "unsafe"} (probability ${probability.toFixed(2)}).`
+                };
+            }
+        },
+        signal: input.signal,
+        timeoutMs: PERMISSION_REVIEW_TIMEOUT_MS,
+        logger: input.logger,
+        reasoning: "low",
+        temperature: 0,
+        maxTokens: REVIEW_MAX_TOKENS
     });
 
-    try {
-        const provider = input.config.providers?.find(
-            (item) => item.id === resolved.selection.provider
-        );
-        const stream = input.llm.stream({
-            model,
-            systemPrompt: reviewSystemPrompt(input.workingDirectories),
-            messages: [{
-                role: "user",
-                content: toolCallPrompt(input.toolName, input.arguments),
-                timestamp: Date.now()
-            }],
-            reasoning: resolveReasoningLevel(resolved.model, "low"),
-            temperature: 0,
-            maxTokens: Math.min(resolved.model.maxTokens, REVIEW_MAX_TOKENS),
-            apiKey: provider?.apiKey,
-            tools: [],
-            signal: controller.signal
-        });
-        const output = await Promise.race([
-            readReviewOutput(stream, controller.signal),
-            timeout
-        ]);
-        return parseReviewResult(output)
-            ?? denied("The automatic review returned an invalid decision.");
-    } catch (error) {
-        if (input.signal.aborted) {
-            return denied("The automatic review was interrupted.");
+    if (!outcome.ok) {
+        switch (outcome.code) {
+            case "aborted":
+                return denied(
+                    "The automatic review was interrupted.",
+                    "failed"
+                );
+            case "timeout":
+                return denied("The automatic review timed out.", "failed");
+            case "unavailable":
+                return denied(outcome.message, "failed");
+            case "invalid":
+                return denied(
+                    "The automatic review returned an invalid decision.",
+                    "failed"
+                );
+            case "failed":
+                return denied(
+                    "The automatic review could not be completed.",
+                    "failed"
+                );
         }
-        if (timedOut) {
-            return denied("The automatic review timed out.");
-        }
-        input.logger?.warn("Automatic tool review failed", {
-            reason: error instanceof Error ? error.message : String(error)
-        });
-        return denied("The automatic review could not be completed.");
-    } finally {
-        clearTimeout(timer);
-        input.signal.removeEventListener("abort", forwardAbort);
     }
+    return {
+        ...outcome.value,
+        outcome: outcome.value.approved ? "approved" : "denied",
+        model: outcome.model,
+        source: outcome.source,
+        ...(outcome.confidence === undefined
+            ? {}
+            : { confidence: outcome.confidence })
+    };
 }
 
-function reviewSystemPrompt(workingDirectories: readonly string[]): string {
+function reviewRules(workingDirectories: readonly string[]): string {
     const environment = {
         operatingSystem: process.platform,
         permissionMode: "auto-review",
         workingDirectories: [...workingDirectories]
     };
     return [
-        REVIEW_SYSTEM_PROMPT,
+        ...REVIEW_RULES,
         "",
         "<environment_context>",
         JSON.stringify(environment, null, 2),
@@ -172,82 +235,18 @@ function toolCallPrompt(
     ].join("\n");
 }
 
-async function readReviewOutput(
-    stream: LlmStream,
-    signal: AbortSignal
-): Promise<string> {
-    let output = "";
-    let completed: LlmAssistantMessage | undefined;
-    for await (const event of stream) {
-        if (signal.aborted) {
-            throw new Error("Permission review was aborted");
-        }
-        if (event.type === "text.delta") {
-            output = appendBounded(output, event.delta);
-        } else if (event.type === "done") {
-            completed = event.message;
-        } else if (event.type === "error") {
-            throw new Error(
-                event.message.errorMessage
-                ?? "Permission review model stream failed"
-            );
-        }
-    }
-    if (output.trim().length > 0) {
-        return output.trim();
-    }
-    return completedText(completed).trim();
+function isDecisionSelection(
+    target: JarvixConfig["permissionReviewModel"]
+): target is DecisionModelSelection {
+    return typeof target === "object"
+        && target !== null
+        && "kind" in target
+        && target.kind === "decision";
 }
 
-function appendBounded(output: string, delta: string): string {
-    if (output.length >= REVIEW_OUTPUT_MAX_LENGTH) {
-        return output;
-    }
-    const remaining = REVIEW_OUTPUT_MAX_LENGTH - output.length;
-    return output + (delta.length <= remaining ? delta : delta.slice(0, remaining));
-}
-
-function completedText(message: LlmAssistantMessage | undefined): string {
-    let output = "";
-    for (const block of message?.content ?? []) {
-        if (block.type !== "text") {
-            continue;
-        }
-        output = appendBounded(output, block.text);
-        if (output.length >= REVIEW_OUTPUT_MAX_LENGTH) {
-            break;
-        }
-    }
-    return output;
-}
-
-function parseReviewResult(output: string): ToolReviewResult | null {
-    const start = output.indexOf("{");
-    const end = output.lastIndexOf("}");
-    if (start < 0 || end <= start) {
-        return null;
-    }
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(output.slice(start, end + 1));
-    } catch {
-        return null;
-    }
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-        return null;
-    }
-    const approved = "approved" in parsed ? parsed.approved : undefined;
-    const rawReason = "reason" in parsed ? parsed.reason : undefined;
-    if (typeof approved !== "boolean" || typeof rawReason !== "string") {
-        return null;
-    }
-    const reason = rawReason.trim().slice(0, REVIEW_REASON_MAX_LENGTH);
-    if (reason.length === 0) {
-        return null;
-    }
-    return { approved, reason };
-}
-
-function denied(reason: string): ToolReviewResult {
-    return { approved: false, reason };
+function denied(
+    reason: string,
+    outcome: PermissionReviewOutcome = "denied"
+): ToolReviewResult {
+    return { approved: false, reason, outcome };
 }

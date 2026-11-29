@@ -205,6 +205,98 @@ test("round-trips the concise transcript preference", () => {
     });
 });
 
+test("round-trips multiple permission review and decision model settings", () => {
+    const provider = providerConfigSchema.parse({
+        id: "custom:review",
+        name: "Review provider",
+        protocol: "openai-completions",
+        baseUrl: "https://example.com/v1",
+        models: [
+            { id: "session-model", name: "Session" },
+            { id: "review-model", name: "Review" }
+        ]
+    });
+    const decisionModels = [
+        {
+            id: "typesafe",
+            name: "TypeSafe",
+            protocol: "typesafe-system-one" as const,
+            apiKey: " typesafe-key ",
+            model: " jev-1.14.0 "
+        },
+        {
+            id: "proxy",
+            name: "Decision proxy",
+            protocol: "typesafe-system-one" as const,
+            baseUrl: "https://decisions.example.com/v1/systemone",
+            apiKey: "proxy-key",
+            model: "proxy-decision"
+        }
+    ];
+    const parsed = parseConfig({
+        providers: [provider],
+        selectedModel: { provider: provider.id, id: "session-model" },
+        permissionReviewModel: { kind: "decision", id: "proxy" },
+        decisionModels
+    }, defaults);
+
+    expect(parsed).toMatchObject({
+        permissionReviewModel: { kind: "decision", id: "proxy" },
+        decisionModels: [
+            {
+                id: "typesafe",
+                name: "TypeSafe",
+                protocol: "typesafe-system-one",
+                apiKey: "typesafe-key",
+                model: "jev-1.14.0"
+            },
+            {
+                ...decisionModels[1],
+                baseUrl: "https://decisions.example.com"
+            }
+        ]
+    });
+    const paths = configPaths(join(base, "decision-models"));
+    saveConfig(parsed, paths, defaults);
+    expect(loadConfig(paths, defaults)).toEqual(parsed);
+
+    expect(parseConfig({
+        decisionModel: {
+            apiKey: " legacy-key ",
+            model: " jev-legacy "
+        },
+        permissionReviewModel: "decision"
+    }, defaults)).toMatchObject({
+        decisionModels: [{
+            id: "typesafe",
+            name: "TypeSafe",
+            protocol: "typesafe-system-one",
+            apiKey: "legacy-key",
+            model: "jev-legacy"
+        }],
+        permissionReviewModel: { kind: "decision", id: "typesafe" }
+    });
+    expect(parseConfig({
+        providers: [provider],
+        permissionReviewModel: {
+            provider: provider.id,
+            id: "missing-model"
+        }
+    }, defaults)).not.toHaveProperty("permissionReviewModel");
+    expect(parseConfig({
+        permissionReviewModel: { kind: "decision", id: "missing" }
+    }, defaults)).not.toHaveProperty("permissionReviewModel");
+    expect(parseConfig({
+        permissionReviewModel: "unknown"
+    }, defaults)).not.toHaveProperty("permissionReviewModel");
+    expect(parseConfig({
+        permissionReviewModel: "session"
+    }, defaults)).not.toHaveProperty("permissionReviewModel");
+    expect(() => parseConfig({
+        decisionModels: [decisionModels[0], decisionModels[0]]
+    }, defaults)).toThrow(/Duplicate decision model IDs/);
+});
+
 test("round-trips skill enablement overrides", () => {
     const skills = {
         "C:\\skills\\one\\SKILL.md": false,

@@ -18,6 +18,7 @@ import type {
 } from "../../../protocol/session.ts";
 import { clearBackgroundTasks } from "../background-tasks/store.ts";
 import { hydrate } from "../components/transcript/state/transcript-store.ts";
+import { clearPermissionReviews } from "../permission-reviews/store.ts";
 
 export type SessionActionsOptions = {
     bridge: JarvixBridge | undefined;
@@ -284,6 +285,7 @@ export function useSessionActions(options: SessionActionsOptions) {
         try {
             await bridge.deleteSession(sessionId);
             clearBackgroundTasks(sessionId);
+            clearPermissionReviews(sessionId);
             if (activeSessionIdRef.current === sessionId) {
                 activateSession(null);
             }

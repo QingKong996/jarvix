@@ -53,6 +53,7 @@ function isRetainedWhileStopped(event: JarvixEvent): boolean {
     return event.type === "tool.end"
         || event.type === "session.renamed"
         || event.type.startsWith("backgroundTask.")
+        || event.type.startsWith("permission.review.")
         || (
             event.type === "system.message"
             && event.message.notice?.kind === "background.task_exit"

@@ -173,7 +173,35 @@
         "tabs": {
             "context": "透视",
             "background": "后台任务",
-            "usage": "用量统计"
+            "usage": "用量统计",
+            "reviews": "审核"
+        },
+        "reviews": {
+            "breadcrumb": {
+                "observe": "观测",
+                "review": "审核"
+            },
+            "summary": {
+                "approved": "通过",
+                "denied": "拒绝",
+                "failed": "失败",
+                "reviewing": "进行中"
+            },
+            "approvalRate": "通过率 {{value}}",
+            "averageDuration": "平均耗时 {{value}}",
+            "empty": "暂无审核记录",
+            "unknownModel": "未知模型",
+            "confidence": "置信度 {{value}}",
+            "status": {
+                "reviewing": "审核中",
+                "approved": "通过",
+                "denied": "拒绝",
+                "failed": "失败"
+            },
+            "sources": {
+                "llm": "LLM",
+                "decision": "决策模型"
+            }
         },
         "usage": {
             "breadcrumb": {
@@ -348,8 +376,14 @@
     },
     "settings": {
         "title": "设置",
+        "unsaved": {
+            "title": "保存更改？",
+            "description": "当前设置尚未保存。",
+            "discard": "不保存"
+        },
         "sections": {
             "model": "模型",
+            "advanced": "高级",
             "skills": "技能",
             "mcp": "MCP",
             "archived": "已归档",
@@ -459,6 +493,41 @@
             "headersDescription": "每行一个 KEY=VALUE。",
             "headersPlaceholder": "Authorization=Bearer ...",
             "invalidPairs": "{{field}} 第 {{line}} 行必须使用 KEY=VALUE 格式。"
+        },
+        "decisionModel": {
+            "title": "决策模型",
+            "description": "配置可供自动审核选择的决策模型。",
+            "add": "添加模型",
+            "addTitle": "添加决策模型",
+            "editTitle": "编辑决策模型",
+            "empty": "尚未配置决策模型",
+            "editNamed": "编辑 {{name}}",
+            "removeNamed": "删除 {{name}}",
+            "name": "名称",
+            "namePlaceholder": "TypeSafe",
+            "nameRequired": "请输入名称。",
+            "protocol": "协议",
+            "protocols": {
+                "typesafe-system-one": "TypeSafe System One"
+            },
+            "baseUrl": "Base URL",
+            "baseUrlPlaceholder": "https://api.typesafe.ai",
+            "baseUrlInvalid": "请输入有效的 HTTP URL。",
+            "actualRequestUrl": "实际请求地址：{{url}}",
+            "test": "测试连接",
+            "testing": "测试中…",
+            "testSucceeded": "测试通过 · {{model}}",
+            "testFailed": "测试失败：{{reason}}",
+            "testUnavailable": "无法执行测试。",
+            "apiKey": "API Key",
+            "apiKeyPlaceholder": "TYPESAFE_API_KEY",
+            "model": "模型",
+            "modelPlaceholder": "jev-latest"
+        },
+        "advanced": {
+            "permissionReviewModel": "权限审核模型",
+            "permissionReviewModelDescription": "自动审核工具调用时使用的模型。",
+            "sameAsSession": "与会话相同"
         },
         "general": {
             "language": "语言",

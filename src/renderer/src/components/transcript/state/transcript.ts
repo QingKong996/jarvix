@@ -135,6 +135,8 @@ function applyEvent(state: TranscriptState, event: JarvixEvent): TranscriptState
         case "session.renamed":
         case "goal.updated":
         case "context.usage":
+        case "permission.review.start":
+        case "permission.review.end":
             return state;
         case "prompt.injected":
             return commitInjectedPrompt(state, event.promptId, event.text);

@@ -175,7 +175,35 @@
         "tabs": {
             "context": "Perspective",
             "background": "Background tasks",
-            "usage": "Usage"
+            "usage": "Usage",
+            "reviews": "Reviews"
+        },
+        "reviews": {
+            "breadcrumb": {
+                "observe": "Observe",
+                "review": "Reviews"
+            },
+            "summary": {
+                "approved": "Passed",
+                "denied": "Denied",
+                "failed": "Failed",
+                "reviewing": "Reviewing"
+            },
+            "approvalRate": "Approval {{value}}",
+            "averageDuration": "Average {{value}}",
+            "empty": "No reviews yet",
+            "unknownModel": "Unknown model",
+            "confidence": "Confidence {{value}}",
+            "status": {
+                "reviewing": "Reviewing",
+                "approved": "Approved",
+                "denied": "Denied",
+                "failed": "Failed"
+            },
+            "sources": {
+                "llm": "LLM",
+                "decision": "Decision model"
+            }
         },
         "usage": {
             "breadcrumb": {
@@ -352,8 +380,14 @@
     },
     "settings": {
         "title": "Settings",
+        "unsaved": {
+            "title": "Save changes?",
+            "description": "You have unsaved settings changes.",
+            "discard": "Don't save"
+        },
         "sections": {
             "model": "Model",
+            "advanced": "Advanced",
             "skills": "Skills",
             "mcp": "MCP",
             "archived": "Archived",
@@ -463,6 +497,41 @@
             "headersDescription": "One KEY=VALUE pair per line.",
             "headersPlaceholder": "Authorization=Bearer ...",
             "invalidPairs": "Line {{line}} in {{field}} must use KEY=VALUE."
+        },
+        "decisionModel": {
+            "title": "Decision models",
+            "description": "Configure the decision models available to automatic review.",
+            "add": "Add model",
+            "addTitle": "Add decision model",
+            "editTitle": "Edit decision model",
+            "empty": "No decision models configured",
+            "editNamed": "Edit {{name}}",
+            "removeNamed": "Delete {{name}}",
+            "name": "Name",
+            "namePlaceholder": "TypeSafe",
+            "nameRequired": "Enter a name.",
+            "protocol": "Protocol",
+            "protocols": {
+                "typesafe-system-one": "TypeSafe System One"
+            },
+            "baseUrl": "Base URL",
+            "baseUrlPlaceholder": "https://api.typesafe.ai",
+            "baseUrlInvalid": "Enter a valid HTTP URL.",
+            "actualRequestUrl": "Actual request URL: {{url}}",
+            "test": "Test connection",
+            "testing": "Testing…",
+            "testSucceeded": "Test passed · {{model}}",
+            "testFailed": "Test failed: {{reason}}",
+            "testUnavailable": "Testing is unavailable.",
+            "apiKey": "API key",
+            "apiKeyPlaceholder": "TYPESAFE_API_KEY",
+            "model": "Model",
+            "modelPlaceholder": "jev-latest"
+        },
+        "advanced": {
+            "permissionReviewModel": "Permission review model",
+            "permissionReviewModelDescription": "Model used to review tool calls before execution.",
+            "sameAsSession": "Same as session"
         },
         "general": {
             "language": "Language",
