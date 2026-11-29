@@ -9,7 +9,7 @@ export const PERMISSION_MODES = [
 
 export type PermissionMode = (typeof PERMISSION_MODES)[number];
 
-export const DEFAULT_PERMISSION_MODE: PermissionMode = "read-only";
+export const DEFAULT_PERMISSION_MODE: PermissionMode = "project-read-write";
 export const permissionModeSchema = z.enum(PERMISSION_MODES);
 
 export function permissionModeOrDefault(value: unknown): PermissionMode {
