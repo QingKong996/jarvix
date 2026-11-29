@@ -4,9 +4,9 @@ import type {
     LlmToolDefinition
 } from "../../protocol/llm.ts";
 import type {
-    PermissionDecision,
     PermissionGrantInput,
-    PermissionMode
+    PermissionMode,
+    PermissionResolution
 } from "../../protocol/permission.ts";
 import type { ToolCallOutputDelta, ToolCallViewData } from "./view.ts";
 
@@ -99,7 +99,7 @@ export type ToolExecutionObserver = {
     onOutput: ToolOutputHandler;
     onBackgroundEnd?: ToolBackgroundEndHandler;
     onTaskEvent?: ToolTaskEventHandler;
-    requestPermission?: (request: PermissionGrantInput) => Promise<PermissionDecision>;
+    requestPermission?: (request: PermissionGrantInput) => Promise<PermissionResolution>;
 };
 
 export type ToolExecutor = {

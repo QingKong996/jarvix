@@ -5,6 +5,7 @@ import type { JarvixContextUsage } from "./context-usage.ts";
 import type { JarvixGoal } from "./session.ts";
 import type {
     PermissionDecision,
+    PermissionDecisionSource,
     PermissionRequest
 } from "./permission.ts";
 
@@ -64,6 +65,8 @@ export type JarvixEvent = LlmStreamEvent
     type: "permission.resolved";
     requestId: string;
     decision: PermissionDecision;
+    source: PermissionDecisionSource;
+    reason?: string;
   };
 
 export type JarvixListener = (jarvixEvent: JarvixEvent, sessionId: string) => void;

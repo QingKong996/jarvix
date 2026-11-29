@@ -59,6 +59,9 @@ export function environmentContextFor(
         ]
         : [
             `- permission: ${permission}`,
+            ...(permission === "auto-review"
+                ? ["- review: additional access requests are decided automatically; review failures deny access"]
+                : []),
             "- sandbox: on",
             writableRoots.length > 0
                 ? "- writes: writable roots and the sandbox's private temp only"

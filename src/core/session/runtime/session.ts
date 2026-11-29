@@ -257,6 +257,7 @@ export class Session {
         this.toolRunner = new ToolCallRunner({
             tools,
             permissions,
+            permission: () => this.meta.permission,
             append: (message) => this.append(message),
             queueBackgroundExitNotice: (runtime, sessionId, exitCode, error, unreadCharacters) => {
                 this.queueBackgroundExitNotice(

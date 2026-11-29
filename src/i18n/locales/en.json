@@ -150,7 +150,7 @@
                 },
                 "autoReview": {
                     "label": "Auto review",
-                    "description": "Run in the project sandbox and report blocked actions for review"
+                    "description": "Run in the project sandbox and automatically review requests for additional access"
                 }
             }
         }
