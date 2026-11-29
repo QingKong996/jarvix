@@ -108,6 +108,8 @@ type RunnerConnection = {
     output: string;
     failure: Error | null;
     closing: boolean;
+    closed: Promise<void>;
+    resolveClosed: () => void;
 };
 
 /**
@@ -116,12 +118,19 @@ type RunnerConnection = {
  */
 export class SandboxRunnerHost {
     private readonly runnerPath: string;
+    private readonly shutdownTimeoutMs: number;
     private readonly connections = new Map<string, RunnerConnection>();
     private currentKey: string | null = null;
     private disposed = false;
+    private disposalPromise: Promise<void> | null = null;
 
-    constructor(options: { runnerPath?: string } = {}) {
+    constructor(options: {
+        runnerPath?: string;
+        shutdownTimeoutMs?: number;
+    } = {}) {
         this.runnerPath = options.runnerPath ?? defaultSandboxRunnerPath();
+        this.shutdownTimeoutMs = options.shutdownTimeoutMs
+            ?? RUNNER_SHUTDOWN_TIMEOUT_MS;
     }
 
     async prepare(
@@ -200,15 +209,46 @@ export class SandboxRunnerHost {
         };
     }
 
-    dispose(): void {
+    async prewarm(policy: SandboxPolicy, signal?: AbortSignal): Promise<void> {
         if (this.disposed) {
-            return;
+            throw new Error("The sandbox runner has been disposed.");
         }
-        this.disposed = true;
-        for (const connection of [...this.connections.values()]) {
-            this.closeConnection(connection);
+
+        const config = sandboxRuntimeConfig(policy);
+        const key = JSON.stringify(config);
+        const connection = this.connectionFor(key);
+        this.currentKey = key;
+        this.closeInactiveConnections(key);
+
+        try {
+            const response = await this.request(connection, {
+                type: "prewarm",
+                requestId: randomUUID(),
+                config
+            }, signal);
+            if (response.type !== "prewarmed") {
+                throw this.responseError(response, "prewarm");
+            }
+        } catch (error) {
+            this.closeInactiveConnections(this.currentKey);
+            throw error;
         }
-        this.connections.clear();
+    }
+
+    dispose(): void {
+        void this.disposeAsync();
+    }
+
+    disposeAsync(): Promise<void> {
+        this.disposalPromise ??= (async () => {
+            this.disposed = true;
+            const connections = [...this.connections.values()];
+            for (const connection of connections) {
+                this.closeConnection(connection);
+            }
+            await Promise.all(connections.map((connection) => connection.closed));
+        })();
+        return this.disposalPromise;
     }
 
     private connectionFor(key: string): RunnerConnection {
@@ -230,6 +270,7 @@ export class SandboxRunnerHost {
             stdio: ["ignore", "pipe", "pipe", "ipc"],
             windowsHide: true
         });
+        const closed = deferred();
         const connection: RunnerConnection = {
             key,
             child,
@@ -237,7 +278,9 @@ export class SandboxRunnerHost {
             commands: new Map(),
             output: "",
             failure: null,
-            closing: false
+            closing: false,
+            closed: closed.promise,
+            resolveClosed: closed.resolve
         };
         this.connections.set(key, connection);
         this.observe(connection);
@@ -456,7 +499,7 @@ export class SandboxRunnerHost {
         const requestId = randomUUID();
         const timer = setTimeout(() => {
             this.stopConnection(connection);
-        }, RUNNER_SHUTDOWN_TIMEOUT_MS);
+        }, this.shutdownTimeoutMs);
         connection.pending.set(requestId, {
             resolve: () => {
                 clearTimeout(timer);
@@ -504,6 +547,7 @@ export class SandboxRunnerHost {
             clearTimeout(pending.timer);
             pending.reject(connection.failure);
         }
+        connection.resolveClosed();
     }
 
     private responseError(
@@ -717,4 +761,12 @@ function appendTail(current: string, chunk: string): string {
 
 function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+    let resolve!: () => void;
+    const promise = new Promise<void>((resolvePromise) => {
+        resolve = resolvePromise;
+    });
+    return { promise, resolve };
 }

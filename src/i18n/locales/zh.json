@@ -512,6 +512,10 @@
         "cancel": "取消"
     },
     "sandbox": {
+        "activity": {
+            "prewarming": "正在预热沙箱 {{completed}}/{{total}}",
+            "preparing": "正在准备沙箱…"
+        },
         "setup": {
             "title": "需要安装 Windows 沙箱",
             "message": "安装 Windows 沙箱需要管理员权限。",

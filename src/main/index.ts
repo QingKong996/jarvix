@@ -26,6 +26,11 @@ import {
 } from "./observability/index.ts";
 import { configPaths, loadConfig, parseConfig, saveConfig, systemDefaults } from "./services/config.ts";
 import { ModelCatalogService } from "./services/model-catalog.ts";
+import { SandboxActivityService } from "./services/sandbox-activity.ts";
+import {
+    prewarmSandboxDirectory,
+    SandboxPrewarmService
+} from "./services/sandbox-prewarm.ts";
 import { SandboxSetupService } from "./services/sandbox-setup.ts";
 import { UsageStatsService } from "./services/usage-stats.ts";
 import { MainWindowController } from "./window.ts";
@@ -136,8 +141,13 @@ function startDesktop(): void {
             windowAvailable: () => windows.current !== null,
             logger: mainLogger("sandbox")
         });
+        const sandboxActivity = new SandboxActivityService();
+        sandboxActivity.subscribe((activity) => {
+            windows.send(IPC_CHANNELS.sandboxActivity, activity);
+        });
         const sandboxFactory = createToolSandboxFactory({
-            preflight: () => sandboxSetup.preflight()
+            preflight: () => sandboxSetup.preflight(),
+            onPrepareStart: () => sandboxActivity.beginPreparation()
         });
         const databasePath = observabilityDatabasePath();
         const observer = createSqliteAgentObserver({
@@ -176,6 +186,13 @@ function startDesktop(): void {
             databasePath,
             getConfig: () => config,
             logger: mainLogger("usage")
+        });
+        const sandboxPrewarm = new SandboxPrewarmService({
+            listProjects: () => jarvix.listProjects(),
+            readiness: () => sandboxSetup.status(),
+            prewarm: prewarmSandboxDirectory,
+            activity: sandboxActivity,
+            logger: mainLogger("sandbox")
         });
 
         const updateConfig = async (payload: unknown): Promise<typeof config> => {
@@ -221,10 +238,16 @@ function startDesktop(): void {
             catalog,
             usage,
             sandboxSetup,
+            sandboxActivity,
             getConfig: () => config,
             updateConfig
         });
         windows.ensureOpen();
+        if (process.platform === "win32") {
+            void sandboxPrewarm.run().catch((error: unknown) => {
+                log.error("Failed to prewarm sandbox projects", error);
+            });
+        }
 
         app.on("activate", () => {
             log.info("Application activate event received");
@@ -244,6 +267,7 @@ function startDesktop(): void {
                 return;
             }
             shutdownStarted = true;
+            sandboxPrewarm.stop();
             log.info("Application shutdown started");
             void jarvix.shutdown()
                 .catch((error: unknown) => {

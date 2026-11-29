@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
@@ -222,6 +222,65 @@ test("aborts a pending sandbox preparation", async () => {
                 await new Promise((resolvePromise) => setTimeout(resolvePromise, 50));
             }
         }
+    }
+});
+
+test("initializes a sandbox runner without preparing a command", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "jarvix-sandbox-prewarm-"));
+    const runner = join(directory, "runner.mjs");
+    const requestFile = join(directory, "request.json");
+    writeFileSync(
+        runner,
+        [
+            "import { writeFileSync } from 'node:fs';",
+            `const requestFile = ${JSON.stringify(requestFile)};`,
+            "process.on('message', (message) => {",
+            "  if (message.type === 'prewarm') {",
+            "    writeFileSync(requestFile, JSON.stringify(message));",
+            "    process.send({ type: 'prewarmed', requestId: message.requestId });",
+            "  } else if (message.type === 'shutdown') {",
+            "    process.send({ type: 'shutdown', requestId: message.requestId }, () => process.exit(0));",
+            "  }",
+            "});",
+            "setInterval(() => undefined, 1_000);"
+        ].join("\n"),
+        "utf8"
+    );
+    const host = new SandboxRunnerHost({ runnerPath: runner });
+
+    try {
+        await host.prewarm({
+            filesystem: {
+                allowRead: [],
+                denyRead: [],
+                allowWrite: [{
+                    path: directory,
+                    literal: true
+                }],
+                denyWrite: []
+            },
+            network: {
+                allowedDomains: [],
+                deniedDomains: []
+            }
+        });
+
+        const request = JSON.parse(readFileSync(requestFile, "utf8")) as {
+            type: string;
+            config: {
+                filesystem: {
+                    allowWrite: Array<{ path: string }>;
+                };
+            };
+        };
+        expect(request.type).toBe("prewarm");
+        expect(request.config.filesystem.allowWrite).toContainEqual({
+            path: directory,
+            literal: true
+        });
+    } finally {
+        await host.disposeAsync();
+        rmSync(directory, { recursive: true, force: true });
     }
 });
 

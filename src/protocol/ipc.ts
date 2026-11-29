@@ -5,6 +5,7 @@ import type { PermissionMode } from "./permission.ts";
 import type { JarvixProject } from "./project.ts";
 import type { JarvixProviderContext } from "./provider-context.ts";
 import type { ModelCatalog, ModelDefinition, ProviderModelSyncRequest } from "./providers.ts";
+import type { SandboxActivity } from "./sandbox-activity.ts";
 import type {
     JarvixGoal,
     JarvixSession,
@@ -54,7 +55,9 @@ export const IPC_CHANNELS = {
     sandboxStatus: "jarvix:sandbox:status",
     sandboxInstall: "jarvix:sandbox:install",
     sandboxDismiss: "jarvix:sandbox:dismiss",
-    sandboxSetupRequired: "jarvix:sandbox:setup-required"
+    sandboxSetupRequired: "jarvix:sandbox:setup-required",
+    sandboxActivity: "jarvix:sandbox:activity",
+    sandboxActivityGet: "jarvix:sandbox:activity:get"
 } as const;
 
 export type JarvixEventBatch = {
@@ -132,7 +135,9 @@ export type JarvixBridge = {
     listSessions(): Promise<JarvixSessionSummary[]>;
     listArchivedSessions(): Promise<JarvixSessionSummary[]>;
     getSandboxStatus(): Promise<SandboxStatus>;
+    getSandboxActivity(): Promise<SandboxActivity>;
     installSandbox(): Promise<SandboxInstallOutcome>;
     dismissSandboxSetup(): Promise<void>;
     onSandboxSetupRequired(listener: () => void): () => void;
+    onSandboxActivity(listener: (activity: SandboxActivity) => void): () => void;
 };

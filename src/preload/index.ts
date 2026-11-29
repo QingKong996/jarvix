@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { IpcRendererEvent } from "electron";
 import type { JarvixBridge, JarvixEventBatch } from "../protocol/ipc.ts";
+import type { SandboxActivity } from "../protocol/sandbox-activity.ts";
 import { IPC_CHANNELS } from "../protocol/ipc.ts";
 
 const bridge: JarvixBridge = {
@@ -95,6 +96,7 @@ const bridge: JarvixBridge = {
     listSessions: () => ipcRenderer.invoke(IPC_CHANNELS.sessionsList),
     listArchivedSessions: () => ipcRenderer.invoke(IPC_CHANNELS.sessionsListArchived),
     getSandboxStatus: () => ipcRenderer.invoke(IPC_CHANNELS.sandboxStatus),
+    getSandboxActivity: () => ipcRenderer.invoke(IPC_CHANNELS.sandboxActivityGet),
     installSandbox: () => ipcRenderer.invoke(IPC_CHANNELS.sandboxInstall),
     dismissSandboxSetup: () => ipcRenderer.invoke(IPC_CHANNELS.sandboxDismiss),
     onSandboxSetupRequired: (listener) => {
@@ -104,6 +106,18 @@ const bridge: JarvixBridge = {
         ipcRenderer.on(IPC_CHANNELS.sandboxSetupRequired, handler);
         return () => {
             ipcRenderer.removeListener(IPC_CHANNELS.sandboxSetupRequired, handler);
+        };
+    },
+    onSandboxActivity: (listener) => {
+        const handler = (
+            _event: IpcRendererEvent,
+            activity: SandboxActivity
+        ): void => {
+            listener(activity);
+        };
+        ipcRenderer.on(IPC_CHANNELS.sandboxActivity, handler);
+        return () => {
+            ipcRenderer.removeListener(IPC_CHANNELS.sandboxActivity, handler);
         };
     }
 };
