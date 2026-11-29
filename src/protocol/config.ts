@@ -28,11 +28,72 @@ export type Theme = (typeof SUPPORTED_THEMES)[number];
 
 export const DEFAULT_THEME: Theme = "light";
 
+export const DECISION_MODEL_PROTOCOLS = ["typesafe-system-one"] as const;
+export const DEFAULT_DECISION_MODEL_BASE_URL = "https://api.typesafe.ai";
+export const DEFAULT_DECISION_MODEL = "jev-latest";
+
+export type DecisionModelProtocol = (typeof DECISION_MODEL_PROTOCOLS)[number];
+
+export function normalizeDecisionModelBaseUrl(value: string): string {
+    const url = new URL(value.trim());
+    let path = url.pathname.replace(/\/+$/, "");
+    for (const suffix of ["/v1/systemone", "/v1"]) {
+        if (path.endsWith(suffix)) {
+            path = path.slice(0, -suffix.length);
+            break;
+        }
+    }
+    url.pathname = path || "/";
+    url.hash = "";
+    return url.toString().replace(/\/+$/, "");
+}
+
+export function decisionModelRequestUrl(baseUrl?: string): string {
+    const normalized = baseUrl?.trim()
+        ? normalizeDecisionModelBaseUrl(baseUrl)
+        : DEFAULT_DECISION_MODEL_BASE_URL;
+    return `${normalized}/v1/systemone`;
+}
+
+/** One decision-model provider configuration. */
+export type DecisionModelConfig = {
+    id: string;
+    name: string;
+    protocol: DecisionModelProtocol;
+    baseUrl?: string;
+    apiKey?: string;
+    model?: string;
+};
+
+export type DecisionModelSelection = {
+    kind: "decision";
+    id: string;
+};
+
+export type DecisionModelTestRequest = Pick<
+    DecisionModelConfig,
+    "protocol" | "baseUrl" | "apiKey" | "model"
+>;
+
+export type DecisionModelTestResult =
+    | { ok: true; model: string }
+    | { ok: false; error: string };
+
+/** Model that reviews tool calls before execution. */
+export type PermissionReviewModel =
+    | "session"
+    | DecisionModelSelection
+    | ModelSelection;
+
 /** Config data object shared across IPC, the core runtime and the main-process store. */
 export type JarvixConfig = {
     providers?: ProviderConfig[];
     selectedModel?: ModelSelection;
     reasoning?: ReasoningLevel;
+    /** Model used for automatic permission review. Defaults to the session model. */
+    permissionReviewModel?: PermissionReviewModel;
+    /** Decision-model provider configurations. */
+    decisionModels?: DecisionModelConfig[];
     language?: Language;
     theme?: Theme;
     /** Collapse consecutive reasoning and tool activity in the transcript. */

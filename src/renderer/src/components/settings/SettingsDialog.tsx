@@ -1,11 +1,21 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { Archive, Cpu, LoaderCircle, Server, Settings2, Sparkles } from "lucide-react";
+import {
+    Archive,
+    Cpu,
+    LoaderCircle,
+    Server,
+    Settings2,
+    SlidersHorizontal,
+    Sparkles
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
+    type DecisionModelConfig,
     DEFAULT_THEME,
     type JarvixConfig,
     type JarvixMcpServerConfig,
     type Language,
+    type PermissionReviewModel,
     type Theme
 } from "../../../../protocol/config.ts";
 import type { ModelSelection, ProviderConfig } from "../../../../protocol/providers.ts";
@@ -14,8 +24,16 @@ import type { JarvixSkillSettings } from "../../../../protocol/skill.ts";
 import { DialogFooter } from "../common/DialogFooter.tsx";
 import { NavigationItem } from "../common/NavigationItem.tsx";
 import { Button } from "../ui/button.tsx";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../ui/dialog.tsx";
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogHeader,
+    DialogTitle
+} from "../ui/dialog.tsx";
+import { AdvancedSettings } from "./AdvancedSettings.tsx";
 import { ArchivedSettings } from "./ArchivedSettings.tsx";
+import { DecisionModelSettings } from "./DecisionModelSettings.tsx";
 import { GeneralSettings } from "./GeneralSettings.tsx";
 import { McpSettings } from "./McpSettings.tsx";
 import { ProviderSettings } from "./providers/ProviderSettings.tsx";
@@ -30,7 +48,20 @@ type SettingsDialogProps = {
     onUnarchiveSession: (sessionId: string) => Promise<boolean>;
 };
 
-type SettingsSection = "model" | "skills" | "mcp" | "archived" | "general";
+type SettingsSection = "model" | "skills" | "mcp" | "archived" | "general" | "advanced";
+
+type SettingsSnapshot = {
+    providers: ProviderConfig[];
+    selectedModel?: ModelSelection;
+    permissionReviewModel: PermissionReviewModel;
+    decisionModels: DecisionModelConfig[];
+    language: Language;
+    theme: Theme;
+    conciseTranscript: boolean;
+    compactionThreshold: string;
+    skills: JarvixSkillSettings;
+    mcpServers: Record<string, JarvixMcpServerConfig>;
+};
 
 const bridge = window.jarvix;
 
@@ -47,6 +78,42 @@ function parseCompactionThreshold(value: string): number | undefined | null {
     return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
+function configSnapshot(
+    config: JarvixConfig | null,
+    i18nLanguage: string
+): SettingsSnapshot {
+    return {
+        providers: config?.providers ?? [],
+        selectedModel: config?.selectedModel,
+        permissionReviewModel: config?.permissionReviewModel ?? "session",
+        decisionModels: config?.decisionModels ?? [],
+        language: config?.language ?? activeLanguage(i18nLanguage),
+        theme: config?.theme ?? DEFAULT_THEME,
+        conciseTranscript: config?.conciseTranscript ?? false,
+        compactionThreshold:
+            config?.contextCompactionThreshold?.toString() ?? "",
+        skills: config?.skills ?? {},
+        mcpServers: config?.mcpServers ?? {}
+    };
+}
+
+function permissionReviewModelExists(
+    model: PermissionReviewModel,
+    providers: readonly ProviderConfig[],
+    decisionModels: readonly DecisionModelConfig[]
+): boolean {
+    if (model === "session") {
+        return true;
+    }
+    if ("kind" in model) {
+        return decisionModels.some((item) => item.id === model.id);
+    }
+    return providers.some((provider) => (
+        provider.id === model.provider
+        && provider.models.some((item) => item.id === model.id)
+    ));
+}
+
 export function SettingsDialog({
     open,
     onOpenChange,
@@ -59,6 +126,12 @@ export function SettingsDialog({
     const [section, setSection] = useState<SettingsSection>("model");
     const [providers, setProviders] = useState<ProviderConfig[]>(config?.providers ?? []);
     const [selectedModel, setSelectedModel] = useState<ModelSelection | undefined>(config?.selectedModel);
+    const [permissionReviewModel, setPermissionReviewModel] = useState<PermissionReviewModel>(
+        config?.permissionReviewModel ?? "session"
+    );
+    const [decisionModels, setDecisionModels] = useState<DecisionModelConfig[]>(
+        config?.decisionModels ?? []
+    );
     const [language, setLanguage] = useState<Language>(activeLanguage(i18n.language));
     const [theme, setTheme] = useState<Theme>(config?.theme ?? DEFAULT_THEME);
     const [conciseTranscript, setConciseTranscript] = useState(
@@ -73,14 +146,18 @@ export function SettingsDialog({
     );
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const [confirmingClose, setConfirmingClose] = useState(false);
 
     useEffect(() => {
         if (!open) {
             setError(null);
+            setConfirmingClose(false);
             return;
         }
         setProviders(config?.providers ?? []);
         setSelectedModel(config?.selectedModel);
+        setPermissionReviewModel(config?.permissionReviewModel ?? "session");
+        setDecisionModels(config?.decisionModels ?? []);
         setLanguage(config?.language ?? activeLanguage(i18n.language));
         setTheme(config?.theme ?? DEFAULT_THEME);
         setConciseTranscript(config?.conciseTranscript ?? false);
@@ -91,8 +168,33 @@ export function SettingsDialog({
         setMcpServers(config?.mcpServers ?? {});
     }, [open, config, i18n.language]);
 
-    async function handleSave(event: FormEvent<HTMLFormElement>): Promise<void> {
-        event.preventDefault();
+    const dirty = JSON.stringify({
+        providers,
+        selectedModel,
+        permissionReviewModel,
+        decisionModels,
+        language,
+        theme,
+        conciseTranscript,
+        compactionThreshold,
+        skills: skillSettings,
+        mcpServers
+    } satisfies SettingsSnapshot) !== JSON.stringify(
+        configSnapshot(config, i18n.language)
+    );
+
+    function requestClose(): void {
+        if (saving) {
+            return;
+        }
+        if (!dirty) {
+            onOpenChange(false);
+            return;
+        }
+        setConfirmingClose(true);
+    }
+
+    async function saveSettings(): Promise<void> {
         if (!bridge || !config || saving) {
             return;
         }
@@ -104,7 +206,12 @@ export function SettingsDialog({
         setSaving(true);
         setError(null);
         try {
-            const { contextCompactionThreshold: _currentThreshold, ...baseConfig } = config;
+            const {
+                contextCompactionThreshold: _currentThreshold,
+                permissionReviewModel: _currentPermissionReviewModel,
+                decisionModels: _currentDecisionModels,
+                ...baseConfig
+            } = config;
             const next = await bridge.setConfig({
                 ...baseConfig,
                 language,
@@ -115,10 +222,18 @@ export function SettingsDialog({
                 ...(threshold !== undefined
                     ? { contextCompactionThreshold: threshold }
                     : {}),
+                ...(permissionReviewModel !== "session"
+                    ? { permissionReviewModel }
+                    : {}),
+                ...(decisionModels.length > 0
+                    ? { decisionModels }
+                    : {}),
                 skills: skillSettings,
                 mcpServers
             });
             onSaved(next);
+            setPermissionReviewModel(next.permissionReviewModel ?? "session");
+            setDecisionModels(next.decisionModels ?? []);
             setLanguage(next.language ?? language);
             setTheme(next.theme ?? DEFAULT_THEME);
             setConciseTranscript(next.conciseTranscript ?? false);
@@ -136,10 +251,24 @@ export function SettingsDialog({
         }
     }
 
+    function handleSave(event: FormEvent<HTMLFormElement>): void {
+        event.preventDefault();
+        void saveSettings();
+    }
+
     const disabled = !bridge || !config || saving;
 
     return (
-        <Dialog open={open} onOpenChange={onOpenChange}>
+        <Dialog
+            open={open}
+            onOpenChange={(next) => {
+                if (next) {
+                    onOpenChange(true);
+                } else {
+                    requestClose();
+                }
+            }}
+        >
             <DialogContent
                 aria-describedby={undefined}
                 data-testid="settings-dialog"
@@ -169,6 +298,13 @@ export function SettingsDialog({
                             testId="settings-section-general"
                         />
                         <SettingsSectionButton
+                            active={section === "advanced"}
+                            icon={<SlidersHorizontal />}
+                            label={t("settings.sections.advanced")}
+                            onClick={() => setSection("advanced")}
+                            testId="settings-section-advanced"
+                        />
+                        <SettingsSectionButton
                             active={section === "skills"}
                             icon={<Sparkles />}
                             label={t("settings.sections.skills")}
@@ -192,7 +328,24 @@ export function SettingsDialog({
                     </nav>
 
                     <div className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-card p-6">
-                        <div className={section === "model" ? undefined : "hidden"}>
+                        <div className={section === "model" ? "flex flex-col gap-8" : "hidden"}>
+                            <DecisionModelSettings
+                                models={decisionModels}
+                                disabled={disabled}
+                                onChange={(next) => {
+                                    setDecisionModels(next);
+                                    setPermissionReviewModel((current) => (
+                                        permissionReviewModelExists(
+                                            current,
+                                            providers,
+                                            next
+                                        )
+                                            ? current
+                                            : "session"
+                                    ));
+                                    setError(null);
+                                }}
+                            />
                             <ProviderSettings
                                 providers={providers}
                                 selectedModel={selectedModel}
@@ -200,6 +353,15 @@ export function SettingsDialog({
                                 onChange={(next, selection) => {
                                     setProviders(next);
                                     setSelectedModel(selection);
+                                    setPermissionReviewModel((current) => (
+                                        permissionReviewModelExists(
+                                            current,
+                                            next,
+                                            decisionModels
+                                        )
+                                            ? current
+                                            : "session"
+                                    ));
                                     setError(null);
                                 }}
                             />
@@ -225,6 +387,18 @@ export function SettingsDialog({
                                 }}
                                 onCompactionThresholdChange={(next) => {
                                     setCompactionThreshold(next);
+                                    setError(null);
+                                }}
+                            />
+                        </div>
+                        <div className={section === "advanced" ? undefined : "hidden"}>
+                            <AdvancedSettings
+                                permissionReviewModel={permissionReviewModel}
+                                providers={providers}
+                                decisionModels={decisionModels}
+                                disabled={disabled}
+                                onChange={(next) => {
+                                    setPermissionReviewModel(next);
                                     setError(null);
                                 }}
                             />
@@ -265,7 +439,7 @@ export function SettingsDialog({
                         type="button"
                         variant="outline"
                         disabled={saving}
-                        onClick={() => onOpenChange(false)}
+                        onClick={requestClose}
                         data-testid="settings-cancel"
                     >
                         {t("settings.cancel")}
@@ -276,6 +450,54 @@ export function SettingsDialog({
                     </Button>
                 </DialogFooter>
             </DialogContent>
+            <Dialog
+                open={confirmingClose}
+                onOpenChange={(next) => {
+                    if (!next) setConfirmingClose(false);
+                }}
+            >
+                <DialogContent
+                    aria-describedby="settings-unsaved-description"
+                    className="sm:max-w-md"
+                >
+                    <DialogHeader>
+                        <DialogTitle>{t("settings.unsaved.title")}</DialogTitle>
+                        <DialogDescription id="settings-unsaved-description">
+                            {t("settings.unsaved.description")}
+                        </DialogDescription>
+                    </DialogHeader>
+                    <DialogFooter className="gap-2">
+                        <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => setConfirmingClose(false)}
+                        >
+                            {t("settings.cancel")}
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => {
+                                setConfirmingClose(false);
+                                onOpenChange(false);
+                            }}
+                            data-testid="settings-discard"
+                        >
+                            {t("settings.unsaved.discard")}
+                        </Button>
+                        <Button
+                            type="button"
+                            onClick={() => {
+                                setConfirmingClose(false);
+                                void saveSettings();
+                            }}
+                            data-testid="settings-save-before-close"
+                        >
+                            {t("settings.save")}
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
         </Dialog>
     );
 }

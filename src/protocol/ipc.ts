@@ -1,4 +1,8 @@
-import type { JarvixConfig } from "./config.ts";
+import type {
+    DecisionModelTestRequest,
+    DecisionModelTestResult,
+    JarvixConfig
+} from "./config.ts";
 import type { JarvixEvent } from "./event.ts";
 import type { JarvixPathCompletionResult } from "./path-completion.ts";
 import type { PermissionMode } from "./permission.ts";
@@ -30,6 +34,7 @@ export const IPC_CHANNELS = {
     skillLoad: "jarvix:skill:load",
     catalogGet: "jarvix:catalog:get",
     providerModelsSync: "jarvix:provider-models:sync",
+    decisionModelTest: "jarvix:decision-model:test",
     usageStats: "jarvix:usage:stats",
     projectCreate: "jarvix:project:create",
     projectsList: "jarvix:projects:list",
@@ -78,6 +83,7 @@ export type JarvixBridge = {
     getConfig(): Promise<JarvixConfig>;
     getModelCatalog(force?: boolean): Promise<ModelCatalog>;
     syncProviderModels(provider: ProviderModelSyncRequest): Promise<ModelDefinition[]>;
+    testDecisionModel(request: DecisionModelTestRequest): Promise<DecisionModelTestResult>;
     getUsageStats(query: UsageAuditQuery): Promise<UsageStats>;
     setConfig(config: JarvixConfig): Promise<JarvixConfig>;
     listSkills(

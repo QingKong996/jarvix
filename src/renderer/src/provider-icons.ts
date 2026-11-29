@@ -21,6 +21,7 @@ const aliases: Record<string, string> = {
     kilo: "kilocode",
     moonshotai: "moonshot",
     siliconflow: "siliconcloud",
+    typesafe: "typesafeai",
     xiaomi: "xiaomimimo",
     zhipuai: "zhipu"
 };
@@ -76,6 +77,27 @@ export function resolveProviderIcon(
             if (icon) return icon;
             parts.pop();
         }
+    }
+    return undefined;
+}
+
+export function resolveProviderIconForEndpoint(
+    endpoint: string,
+    catalog: ProviderIconCatalog = bundledCatalog
+): ProviderIcon | undefined {
+    let hostname: string;
+    try {
+        hostname = new URL(endpoint).hostname.toLowerCase();
+    } catch {
+        return undefined;
+    }
+    const labels = hostname.split(".").filter(Boolean).slice(0, -1);
+    const candidates = labels
+        .filter((label) => !["api", "www", "app"].includes(label))
+        .reverse();
+    for (const candidate of candidates) {
+        const icon = resolveProviderIcon(candidate, "", catalog);
+        if (icon) return icon;
     }
     return undefined;
 }

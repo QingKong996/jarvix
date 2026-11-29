@@ -21,6 +21,7 @@ import {
 import type { JarvixSkillListScope } from "../protocol/skill.ts";
 import { usageAuditQuerySchema } from "../protocol/usage.ts";
 import { mainLogger } from "./logger.ts";
+import { testDecisionModel } from "./services/decision-model-test.ts";
 import type { ModelCatalogService } from "./services/model-catalog.ts";
 import { syncProviderModels } from "./services/provider-model-sync.ts";
 import { completePaths, describePaths } from "./services/path-completion.ts";
@@ -30,6 +31,7 @@ import type { MainWindowController } from "./window.ts";
 const SLOW_IPC_MS = 1_000;
 const log = mainLogger("ipc");
 const providerLog = mainLogger("provider");
+const decisionModelLog = mainLogger("decision-model");
 
 export type IpcDependencies = {
     jarvix: Jarvix;
@@ -236,6 +238,11 @@ export function registerIpc(dependencies: IpcDependencies): void {
     handle(IPC_CHANNELS.providerModelsSync, (event, provider: unknown) => {
         assertSender(event);
         return syncProviderModels(provider, fetch, providerLog);
+    });
+
+    handle(IPC_CHANNELS.decisionModelTest, (event, request: unknown) => {
+        assertSender(event);
+        return testDecisionModel(request, fetch, decisionModelLog);
     });
 
     handle(IPC_CHANNELS.usageStats, (event, payload: unknown) => {

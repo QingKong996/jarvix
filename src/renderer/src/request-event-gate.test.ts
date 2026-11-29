@@ -90,6 +90,31 @@ test("keeps a session rename after a stop", () => {
     }])).toEqual([{ type: "session.renamed", name: "Renamed" }]);
 });
 
+test("keeps permission review lifecycle events after a stop", () => {
+    const gate = new RequestEventGate();
+    gate.pause("session-1");
+    const reviewEvents: JarvixEvent[] = [{
+        type: "permission.review.start",
+        reviewId: "review-1",
+        toolCallId: "call-1",
+        toolName: "exec_command",
+        model: "Test / Test",
+        source: "llm",
+        startedAt: 1
+    }, {
+        type: "permission.review.end",
+        reviewId: "review-1",
+        toolCallId: "call-1",
+        toolName: "exec_command",
+        outcome: "denied",
+        reason: "Unsafe command.",
+        durationMs: 10,
+        endedAt: 11
+    }];
+
+    expect(gate.filter("session-1", reviewEvents)).toEqual(reviewEvents);
+});
+
 test("waits for the next request start before forwarding ordinary events", () => {
     const gate = new RequestEventGate();
     gate.pause("session-1");

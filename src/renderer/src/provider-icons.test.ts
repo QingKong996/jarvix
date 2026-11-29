@@ -1,5 +1,9 @@
 import { expect, test } from "vitest";
-import { createProviderIconCatalog, resolveProviderIcon } from "./provider-icons.ts";
+import {
+    createProviderIconCatalog,
+    resolveProviderIcon,
+    resolveProviderIconForEndpoint
+} from "./provider-icons.ts";
 
 const catalog = createProviderIconCatalog([
     "newvendor",
@@ -9,7 +13,9 @@ const catalog = createProviderIconCatalog([
     "minimax-color",
     "ai302",
     "siliconcloud-color",
-    "ling-color"
+    "ling-color",
+    "typesafeai",
+    "deepseek-color"
 ].map((name) => ({
     path: `/icons/${name}.svg`,
     url: `/provider-icons/${name}.svg`
@@ -30,6 +36,21 @@ test("matches provider IDs and names against bundled icons", () => {
         .toBe("siliconcloud-color");
     expect(resolveProviderIcon("absent", "Absent Brand", catalog)).toBeUndefined();
     expect(resolveProviderIcon("custom:newvendor", "New Vendor", catalog)).toBeUndefined();
+});
+
+test("matches provider icons from endpoints", () => {
+    expect(resolveProviderIconForEndpoint(
+        "https://api.typesafe.ai/v1",
+        catalog
+    )?.name).toBe("typesafeai");
+    expect(resolveProviderIconForEndpoint(
+        "https://api.deepseek.com/v1",
+        catalog
+    )?.name).toBe("deepseek-color");
+    expect(resolveProviderIconForEndpoint(
+        "https://example.invalid/v1",
+        catalog
+    )).toBeUndefined();
 });
 
 test("prefers brands over shorter matches and excludes text artwork", () => {

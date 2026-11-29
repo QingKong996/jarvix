@@ -18,15 +18,21 @@ import {
     modelSelectionSchema,
     providerConfigSchema,
     resolveConfiguredModel,
-    resolveReasoningLevel
+    resolveReasoningLevel,
+    type ProviderConfig
 } from "../../protocol/providers.ts";
 import {
+    DECISION_MODEL_PROTOCOLS,
     DEFAULT_THEME,
     MCP_SERVER_TRANSPORTS,
     SUPPORTED_LANGUAGES,
     SUPPORTED_THEMES,
+    normalizeDecisionModelBaseUrl,
+    type DecisionModelConfig,
+    type DecisionModelSelection,
     type JarvixConfig,
     type Language,
+    type PermissionReviewModel,
     type Theme
 } from "../../protocol/config.ts";
 
@@ -38,6 +44,45 @@ export type ConfigDefaults = {
 const CONFIG_DIRECTORY_NAME = ".jarvix";
 const CONFIG_FILE_NAME = "config.json";
 const MAX_CONFIG_FILE_BYTES = 1024 * 1024;
+
+const decisionSelectionSchema = z.object({
+    kind: z.literal("decision"),
+    id: z.string().trim().min(1)
+}).strict();
+
+const permissionReviewModelSchema = z.union([
+    z.literal("session"),
+    // Legacy value written before decision models became selectable instances.
+    z.literal("decision"),
+    decisionSelectionSchema,
+    modelSelectionSchema
+]);
+
+const decisionBaseUrlSchema = z.url().refine(
+    (value) => /^https?:$/.test(new URL(value).protocol),
+    "Expected an HTTP URL"
+);
+
+const decisionModelSchema = z.object({
+    id: z.string().trim().min(1),
+    name: z.string().trim().min(1),
+    protocol: z.enum(DECISION_MODEL_PROTOCOLS),
+    baseUrl: decisionBaseUrlSchema.optional(),
+    apiKey: z.string().trim().optional(),
+    model: z.string().trim().optional()
+}).strict();
+
+const decisionModelsSchema = z.array(decisionModelSchema).refine(
+    (models) => new Set(models.map((model) => model.id)).size === models.length,
+    "Duplicate decision model IDs"
+);
+
+const legacyDecisionModelSchema = z.object({
+    apiKey: z.string().trim().optional(),
+    model: z.string().trim().optional()
+}).strict();
+
+type LegacyDecisionModelConfig = z.infer<typeof legacyDecisionModelSchema>;
 
 export type ConfigPaths = {
     directory: string;
@@ -151,6 +196,11 @@ function configSchema(defaults: ConfigDefaults) {
             ).optional(),
             selectedModel: modelSelectionSchema.optional(),
             reasoning: z.enum(REASONING_LEVELS).optional(),
+            permissionReviewModel: permissionReviewModelSchema
+                .optional()
+                .catch(undefined),
+            decisionModels: decisionModelsSchema.optional(),
+            decisionModel: legacyDecisionModelSchema.optional().catch(undefined),
             language: z.enum(SUPPORTED_LANGUAGES).catch(defaults.language),
             theme: z.enum(SUPPORTED_THEMES).catch(defaults.theme),
             conciseTranscript: z.boolean().catch(false).optional(),
@@ -174,6 +224,9 @@ function configSchema(defaults: ConfigDefaults) {
             providers,
             selectedModel,
             reasoning,
+            permissionReviewModel,
+            decisionModels,
+            decisionModel,
             conciseTranscript,
             contextCompactionThreshold,
             skills,
@@ -184,10 +237,25 @@ function configSchema(defaults: ConfigDefaults) {
             const nextReasoning = resolved || reasoning
                 ? resolveReasoningLevel(resolved?.model, reasoning)
                 : undefined;
+            const nextDecisionModels = normalizeDecisionModels(
+                decisionModels,
+                decisionModel
+            );
+            const nextPermissionReviewModel = normalizePermissionReviewModel(
+                providers,
+                nextDecisionModels,
+                permissionReviewModel
+            );
             return {
                 ...(providers ? { providers } : {}),
                 ...(nextSelection ? { selectedModel: nextSelection } : {}),
                 ...(nextReasoning ? { reasoning: nextReasoning } : {}),
+                ...(nextPermissionReviewModel
+                    ? { permissionReviewModel: nextPermissionReviewModel }
+                    : {}),
+                ...(nextDecisionModels
+                    ? { decisionModels: nextDecisionModels }
+                    : {}),
                 ...(conciseTranscript !== undefined
                     ? { conciseTranscript }
                     : {}),
@@ -204,6 +272,69 @@ function configSchema(defaults: ConfigDefaults) {
                 theme
             };
         });
+}
+
+function normalizePermissionReviewModel(
+    providers: readonly ProviderConfig[] | undefined,
+    decisionModels: readonly DecisionModelConfig[] | undefined,
+    model: PermissionReviewModel | "decision" | undefined
+): PermissionReviewModel | undefined {
+    if (model === undefined || model === "session") {
+        return undefined;
+    }
+    if (model === "decision") {
+        const first = decisionModels?.[0];
+        if (!first) {
+            return undefined;
+        }
+        const selection: DecisionModelSelection = {
+            kind: "decision",
+            id: first.id
+        };
+        return selection;
+    }
+    if ("kind" in model) {
+        return decisionModels?.some((item) => item.id === model.id)
+            ? model
+            : undefined;
+    }
+    const provider = providers?.find((item) => item.id === model.provider);
+    if (!provider?.models.some((item) => item.id === model.id)) {
+        return undefined;
+    }
+    return model;
+}
+
+function normalizeDecisionModels(
+    models: DecisionModelConfig[] | undefined,
+    legacy: LegacyDecisionModelConfig | undefined
+): DecisionModelConfig[] | undefined {
+    const normalized = models?.map((model) => {
+        const next: DecisionModelConfig = {
+            id: model.id,
+            name: model.name,
+            protocol: model.protocol
+        };
+        if (model.baseUrl) {
+            next.baseUrl = normalizeDecisionModelBaseUrl(model.baseUrl);
+        }
+        if (model.apiKey) next.apiKey = model.apiKey;
+        if (model.model) next.model = model.model;
+        return next;
+    });
+    if (normalized && normalized.length > 0) {
+        return normalized;
+    }
+    if (!legacy?.apiKey && !legacy?.model) {
+        return undefined;
+    }
+    return [{
+        id: "typesafe",
+        name: "TypeSafe",
+        protocol: "typesafe-system-one",
+        ...(legacy.apiKey ? { apiKey: legacy.apiKey } : {}),
+        ...(legacy.model ? { model: legacy.model } : {})
+    }];
 }
 
 function mcpServerConfigSchema() {

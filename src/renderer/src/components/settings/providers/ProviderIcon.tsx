@@ -1,10 +1,19 @@
 import { useState } from "react";
 import { Cpu } from "lucide-react";
-import { resolveProviderIcon } from "../../../provider-icons.ts";
+import {
+    resolveProviderIcon,
+    resolveProviderIconForEndpoint
+} from "../../../provider-icons.ts";
 
-export function ProviderIcon({ id, name }: { id: string; name: string }) {
+export function ProviderIcon({ id, name, endpoint }: {
+    id: string;
+    name: string;
+    endpoint?: string;
+}) {
     const [failedSource, setFailedSource] = useState<string>();
-    const icon = resolveProviderIcon(id, name);
+    const icon = endpoint
+        ? resolveProviderIconForEndpoint(endpoint)
+        : resolveProviderIcon(id, name);
     if (!icon || failedSource === icon.url) {
         return <Cpu aria-hidden="true" className="size-5 shrink-0 text-muted-foreground" />;
     }

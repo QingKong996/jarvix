@@ -2,8 +2,11 @@ import { expect, test, vi } from "vitest";
 import type {
     LlmImageContent,
     LlmMessage,
+    LlmModelInfo,
     LlmToolCallBlock
 } from "../../../protocol/llm.ts";
+import type { JarvixEvent } from "../../../protocol/event.ts";
+import { providerConfigSchema } from "../../../protocol/providers.ts";
 import type { ToolExecutor } from "../../../runtime/tools/index.ts";
 import { createGenericToolCallViewData } from "../../../runtime/tools/tool-view.ts";
 import {
@@ -135,4 +138,111 @@ test("classifies structured tool failures without exposing tool output", async (
         cases.map(([, errorCode]) => errorCode)
     );
     expect(JSON.stringify(finished)).not.toContain("unexpected failure");
+});
+
+test("emits permission review lifecycle events", async () => {
+    const model: LlmModelInfo = {
+        provider: "test",
+        id: "review-model",
+        name: "Review",
+        reasoning: false,
+        contextWindow: 1_000,
+        maxTokens: 100
+    };
+    const provider = providerConfigSchema.parse({
+        id: model.provider,
+        name: "Test",
+        protocol: "openai-completions",
+        baseUrl: "http://localhost:8080/v1",
+        models: [{ id: model.id, name: model.name }]
+    });
+    const events: JarvixEvent[] = [];
+    const tools: ToolExecutor = {
+        definitions: [{
+            name: "exec_command",
+            description: "Run a command",
+            parameters: { type: "object", properties: {} }
+        }],
+        handles: (name) => name === "exec_command",
+        execute: async (call) => ({
+            content: "ok",
+            data: createGenericToolCallViewData(call.name, call.arguments, "completed"),
+            isError: false,
+            endReason: "exited"
+        }),
+        stop: async () => [],
+        dispose: () => undefined
+    };
+    const runner = new ToolCallRunner({
+        tools,
+        permission: () => "auto-review",
+        append: () => undefined,
+        queueBackgroundExitNotice: () => undefined
+    });
+    const runtime = {
+        llm: {
+            getModel: () => model,
+            stream: () => (async function* () {
+                yield { type: "start" as const };
+                yield {
+                    type: "done" as const,
+                    message: {
+                        role: "assistant" as const,
+                        content: [{
+                            type: "text" as const,
+                            text: '{"approved":true,"reason":"Scoped command."}'
+                        }],
+                        provider: model.provider,
+                        model: model.id,
+                        api: "test",
+                        usage: {
+                            inputTokens: 0,
+                            outputTokens: 0,
+                            cacheReadTokens: 0,
+                            cacheWriteTokens: 0,
+                            totalTokens: 0,
+                            cost: 0
+                        },
+                        stopReason: "stop" as const,
+                        timestamp: 1
+                    }
+                };
+            })()
+        },
+        config: {
+            providers: [provider],
+            selectedModel: { provider: model.provider, id: model.id }
+        },
+        workingDirectories: [],
+        emit: (event: JarvixEvent) => events.push(event)
+    } as unknown as SessionRuntime;
+
+    try {
+        await runner.execute({
+            type: "toolCall",
+            id: "call-review",
+            name: "exec_command",
+            arguments: { command: "npm test" }
+        }, runtime, new AbortController().signal);
+    } finally {
+        runner.dispose();
+    }
+
+    expect(events).toContainEqual(expect.objectContaining({
+        type: "permission.review.start",
+        reviewId: "call-review",
+        toolName: "exec_command",
+        model: "Test / Review",
+        source: "llm",
+        startedAt: expect.any(Number)
+    }));
+    expect(events).toContainEqual(expect.objectContaining({
+        type: "permission.review.end",
+        reviewId: "call-review",
+        toolName: "exec_command",
+        outcome: "approved",
+        reason: "Scoped command.",
+        durationMs: expect.any(Number),
+        endedAt: expect.any(Number)
+    }));
 });
