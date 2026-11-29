@@ -9,18 +9,12 @@ import {
     applyParsedPatch,
     formatPatchChanges,
     formatPatchSummary,
-    patchWriteTargets,
     type AffectedPaths
 } from "./apply-patch-engine.ts";
 import {
     ApplyPatchParseError,
     parseApplyPatch
 } from "./apply-patch-parser.ts";
-import type {
-    PathAccessDecision,
-    PathAccessGuard
-} from "../../../core/execution/sandbox.ts";
-import { formatSandboxViolations } from "../../../core/permissions/violations.ts";
 import type {
     ToolExecutionResult,
     ToolExecutionObserver,
@@ -81,18 +75,15 @@ export const APPLY_PATCH_TOOL_DEFINITIONS: readonly LlmToolDefinition[] = [{
 
 export type ApplyPatchToolOptions = {
     defaultCwd?: string | (() => string | undefined);
-    sandbox?: PathAccessGuard;
 };
 
 /** Executes OpenAI apply_patch hunks against the local filesystem. */
 export class ApplyPatchTool implements ToolExecutor {
     readonly definitions = APPLY_PATCH_TOOL_DEFINITIONS;
     private readonly defaultCwd?: string | (() => string | undefined);
-    private readonly sandbox?: PathAccessGuard;
 
     constructor(options: ApplyPatchToolOptions = {}) {
         this.defaultCwd = options.defaultCwd;
-        this.sandbox = options.sandbox;
     }
 
     handles(name: string): boolean {
@@ -121,29 +112,6 @@ export class ApplyPatchTool implements ToolExecutor {
         }
 
         const cwd = this.resolveCwd(arguments_.data.cwd);
-        const targets = patchWriteTargets(parsed, cwd);
-        let decisions: readonly PathAccessDecision[];
-        try {
-            decisions = this.sandbox
-                ? this.sandbox.authorizeWrites(
-                    targets.map((target) => target.path)
-                )
-                : targets.map((target): PathAccessDecision => ({
-                    allowed: true,
-                    path: target.path
-                }));
-        } catch (error) {
-            return failedResult(call, `Failed to check sandbox policy: ${errorMessage(error)}`);
-        }
-        const denied = decisions.flatMap((decision, index) => {
-            const target = targets[index];
-            return target && !decision.allowed
-                ? [{ decision, target }]
-                : [];
-        });
-        if (denied.length > 0) {
-            return sandboxDeniedResult(call, arguments_.data, denied);
-        }
 
         try {
             const affected = await applyParsedPatch(parsed, cwd, signal);
@@ -198,40 +166,6 @@ function failedResult(call: LlmToolCallBlock, message: string): ToolExecutionRes
     return {
         content: message,
         data: { ...data, output: message },
-        isError: true,
-        endReason: "exited"
-    };
-}
-
-function sandboxDeniedResult(
-    call: LlmToolCallBlock,
-    arguments_: z.infer<typeof applyPatchArguments>,
-    denied: ReadonlyArray<{
-        decision: Extract<PathAccessDecision, { allowed: false }>;
-        target: {
-            path: string;
-            operation: string;
-        };
-    }>
-): ToolExecutionResult {
-    const invocationId = call.id;
-    const lines = denied.map(({ decision, target }) =>
-        `apply_patch ${invocationId} blocked ${target.operation} ${decision.path}: ${decision.reason}`
-    );
-    const output = [
-        `Apply patch blocked by the sandbox policy (invocation ${invocationId}).`,
-        formatSandboxViolations(lines)
-    ].join("\n");
-    const data: ApplyPatchView = {
-        kind: "apply_patch",
-        patch: arguments_.patch,
-        cwd: arguments_.cwd,
-        output,
-        status: "failed"
-    };
-    return {
-        content: output,
-        data,
         isError: true,
         endReason: "exited"
     };

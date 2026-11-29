@@ -544,9 +544,9 @@ test("hides the leading environment snapshot and renders user reminders as syste
         type: "session.loaded",
         messages: [{
             role: "system",
-            content: "<environment_context>\n- permission: read-only\n</environment_context>",
+            content: "<environment_context>\n- permission: auto-review\n</environment_context>",
             context: "environment",
-            environmentKey: "[\"read-only\",[]]",
+            environmentKey: "[\"auto-review\",[]]",
             timestamp: 1
         }, {
             role: "user",

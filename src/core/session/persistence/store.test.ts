@@ -173,9 +173,9 @@ test("round-trips context reminder and environment markers", () => {
     const created = createSession({ projectId: PROJECT_ID }, SESSION_NAME, directory);
     const environment = {
         role: "system" as const,
-        content: "<environment_context>\n- permission: read-only\n</environment_context>",
+        content: "<environment_context>\n- permission: auto-review\n</environment_context>",
         context: "environment" as const,
-        environmentKey: "[\"read-only\",[]]",
+        environmentKey: "[\"auto-review\",[]]",
         timestamp: 2
     };
     const reminder: LlmUserMessage = {
@@ -438,7 +438,7 @@ test("loadSession returns null for an unknown id", () => {
     expect(loadSession("00000000-0000-4000-8000-000000000000", join(base, "missing"))).toBeNull();
 });
 
-test("loadSession defaults legacy sessions to project-read-write", () => {
+test("loadSession defaults legacy sessions to auto-review", () => {
     const directory = join(base, "legacy-header");
     const id = "legacy-session";
     mkdirSync(directory, { recursive: true });
@@ -455,7 +455,7 @@ test("loadSession defaults legacy sessions to project-read-write", () => {
         id,
         name: "Legacy session",
         status: "active",
-        permission: "project-read-write"
+        permission: DEFAULT_PERMISSION_MODE
     });
 });
 
@@ -573,9 +573,9 @@ test("updateSessionPermission writes a sidecar and preserves messages", () => {
     const created = createSession({ projectId: PROJECT_ID }, SESSION_NAME, directory);
     appendSessionMessage(created.meta.id, userMessage, directory);
 
-    const meta = updateSessionPermission(created.meta.id, "project-read-write", directory);
+    const meta = updateSessionPermission(created.meta.id, "full-access", directory);
 
-    expect(meta.permission).toBe("project-read-write");
+    expect(meta.permission).toBe("full-access");
     expect(loadSession(created.meta.id, directory)).toEqual({
         meta,
         messages: [userMessage]

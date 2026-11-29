@@ -63,7 +63,6 @@
     "ws": "^8.22.2"
   },
   "dependencies": {
-    "@anthropic-ai/sandbox-runtime": "^0.0.83",
     "@earendil-works/pi-ai": "^1.5.1",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@streamdown/cjk": "^1.0.4",

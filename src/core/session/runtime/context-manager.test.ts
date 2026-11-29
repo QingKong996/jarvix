@@ -45,7 +45,7 @@ test("exposes skills, environment, and AGENTS.md as snapshot sources", () => {
         const catalog = new SkillCatalog({ homeDirectory: home });
         const discover = vi.spyOn(catalog, "discover");
         const manager = new DefaultContextManager(
-            () => "read-only",
+            () => "auto-review",
             undefined,
             new AgentInstructions({ homeDirectory: home }),
             catalog
@@ -74,7 +74,7 @@ test("exposes skills, environment, and AGENTS.md as snapshot sources", () => {
 });
 
 test("prepares requests without assembling context sources", () => {
-    const manager = new DefaultContextManager(() => "read-only");
+    const manager = new DefaultContextManager(() => "auto-review");
     const user = {
         role: "user" as const,
         content: "hello",
@@ -91,7 +91,7 @@ test("prepares requests without assembling context sources", () => {
 });
 
 test("only changes the system prompt for goal continuation", () => {
-    const manager = new DefaultContextManager(() => "read-only");
+    const manager = new DefaultContextManager(() => "auto-review");
     const user = {
         role: "user" as const,
         content: "hello",
@@ -107,7 +107,7 @@ test("only changes the system prompt for goal continuation", () => {
 });
 
 test("hides all injected messages from visible history", () => {
-    const manager = new DefaultContextManager(() => "read-only");
+    const manager = new DefaultContextManager(() => "auto-review");
     const environment = {
         role: "system" as const,
         content: "environment",

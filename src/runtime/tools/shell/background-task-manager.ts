@@ -1,5 +1,4 @@
 import type { LlmToolCallBlock, LlmToolDefinition } from "../../../protocol/llm.ts";
-import { appendSandboxViolations } from "../../../core/permissions/violations.ts";
 import {
     ShellTool,
     type ShellSessionBudget,
@@ -108,12 +107,10 @@ export class BackgroundTaskManager implements ToolExecutor {
             const error = exit?.error
                 ?? (exit ? null : "Process state was unavailable during shutdown.");
             const exitCode = exit?.exitCode ?? null;
-            const violations = exit?.violations ?? [];
-            const intercepted = exit?.intercepted ?? false;
-            const unreadOutput = appendSandboxViolations(exit?.unreadOutput ?? "", violations);
+            const unreadOutput = exit?.unreadOutput ?? "";
             const state: ToolTaskState = {
                 ...task.state,
-                status: error || exitCode !== 0 || intercepted ? "failed" : "completed",
+                status: error || exitCode !== 0 ? "failed" : "completed",
                 exitCode,
                 error,
                 unreadCharacters: unreadOutput.length,
@@ -128,13 +125,10 @@ export class BackgroundTaskManager implements ToolExecutor {
                     type: "tool.end",
                     toolCallId: subscription.toolCallId,
                     toolName: subscription.toolName,
-                    data: withViolations(
-                        {
-                            ...subscription.data,
-                            status: failed ? "failed" : "completed"
-                        },
-                        violations
-                    ),
+                    data: {
+                        ...subscription.data,
+                        status: failed ? "failed" : "completed"
+                    },
                     isError: failed,
                     endReason: "terminated"
                 });
@@ -211,10 +205,10 @@ export class BackgroundTaskManager implements ToolExecutor {
         }
         task.unwatch?.();
         task.unwatch = null;
-        const unreadOutput = appendSandboxViolations(exit.unreadOutput, exit.violations);
+        const unreadOutput = exit.unreadOutput;
         task.state = {
             ...task.state,
-            status: exit.error || exit.exitCode !== 0 || exit.intercepted ? "failed" : "completed",
+            status: exit.error || exit.exitCode !== 0 ? "failed" : "completed",
             exitCode: exit.exitCode,
             error: exit.error,
             unreadCharacters: unreadOutput.length,
@@ -225,13 +219,10 @@ export class BackgroundTaskManager implements ToolExecutor {
         const subscriptions = task.subscriptions.splice(0);
         const isError = task.state.status === "failed";
         for (const subscription of subscriptions) {
-            const completed: ToolCallViewData = withViolations(
-                {
-                    ...subscription.data,
-                    status: isError ? "failed" : "completed"
-                },
-                exit.violations
-            );
+            const completed: ToolCallViewData = {
+                ...subscription.data,
+                status: isError ? "failed" : "completed"
+            };
             setTimeout(() => {
                 subscription.onBackgroundEnd?.({
                     taskId: task.state.id,
@@ -273,12 +264,4 @@ export class BackgroundTaskManager implements ToolExecutor {
 function taskState(snapshot: ToolTaskSnapshot): ToolTaskState {
     const { output: _output, ...state } = snapshot;
     return state;
-}
-
-function withViolations(
-    data: ToolCallViewData,
-    violations: readonly string[]
-): ToolCallViewData {
-    const output = appendSandboxViolations(data.output, violations);
-    return output === data.output ? data : { ...data, output };
 }

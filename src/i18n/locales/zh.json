@@ -136,21 +136,13 @@
             "title": "应如何批准 Jarvix 操作？",
             "updateFailed": "无法更新会话权限。",
             "options": {
-                "readOnly": {
-                    "label": "只读",
-                    "description": "可查看文件并执行只读命令，但不能修改文件"
-                },
-                "projectReadWrite": {
-                    "label": "项目内读写",
-                    "description": "可读取和修改当前项目中的文件"
+                "autoReview": {
+                    "label": "自动审核",
+                    "description": "执行前自动审核会改变状态的操作"
                 },
                 "fullAccess": {
                     "label": "完全访问",
                     "description": "可不受限制地访问互联网和你电脑上的任何文件"
-                },
-                "autoReview": {
-                    "label": "自动审核",
-                    "description": "在项目沙箱中执行，并自动审核额外访问权限请求"
                 }
             }
         }
@@ -324,28 +316,6 @@
         "streaming": "思考中…",
         "label": "思考过程"
     },
-    "permissionRequest": {
-        "title": "请求额外权限",
-        "description": "Agent 请求临时调整以下域名和目录的访问权限。批准仅对当前会话生效，退出应用后失效。",
-        "domains": "域名",
-        "directories": "目录",
-        "action": {
-            "enable": "启用",
-            "disable": "禁用"
-        },
-        "access": {
-            "read": "读取",
-            "write": "写入"
-        },
-        "approve": "批准",
-        "cancel": "取消",
-        "respondFailed": "无法提交权限请求结果。",
-        "status": {
-            "pending": "等待批准…",
-            "approved": "已批准",
-            "cancelled": "已取消"
-        }
-    },
     "tools": {
         "execCommand": "执行命令",
         "writeStdin": "写入 Shell",
@@ -510,21 +480,6 @@
         },
         "save": "保存",
         "cancel": "取消"
-    },
-    "sandbox": {
-        "activity": {
-            "prewarming": "正在预热沙箱 {{completed}}/{{total}}",
-            "preparing": "正在准备沙箱…"
-        },
-        "setup": {
-            "title": "需要安装 Windows 沙箱",
-            "message": "安装 Windows 沙箱需要管理员权限。",
-            "install": "安装",
-            "installing": "正在安装…",
-            "dismiss": "稍后",
-            "cancelledMessage": "Windows 沙箱未安装，系统未做任何更改。",
-            "failedMessage": "安装程序未能完成 Windows 沙箱配置。"
-        }
     },
     "markdown": {
         "footnoteLabel": "脚注",

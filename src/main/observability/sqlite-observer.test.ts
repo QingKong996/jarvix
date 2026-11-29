@@ -40,7 +40,7 @@ test("persists run, turn, and tool records", () => {
             startedAtMs: 1_000,
             provider: "test-provider",
             model: "test-model",
-            permission: "workspace-write",
+            permission: "auto-review",
             promptChars: 12,
             historyMessagesAtStart: 3,
             contextWindow: 200_000,

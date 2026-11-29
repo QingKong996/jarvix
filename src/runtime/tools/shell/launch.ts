@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import type { SandboxShell } from "../../../core/execution/sandbox.ts";
 
 export type ShellLaunch = {
     command: string;
@@ -8,18 +7,6 @@ export type ShellLaunch = {
 };
 
 const WINDOWS_POWERSHELL = findWindowsPowerShell();
-
-export function sandboxBinShell(): SandboxShell | undefined {
-    if (process.platform === "win32") {
-        return WINDOWS_POWERSHELL
-            ? {
-                exe: WINDOWS_POWERSHELL,
-                args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]
-            }
-            : "cmd";
-    }
-    return process.env.SHELL || undefined;
-}
 
 export function shellLaunch(command: string): ShellLaunch {
     if (process.platform === "win32") {

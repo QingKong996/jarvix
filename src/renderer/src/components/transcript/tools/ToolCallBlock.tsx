@@ -13,7 +13,6 @@ import {
 import { ApplyPatchDiff } from "./ApplyPatchDiff.tsx";
 import { ShellToolCall } from "./ShellToolCall.tsx";
 import { LocalTimeToolCall, SleepToolCall } from "./TimeToolCall.tsx";
-import { PermissionRequestToolCall } from "./PermissionRequestToolCall.tsx";
 import { ViewImageToolCall } from "./ViewImageToolCall.tsx";
 import { AnimatedCollapsibleContent, Collapsible, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -39,10 +38,6 @@ export function ToolCallBlock({ toolName, data, endReason }: ToolCallBlockProps)
             setOpen(false);
         }
     }, [active, staysExpanded]);
-
-    if (data.kind === "permission.request") {
-        return <PermissionRequestToolCall data={data} />;
-    }
 
     return (
         <Collapsible open={open} onOpenChange={setOpen} className="flex flex-col gap-1.5">

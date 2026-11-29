@@ -18,7 +18,6 @@ import type {
 } from "../../../protocol/session.ts";
 import { clearBackgroundTasks } from "../background-tasks/store.ts";
 import { hydrate } from "../components/transcript/state/transcript-store.ts";
-import type { ActivePermissionRequest } from "../permission-request-state.ts";
 
 export type SessionActionsOptions = {
     bridge: JarvixBridge | undefined;
@@ -29,9 +28,7 @@ export type SessionActionsOptions = {
     setContextUsage: Dispatch<SetStateAction<JarvixContextUsage | null>>;
     activeSessionIdRef: RefObject<string | null>;
     hasUserMessagesRef: RefObject<boolean>;
-    permissionRequestRef: RefObject<ActivePermissionRequest | null>;
     activateSession: (session: JarvixSession | null) => void;
-    clearPermissionRequest: (sessionId?: string, requestId?: string) => void;
     releaseSession: (sessionId: string | null) => void;
     updateContextState: (context: JarvixSessionContext) => void;
     updatePermissionState: (permission: PermissionMode) => void;
@@ -52,9 +49,7 @@ export function useSessionActions(options: SessionActionsOptions) {
         setContextUsage,
         activeSessionIdRef,
         hasUserMessagesRef,
-        permissionRequestRef,
         activateSession,
-        clearPermissionRequest,
         releaseSession,
         updateContextState,
         updatePermissionState,
@@ -73,7 +68,6 @@ export function useSessionActions(options: SessionActionsOptions) {
         activeSessionIdRef.current = null;
         hasUserMessagesRef.current = false;
         setActiveSessionId(null);
-        clearPermissionRequest();
         updateContextState(projectId ? { projectId } : {});
         updatePermissionState(DEFAULT_PERMISSION_MODE);
         updateGoalState(null);
@@ -84,7 +78,6 @@ export function useSessionActions(options: SessionActionsOptions) {
         activeSessionIdRef,
         bridge,
         busy,
-        clearPermissionRequest,
         hasUserMessagesRef,
         ready,
         releaseSession,
@@ -194,26 +187,6 @@ export function useSessionActions(options: SessionActionsOptions) {
         ready,
         updatePermissionState
     ]);
-
-    const respondPermission = useCallback(async (approved: boolean): Promise<boolean> => {
-        const current = permissionRequestRef.current;
-        if (!bridge || !current) {
-            return false;
-        }
-        try {
-            const responded = await bridge.respondPermission(
-                current.sessionId,
-                current.request.id,
-                approved
-            );
-            if (responded) {
-                clearPermissionRequest(current.sessionId, current.request.id);
-            }
-            return responded;
-        } catch {
-            return false;
-        }
-    }, [bridge, clearPermissionRequest, permissionRequestRef]);
 
     const renameSession = useCallback(async (
         sessionId: string,
@@ -364,7 +337,6 @@ export function useSessionActions(options: SessionActionsOptions) {
         startNewSession,
         updateSessionContext,
         updateSessionPermission,
-        respondPermission,
         renameSession,
         autoNameSession,
         archiveSession,

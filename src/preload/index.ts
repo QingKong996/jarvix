@@ -1,17 +1,16 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { IpcRendererEvent } from "electron";
 import type { JarvixBridge, JarvixEventBatch } from "../protocol/ipc.ts";
-import type { SandboxActivity } from "../protocol/sandbox-activity.ts";
 import { IPC_CHANNELS } from "../protocol/ipc.ts";
 
 const bridge: JarvixBridge = {
-    request: (question, sessionId, sandboxPaths) => ipcRenderer.invoke(
+    request: (question, sessionId) => ipcRenderer.invoke(
         IPC_CHANNELS.request,
-        { question, sessionId, sandboxPaths }
+        { question, sessionId }
     ),
-    injectPrompt: (question, sessionId, promptId, sandboxPaths) => ipcRenderer.invoke(
+    injectPrompt: (question, sessionId, promptId) => ipcRenderer.invoke(
         IPC_CHANNELS.requestInject,
-        { question, sessionId, promptId, sandboxPaths }
+        { question, sessionId, promptId }
     ),
     stopRequest: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.requestStop, sessionId),
     completePaths: (query, context) => ipcRenderer.invoke(
@@ -67,10 +66,6 @@ const bridge: JarvixBridge = {
         IPC_CHANNELS.permissionSet,
         { sessionId, permission }
     ),
-    respondPermission: (sessionId, requestId, approved) => ipcRenderer.invoke(
-        IPC_CHANNELS.permissionRespond,
-        { sessionId, requestId, approved }
-    ),
     renameSession: (sessionId, name) => ipcRenderer.invoke(
         IPC_CHANNELS.sessionRename,
         { sessionId, name }
@@ -94,32 +89,7 @@ const bridge: JarvixBridge = {
         sessionId
     ),
     listSessions: () => ipcRenderer.invoke(IPC_CHANNELS.sessionsList),
-    listArchivedSessions: () => ipcRenderer.invoke(IPC_CHANNELS.sessionsListArchived),
-    getSandboxStatus: () => ipcRenderer.invoke(IPC_CHANNELS.sandboxStatus),
-    getSandboxActivity: () => ipcRenderer.invoke(IPC_CHANNELS.sandboxActivityGet),
-    installSandbox: () => ipcRenderer.invoke(IPC_CHANNELS.sandboxInstall),
-    dismissSandboxSetup: () => ipcRenderer.invoke(IPC_CHANNELS.sandboxDismiss),
-    onSandboxSetupRequired: (listener) => {
-        const handler = (): void => {
-            listener();
-        };
-        ipcRenderer.on(IPC_CHANNELS.sandboxSetupRequired, handler);
-        return () => {
-            ipcRenderer.removeListener(IPC_CHANNELS.sandboxSetupRequired, handler);
-        };
-    },
-    onSandboxActivity: (listener) => {
-        const handler = (
-            _event: IpcRendererEvent,
-            activity: SandboxActivity
-        ): void => {
-            listener(activity);
-        };
-        ipcRenderer.on(IPC_CHANNELS.sandboxActivity, handler);
-        return () => {
-            ipcRenderer.removeListener(IPC_CHANNELS.sandboxActivity, handler);
-        };
-    }
+    listArchivedSessions: () => ipcRenderer.invoke(IPC_CHANNELS.sessionsListArchived)
 };
 
 contextBridge.exposeInMainWorld("jarvix", bridge);

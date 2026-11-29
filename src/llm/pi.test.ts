@@ -327,9 +327,9 @@ test("passes the leading environment snapshot to the provider", async () => {
         systemPrompt: "Base instructions.",
         messages: [{
             role: "system",
-            content: "<environment_context>\n- permission: read-only\n</environment_context>",
+            content: "<environment_context>\n- permission: auto-review\n</environment_context>",
             context: "environment",
-            environmentKey: "[\"read-only\",[]]",
+            environmentKey: "[\"auto-review\",[]]",
             timestamp: 1
         }, userMessage("hi")]
     })) {

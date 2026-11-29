@@ -6,7 +6,6 @@ import {
 } from "react";
 import type { JarvixContextUsage } from "../../../protocol/context-usage.ts";
 import type { JarvixBridge } from "../../../protocol/ipc.ts";
-import type { PermissionRequest } from "../../../protocol/permission.ts";
 import type { JarvixProject } from "../../../protocol/project.ts";
 import type {
     JarvixGoal,
@@ -15,20 +14,14 @@ import type {
 } from "../../../protocol/session.ts";
 import { ingestBackgroundTasks } from "../background-tasks/store.ts";
 import { ingest } from "../components/transcript/state/transcript-store.ts";
-import {
-    isCurrentPermissionRequest,
-    type ActivePermissionRequest
-} from "../permission-request-state.ts";
 import type { RequestEventGate } from "../request-event-gate.ts";
 import { loadSessionSnapshot } from "./session-data.ts";
 
 export type SessionEventsOptions = {
     bridge: JarvixBridge | undefined;
     activeSessionIdRef: RefObject<string | null>;
-    permissionRequestRef: RefObject<ActivePermissionRequest | null>;
     requestEventGate: RequestEventGate;
     activateSession: (session: JarvixSession | null) => void;
-    clearPermissionRequest: (sessionId?: string, requestId?: string) => void;
     updateSessionName: (sessionId: string, name: string) => void;
     updateGoalState: (goal: JarvixGoal | null) => void;
     setProjects: Dispatch<SetStateAction<JarvixProject[]>>;
@@ -36,7 +29,6 @@ export type SessionEventsOptions = {
     setArchivedSessions: Dispatch<SetStateAction<JarvixSessionSummary[]>>;
     setContextUsage: Dispatch<SetStateAction<JarvixContextUsage | null>>;
     setProviderContextRevision: Dispatch<SetStateAction<number>>;
-    setPermissionRequest: Dispatch<SetStateAction<PermissionRequest | null>>;
     setReady: Dispatch<SetStateAction<boolean>>;
 };
 
@@ -44,10 +36,8 @@ export function useSessionEvents(options: SessionEventsOptions): void {
     const {
         bridge,
         activeSessionIdRef,
-        permissionRequestRef,
         requestEventGate,
         activateSession,
-        clearPermissionRequest,
         updateSessionName,
         updateGoalState,
         setProjects,
@@ -55,7 +45,6 @@ export function useSessionEvents(options: SessionEventsOptions): void {
         setArchivedSessions,
         setContextUsage,
         setProviderContextRevision,
-        setPermissionRequest,
         setReady
     } = options;
 
@@ -75,25 +64,6 @@ export function useSessionEvents(options: SessionEventsOptions): void {
                 ) {
                     setContextUsage(event.usage);
                     providerContextChanged = true;
-                }
-                if (
-                    event.type === "permission.request" &&
-                    batch.sessionId === activeSessionIdRef.current
-                ) {
-                    permissionRequestRef.current = {
-                        sessionId: batch.sessionId,
-                        request: event.request
-                    };
-                    setPermissionRequest(event.request);
-                } else if (event.type === "permission.resolved") {
-                    const current = permissionRequestRef.current;
-                    if (isCurrentPermissionRequest(
-                        current,
-                        batch.sessionId,
-                        event.requestId
-                    )) {
-                        clearPermissionRequest(batch.sessionId, event.requestId);
-                    }
                 }
                 if (
                     event.type === "goal.updated" &&
@@ -154,12 +124,9 @@ export function useSessionEvents(options: SessionEventsOptions): void {
         activateSession,
         activeSessionIdRef,
         bridge,
-        clearPermissionRequest,
-        permissionRequestRef,
         requestEventGate,
         setArchivedSessions,
         setContextUsage,
-        setPermissionRequest,
         setProjects,
         setProviderContextRevision,
         setReady,

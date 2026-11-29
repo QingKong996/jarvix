@@ -91,9 +91,9 @@ test("tool_search truncates fuzzy descriptions and returns full exact specs", as
 test("load_tool mounts a tool and exposes MCP resource tools", async () => {
     const toolHost = host();
     const tools = registry(new McpTool(toolHost));
-    expect(tools.getRegisteredTools("read-only").map((definition) => definition.name))
+    expect(tools.getRegisteredTools("auto-review").map((definition) => definition.name))
         .not.toContain(catalogTool.exposedName);
-    expect(tools.getRegisteredTools("read-only").map((definition) => definition.name)).toEqual(
+    expect(tools.getRegisteredTools("auto-review").map((definition) => definition.name)).toEqual(
         expect.arrayContaining([
             TOOL_SEARCH_TOOL,
             LOAD_TOOL,
@@ -107,7 +107,7 @@ test("load_tool mounts a tool and exposes MCP resource tools", async () => {
         name: "filesystem/read_file"
     });
     expect(loaded.isError).toBe(false);
-    expect(tools.getRegisteredTools("read-only").map((definition) => definition.name))
+    expect(tools.getRegisteredTools("auto-review").map((definition) => definition.name))
         .toContain(catalogTool.exposedName);
 
     const called = await execute(tools, catalogTool.exposedName, {
@@ -188,7 +188,7 @@ function host(): McpToolHost & {
 function registry(tool: McpTool): ToolManagerRegistry {
     return new ToolManagerRegistry({
         sessionId: "session-1",
-        permission: () => "read-only",
+        permission: () => "auto-review",
         workingDirectories: () => []
     }, [tool]);
 }
@@ -218,7 +218,7 @@ function call(
 function context(): ToolExecutionContext {
     return {
         sessionId: "session-1",
-        permission: "read-only",
+        permission: "auto-review",
         workingDirectories: [],
         signal: new AbortController().signal,
         onOutput: () => undefined

@@ -905,14 +905,14 @@ test("persists permissions in session metadata", () => {
     home.path = join(base, "permission-home");
     const sessionDirectory = join(home.path, ".jarvix", "sessions");
     const jarvix = new Jarvix({ llm: fakeLlm("ok", []), config: TEST_CONFIG });
-    const session = jarvix.createSession({}, "Permission session", "project-read-write");
+    const session = jarvix.createSession({}, "Permission session", "auto-review");
 
-    expect(jarvix.getPermission(session.meta.id)).toBe("project-read-write");
+    expect(jarvix.getPermission(session.meta.id)).toBe("auto-review");
     expect(loadSession(session.meta.id, sessionDirectory)?.meta.permission)
-        .toBe("project-read-write");
+        .toBe("auto-review");
 
     const reloaded = new Jarvix({ llm: fakeLlm("ok", []), config: TEST_CONFIG });
-    expect(reloaded.getPermission(session.meta.id)).toBe("project-read-write");
+    expect(reloaded.getPermission(session.meta.id)).toBe("auto-review");
     reloaded.setPermission(session.meta.id, "full-access");
     expect(reloaded.getPermission(session.meta.id)).toBe("full-access");
     expect(loadSession(session.meta.id, sessionDirectory)?.meta.permission)

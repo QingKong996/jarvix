@@ -27,7 +27,6 @@ export {
     createMcpToolManager,
     MCP_TOOL_MANAGER_ID
 } from "./mcp/mcp-tool-manager.ts";
-export { REQUEST_PERMISSION_TOOL } from "./request-permission/request-permission.ts";
 export { ToolManagerRegistry } from "./tool-manager-registry.ts";
 export type {
     DeferredToolDefinition,

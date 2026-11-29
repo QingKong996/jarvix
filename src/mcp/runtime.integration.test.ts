@@ -45,7 +45,7 @@ test("connects to server-everything and exercises tools and resources", {
 
         const tools = new ToolManagerRegistry({
             sessionId: "mcp-integration-session",
-            permission: () => "read-only",
+            permission: () => "auto-review",
             workingDirectories: () => []
         }, [new McpTool(runtime)]);
         const fuzzy = JSON.parse(text(await execute(tools, TOOL_SEARCH_TOOL, {
@@ -130,7 +130,7 @@ function call(
 }
 
 function registeredNames(tool: ToolExecutor): string[] {
-    return tool.getRegisteredTools?.("read-only").map((definition) => definition.name) ?? [];
+    return tool.getRegisteredTools?.("auto-review").map((definition) => definition.name) ?? [];
 }
 
 function text(result: ToolExecutionResult): string {

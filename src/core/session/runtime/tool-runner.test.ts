@@ -6,7 +6,6 @@ import type {
 } from "../../../protocol/llm.ts";
 import type { ToolExecutor } from "../../../runtime/tools/index.ts";
 import { createGenericToolCallViewData } from "../../../runtime/tools/tool-view.ts";
-import { SessionPermissions } from "../../permissions/session-permissions.ts";
 import {
     noopAgentObserver,
     type AgentToolFinished
@@ -40,7 +39,7 @@ test("writes image results into the persisted tool result content", async () => 
     };
     const runner = new ToolCallRunner({
         tools,
-        permissions: new SessionPermissions(),
+        permission: () => "full-access",
         append: (message) => appended.push(message),
         queueBackgroundExitNotice: () => undefined
     });
@@ -89,7 +88,7 @@ test("classifies structured tool failures without exposing tool output", async (
     };
     const runner = new ToolCallRunner({
         tools,
-        permissions: new SessionPermissions(),
+        permission: () => "full-access",
         append: () => undefined,
         queueBackgroundExitNotice: () => undefined,
         observer: {

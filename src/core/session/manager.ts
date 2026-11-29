@@ -11,8 +11,6 @@ import {
     noopAgentObserver,
     type AgentObserver
 } from "../observability/index.ts";
-import type { ToolSandboxFactory } from "../execution/sandbox.ts";
-import { SessionPermissions } from "../permissions/session-permissions.ts";
 import {
     createDefaultToolManager,
     createGoalToolManager,
@@ -46,8 +44,6 @@ import type { LlmUserMessage } from "../../protocol/llm.ts";
 /** Owns the session instances currently loaded by the app. */
 export class SessionManager {
     private readonly sessions = new Map<string, Session>();
-    private readonly permissions = new Map<string, SessionPermissions>();
-    private readonly sandboxFactory?: ToolSandboxFactory;
     private readonly contextManagerFactory: ContextManagerFactory;
     private readonly toolManagers = new Map<string, ToolManager>();
     private readonly shellSessionBudget = new ShellSessionBudget();
@@ -55,13 +51,11 @@ export class SessionManager {
     private readonly observer: AgentObserver;
 
     constructor(
-        sandboxFactory?: ToolSandboxFactory,
         contextManagerFactory: ContextManagerFactory = createDefaultContextManager,
         toolManagers: readonly ToolManager[] = [],
         logger: JarvixLogger = noopLogger,
         observer: AgentObserver = noopAgentObserver
     ) {
-        this.sandboxFactory = sandboxFactory;
         this.contextManagerFactory = contextManagerFactory;
         this.logger = logger;
         this.observer = observer;
@@ -182,21 +176,12 @@ export class SessionManager {
         const meta = updateStoredSessionPermission(id, permission);
         if (session) {
             session.applyPermission(meta.permission);
-        } else {
-            this.permissions.get(id)?.reset();
         }
         this.logger.info("Session permission updated", {
             sessionId: id,
             permission: meta.permission
         });
         return meta.permission;
-    }
-
-    respondPermission(id: string, requestId: string, approved: boolean): boolean {
-        return this.require(id).respondPermission(
-            requestId,
-            approved ? "approved" : "cancelled"
-        );
     }
 
     async registerToolManager(manager: ToolManager): Promise<void> {
@@ -299,11 +284,8 @@ export class SessionManager {
 
     delete(id: string): void {
         const session = this.sessions.get(id);
-        const permissions = this.permissions.get(id);
         deleteSession(id);
         session?.dispose();
-        permissions?.dispose();
-        this.permissions.delete(id);
         this.sessions.delete(id);
         this.logger.info("Session deleted", { sessionId: id });
     }
@@ -325,7 +307,6 @@ export class SessionManager {
             sessions.map((session) => session.shutdown())
         );
         this.sessions.clear();
-        this.disposePermissions();
         this.disposeToolManagers();
         const failed = results.find(
             (result): result is PromiseRejectedResult => result.status === "rejected"
@@ -344,15 +325,10 @@ export class SessionManager {
             session.dispose();
         }
         this.sessions.clear();
-        this.disposePermissions();
         this.disposeToolManagers();
     }
 
     private track(session: JarvixSession): Session {
-        const existingPermissions = this.permissions.get(session.meta.id);
-        const permissions = existingPermissions
-            ?? new SessionPermissions();
-        this.permissions.set(session.meta.id, permissions);
         const tools = new ToolManagerRegistry({
             sessionId: session.meta.id,
             permission: () => session.meta.permission,
@@ -361,8 +337,6 @@ export class SessionManager {
         let instance: Session;
         try {
             tools.registerManager(createDefaultToolManager({
-                permissions,
-                sandboxFactory: this.sandboxFactory,
                 sharedBudget: this.shellSessionBudget
             }));
             for (const manager of this.toolManagers.values()) {
@@ -372,7 +346,6 @@ export class SessionManager {
                 session.meta,
                 session.messages,
                 tools,
-                permissions,
                 this.contextManagerFactory,
                 this.logger,
                 this.observer
@@ -387,21 +360,10 @@ export class SessionManager {
             instance.initializeContext(workingDirectoriesFor(session.meta));
         } catch (error) {
             tools.dispose();
-            if (!existingPermissions) {
-                permissions.dispose();
-                this.permissions.delete(session.meta.id);
-            }
             throw error;
         }
         this.sessions.set(instance.meta.id, instance);
         return instance;
-    }
-
-    private disposePermissions(): void {
-        for (const permissions of this.permissions.values()) {
-            permissions.dispose();
-        }
-        this.permissions.clear();
     }
 
     private disposeToolManagers(): void {

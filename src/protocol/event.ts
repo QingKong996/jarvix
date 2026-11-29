@@ -3,11 +3,6 @@ import type { ToolCallEndReason, ToolTaskEvent } from "../runtime/tools/types.ts
 import type { ToolCallOutputDelta, ToolCallViewData } from "../runtime/tools/view.ts";
 import type { JarvixContextUsage } from "./context-usage.ts";
 import type { JarvixGoal } from "./session.ts";
-import type {
-    PermissionDecision,
-    PermissionDecisionSource,
-    PermissionRequest
-} from "./permission.ts";
 
 type LogLevel = "log" | "info" | "warn" | "error" | "debug";
 
@@ -58,15 +53,6 @@ export type JarvixEvent = LlmStreamEvent
   } | {
     type: "context.usage";
     usage: JarvixContextUsage;
-  } | {
-    type: "permission.request";
-    request: PermissionRequest;
-  } | {
-    type: "permission.resolved";
-    requestId: string;
-    decision: PermissionDecision;
-    source: PermissionDecisionSource;
-    reason?: string;
   };
 
 export type JarvixListener = (jarvixEvent: JarvixEvent, sessionId: string) => void;

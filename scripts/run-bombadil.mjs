@@ -383,14 +383,14 @@ function writeFixture(home) {
         "fixture-project-session",
         "Alpha kickoff",
         now - 2 * 60 * 60 * 1000,
-        "project-read-write",
+        "auto-review",
         { projectId: project.id }
     );
     session(
         "fixture-temporary",
         "Quick question",
         now - 3 * 60 * 60 * 1000,
-        "read-only"
+        "auto-review"
     );
     session(
         "fixture-archived",

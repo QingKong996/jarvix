@@ -16,7 +16,6 @@ import type {
 } from "../../../protocol/llm.ts";
 import { toolResultContentText } from "../../../protocol/llm.ts";
 import type { JarvixEvent } from "../../../protocol/event.ts";
-import { DEFAULT_PERMISSION_MODE } from "../../../protocol/permission.ts";
 import type { JarvixSessionMeta } from "../../../protocol/session.ts";
 import { MAX_TOOL_ROUNDS, Session } from "./session.ts";
 import {
@@ -29,10 +28,8 @@ import {
     type ToolExecutor
 } from "../../../runtime/tools/index.ts";
 import {
-    BackgroundTaskManager,
-    REQUEST_PERMISSION_TOOL
+    BackgroundTaskManager
 } from "../../../runtime/tools/index.ts";
-import { SessionPermissions } from "../../permissions/session-permissions.ts";
 import { estimateContextUsage } from "./context-usage.ts";
 import {
     DefaultContextManager,
@@ -66,7 +63,7 @@ const meta: JarvixSessionMeta = {
     name: "Session test",
     createdAt: 1,
     status: "active",
-    permission: DEFAULT_PERMISSION_MODE
+    permission: "full-access"
 };
 const MODEL: LlmModelInfo = {
     provider: "test",
@@ -235,8 +232,8 @@ test("drops persisted injection messages before restoring fresh snapshots", () =
 test("creates one context manager per session", () => {
     const factory = vi.fn(createDefaultContextManager);
 
-    new Session(meta, [], NO_TOOLS, undefined, factory);
-    new Session(meta, [], NO_TOOLS, undefined, factory);
+    new Session(meta, [], NO_TOOLS, factory);
+    new Session(meta, [], NO_TOOLS, factory);
 
     expect(factory).toHaveBeenCalledTimes(2);
 });
@@ -320,35 +317,6 @@ test("persists the user prompt when model setup fails", async () => {
     );
 });
 
-test("registers request_permission unless the session has full access", async () => {
-    const toolNames: string[][] = [];
-    const llm: LlmAdapter = {
-        getModel: () => MODEL,
-        stream(request) {
-            toolNames.push(request.tools?.map((tool) => tool.name) ?? []);
-            return (async function* (): AsyncIterable<LlmStreamEvent> {
-                yield { type: "done", message: assistantMessage() };
-            })();
-        }
-    };
-    const session = new Session({ ...meta, permission: "read-only" });
-    const runtime = {
-        llm,
-        config: TEST_CONFIG,
-        emit: () => undefined
-    };
-
-    await session.request("read-only", runtime);
-    session.applyPermission("auto-review");
-    await session.request("auto-review", runtime);
-    session.applyPermission("full-access");
-    await session.request("full-access", runtime);
-
-    expect(toolNames[0]).toContain(REQUEST_PERMISSION_TOOL);
-    expect(toolNames[1]).toContain(REQUEST_PERMISSION_TOOL);
-    expect(toolNames[2]).not.toContain(REQUEST_PERMISSION_TOOL);
-});
-
 test("keeps one leading environment injection and appends changes as injected context", async () => {
     const requests: LlmMessage[][] = [];
     const llm: LlmAdapter = {
@@ -360,7 +328,7 @@ test("keeps one leading environment injection and appends changes as injected co
             })();
         }
     };
-    const session = new Session({ ...meta, permission: "read-only" });
+    const session = new Session({ ...meta, permission: "auto-review" });
     const runtime = {
         llm,
         config: TEST_CONFIG,
@@ -369,42 +337,27 @@ test("keeps one leading environment injection and appends changes as injected co
     };
 
     await session.request("first", runtime);
-    session.applyPermission("project-read-write");
-    await session.request("second", runtime);
     session.applyPermission("full-access");
-    await session.request("third", runtime);
+    await session.request("second", runtime);
 
     const firstSnapshot = requests[0]?.[0];
     const secondSnapshot = requests[1]?.[0];
-    const thirdSnapshot = requests[2]?.[0];
     expect(firstSnapshot).toMatchObject({
         role: "system",
         context: "injected",
-        content: expect.stringContaining("permission: read-only")
-    });
-    expect(firstSnapshot).toMatchObject({
-        content: expect.stringContaining("writable roots: none")
+        content: expect.stringContaining("permission: auto-review")
     });
     expect(secondSnapshot).toBe(firstSnapshot);
-    expect(thirdSnapshot).toBe(firstSnapshot);
     expect(requests[1]?.at(-2)).toMatchObject({
         role: "system",
         context: "injected",
-        content: expect.stringContaining("permission: project-read-write")
+        content: expect.stringContaining("permission: full-access")
     });
     expect(requests[1]?.at(-2)).toMatchObject({
-        content: expect.stringContaining("  - C:\\workspace-a\n  - C:\\workspace-b")
+        content: expect.stringContaining("- C:\\workspace-a\n- C:\\workspace-b")
     });
     expect(requests[1]?.at(-2)).toMatchObject({
-        content: expect.stringContaining("reads: not restricted by Jarvix")
-    });
-    expect(requests[2]?.at(-2)).toMatchObject({
-        role: "system",
-        context: "injected",
-        content: expect.stringContaining("sandbox: off")
-    });
-    expect(requests[2]?.at(-2)).toMatchObject({
-        content: expect.stringContaining("access: OS permissions only")
+        content: expect.stringContaining("review: off")
     });
     expect(requests[0]?.at(-1)).toMatchObject({ role: "user", content: "first" });
     expect(session.snapshot().messages.some((message) => (
@@ -429,7 +382,7 @@ test("appends working-directory changes without rewriting the leading environmen
             })();
         }
     };
-    const session = new Session({ ...meta, permission: "read-only" });
+    const session = new Session({ ...meta, permission: "auto-review" });
 
     await session.request("first", {
         llm,
@@ -477,7 +430,7 @@ test("estimates context from the exact message sequence sent to the model", asyn
     let assembledMessages: LlmMessage[] | undefined;
     let assembledSystemPrompt: string | undefined;
     let firstUsage: ReturnType<Session["contextUsage"]> | undefined;
-    const session = new Session({ ...meta, permission: "read-only" });
+    const session = new Session({ ...meta, permission: "auto-review" });
 
     await session.request("hello", {
         llm: {
@@ -1206,7 +1159,6 @@ test("appends newly applicable AGENTS.md instructions without changing the promp
             meta,
             [],
             tools,
-            undefined,
             contextManagerFactory
         );
 
@@ -1270,7 +1222,6 @@ test("injects AGENTS.md content changes on the next user message", async () => {
             meta,
             [],
             NO_TOOLS,
-            undefined,
             contextManagerFactory
         );
         const runtime = {
@@ -1522,7 +1473,7 @@ test("injects permission notices after tool results before the next LLM request"
         stop: async () => [],
         dispose: () => undefined
     };
-    const session = new Session({ ...meta, permission: "read-only" }, [], tools);
+    const session = new Session({ ...meta, permission: "full-access" }, [], tools);
 
     const request = session.request("first", {
         llm,
@@ -1535,7 +1486,7 @@ test("injects permission notices after tool results before the next LLM request"
     await vi.waitFor(() => {
         expect(events.some((event) => event.type === "tool.start")).toBe(true);
     });
-    session.applyPermission("full-access");
+    session.applyPermission("auto-review");
     expect(session.injectPrompt("after permission", "prompt-after-permission")).toBe(true);
     expect(session.snapshot().messages.map((message) => message.role)).toEqual([
         "user",
@@ -1556,7 +1507,7 @@ test("injects permission notices after tool results before the next LLM request"
     expect(requests[1]?.[4]).toMatchObject({
         role: "system",
         context: "injected",
-        content: expect.stringContaining("permission: full-access")
+        content: expect.stringContaining("permission: auto-review")
     });
     expect(requests[1]?.[5]).toMatchObject({
         role: "user",
@@ -1581,7 +1532,7 @@ test("does not inject permission changes until the next user message", async () 
         await gate;
         yield { type: "done", message: assistantMessage() };
     })());
-    const session = new Session({ ...meta, permission: "read-only" });
+    const session = new Session({ ...meta, permission: "auto-review" });
 
     const request = session.request("first", {
         llm: { getModel: () => MODEL, stream },
@@ -1838,7 +1789,6 @@ test("resets request state when run finalization throws", async () => {
         meta,
         [],
         NO_TOOLS,
-        undefined,
         undefined,
         undefined,
         observer
@@ -2196,7 +2146,7 @@ test("keeps background task events and exit notices after stopping the request",
     }
 });
 
-test("refuses release while tools are active or a permission request is pending", () => {
+test("refuses release while tools are active", () => {
     let activeWork = true;
     const dispose = vi.fn();
     const tools: ToolExecutor = {
@@ -2209,54 +2159,16 @@ test("refuses release while tools are active or a permission request is pending"
         stop: async () => [],
         dispose
     };
-    const permissions = new SessionPermissions();
-    const session = new Session(meta, [], tools, permissions);
+    const session = new Session(meta, [], tools);
 
     expect(session.canRelease()).toBe(false);
     expect(session.release()).toBe(false);
     expect(dispose).not.toHaveBeenCalled();
 
     activeWork = false;
-    const pending = permissions.begin({
-        domains: [{ action: "enable", domain: "api.example.com" }],
-        directories: []
-    });
-
-    expect(session.canRelease()).toBe(false);
-    expect(session.release()).toBe(false);
-    expect(dispose).not.toHaveBeenCalled();
-
-    permissions.respond(pending.request.id, "cancelled");
 
     expect(session.release()).toBe(true);
     expect(dispose).toHaveBeenCalledTimes(1);
-});
-
-test("releases idle grants so the manager can retain their permission state", () => {
-    const dispose = vi.fn();
-    const tools: ToolExecutor = {
-        definitions: [],
-        handles: () => false,
-        hasActiveWork: () => false,
-        execute: async () => {
-            throw new Error("No tools are available");
-        },
-        stop: async () => [],
-        dispose
-    };
-    const permissions = new SessionPermissions();
-    const session = new Session(meta, [], tools, permissions);
-    const approved = permissions.begin({
-        domains: [{ action: "enable", domain: "api.example.com" }],
-        directories: []
-    });
-    permissions.respond(approved.request.id, "approved");
-
-    expect(session.release()).toBe(true);
-    expect(dispose).toHaveBeenCalledTimes(1);
-    expect(permissions.canRelease()).toBe(false);
-
-    permissions.reset();
 });
 
 test("refuses release while a message is waiting for persistence", async () => {

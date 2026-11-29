@@ -20,7 +20,6 @@ import type {
     ToolExecutor
 } from "../../../runtime/tools/types.ts";
 import { createGenericToolCallViewData } from "../../../runtime/tools/tool-view.ts";
-import { SessionPermissions } from "../../permissions/session-permissions.ts";
 import { SESSION_FORMAT_VERSION } from "../persistence/records.ts";
 import {
     GoalVerifier,
@@ -145,11 +144,7 @@ function testTools() {
         isError: false,
         endReason: "exited"
     }));
-    const getRegisteredTools = vi.fn((permission: PermissionMode) => (
-        permission === "read-only"
-            ? [EXEC_DEFINITION]
-            : definitions
-    ));
+    const getRegisteredTools = vi.fn((_permission: PermissionMode) => definitions);
     const tools: ToolExecutor = {
         definitions,
         getRegisteredTools,
@@ -169,14 +164,12 @@ function verificationInput(
     return {
         sessionId: "session-1",
         goal: "Ship feature A",
-        permission: "read-only",
+        permission: "full-access",
         workingDirectories: [join(base, "workspace")],
         llm,
         config: CONFIG,
         tools,
-        permissions: new SessionPermissions(),
         signal: new AbortController().signal,
-        emit: vi.fn(),
         verifierDirectory: join(base, "transcripts"),
         ...overrides
     };
@@ -196,7 +189,7 @@ function readTranscript(file: string): TranscriptRecord[] {
         .map((line) => JSON.parse(line) as TranscriptRecord);
 }
 
-test("passes a decision using a fresh transcript and filtered tools", async () => {
+test("passes a decision using a fresh transcript and available tools", async () => {
     const { llm, requests } = scriptedLlm([
         () => toolCall(VERIFY_RESULT_TOOL, {
             passed: true,
@@ -225,16 +218,17 @@ test("passes a decision using a fresh transcript and filtered tools", async () =
     expect(requests[0]?.systemPrompt).toContain("independent goal verifier");
     expect(requests[0]?.tools?.map((tool) => tool.name)).toEqual([
         "exec_command",
+        "apply_patch",
         VERIFY_RESULT_TOOL
     ]);
-    expect(getRegisteredTools).toHaveBeenCalledWith("read-only");
+    expect(getRegisteredTools).toHaveBeenCalledWith("full-access");
     expect(execute).not.toHaveBeenCalled();
 
     const transcript = readTranscript(result.file);
     expect(transcript[0]).toMatchObject({
         type: "session",
         version: SESSION_FORMAT_VERSION,
-        permission: "read-only"
+        permission: "full-access"
     });
     expect(transcript.slice(1).map((record) => record.message?.role))
         .toEqual(["system", "user", "assistant", "toolResult"]);
@@ -287,40 +281,12 @@ test.each([
     });
 });
 
-test("does not execute a tool hidden by the current permission", async () => {
-    const { llm, requests } = scriptedLlm([
-        () => toolCall("apply_patch", { patch: "*** Begin Patch\n*** End Patch" }),
-        () => toolCall(VERIFY_RESULT_TOOL, {
-            passed: true,
-            reason: "Verified after rejection."
-        })
-    ]);
-    const { tools, execute } = testTools();
-
-    const result = await new GoalVerifier().verify(
-        verificationInput(llm, tools)
-    );
-
-    expect(result.passed).toBe(true);
-    expect(requests[0]?.tools?.map((tool) => tool.name))
-        .not.toContain("apply_patch");
-    expect(execute).not.toHaveBeenCalled();
-    expect(
-        readTranscript(result.file)
-            .map((record) => record.message)
-            .find((message) => (
-                message?.role === "toolResult" &&
-                message.toolName === "apply_patch"
-            ))
-    ).toMatchObject({
-        isError: true,
-        content: expect.stringContaining("not available to the verifier")
-    });
-});
-
 test("executes an available tool and returns its result to the model", async () => {
     const { llm, requests } = scriptedLlm([
         () => toolCall("exec_command", { command: "npm test" }),
+        () => assistantMessage(
+            '{"approved":true,"reason":"Runs the relevant test suite."}'
+        ),
         () => toolCall(VERIFY_RESULT_TOOL, {
             passed: true,
             reason: "Tests passed."
@@ -330,11 +296,19 @@ test("executes an available tool and returns its result to the model", async () 
     const controller = new AbortController();
 
     const result = await new GoalVerifier().verify(
-        verificationInput(llm, tools, { signal: controller.signal })
+        verificationInput(llm, tools, {
+            permission: "auto-review",
+            signal: controller.signal
+        })
     );
 
     expect(result.passed).toBe(true);
-    expect(requests).toHaveLength(2);
+    expect(requests).toHaveLength(3);
+    expect(requests[1]?.tools).toEqual([]);
+    expect(requests[1]?.messages[0]).toMatchObject({
+        role: "user",
+        content: expect.stringContaining('"tool": "exec_command"')
+    });
     expect(execute).toHaveBeenCalledTimes(1);
     expect(execute.mock.calls[0]?.[0]).toMatchObject({
         name: "exec_command",

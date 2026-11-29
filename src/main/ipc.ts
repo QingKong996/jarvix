@@ -9,7 +9,6 @@ import { pathCompletionQuerySchema } from "../protocol/path-completion.ts";
 import {
     DEFAULT_PERMISSION_MODE,
     permissionModeSchema,
-    sandboxPathsSchema,
     type PermissionMode
 } from "../protocol/permission.ts";
 import { createProjectInputSchema } from "../protocol/project.ts";
@@ -25,10 +24,8 @@ import { mainLogger } from "./logger.ts";
 import type { ModelCatalogService } from "./services/model-catalog.ts";
 import { syncProviderModels } from "./services/provider-model-sync.ts";
 import { completePaths, describePaths } from "./services/path-completion.ts";
-import type { SandboxSetupService } from "./services/sandbox-setup.ts";
 import type { UsageStatsService } from "./services/usage-stats.ts";
 import type { MainWindowController } from "./window.ts";
-import type { SandboxActivityService } from "./services/sandbox-activity.ts";
 
 const SLOW_IPC_MS = 1_000;
 const log = mainLogger("ipc");
@@ -39,8 +36,6 @@ export type IpcDependencies = {
     windows: MainWindowController;
     catalog: ModelCatalogService;
     usage: UsageStatsService;
-    sandboxSetup: SandboxSetupService;
-    sandboxActivity: SandboxActivityService;
     getConfig(): JarvixConfig;
     updateConfig(payload: unknown): JarvixConfig | Promise<JarvixConfig>;
 };
@@ -119,14 +114,16 @@ function parsePermissionMode(value: unknown): PermissionMode {
     return parsed.data;
 }
 
-function parseSandboxPaths(value: unknown): string[] {
-    const parsed = sandboxPathsSchema.safeParse(value);
-    if (!parsed.success) {
-        throw new Error("Invalid sandbox paths");
+function parseAbsolutePaths(value: unknown): string[] {
+    if (!Array.isArray(value) || value.length > 64) {
+        throw new Error("Invalid paths");
     }
-    const unique = [...new Set(parsed.data)];
+    if (value.some((path) => typeof path !== "string" || path.length === 0)) {
+        throw new Error("Paths must be non-empty strings");
+    }
+    const unique = [...new Set(value)];
     if (unique.some((path) => !isAbsolute(path))) {
-        throw new Error("Sandbox paths must be absolute");
+        throw new Error("Paths must be absolute");
     }
     return unique;
 }
@@ -167,8 +164,6 @@ export function registerIpc(dependencies: IpcDependencies): void {
         windows,
         catalog,
         usage,
-        sandboxSetup,
-        sandboxActivity,
         getConfig,
         updateConfig
     } = dependencies;
@@ -181,11 +176,7 @@ export function registerIpc(dependencies: IpcDependencies): void {
         if (typeof question !== "string") {
             throw new Error("Question must be a string");
         }
-        return jarvix.request(
-            question,
-            requireSessionId(sessionId),
-            parseSandboxPaths(request.sandboxPaths)
-        );
+        return jarvix.request(question, requireSessionId(sessionId));
     });
 
     handle(IPC_CHANNELS.requestStop, (event, sessionId: unknown) => {
@@ -206,8 +197,7 @@ export function registerIpc(dependencies: IpcDependencies): void {
         return jarvix.injectPrompt(
             question,
             requireSessionId(sessionId),
-            promptId,
-            parseSandboxPaths(request.sandboxPaths)
+            promptId
         );
     });
 
@@ -228,7 +218,7 @@ export function registerIpc(dependencies: IpcDependencies): void {
         assertSender(event);
         const request = requirePayload(payload, "Invalid path resolution payload");
         return describePaths(
-            parseSandboxPaths(request.paths),
+            parseAbsolutePaths(request.paths),
             parseSessionContext(request.context)
         );
     });
@@ -347,23 +337,6 @@ export function registerIpc(dependencies: IpcDependencies): void {
         );
     });
 
-    handle(IPC_CHANNELS.permissionRespond, (event, payload: unknown) => {
-        assertSender(event);
-        const request = requirePayload(payload, "Invalid permission response payload");
-        const { requestId, approved } = request;
-        if (typeof requestId !== "string" || requestId.length === 0) {
-            throw new Error("Permission request id must be a non-empty string");
-        }
-        if (typeof approved !== "boolean") {
-            throw new Error("Permission response must be a boolean");
-        }
-        return jarvix.respondPermission(
-            requireSessionId(request.sessionId),
-            requestId,
-            approved
-        );
-    });
-
     handle(IPC_CHANNELS.sessionUpdateContext, (event, payload: unknown) => {
         assertSender(event);
         const session = requirePayload(payload, "Invalid session context payload");
@@ -455,23 +428,4 @@ export function registerIpc(dependencies: IpcDependencies): void {
         return jarvix.listArchivedSessions();
     });
 
-    handle(IPC_CHANNELS.sandboxStatus, async (event) => {
-        assertSender(event);
-        return sandboxSetup.status();
-    });
-
-    handle(IPC_CHANNELS.sandboxActivityGet, (event) => {
-        assertSender(event);
-        return sandboxActivity.get();
-    });
-
-    handle(IPC_CHANNELS.sandboxInstall, async (event) => {
-        assertSender(event);
-        return sandboxSetup.install();
-    });
-
-    handle(IPC_CHANNELS.sandboxDismiss, (event) => {
-        assertSender(event);
-        sandboxSetup.dismiss();
-    });
 }

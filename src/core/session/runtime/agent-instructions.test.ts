@@ -119,19 +119,6 @@ test("extracts paths from patch, image, and permission tool calls", () => {
     }, [workspace])).toEqual([resolve(image)]);
     expect(pathsFor({
         type: "toolCall",
-        id: "permission",
-        name: "request_permission",
-        arguments: {
-            domains: [],
-            directories: [{
-                action: "enable",
-                access: "read",
-                path: external
-            }]
-        }
-    }, [workspace])).toEqual([resolve(external)]);
-    expect(pathsFor({
-        type: "toolCall",
         id: "shell",
         name: "exec_command",
         arguments: {

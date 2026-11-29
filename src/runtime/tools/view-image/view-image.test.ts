@@ -3,11 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import type { LlmToolCallBlock } from "../../../protocol/llm.ts";
-import {
-    createPermissionRules,
-    mergePermissionRules
-} from "../../../core/permissions/rules.ts";
-import { createToolSandbox } from "../../../sandbox/tool-sandbox.ts";
 import { createDefaultTools } from "../index.ts";
 import { toToolResultDetails } from "../view.ts";
 import { VIEW_IMAGE_TOOL, ViewImageTool } from "./view-image.ts";
@@ -51,11 +46,9 @@ test("loads an image as pi-ai image content", async () => {
     });
 });
 
-test("rejects invalid image data and sandbox-denied paths", async () => {
+test("rejects invalid image data", async () => {
     const directory = workspace();
-    const deniedPath = join(directory, "pixel.png");
     writeFileSync(join(directory, "notes.txt"), "not an image", "utf8");
-    writeFileSync(deniedPath, Buffer.from(PNG_BASE64, "base64"));
     const tool = new ViewImageTool({ defaultCwd: directory });
 
     const invalid = await tool.execute(
@@ -65,38 +58,6 @@ test("rejects invalid image data and sandbox-denied paths", async () => {
     expect(invalid.isError).toBe(true);
     expect(invalid.images).toBeUndefined();
     expect(invalid.content).toContain("invalid or unsupported image data");
-
-    const permissionRules = mergePermissionRules(
-        createPermissionRules("read-only", [directory]),
-        {
-            domains: {
-                allow: [],
-                deny: []
-            },
-            directories: {
-                read: {
-                    allow: [],
-                    deny: [deniedPath]
-                },
-                write: {
-                    allow: [],
-                    deny: []
-                }
-            }
-        }
-    );
-    const sandbox = createToolSandbox({
-        permissionRules: () => permissionRules
-    });
-    const denied = await new ViewImageTool({
-        defaultCwd: directory,
-        sandbox: sandbox.access
-    }).execute(
-        call(VIEW_IMAGE_TOOL, { path: deniedPath }),
-        observer
-    );
-    expect(denied.isError).toBe(true);
-    expect(denied.content).toContain("blocked by the sandbox policy");
 });
 
 test("registers view_image in the default tool set", () => {

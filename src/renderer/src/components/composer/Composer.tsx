@@ -25,10 +25,7 @@ import type {
     JarvixPathCompletion,
     JarvixPathCompletionResult
 } from "../../../../protocol/path-completion.ts";
-import type {
-    PermissionMode,
-    PermissionRequest
-} from "../../../../protocol/permission.ts";
+import type { PermissionMode } from "../../../../protocol/permission.ts";
 import type { JarvixProject } from "../../../../protocol/project.ts";
 import {
     isValidSkillName,
@@ -70,7 +67,6 @@ import {
 import { GoalCard } from "./GoalCard.tsx";
 import { ComposerModelMenu } from "./ComposerModelMenu.tsx";
 import { ComposerPermissionMenu } from "./ComposerPermissionMenu.tsx";
-import { PermissionRequestDialog } from "./PermissionRequestDialog.tsx";
 import { SessionContextDialog } from "../sessions/SessionContextDialog.tsx";
 import { quickTransition } from "../../motion.ts";
 
@@ -83,9 +79,8 @@ type ComposerProps = {
     contextUsage: JarvixContextUsage | null;
     goal: JarvixGoal | null;
     skills: readonly JarvixSkill[];
-    permissionRequest: PermissionRequest | null;
-    onSubmit: (question: string, sandboxPaths?: readonly string[]) => void;
-    onGoalSubmit: (content: string, sandboxPaths?: readonly string[]) => void;
+    onSubmit: (question: string) => void;
+    onGoalSubmit: (content: string) => void;
     onSkillLoad: (name: string) => Promise<void>;
     onGoalClear: () => void;
     onStop: () => void;
@@ -93,7 +88,6 @@ type ComposerProps = {
     onConfigChange: (config: JarvixConfig) => Promise<void>;
     onContextChange: (context: JarvixSessionContext) => Promise<void>;
     onPermissionChange: (permission: PermissionMode) => Promise<void>;
-    onPermissionResponse: (approved: boolean) => Promise<boolean>;
     onPathComplete: (
         query: string,
         context: JarvixSessionContext
@@ -119,7 +113,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     contextUsage,
     goal,
     skills,
-    permissionRequest,
     onSubmit,
     onGoalSubmit,
     onSkillLoad,
@@ -129,7 +122,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     onConfigChange,
     onContextChange,
     onPermissionChange,
-    onPermissionResponse,
     onPathComplete
 }, ref) {
     const { t } = useTranslation();
@@ -157,8 +149,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         ? sessionContext.workingDirectory.split(/[\\/]/).filter(Boolean).at(-1) ?? sessionContext.workingDirectory
         : null;
     const contextLabel = selectedProject?.name ?? workingDirectoryName ?? t("projects.temporary");
-    const permissionPending = permissionRequest !== null;
-    const inputDisabled = disabled || saving || permissionSaving || permissionPending;
+    const inputDisabled = disabled || saving || permissionSaving;
     const commands = composerCommands(t, skills).filter(
         (command) => !(running && command.id === "goal")
     );
@@ -315,7 +306,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             }
             setGoalEditing(false);
             resetInput();
-            onGoalSubmit(resolved.text, resolved.paths);
+            onGoalSubmit(resolved.text);
             return;
         }
         const skillCommand = parseSkillCommand(value);
@@ -350,7 +341,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             resetInput();
             if (resolved.text) {
                 setGoalEditing(false);
-                onGoalSubmit(resolved.text, resolved.paths);
+                onGoalSubmit(resolved.text);
             } else {
                 setGoalEditing(true);
             }
@@ -364,7 +355,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             return;
         }
         resetInput();
-        onSubmit(resolved.text, resolved.paths);
+        onSubmit(resolved.text);
     }
 
     function resetInput(): void {
@@ -648,15 +639,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                         </div>
                     ) : null}
                     <div className={cn(CHAT_COLUMN, "flex flex-col gap-2 rounded-2xl border border-border-strong bg-composer px-3.5 pt-3 pb-2.5 shadow-[0_2px_8px_rgb(0_0_0/0.03)] transition-colors focus-within:border-foreground/35 dark:shadow-none")}>
-                        <AnimatePresence initial={false}>
-                            {permissionRequest ? (
-                                <PermissionRequestDialog
-                                    key={permissionRequest.id}
-                                    request={permissionRequest}
-                                    onRespond={onPermissionResponse}
-                                />
-                            ) : null}
-                        </AnimatePresence>
                         <ComposerRichInput
                             ref={richInputRef}
                             disabled={inputDisabled}
@@ -690,7 +672,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                                 variant="ghost"
                                 size="sm"
                                 onClick={() => setContextOpen(true)}
-                                disabled={disabled || running || saving || permissionSaving || permissionPending}
+                                disabled={disabled || running || saving || permissionSaving}
                                 aria-haspopup="dialog"
                                 aria-expanded={contextOpen}
                                 data-testid="session-context-trigger"
@@ -706,7 +688,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 
                             <ComposerPermissionMenu
                                 permission={sessionPermission}
-                                disabled={disabled || permissionPending}
+                                disabled={disabled}
                                 saving={saving || permissionSaving}
                                 onChange={savePermission}
                             />
@@ -747,7 +729,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                                 <ContextUsageRing usage={contextUsage} />
                                 <ComposerModelMenu
                                     config={config}
-                                    disabled={disabled || running || permissionPending}
+                                    disabled={disabled || running}
                                     saving={saving || permissionSaving}
                                     onSave={saveConfig}
                                 />

@@ -2,9 +2,7 @@ import { Jarvix } from "../../core/index.ts";
 import { createPiAdapter } from "../../llm/pi.ts";
 import { McpRuntime } from "../../mcp/runtime.ts";
 import type { JarvixConfig } from "../../protocol/config.ts";
-import type { PermissionRequest } from "../../protocol/permission.ts";
 import { createMcpToolManager } from "../../runtime/tools/index.ts";
-import { createToolSandboxFactory } from "../../sandbox/index.ts";
 import { mainLogger } from "../logger.ts";
 import type { HeadlessOptions } from "./options.ts";
 import { finalAssistantText } from "./output.ts";
@@ -25,7 +23,6 @@ export async function runHeadless(
         jarvix = new Jarvix({
             llm: createPiAdapter({ providers: () => config.providers }),
             config,
-            sandboxFactory: createToolSandboxFactory(),
             logger,
             toolManagers: mcpRuntime.hasServers
                 ? [createMcpToolManager(mcpRuntime)]
@@ -61,12 +58,7 @@ export async function runHeadless(
             if (eventSessionId !== sessionId) {
                 return;
             }
-            if (event.type === "permission.request") {
-                process.stderr.write(
-                    `jarvix: denied permission request in headless mode: ${permissionSummary(event.request)}\n`
-                );
-                jarvix.respondPermission(eventSessionId, event.request.id, false);
-            } else if (event.type === "error") {
+            if (event.type === "error") {
                 streamError = event.message.errorMessage
                     ?? "Model stream returned an error";
             } else if (event.type === "done" || event.type === "start") {
@@ -123,15 +115,6 @@ export async function runHeadless(
             }
         }
     }
-}
-
-function permissionSummary(request: PermissionRequest): string {
-    return [
-        ...request.domains.map((change) => `${change.action} domain ${change.domain}`),
-        ...request.directories.map(
-            (change) => `${change.action} ${change.access} ${change.path}`
-        )
-    ].join(", ");
 }
 
 function write(stream: NodeJS.WriteStream, text: string): Promise<void> {

@@ -8,7 +8,7 @@ import type {
 } from "../../protocol/llm.ts";
 import type { JarvixConfig } from "../../protocol/config.ts";
 import { providerConfigSchema } from "../../protocol/providers.ts";
-import { reviewPermissionRequest } from "./permission-reviewer.ts";
+import { reviewToolCall } from "./permission-reviewer.ts";
 
 const MODEL: LlmModelInfo = {
     provider: "test",
@@ -38,12 +38,13 @@ test("uses a fresh request with only the review prompt and environment", async (
         '{"approved":true,"reason":"The directory is specific and task-scoped."}'
     );
 
-    const result = await reviewPermissionRequest({
+    const result = await reviewToolCall({
         llm,
         config: CONFIG,
-        request: {
-            domains: [{ action: "enable", domain: "api.example.com" }],
-            directories: [{ action: "enable", access: "write", path: directory }]
+        toolName: "exec_command",
+        arguments: {
+            command: "npm test",
+            cwd: directory
         },
         workingDirectories: [directory],
         signal: new AbortController().signal
@@ -66,10 +67,13 @@ test("uses a fresh request with only the review prompt and environment", async (
         message.content.split("\n").slice(1).join("\n")
     );
     expect(reviewRequest).toMatchObject({
-        domains: [{ action: "enable", domain: "api.example.com" }],
-        directories: [{ action: "enable", access: "write", path: directory }]
+        tool: "exec_command",
+        arguments: {
+            command: "npm test",
+            cwd: directory
+        }
     });
-    expect(request.systemPrompt).toContain("independent permission reviewer");
+    expect(request.systemPrompt).toContain("independent action reviewer");
     expect(request.systemPrompt).toContain("<environment_context>");
     expect(request.systemPrompt).toContain(process.platform);
     expect(request.systemPrompt).toContain("auto-review");
@@ -78,13 +82,11 @@ test("uses a fresh request with only the review prompt and environment", async (
 test("denies access when the reviewer returns an invalid decision", async () => {
     const { llm } = scriptedLlm("approve it");
 
-    const result = await reviewPermissionRequest({
+    const result = await reviewToolCall({
         llm,
         config: CONFIG,
-        request: {
-            domains: [{ action: "enable", domain: "api.example.com" }],
-            directories: []
-        },
+        toolName: "apply_patch",
+        arguments: { patch: "*** Begin Patch\n*** End Patch" },
         workingDirectories: [],
         signal: new AbortController().signal
     });
@@ -100,13 +102,11 @@ test("does not start a review after cancellation", async () => {
     const controller = new AbortController();
     controller.abort();
 
-    const result = await reviewPermissionRequest({
+    const result = await reviewToolCall({
         llm,
         config: CONFIG,
-        request: {
-            domains: [],
-            directories: [{ action: "enable", access: "read", path: directory }]
-        },
+        toolName: "exec_command",
+        arguments: { command: "npm test", cwd: directory },
         workingDirectories: [directory],
         signal: controller.signal
     });

@@ -6,12 +6,6 @@ import {
     type ApplyPatchView
 } from "./apply-patch/view.ts";
 import {
-    createPermissionRequestToolCallViewData,
-    isPermissionRequestView,
-    REQUEST_PERMISSION_TOOL,
-    type PermissionRequestView
-} from "./request-permission/view.ts";
-import {
     createShellToolCallViewData,
     EXEC_COMMAND_TOOL,
     isShellToolCallViewData,
@@ -48,7 +42,6 @@ export {
     APPLY_PATCH_TOOL,
     EXEC_COMMAND_TOOL,
     LOCAL_TIME_TOOL,
-    REQUEST_PERMISSION_TOOL,
     SLEEP_TOOL,
     VIEW_IMAGE_TOOL,
     WRITE_STDIN_TOOL
@@ -57,7 +50,6 @@ export type {
     ApplyPatchView,
     GenericToolView,
     LocalTimeView,
-    PermissionRequestView,
     ShellExecCommandView,
     ShellWriteStdinView,
     SleepView,
@@ -69,7 +61,6 @@ export type ToolCallViewData =
     | ShellToolCallViewData
     | ApplyPatchView
     | TimeToolCallViewData
-    | PermissionRequestView
     | ViewImageView
     | GenericToolView;
 
@@ -81,7 +72,6 @@ const toolCallViewFactories = [
     createShellToolCallViewData,
     createApplyPatchToolCallViewData,
     createTimeToolCallViewData,
-    createPermissionRequestToolCallViewData,
     createViewImageToolCallViewData
 ];
 
@@ -89,7 +79,6 @@ const toolCallViewValidators = [
     isShellToolCallViewData,
     isApplyPatchView,
     isTimeToolCallViewData,
-    isPermissionRequestView,
     isViewImageView
 ];
 

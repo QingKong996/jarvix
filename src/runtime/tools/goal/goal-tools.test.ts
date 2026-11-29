@@ -13,7 +13,7 @@ import {
 
 const managerContext: ToolManagerContext = {
     sessionId: "session-1",
-    permission: () => "read-only",
+    permission: () => "auto-review",
     workingDirectories: () => []
 };
 
@@ -32,7 +32,7 @@ function call(
 function context(signal = new AbortController().signal): ToolExecutionContext {
     return {
         sessionId: managerContext.sessionId,
-        permission: "read-only",
+        permission: "auto-review",
         workingDirectories: [],
         signal,
         onOutput: vi.fn()
@@ -52,11 +52,11 @@ describe("goal tool registration", () => {
             finishGoal: vi.fn()
         });
 
-        expect(tool.getRegisteredTools?.("read-only")).toEqual([]);
+        expect(tool.getRegisteredTools?.("auto-review")).toEqual([]);
 
         goal = "Ship feature A";
 
-        expect(tool.getRegisteredTools?.("read-only")).toEqual(
+        expect(tool.getRegisteredTools?.("auto-review")).toEqual(
             tool.definitions
         );
     });

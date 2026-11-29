@@ -193,7 +193,7 @@ test("updates metadata without loading unopened session history", () => {
     manager.rename(created.meta.id, "Renamed session");
     manager.updateStatus(created.meta.id, "archived");
     manager.updateContext(created.meta.id, { workingDirectory: directory });
-    manager.updatePermission(created.meta.id, "project-read-write");
+    manager.updatePermission(created.meta.id, "full-access");
 
     expect(manager.listLoaded()).toHaveLength(0);
     expect(manager.listSummaries()[0]).toMatchObject({
@@ -206,7 +206,7 @@ test("updates metadata without loading unopened session history", () => {
     const loaded = manager.load(created.meta.id);
     expect(loaded?.meta).toMatchObject({
         name: "Renamed session",
-        permission: "project-read-write"
+        permission: "full-access"
     });
     expect(manager.listLoaded()).toEqual([loaded]);
 

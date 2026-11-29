@@ -130,9 +130,9 @@ test("registers and unloads a manager for loaded and new sessions", async () => 
     const jarvix = new Jarvix({ llm, config: TEST_CONFIG });
 
     try {
-        const first = jarvix.createSession({}, "First");
+        const first = jarvix.createSession({}, "First", "full-access");
         await jarvix.registerToolManager(manager);
-        const second = jarvix.createSession({}, "Second");
+        const second = jarvix.createSession({}, "Second", "full-access");
 
         expect(sessionIds).toEqual([first.meta.id, second.meta.id]);
 
