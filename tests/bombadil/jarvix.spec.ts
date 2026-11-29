@@ -717,7 +717,7 @@ export const menusAreBoundedAndDescribed = always(() =>
     (
         !documentState.current.permissionMenuOpen ||
         (
-            documentState.current.permissionOptionCount === 4 &&
+            documentState.current.permissionOptionCount === 2 &&
             documentState.current.checkedPermissionOptions === 1 &&
             documentState.current.permissionSelectionMatchesTrigger
         )
