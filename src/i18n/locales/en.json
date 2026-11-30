@@ -177,7 +177,16 @@
             "context": "Perspective",
             "background": "Background tasks",
             "usage": "Usage",
-            "reviews": "Reviews"
+            "reviews": "Reviews",
+            "web": "Browser"
+        },
+        "web": {
+            "back": "Back",
+            "forward": "Forward",
+            "reload": "Reload",
+            "stop": "Stop",
+            "address": "Address",
+            "addressPlaceholder": "Enter a URL or search"
         },
         "reviews": {
             "breadcrumb": {

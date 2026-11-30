@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-const DESKTOP_RIGHT_SIDEBAR_QUERY = "(min-width: 1280px)";
+const DESKTOP_RIGHT_SIDEBAR_QUERY = "(min-width: 60rem)";
 
 export const RIGHT_SIDEBAR_PANEL_ID = "right-sidebar";
 

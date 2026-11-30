@@ -15,6 +15,7 @@ import { shouldDismissRightSidebar } from "./right-sidebar-escape.ts";
 import { activeSidebarTab } from "./sidebar-tabs.ts";
 import type { RightSidebarTabs } from "./use-right-sidebar-tabs.ts";
 import { UsagePanel } from "./UsagePanel.tsx";
+import { WebPanel } from "./WebPanel.tsx";
 import { Button } from "@/components/ui/button";
 import {
     layoutSpring,
@@ -101,7 +102,7 @@ export function RightSidebar({
                 className={cn(
                     "flex h-full min-h-0 w-full flex-col bg-sidebar",
                     variant === "overlay"
-                        ? "fixed inset-y-0 right-0 z-30 w-[min(30rem,calc(100vw-2rem))] border-l border-border-strong shadow-[0_0_24px_rgb(0_0_0/0.12)] dark:shadow-[0_0_28px_rgb(0_0_0/0.45)]"
+                        ? "fixed inset-y-0 right-0 z-30 w-[min(44rem,calc(100vw-2rem))] border-l border-border-strong shadow-[0_0_24px_rgb(0_0_0/0.12)] dark:shadow-[0_0_28px_rgb(0_0_0/0.45)]"
                         : "shrink-0"
                 )}
             >
@@ -205,25 +206,37 @@ export function RightSidebar({
                 </header>
 
                 <div className="flex min-h-0 flex-1 flex-col">
-                    {activeTab.panel === null ? (
-                        <RightSidebarNewTab onOpenPanel={tabs.openPanel} />
-                    ) : activeTab.panel === "context" ? (
-                        <ContextInspector
-                            sessionId={sessionId}
-                            providerContextRevision={providerContextRevision}
-                            contextUsage={contextUsage}
-                        />
-                    ) : activeTab.panel === "background" ? (
-                        <BackgroundTasksPanel sessionId={sessionId} />
-                    ) : activeTab.panel === "usage" ? (
-                        <UsagePanel
-                            config={config}
-                            sessions={sessions}
-                            onConfigChange={onConfigChange}
-                        />
-                    ) : (
-                        <PermissionReviewPanel sessionId={sessionId} />
-                    )}
+                    {activeTab.panel !== "web" ? (
+                        <div className="flex min-h-0 flex-1 flex-col">
+                            {activeTab.panel === null ? (
+                                <RightSidebarNewTab onOpenPanel={tabs.openPanel} />
+                            ) : activeTab.panel === "context" ? (
+                                <ContextInspector
+                                    sessionId={sessionId}
+                                    providerContextRevision={providerContextRevision}
+                                    contextUsage={contextUsage}
+                                />
+                            ) : activeTab.panel === "background" ? (
+                                <BackgroundTasksPanel sessionId={sessionId} />
+                            ) : activeTab.panel === "usage" ? (
+                                <UsagePanel
+                                    config={config}
+                                    sessions={sessions}
+                                    onConfigChange={onConfigChange}
+                                />
+                            ) : (
+                                <PermissionReviewPanel sessionId={sessionId} />
+                            )}
+                        </div>
+                    ) : null}
+                    {tabs.state.tabs.some((tab) => tab.panel === "web") ? (
+                        <div className={cn(
+                            "min-h-0 flex-1 flex-col",
+                            activeTab.panel === "web" ? "flex" : "hidden"
+                        )}>
+                            <WebPanel />
+                        </div>
+                    ) : null}
                 </div>
             </motion.aside>
         </>

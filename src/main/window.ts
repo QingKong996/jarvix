@@ -86,7 +86,8 @@ export class MainWindowController {
                 preload: join(import.meta.dirname, "../preload/index.cjs"),
                 contextIsolation: true,
                 nodeIntegration: false,
-                sandbox: true
+                sandbox: true,
+                webviewTag: true
             }
         });
 
@@ -129,6 +130,42 @@ export class MainWindowController {
             } else {
                 log.warn("Blocked navigation", { url });
             }
+        });
+
+        window.webContents.on(
+            "will-attach-webview",
+            (event, webPreferences, params) => {
+                delete webPreferences.preload;
+                webPreferences.nodeIntegration = false;
+                webPreferences.nodeIntegrationInSubFrames = false;
+                webPreferences.contextIsolation = true;
+                webPreferences.sandbox = true;
+                webPreferences.webSecurity = true;
+                if (!isExternalUrl(params.src ?? "")) {
+                    event.preventDefault();
+                    log.warn("Blocked webview attachment", { url: params.src });
+                }
+            }
+        );
+
+        window.webContents.on("did-attach-webview", (_event, guest) => {
+            guest.setWindowOpenHandler(({ url }) => {
+                if (isExternalUrl(url)) {
+                    log.info("Opening webview popup in the sidebar", { url });
+                    void guest.loadURL(url).catch((error: unknown) => {
+                        log.error("Failed to load webview popup URL", error, { url });
+                    });
+                } else {
+                    log.warn("Blocked non-HTTP webview popup", { url });
+                }
+                return { action: "deny" };
+            });
+            guest.on("will-navigate", (event, url) => {
+                if (!isExternalUrl(url)) {
+                    event.preventDefault();
+                    log.warn("Blocked non-HTTP webview navigation", { url });
+                }
+            });
         });
 
         const rendererUrl = process.env.ELECTRON_RENDERER_URL;

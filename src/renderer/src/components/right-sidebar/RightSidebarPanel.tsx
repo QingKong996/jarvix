@@ -94,10 +94,9 @@ export function RightSidebarPanel({
             />
             <ResizablePanel
                 id={RIGHT_SIDEBAR_PANEL_ID}
-                defaultSize={480}
-                minSize={320}
-                maxSize={720}
-                groupResizeBehavior="preserve-pixel-size"
+                defaultSize="50%"
+                minSize="40%"
+                maxSize="60%"
                 elementRef={panelRef}
                 style={{ overflow: "hidden" }}
             >
