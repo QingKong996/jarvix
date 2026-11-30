@@ -26,6 +26,7 @@
     "test:ui": "node scripts/run-bombadil.mjs",
     "test:ui:check": "tsc -p tests/bombadil/tsconfig.json --noEmit",
     "test:watch": "vitest",
+    "lint": "oxlint .",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.web.json --noEmit"
   },
   "devDependencies": {
@@ -34,6 +35,7 @@
     "@lobehub/icons-static-svg": "1.102.0",
     "@modelcontextprotocol/server-everything": "1.0.0",
     "@playwright/test": "^1.65.1",
+    "@shadcn/lint": "^0.2.5",
     "@tailwindcss/vite": "^4.3.4",
     "@tanstack/react-virtual": "^3.14.28",
     "@testing-library/dom": "^10.4.2",
@@ -51,6 +53,7 @@
     "i18next": "^27.1.0",
     "jsdom": "^26.1.0",
     "lucide-react": "^1.69.0",
+    "oxlint": "^1.95.0",
     "radix-ui": "^1.8.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
