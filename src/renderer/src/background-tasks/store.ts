@@ -1,11 +1,6 @@
-import { useSyncExternalStore } from "react";
 import type { JarvixEvent } from "../../../protocol/event.ts";
-import type { ToolTaskSnapshot } from "../../../runtime/tools/types.ts";
-import { appendBoundedOutput } from "../../../runtime/tools/output.ts";
-
-const EMPTY_TASKS: readonly ToolTaskSnapshot[] = [];
-const listeners = new Set<() => void>();
-let tasksBySession = new Map<string, readonly ToolTaskSnapshot[]>();
+import { appendBoundedOutput, type ToolTaskSnapshot } from "../../../protocol/tool.ts";
+import { createSessionMapStore } from "../stores/session-map-store.ts";
 
 /** Apply only live background-task events. Persisted session history intentionally restores none. */
 export function reduceBackgroundTasks(
@@ -59,50 +54,9 @@ export function reduceBackgroundTasks(
     return next;
 }
 
-export function ingestBackgroundTasks(sessionId: string, events: readonly JarvixEvent[]): void {
-    const current = tasksBySession.get(sessionId) ?? EMPTY_TASKS;
-    const next = reduceBackgroundTasks(current, events);
-    if (next === current) {
-        return;
-    }
+const store = createSessionMapStore(reduceBackgroundTasks);
 
-    tasksBySession = new Map(tasksBySession);
-    if (next.length === 0) {
-        tasksBySession.delete(sessionId);
-    } else {
-        tasksBySession.set(sessionId, next);
-    }
-    for (const listener of listeners) {
-        listener();
-    }
-}
-
-export function clearBackgroundTasks(sessionId: string): void {
-    if (!tasksBySession.has(sessionId)) {
-        return;
-    }
-    tasksBySession = new Map(tasksBySession);
-    tasksBySession.delete(sessionId);
-    for (const listener of listeners) {
-        listener();
-    }
-}
-
-export function backgroundTasksFor(sessionId: string | null): readonly ToolTaskSnapshot[] {
-    return sessionId ? tasksBySession.get(sessionId) ?? EMPTY_TASKS : EMPTY_TASKS;
-}
-
-function subscribe(listener: () => void): () => void {
-    listeners.add(listener);
-    return () => {
-        listeners.delete(listener);
-    };
-}
-
-export function useBackgroundTasks(sessionId: string | null): readonly ToolTaskSnapshot[] {
-    return useSyncExternalStore(
-        subscribe,
-        () => backgroundTasksFor(sessionId),
-        () => EMPTY_TASKS
-    );
-}
+export const ingestBackgroundTasks = store.ingest;
+export const clearBackgroundTasks = store.clear;
+export const backgroundTasksFor = store.get;
+export const useBackgroundTasks = store.use;

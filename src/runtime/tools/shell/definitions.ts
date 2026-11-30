@@ -7,7 +7,7 @@ import { shellDisplayName } from "./launch.ts";
 import {
     EXEC_COMMAND_TOOL,
     WRITE_STDIN_TOOL
-} from "./view.ts";
+} from "../../../protocol/tool.ts";
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
 

@@ -4,24 +4,24 @@ import type {
     LlmToolDefinition
 } from "../../protocol/llm.ts";
 import type { PermissionMode } from "../../protocol/permission.ts";
-import type { ToolCallOutputDelta, ToolCallViewData } from "./view.ts";
+import type {
+    ToolCallEndReason,
+    ToolCallOutputDelta,
+    ToolCallViewData,
+    ToolEndEvent,
+    ToolStopEvent,
+    ToolTaskEvent,
+    ToolTaskSnapshot,
+    ToolTaskState
+} from "../../protocol/tool.ts";
 
-export type ToolCallEndReason = "exited" | "background" | "terminated";
-
-export type ToolTaskState = {
-    id: string;
-    kind: "shell";
-    command: string;
-    cwd: string;
-    status: "running" | "completed" | "failed";
-    exitCode: number | null;
-    error: string | null;
-    unreadCharacters: number;
-    truncatedCharacters: number;
-};
-
-export type ToolTaskSnapshot = ToolTaskState & {
-    output: string;
+export type {
+    ToolCallEndReason,
+    ToolEndEvent,
+    ToolStopEvent,
+    ToolTaskEvent,
+    ToolTaskSnapshot,
+    ToolTaskState
 };
 
 export type ToolExecutionResult = {
@@ -55,18 +55,6 @@ export type DeferredToolLoadResult =
 
 export type ToolOutputHandler = (delta: ToolCallOutputDelta) => void;
 
-export type ToolTaskEvent =
-    | { type: "backgroundTask.start"; task: ToolTaskSnapshot }
-    | {
-        type: "backgroundTask.output";
-        taskId: string;
-        output: string;
-        truncatedCharacters: number;
-    }
-    | { type: "backgroundTask.end"; task: ToolTaskState }
-    | { type: "backgroundTask.consume"; task: ToolTaskState }
-    | { type: "backgroundTask.discard"; task: ToolTaskState };
-
 export type ToolBackgroundEnd = {
     taskId: string;
     exitCode: number | null;
@@ -80,21 +68,20 @@ export type ToolBackgroundEndHandler = (result: ToolBackgroundEnd) => void;
 
 export type ToolTaskEventHandler = (event: ToolTaskEvent) => void;
 
-export type ToolEndEvent = {
-    type: "tool.end";
-    toolCallId: string;
-    toolName: string;
-    data: ToolCallViewData;
-    isError: boolean;
-    endReason: ToolCallEndReason;
-};
-
-export type ToolStopEvent = ToolEndEvent | ToolTaskEvent;
-
 export type ToolExecutionObserver = {
     onOutput: ToolOutputHandler;
     onBackgroundEnd?: ToolBackgroundEndHandler;
     onTaskEvent?: ToolTaskEventHandler;
+};
+
+export type ToolCategory = "shell" | "patch" | "image" | "meta" | "other";
+
+export type ToolPolicy = {
+    category?: ToolCategory;
+    /** Whether auto-review can skip reviewing this call. */
+    isSafeCall?(arguments_: Readonly<Record<string, unknown>>): boolean;
+    /** Whether the independent goal verifier is allowed to expose and run this tool. */
+    allowInVerifier?: boolean;
 };
 
 export type ToolExecutor = {
@@ -103,6 +90,7 @@ export type ToolExecutor = {
     getContextSnapshotTools?(): readonly LlmToolDefinition[];
     getDeferredTools?(): readonly DeferredToolDefinition[];
     loadDeferredTool?(name: string): DeferredToolLoadResult;
+    getPolicy?(name: string): ToolPolicy | undefined;
     hasActiveWork?(): boolean;
     handles(name: string): boolean;
     execute(

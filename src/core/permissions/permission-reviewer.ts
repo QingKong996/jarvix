@@ -8,6 +8,7 @@ import type {
     PermissionReviewOutcome,
     PermissionReviewSource
 } from "../../protocol/permission.ts";
+import type { ToolPolicy } from "../../runtime/tools/index.ts";
 import { decide } from "../decisions/decision-runner.ts";
 import type { LlmAdapter } from "../llm/index.ts";
 import type { JarvixLogger } from "../logger.ts";
@@ -86,8 +87,12 @@ type ReviewVerdict = Pick<ToolReviewResult, "approved" | "reason">;
 
 export function shouldReviewToolCall(
     toolName: string,
-    arguments_: Readonly<Record<string, unknown>>
+    arguments_: Readonly<Record<string, unknown>>,
+    policy?: ToolPolicy
 ): boolean {
+    if (policy !== undefined) {
+        return policy.isSafeCall?.(arguments_) !== true;
+    }
     if (SAFE_TOOL_NAMES.has(toolName)) {
         return false;
     }

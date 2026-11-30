@@ -8,12 +8,12 @@ import {
     toolResultContentText,
     type LlmToolResultContent
 } from "../../../../../protocol/llm.ts";
-import type { ToolCallEndReason } from "../../../../../runtime/tools/types.ts";
 import {
     createToolCallViewData,
     isToolCallViewData,
+    type ToolCallEndReason,
     type ToolCallViewData
-} from "../../../../../runtime/tools/view.ts";
+} from "../../../../../protocol/tool.ts";
 import type { CommittedBlock, CommittedTurn } from "./types.ts";
 
 type HistoryToolCallLocation = {

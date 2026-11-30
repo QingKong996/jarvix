@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { rmSync, unlinkSync } from "node:fs";
-import { i18n } from "../../../i18n/index.ts";
 import type { LlmMessage, LlmUserMessage } from "../../../protocol/llm.ts";
 import {
     DEFAULT_PERMISSION_MODE,
@@ -8,6 +7,7 @@ import {
     type PermissionMode
 } from "../../../protocol/permission.ts";
 import {
+    defaultSessionName,
     type JarvixGoal,
     type JarvixSession,
     type JarvixSessionContext,
@@ -58,7 +58,7 @@ export function createSession(
         type: "session",
         version: SESSION_FORMAT_VERSION,
         id: randomUUID(),
-        name: name.trim() || i18n.t("sessions.untitled"),
+        name: name.trim() || defaultSessionName(),
         createdAt: Date.now(),
         status: "active",
         permission: permissionModeSchema.parse(permission),
@@ -75,19 +75,12 @@ export function updateSessionContext(
     context: JarvixSessionContext,
     directory = defaultSessionDirectory()
 ): JarvixSessionMeta {
-    const file = sessionFile(id, directory);
-    const current = requireSessionMeta(file, id);
     const normalizedContext = normalizeSessionContext(context);
-    const meta: JarvixSessionMeta = {
-        ...current,
-        version: SESSION_FORMAT_VERSION
-    };
-    delete meta.projectId;
-    delete meta.workingDirectory;
-    Object.assign(meta, normalizedContext);
-
-    writeSessionMeta(file, meta);
-    return meta;
+    return mutateSessionMeta(id, directory, (meta) => {
+        delete meta.projectId;
+        delete meta.workingDirectory;
+        Object.assign(meta, normalizedContext);
+    });
 }
 
 /** Replace a session's permission without changing its messages. */
@@ -96,15 +89,10 @@ export function updateSessionPermission(
     permission: PermissionMode,
     directory = defaultSessionDirectory()
 ): JarvixSessionMeta {
-    const file = sessionFile(id, directory);
-    const current = requireSessionMeta(file, id);
-    const meta: JarvixSessionMeta = {
-        ...current,
-        version: SESSION_FORMAT_VERSION,
-        permission: permissionModeSchema.parse(permission)
-    };
-    writeSessionMeta(file, meta);
-    return meta;
+    const parsed = permissionModeSchema.parse(permission);
+    return mutateSessionMeta(id, directory, (meta) => {
+        meta.permission = parsed;
+    });
 }
 
 /** Replace the session goal while preserving its messages. */
@@ -113,16 +101,10 @@ export function updateSessionGoal(
     content: string,
     directory = defaultSessionDirectory()
 ): JarvixGoal {
-    const file = sessionFile(id, directory);
-    const current = requireSessionMeta(file, id);
-    const goal = sessionGoalFrom(content, current.goal);
-    const meta: JarvixSessionMeta = {
-        ...current,
-        version: SESSION_FORMAT_VERSION,
-        goal
-    };
-    writeSessionMeta(file, meta);
-    return goal;
+    const meta = mutateSessionMeta(id, directory, (next) => {
+        next.goal = sessionGoalFrom(content, next.goal);
+    });
+    return meta.goal!;
 }
 
 /** Remove the session goal while preserving its messages. */
@@ -130,15 +112,9 @@ export function clearSessionGoal(
     id: string,
     directory = defaultSessionDirectory()
 ): JarvixSessionMeta {
-    const file = sessionFile(id, directory);
-    const current = requireSessionMeta(file, id);
-    const meta: JarvixSessionMeta = {
-        ...current,
-        version: SESSION_FORMAT_VERSION
-    };
-    delete meta.goal;
-    writeSessionMeta(file, meta);
-    return meta;
+    return mutateSessionMeta(id, directory, (meta) => {
+        delete meta.goal;
+    });
 }
 
 /** Replace a session's display name while preserving its messages. */
@@ -147,15 +123,10 @@ export function updateSessionName(
     name: string,
     directory = defaultSessionDirectory()
 ): JarvixSessionMeta {
-    const file = sessionFile(id, directory);
-    const current = requireSessionMeta(file, id);
-    const meta: JarvixSessionMeta = {
-        ...current,
-        version: SESSION_FORMAT_VERSION,
-        name: sessionNameSchema.parse(name)
-    };
-    writeSessionMeta(file, meta);
-    return meta;
+    const parsed = sessionNameSchema.parse(name);
+    return mutateSessionMeta(id, directory, (meta) => {
+        meta.name = parsed;
+    });
 }
 
 /** Replace a session name only when its persisted value still matches the expected name. */
@@ -187,21 +158,14 @@ export function updateSessionStatus(
     directory = defaultSessionDirectory(),
     archivedAt = Date.now()
 ): JarvixSessionMeta {
-    const file = sessionFile(id, directory);
-    const current = requireSessionMeta(file, id);
-    const meta: JarvixSessionMeta = {
-        ...current,
-        version: SESSION_FORMAT_VERSION,
-        status
-    };
-    if (status === "archived") {
-        meta.archivedAt = archivedAt;
-    } else {
-        delete meta.archivedAt;
-    }
-
-    writeSessionMeta(file, meta);
-    return meta;
+    return mutateSessionMeta(id, directory, (meta) => {
+        meta.status = status;
+        if (status === "archived") {
+            meta.archivedAt = archivedAt;
+        } else {
+            delete meta.archivedAt;
+        }
+    });
 }
 
 /** Permanently remove a session file and all of its messages. */
@@ -244,6 +208,21 @@ export function appendSessionCompaction(
         message
     };
     appendSessionRecord(sessionFile(id, directory), record);
+}
+
+function mutateSessionMeta(
+    id: string,
+    directory: string,
+    mutate: (meta: JarvixSessionMeta) => void
+): JarvixSessionMeta {
+    const file = sessionFile(id, directory);
+    const meta: JarvixSessionMeta = {
+        ...requireSessionMeta(file, id),
+        version: SESSION_FORMAT_VERSION
+    };
+    mutate(meta);
+    writeSessionMeta(file, meta);
+    return meta;
 }
 
 function requireSessionMeta(file: string, id: string): JarvixSessionMeta {

@@ -1,7 +1,11 @@
-import type { LlmAdapter, LlmStream } from "../llm/index.ts";
-import type { LlmAssistantMessage, LlmUsage } from "../../protocol/llm.ts";
+import {
+    collectLlmTextStream,
+    resolveLlmTarget,
+    runWithTimeout,
+    type LlmAdapter
+} from "../llm/index.ts";
+import type { LlmUsage } from "../../protocol/llm.ts";
 import type { JarvixConfig } from "../../protocol/config.ts";
-import { resolveConfiguredModel } from "../../protocol/providers.ts";
 import { SESSION_NAME_MAX_LENGTH } from "../../protocol/session.ts";
 
 const NAME_SYSTEM_PROMPT = [
@@ -46,116 +50,56 @@ export async function generateSessionNameResult(
         throw new Error("A prompt is required to name a session");
     }
 
-    const resolved = resolveConfiguredModel(config.providers, config.selectedModel);
-    if (!resolved) {
-        throw new Error("No model configured");
-    }
-    const { selection } = resolved;
-    const provider = config.providers?.find((item) => item.id === selection.provider);
-    const model = llm.getModel(selection.provider, selection.id);
-    if (!model) {
-        throw new Error(`Model not found: ${selection.provider}/${selection.id}`);
-    }
-
-    const timeoutController = new AbortController();
-    const stream = llm.stream({
-        model,
-        messages: [{ role: "user", content: source, timestamp: Date.now() }],
-        systemPrompt: NAME_SYSTEM_PROMPT,
-        reasoning: "none",
-        temperature: 0.2,
-        maxTokens: 48,
-        apiKey: provider?.apiKey,
-        tools: [],
-        signal: timeoutController.signal
-    });
-
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-            timeoutController.abort();
-            reject(new Error("Session naming timed out"));
-        }, SESSION_NAME_TIMEOUT_MS);
-    });
-    try {
-        return await Promise.race([
-            readGeneratedName(stream, timeoutController.signal),
-            timeout
-        ]);
-    } finally {
-        clearTimeout(timer);
-    }
-}
-
-async function readGeneratedName(
-    stream: LlmStream,
-    signal: AbortSignal
-): Promise<SessionNameResult> {
-    const startedAt = performance.now();
-    let output = "";
-    let receivedTextChars = 0;
-    let firstTokenAt: number | null = null;
-    let completed: LlmAssistantMessage | undefined;
-    for await (const event of stream) {
-        if (signal.aborted) {
+    const { model, apiKey } = resolveLlmTarget(llm, config);
+    const outcome = await runWithTimeout(
+        undefined,
+        SESSION_NAME_TIMEOUT_MS,
+        (signal) => collectLlmTextStream(
+            llm.stream({
+                model,
+                messages: [{ role: "user", content: source, timestamp: Date.now() }],
+                systemPrompt: NAME_SYSTEM_PROMPT,
+                reasoning: "none",
+                temperature: 0.2,
+                maxTokens: 48,
+                apiKey,
+                tools: [],
+                signal
+            }),
+            {
+                signal,
+                maxLength: SESSION_NAME_OUTPUT_MAX_LENGTH,
+                abortedMessage: "Session naming timed out",
+                streamErrorMessage: "Failed to generate a session name"
+            }
+        ),
+        "Session naming timed out"
+    );
+    if (!outcome.ok) {
+        if (outcome.reason === "timeout") {
             throw new Error("Session naming timed out");
         }
-        if (event.type === "text.delta") {
-            if (firstTokenAt === null) {
-                firstTokenAt = performance.now();
-            }
-            receivedTextChars += event.delta.length;
-            output = appendGeneratedNameOutput(output, event.delta);
-        } else if (event.type === "done") {
-            completed = event.message;
-        } else if (event.type === "error") {
-            throw new Error(event.message.errorMessage ?? "Failed to generate a session name");
-        }
+        throw outcome.error instanceof Error
+            ? outcome.error
+            : new Error("Failed to generate a session name");
     }
 
-    const response = output.trim() || completedNameOutput(completed);
-    const name = cleanGeneratedSessionName(response ?? "");
+    const collected = outcome.value;
+    const name = cleanGeneratedSessionName(collected.text);
     if (!name) {
         throw new Error("The model returned an empty session name");
     }
-    const endedAt = performance.now();
     return {
         name,
-        usage: completed?.usage,
-        responseId: completed?.responseId,
-        responseModel: completed?.responseModel,
-        stopReason: completed?.stopReason,
-        durationMs: Math.round(endedAt - startedAt),
-        ttftMs: firstTokenAt === null
-            ? undefined
-            : Math.round(firstTokenAt - startedAt),
-        generationMs: firstTokenAt === null
-            ? undefined
-            : Math.round(endedAt - firstTokenAt),
-        receivedTextChars
+        usage: collected.usage,
+        responseId: collected.message?.responseId,
+        responseModel: collected.message?.responseModel,
+        stopReason: collected.message?.stopReason,
+        durationMs: collected.durationMs,
+        ttftMs: collected.ttftMs,
+        generationMs: collected.generationMs,
+        receivedTextChars: collected.receivedTextChars
     };
-}
-
-function appendGeneratedNameOutput(output: string, delta: string): string {
-    if (output.length >= SESSION_NAME_OUTPUT_MAX_LENGTH) {
-        return output;
-    }
-    const remaining = SESSION_NAME_OUTPUT_MAX_LENGTH - output.length;
-    return output + (delta.length <= remaining ? delta : delta.slice(0, remaining));
-}
-
-function completedNameOutput(message: LlmAssistantMessage | undefined): string {
-    let output = "";
-    for (const block of message?.content ?? []) {
-        if (block.type !== "text") {
-            continue;
-        }
-        output = appendGeneratedNameOutput(output, block.text);
-        if (output.length >= SESSION_NAME_OUTPUT_MAX_LENGTH) {
-            break;
-        }
-    }
-    return output;
 }
 
 function cleanGeneratedSessionName(value: string): string | null {

@@ -1,7 +1,11 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { LlmAdapter } from "./llm/index.ts";
-import { i18n } from "../i18n/index.ts";
 import { type JarvixLogger, noopLogger } from "./logger.ts";
+import {
+    elapsedMs,
+    hashText,
+    rate as tokensPerSecond
+} from "./session/runtime/telemetry.ts";
 import type { JarvixConfig } from "../protocol/config.ts";
 import type { JarvixContextUsage } from "../protocol/context-usage.ts";
 import type { JarvixEvent, JarvixListener } from "../protocol/event.ts";
@@ -18,6 +22,7 @@ import type {
     JarvixSessionSummary
 } from "../protocol/session.ts";
 import {
+    defaultSessionName,
     sessionContextSchema,
     sessionGoalContentSchema,
     sessionNameSchema
@@ -78,7 +83,14 @@ export class Jarvix {
             )),
             options.toolManagers,
             this.logger,
-            this.observer
+            this.observer,
+            {
+                emit: (sessionId, event) => this.emit(sessionId, event),
+                contextWindow: () => resolveConfiguredModel(
+                    this.config.providers,
+                    this.config.selectedModel
+                )?.model.contextWindow ?? null
+            }
         );
         this.logger.info("Jarvix runtime initialized", {
             providerCount: this.config.providers?.length ?? 0,
@@ -120,7 +132,7 @@ export class Jarvix {
         if (normalizedContext.projectId && !loadProject(normalizedContext.projectId)) {
             throw new Error(`Project not found: ${normalizedContext.projectId}`);
         }
-        const sessionName = name?.trim() || i18n.t("sessions.untitled", { lng: this.config.language ?? "zh" });
+        const sessionName = name?.trim() || defaultSessionName(this.config.language);
         return this.snapshotSession(
             this.sessions.create(normalizedContext, sessionName, permission)
         );
@@ -213,21 +225,13 @@ export class Jarvix {
 
     setGoal(sessionId: string, content: string): JarvixGoal {
         const session = this.sessions.require(sessionId);
-        const goal = session.setGoal(
-            sessionGoalContentSchema.parse(content),
-            false
-        );
-        this.emit(sessionId, { type: "goal.updated", goal });
-        this.emitContextUsage(session);
-        return goal;
+        return session.setGoal(sessionGoalContentSchema.parse(content));
     }
 
     clearGoal(sessionId: string): void {
         const session = this.sessions.require(sessionId);
         session.abort();
-        session.clearGoal(false);
-        this.emit(sessionId, { type: "goal.updated", goal: null });
-        this.emitContextUsage(session);
+        session.clearGoal();
     }
 
     setPermission(sessionId: string, permission: PermissionMode): PermissionMode {
@@ -286,7 +290,7 @@ export class Jarvix {
             provider: selectedModel?.provider,
             model: selectedModel?.id,
             promptChars: prompt.length,
-            promptHash: hashPrompt(prompt)
+            promptHash: hashText(prompt)
         });
         this.observer.turnStarted({
             turnId,
@@ -512,22 +516,4 @@ export class Jarvix {
 function selectedModelLabel(config: JarvixConfig): string | null {
     const selection = config.selectedModel;
     return selection ? `${selection.provider}/${selection.id}` : null;
-}
-
-function elapsedMs(startedAt: number): number {
-    return Math.round((performance.now() - startedAt) * 10) / 10;
-}
-
-function hashPrompt(prompt: string): string {
-    return createHash("sha256").update(prompt).digest("hex").slice(0, 16);
-}
-
-function tokensPerSecond(
-    tokens: number | undefined,
-    durationMs: number | undefined
-): number | undefined {
-    if (tokens === undefined || durationMs === undefined || durationMs <= 0) {
-        return undefined;
-    }
-    return Math.round((tokens / (durationMs / 1_000)) * 100) / 100;
 }

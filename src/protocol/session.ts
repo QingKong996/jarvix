@@ -7,6 +7,10 @@ export const SESSION_NAME_MAX_LENGTH = 80;
 
 export const sessionNameSchema = z.string().trim().min(1).max(SESSION_NAME_MAX_LENGTH);
 
+export function defaultSessionName(language?: string): string {
+    return language === "en" ? "Untitled session" : "未命名会话";
+}
+
 export const SESSION_GOAL_MAX_LENGTH = 64_000;
 
 export const sessionGoalContentSchema = z

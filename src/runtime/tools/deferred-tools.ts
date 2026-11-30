@@ -8,7 +8,8 @@ import type { Tool, ToolExecutionContext } from "./tool-manager.ts";
 import type {
     DeferredToolDefinition,
     DeferredToolLoadResult,
-    ToolExecutionResult
+    ToolExecutionResult,
+    ToolPolicy
 } from "./types.ts";
 import { createGenericToolCallViewData } from "./tool-view.ts";
 
@@ -88,6 +89,10 @@ export type DeferredToolHost = {
 /** Exposes search and load tools for deferred definitions contributed by other tools. */
 export class DeferredToolLoader implements Tool {
     readonly definitions = DEFERRED_TOOL_DEFINITIONS;
+    readonly policies: Readonly<Record<string, ToolPolicy>> = {
+        [TOOL_SEARCH_TOOL]: { category: "meta", isSafeCall: () => true },
+        [LOAD_TOOL]: { category: "meta", isSafeCall: () => true }
+    };
     private readonly host: DeferredToolHost;
 
     constructor(host: DeferredToolHost) {

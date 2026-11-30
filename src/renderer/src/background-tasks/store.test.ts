@@ -1,10 +1,11 @@
 import { expect, test } from "vitest";
 import type { JarvixEvent } from "../../../protocol/event.ts";
-import type { ToolTaskSnapshot, ToolTaskState } from "../../../runtime/tools/types.ts";
 import {
     MAX_TOOL_OUTPUT_CHARS,
-    OUTPUT_TRUNCATION_NOTICE
-} from "../../../runtime/tools/output.ts";
+    OUTPUT_TRUNCATION_NOTICE,
+    type ToolTaskSnapshot,
+    type ToolTaskState
+} from "../../../protocol/tool.ts";
 import {
     backgroundTasksFor,
     clearBackgroundTasks,

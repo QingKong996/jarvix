@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useRef, useState, type RefObject } from "react";
 import type { JarvixContextUsage } from "../../protocol/context-usage.ts";
 import {
     DEFAULT_PERMISSION_MODE,
@@ -25,18 +25,28 @@ import { useSessionEvents } from "./sessions/use-session-events.ts";
 
 const bridge = window.jarvix;
 
+function useSyncedState<T>(initial: T): [T, RefObject<T>, (next: T) => void] {
+    const [value, setValue] = useState<T>(initial);
+    const ref = useRef<T>(initial);
+    const update = useCallback((next: T): void => {
+        ref.current = next;
+        setValue(next);
+    }, []);
+    return [value, ref, update];
+}
+
 /** Owns renderer-side session selection and request orchestration. */
 export function useSessions() {
     const [projects, setProjects] = useState<JarvixProject[]>([]);
     const [sessions, setSessions] = useState<JarvixSessionSummary[]>([]);
     const [archivedSessions, setArchivedSessions] = useState<JarvixSessionSummary[]>([]);
-    const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-    const [sessionContext, setSessionContext] = useState<JarvixSessionContext>({});
-    const [sessionPermission, setSessionPermission] = useState<PermissionMode>(
+    const [activeSessionId, activeSessionIdRef, setActiveSessionIdSynced] = useSyncedState<string | null>(null);
+    const [sessionContext, sessionContextRef, updateContextState] = useSyncedState<JarvixSessionContext>({});
+    const [sessionPermission, sessionPermissionRef, updatePermissionState] = useSyncedState<PermissionMode>(
         DEFAULT_PERMISSION_MODE
     );
+    const [goal, goalRef, updateGoalState] = useSyncedState<JarvixGoal | null>(null);
     const [contextUsage, setContextUsage] = useState<JarvixContextUsage | null>(null);
-    const [goal, setGoal] = useState<JarvixGoal | null>(null);
     const [providerContextRevision, setProviderContextRevision] = useState(0);
     const [busy, setBusy] = useState(false);
     const [runningSessionIds, setRunningSessionIds] = useState<ReadonlySet<string>>(
@@ -44,34 +54,15 @@ export function useSessions() {
     );
     const [ready, setReady] = useState(false);
     const [requestEventGate] = useState(() => new RequestEventGate());
-    const activeSessionIdRef = useRef<string | null>(null);
-    const sessionContextRef = useRef<JarvixSessionContext>({});
-    const sessionPermissionRef = useRef<PermissionMode>(DEFAULT_PERMISSION_MODE);
-    const goalRef = useRef<JarvixGoal | null>(null);
     const hasUserMessagesBySessionRef = useRef(new Set<string>());
     const selectionRevisionRef = useRef(0);
     const sessionsRevisionRef = useRef(0);
     const archivedSessionsRevisionRef = useRef(0);
 
-    const updateContextState = useCallback((context: JarvixSessionContext): void => {
-        sessionContextRef.current = context;
-        setSessionContext(context);
-    }, []);
-
     const updateSessionName = useCallback((sessionId: string, name: string): void => {
         setSessions((current) => current.map((session) => (
             session.id === sessionId ? { ...session, name } : session
         )));
-    }, []);
-
-    const updatePermissionState = useCallback((permission: PermissionMode): void => {
-        sessionPermissionRef.current = permission;
-        setSessionPermission(permission);
-    }, []);
-
-    const updateGoalState = useCallback((next: JarvixGoal | null): void => {
-        goalRef.current = next;
-        setGoal(next);
     }, []);
 
     const releaseSession = useCallback((sessionId: string | null): void => {
@@ -101,7 +92,6 @@ export function useSessions() {
 
     const activateSession = useCallback((session: JarvixSession | null): void => {
         const sessionId = session?.meta.id ?? null;
-        activeSessionIdRef.current = sessionId;
         const hasUserMessages = session?.messages.some(
             (message) => (
                 message.role === "user" &&
@@ -111,13 +101,14 @@ export function useSessions() {
         if (sessionId && hasUserMessages) {
             hasUserMessagesBySessionRef.current.add(sessionId);
         }
-        setActiveSessionId(session?.meta.id ?? null);
+        setActiveSessionIdSynced(sessionId);
         updateContextState(session ? sessionContextFrom(session.meta) : {});
         updatePermissionState(session?.meta.permission ?? DEFAULT_PERMISSION_MODE);
         updateGoalState(session?.meta.goal ?? null);
         setContextUsage(session?.contextUsage ?? null);
         activateTranscriptSession(sessionId, session?.messages ?? []);
     }, [
+        setActiveSessionIdSynced,
         updateContextState,
         updateGoalState,
         updatePermissionState
@@ -161,6 +152,15 @@ export function useSessions() {
             setProjects(next);
         }
     }, []);
+
+    const setActiveSessionId = useCallback((
+        value: string | null | ((previous: string | null) => string | null)
+    ): void => {
+        const next = typeof value === "function"
+            ? value(activeSessionIdRef.current)
+            : value;
+        setActiveSessionIdSynced(next);
+    }, [activeSessionIdRef, setActiveSessionIdSynced]);
 
     const actions = useSessionActions({
         bridge,

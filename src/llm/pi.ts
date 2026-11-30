@@ -19,12 +19,13 @@ import type {
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import type { ProviderConfig } from "../protocol/providers.ts";
 import { configuredModels } from "./providers.ts";
-import type { LlmAdapter, LlmRequest } from "../core/llm/adapter.ts";
 import type {
+    LlmAdapter,
     LlmAssistantMessage,
     LlmContentBlock,
     LlmMessage,
     LlmModelInfo,
+    LlmRequest,
     LlmStreamEvent,
     LlmToolResultContent,
     LlmToolCallBlock,

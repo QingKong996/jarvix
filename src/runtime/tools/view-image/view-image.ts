@@ -6,13 +6,14 @@ import type {
     ToolExecutionObserver,
     ToolExecutionResult,
     ToolExecutor,
+    ToolPolicy,
     ToolStopEvent
 } from "../types.ts";
+import type { Tool } from "../tool-manager.ts";
 import {
     VIEW_IMAGE_TOOL,
-    createViewImageToolCallViewData,
     type ViewImageView
-} from "./view.ts";
+} from "../../../protocol/tool.ts";
 
 export { VIEW_IMAGE_TOOL };
 
@@ -47,8 +48,15 @@ export type ViewImageToolOptions = {
 };
 
 /** Loads a local image and returns it as pi-ai image content. */
-export class ViewImageTool implements ToolExecutor {
+export class ViewImageTool implements ToolExecutor, Tool {
     readonly definitions = VIEW_IMAGE_TOOL_DEFINITIONS;
+    readonly policies: Readonly<Record<string, ToolPolicy>> = {
+        [VIEW_IMAGE_TOOL]: {
+            category: "image",
+            allowInVerifier: true,
+            isSafeCall: () => true
+        }
+    };
     private readonly defaultCwd?: string | (() => string | undefined);
 
     constructor(options: ViewImageToolOptions = {}) {
@@ -61,10 +69,11 @@ export class ViewImageTool implements ToolExecutor {
 
     async execute(
         call: LlmToolCallBlock,
-        _observer: ToolExecutionObserver,
+        observer: ToolExecutionObserver & { signal?: AbortSignal },
         signal?: AbortSignal
     ): Promise<ToolExecutionResult> {
-        if (signal?.aborted) {
+        const activeSignal = signal ?? observer.signal;
+        if (activeSignal?.aborted) {
             return failedResult(call, "Image read stopped.", "");
         }
 
@@ -93,7 +102,7 @@ export class ViewImageTool implements ToolExecutor {
             }
 
             const bytes = await readFile(path);
-            if (signal?.aborted) {
+            if (activeSignal?.aborted) {
                 return failedResult(call, "Image read stopped.", path);
             }
             if (bytes.length > MAX_IMAGE_BYTES) {
@@ -194,20 +203,16 @@ function failedResult(
     message: string,
     path: string
 ): ToolExecutionResult {
-    const view = createViewImageToolCallViewData(call.name, call.arguments, "failed")
-        ?? {
-            kind: "image.view_image" as const,
-            path,
-            mimeType: "",
-            imageUrl: "",
-            output: "",
-            status: "failed" as const
-        };
+    const fallbackPath = typeof call.arguments.path === "string"
+        ? call.arguments.path
+        : "";
     return {
         content: message,
         data: {
-            ...view,
-            path: path || view.path,
+            kind: "image.view_image",
+            path: path || fallbackPath,
+            mimeType: "",
+            imageUrl: "",
             output: message,
             status: "failed"
         },

@@ -45,7 +45,7 @@ import {
     EXEC_COMMAND_TOOL,
     WRITE_STDIN_TOOL,
     type ShellWriteStdinView
-} from "./view.ts";
+} from "../../../protocol/tool.ts";
 
 export type { ShellSessionExit } from "./session.ts";
 export { ShellSessionBudget } from "./budget.ts";

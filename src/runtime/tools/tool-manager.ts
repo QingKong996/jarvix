@@ -8,7 +8,7 @@ import type {
     DeferredToolLoadResult,
     ToolExecutionObserver,
     ToolExecutionResult,
-    ToolExecutor,
+    ToolPolicy,
     ToolStopEvent
 } from "./types.ts";
 
@@ -27,6 +27,8 @@ export type ToolExecutionContext = ToolExecutionObserver & {
 
 export type Tool = {
     readonly definitions: readonly LlmToolDefinition[];
+    readonly policies?: Readonly<Record<string, ToolPolicy>>;
+    getPolicy?(name: string): ToolPolicy | undefined;
     getRegisteredTools?(permission: PermissionMode): readonly LlmToolDefinition[];
     getContextSnapshotTools?(): readonly LlmToolDefinition[];
     getDeferredTools?(): readonly DeferredToolDefinition[];
@@ -45,28 +47,4 @@ export interface ToolManager {
     /** Creates the tool instances owned by one session's tool manager. */
     create(context: ToolManagerContext): readonly Tool[];
     dispose?(): void;
-}
-
-export function toolFromExecutor(executor: ToolExecutor): Tool {
-    return {
-        definitions: executor.definitions,
-        getRegisteredTools: executor.getRegisteredTools?.bind(executor),
-        getContextSnapshotTools: executor.getContextSnapshotTools?.bind(executor),
-        getDeferredTools: executor.getDeferredTools?.bind(executor),
-        loadDeferredTool: executor.loadDeferredTool?.bind(executor),
-        hasActiveWork: executor.hasActiveWork?.bind(executor),
-        execute(call, context) {
-            return executor.execute(
-                call,
-                {
-                    onOutput: context.onOutput,
-                    onBackgroundEnd: context.onBackgroundEnd,
-                    onTaskEvent: context.onTaskEvent
-                },
-                context.signal
-            );
-        },
-        stop: () => executor.stop(),
-        dispose: () => executor.dispose()
-    };
 }

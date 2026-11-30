@@ -124,26 +124,9 @@ export function SettingsDialog({
 }: SettingsDialogProps) {
     const { t, i18n } = useTranslation();
     const [section, setSection] = useState<SettingsSection>("model");
-    const [providers, setProviders] = useState<ProviderConfig[]>(config?.providers ?? []);
-    const [selectedModel, setSelectedModel] = useState<ModelSelection | undefined>(config?.selectedModel);
-    const [permissionReviewModel, setPermissionReviewModel] = useState<PermissionReviewModel>(
-        config?.permissionReviewModel ?? "session"
-    );
-    const [decisionModels, setDecisionModels] = useState<DecisionModelConfig[]>(
-        config?.decisionModels ?? []
-    );
-    const [language, setLanguage] = useState<Language>(activeLanguage(i18n.language));
-    const [theme, setTheme] = useState<Theme>(config?.theme ?? DEFAULT_THEME);
-    const [conciseTranscript, setConciseTranscript] = useState(
-        config?.conciseTranscript ?? false
-    );
-    const [compactionThreshold, setCompactionThreshold] = useState("");
-    const [skillSettings, setSkillSettings] = useState<JarvixSkillSettings>(
-        config?.skills ?? {}
-    );
-    const [mcpServers, setMcpServers] = useState<Record<string, JarvixMcpServerConfig>>(
-        config?.mcpServers ?? {}
-    );
+    const [draft, setDraft] = useState<SettingsSnapshot>(() => (
+        configSnapshot(config, i18n.language)
+    ));
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [confirmingClose, setConfirmingClose] = useState(false);
@@ -154,32 +137,19 @@ export function SettingsDialog({
             setConfirmingClose(false);
             return;
         }
-        setProviders(config?.providers ?? []);
-        setSelectedModel(config?.selectedModel);
-        setPermissionReviewModel(config?.permissionReviewModel ?? "session");
-        setDecisionModels(config?.decisionModels ?? []);
-        setLanguage(config?.language ?? activeLanguage(i18n.language));
-        setTheme(config?.theme ?? DEFAULT_THEME);
-        setConciseTranscript(config?.conciseTranscript ?? false);
-        setCompactionThreshold(
-            config?.contextCompactionThreshold?.toString() ?? ""
-        );
-        setSkillSettings(config?.skills ?? {});
-        setMcpServers(config?.mcpServers ?? {});
+        setDraft(configSnapshot(config, i18n.language));
     }, [open, config, i18n.language]);
 
-    const dirty = JSON.stringify({
-        providers,
-        selectedModel,
-        permissionReviewModel,
-        decisionModels,
-        language,
-        theme,
-        conciseTranscript,
-        compactionThreshold,
-        skills: skillSettings,
-        mcpServers
-    } satisfies SettingsSnapshot) !== JSON.stringify(
+    function updateDraft(updater: (current: SettingsSnapshot) => SettingsSnapshot): void {
+        setDraft(updater);
+        setError(null);
+    }
+
+    function patchDraft(patch: Partial<SettingsSnapshot>): void {
+        updateDraft((current) => ({ ...current, ...patch }));
+    }
+
+    const dirty = JSON.stringify(draft) !== JSON.stringify(
         configSnapshot(config, i18n.language)
     );
 
@@ -198,7 +168,7 @@ export function SettingsDialog({
         if (!bridge || !config || saving) {
             return;
         }
-        const threshold = parseCompactionThreshold(compactionThreshold);
+        const threshold = parseCompactionThreshold(draft.compactionThreshold);
         if (threshold === null) {
             setError(t("settings.general.compactionThresholdInvalid"));
             return;
@@ -214,35 +184,26 @@ export function SettingsDialog({
             } = config;
             const next = await bridge.setConfig({
                 ...baseConfig,
-                language,
-                theme,
-                conciseTranscript,
-                providers,
-                selectedModel,
+                language: draft.language,
+                theme: draft.theme,
+                conciseTranscript: draft.conciseTranscript,
+                providers: draft.providers,
+                selectedModel: draft.selectedModel,
                 ...(threshold !== undefined
                     ? { contextCompactionThreshold: threshold }
                     : {}),
-                ...(permissionReviewModel !== "session"
-                    ? { permissionReviewModel }
+                ...(draft.permissionReviewModel !== "session"
+                    ? { permissionReviewModel: draft.permissionReviewModel }
                     : {}),
-                ...(decisionModels.length > 0
-                    ? { decisionModels }
+                ...(draft.decisionModels.length > 0
+                    ? { decisionModels: draft.decisionModels }
                     : {}),
-                skills: skillSettings,
-                mcpServers
+                skills: draft.skills,
+                mcpServers: draft.mcpServers
             });
             onSaved(next);
-            setPermissionReviewModel(next.permissionReviewModel ?? "session");
-            setDecisionModels(next.decisionModels ?? []);
-            setLanguage(next.language ?? language);
-            setTheme(next.theme ?? DEFAULT_THEME);
-            setConciseTranscript(next.conciseTranscript ?? false);
-            setCompactionThreshold(
-                next.contextCompactionThreshold?.toString() ?? ""
-            );
-            setSkillSettings(next.skills ?? {});
-            setMcpServers(next.mcpServers ?? {});
-            await i18n.changeLanguage(next.language ?? language);
+            setDraft(configSnapshot(next, draft.language));
+            await i18n.changeLanguage(next.language ?? draft.language);
             onOpenChange(false);
         } catch (cause) {
             setError(cause instanceof Error ? cause.message : String(cause));
@@ -330,98 +291,73 @@ export function SettingsDialog({
                     <div className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-card p-6">
                         <div className={section === "model" ? "flex flex-col gap-8" : "hidden"}>
                             <DecisionModelSettings
-                                models={decisionModels}
+                                models={draft.decisionModels}
                                 disabled={disabled}
-                                onChange={(next) => {
-                                    setDecisionModels(next);
-                                    setPermissionReviewModel((current) => (
-                                        permissionReviewModelExists(
-                                            current,
-                                            providers,
-                                            next
-                                        )
-                                            ? current
-                                            : "session"
-                                    ));
-                                    setError(null);
-                                }}
+                                onChange={(decisionModels) => updateDraft((current) => ({
+                                    ...current,
+                                    decisionModels,
+                                    permissionReviewModel: permissionReviewModelExists(
+                                        current.permissionReviewModel,
+                                        current.providers,
+                                        decisionModels
+                                    )
+                                        ? current.permissionReviewModel
+                                        : "session"
+                                }))}
                             />
                             <ProviderSettings
-                                providers={providers}
-                                selectedModel={selectedModel}
+                                providers={draft.providers}
+                                selectedModel={draft.selectedModel}
                                 disabled={disabled}
-                                onChange={(next, selection) => {
-                                    setProviders(next);
-                                    setSelectedModel(selection);
-                                    setPermissionReviewModel((current) => (
-                                        permissionReviewModelExists(
-                                            current,
-                                            next,
-                                            decisionModels
-                                        )
-                                            ? current
-                                            : "session"
-                                    ));
-                                    setError(null);
-                                }}
+                                onChange={(providers, selectedModel) => updateDraft((current) => ({
+                                    ...current,
+                                    providers,
+                                    selectedModel,
+                                    permissionReviewModel: permissionReviewModelExists(
+                                        current.permissionReviewModel,
+                                        providers,
+                                        current.decisionModels
+                                    )
+                                        ? current.permissionReviewModel
+                                        : "session"
+                                }))}
                             />
                         </div>
                         <div className={section === "general" ? undefined : "hidden"}>
                             <GeneralSettings
-                                language={language}
-                                theme={theme}
-                                conciseTranscript={conciseTranscript}
-                                compactionThreshold={compactionThreshold}
+                                language={draft.language}
+                                theme={draft.theme}
+                                conciseTranscript={draft.conciseTranscript}
+                                compactionThreshold={draft.compactionThreshold}
                                 disabled={disabled}
-                                onLanguageChange={(next) => {
-                                    setLanguage(next);
-                                    setError(null);
-                                }}
-                                onThemeChange={(next) => {
-                                    setTheme(next);
-                                    setError(null);
-                                }}
-                                onConciseTranscriptChange={(next) => {
-                                    setConciseTranscript(next);
-                                    setError(null);
-                                }}
-                                onCompactionThresholdChange={(next) => {
-                                    setCompactionThreshold(next);
-                                    setError(null);
-                                }}
+                                onLanguageChange={(language) => patchDraft({ language })}
+                                onThemeChange={(theme) => patchDraft({ theme })}
+                                onConciseTranscriptChange={(conciseTranscript) => patchDraft({ conciseTranscript })}
+                                onCompactionThresholdChange={(compactionThreshold) => patchDraft({ compactionThreshold })}
                             />
                         </div>
                         <div className={section === "advanced" ? undefined : "hidden"}>
                             <AdvancedSettings
-                                permissionReviewModel={permissionReviewModel}
-                                providers={providers}
-                                decisionModels={decisionModels}
+                                permissionReviewModel={draft.permissionReviewModel}
+                                providers={draft.providers}
+                                decisionModels={draft.decisionModels}
                                 disabled={disabled}
-                                onChange={(next) => {
-                                    setPermissionReviewModel(next);
-                                    setError(null);
-                                }}
+                                onChange={(permissionReviewModel) => patchDraft({ permissionReviewModel })}
                             />
                         </div>
                         <div className={section === "skills" ? undefined : "hidden"}>
                             <SkillsSettings
                                 scope="user"
-                                settings={skillSettings}
+                                settings={draft.skills}
                                 disabled={disabled}
-                                onChange={(next) => {
-                                    setSkillSettings(next);
-                                    setError(null);
-                                }}
+                                onChange={(skills) => patchDraft({ skills })}
                             />
                         </div>
                         <div className={section === "mcp" ? undefined : "hidden"}>
                             <McpSettings
-                                servers={mcpServers}
+                                servers={draft.mcpServers}
                                 disabled={disabled}
-                                onChange={(next) => {
-                                    setMcpServers(next);
-                                    setError(null);
-                                }}
+                                onChange={(mcpServers) => patchDraft({ mcpServers })}
                             />
                         </div>
                         <div className={section === "archived" ? undefined : "hidden"}>

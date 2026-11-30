@@ -12,8 +12,7 @@ import type {
     LlmSystemMessage,
     LlmToolCallBlock
 } from "../../../protocol/llm.ts";
-import { patchWriteTargets } from "../../../runtime/tools/apply-patch/apply-patch-engine.ts";
-import { parseApplyPatch } from "../../../runtime/tools/apply-patch/apply-patch-parser.ts";
+import { applyPatchTargetPaths } from "../../../runtime/tools/index.ts";
 
 const AGENTS_FILE_NAME = "AGENTS.md";
 const GLOBAL_CONFIG_DIRECTORY = ".jarvix";
@@ -224,13 +223,8 @@ export function agentInstructionPathsForToolCall(
     } else if (call.name === "apply_patch") {
         add(configuredCwd);
         if (typeof arguments_.patch === "string") {
-            try {
-                const patch = parseApplyPatch(arguments_.patch);
-                for (const target of patchWriteTargets(patch, configuredCwd)) {
-                    add(target.path);
-                }
-            } catch {
-                // Invalid patches are reported by the tool itself.
+            for (const path of applyPatchTargetPaths(arguments_.patch, configuredCwd)) {
+                add(path);
             }
         }
     } else if (call.name === "view_image" && typeof arguments_.path === "string") {

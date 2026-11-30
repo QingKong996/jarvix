@@ -1,6 +1,10 @@
 import type { LlmStreamEvent, LlmSystemMessage } from "./llm.ts";
-import type { ToolCallEndReason, ToolTaskEvent } from "../runtime/tools/types.ts";
-import type { ToolCallOutputDelta, ToolCallViewData } from "../runtime/tools/view.ts";
+import type {
+    ToolCallEndReason,
+    ToolCallOutputDelta,
+    ToolCallViewData,
+    ToolTaskEvent
+} from "./tool.ts";
 import type { JarvixContextUsage } from "./context-usage.ts";
 import type {
     PermissionReviewOutcome,

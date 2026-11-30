@@ -9,16 +9,18 @@ import type {
     ToolExecutionResult,
     ToolExecutionObserver,
     ToolExecutor,
+    ToolPolicy,
     ToolStopEvent,
     ToolTaskEventHandler,
     ToolTaskState,
     ToolTaskSnapshot
 } from "../types.ts";
+import type { Tool } from "../tool-manager.ts";
 import {
     EXEC_COMMAND_TOOL,
-    WRITE_STDIN_TOOL
-} from "./view.ts";
-import type { ToolCallViewData } from "../view.ts";
+    WRITE_STDIN_TOOL,
+    type ToolCallViewData
+} from "../../../protocol/tool.ts";
 
 export const MAX_BACKGROUND_SUBSCRIPTIONS = 32;
 
@@ -37,8 +39,19 @@ type BackgroundTask = {
 };
 
 /** Owns the shell tasks for one conversation and broadcasts their output separately from tool calls. */
-export class BackgroundTaskManager implements ToolExecutor {
+export class BackgroundTaskManager implements ToolExecutor, Tool {
     readonly definitions: readonly LlmToolDefinition[];
+    readonly policies: Readonly<Record<string, ToolPolicy>> = {
+        [EXEC_COMMAND_TOOL]: {
+            category: "shell",
+            allowInVerifier: true
+        },
+        [WRITE_STDIN_TOOL]: {
+            category: "shell",
+            allowInVerifier: true,
+            isSafeCall: (arguments_) => arguments_.command === ""
+        }
+    };
     private readonly shell: ShellTool;
     private readonly retentionBudget?: ShellSessionBudget;
     private readonly tasks = new Map<string, BackgroundTask>();
@@ -59,10 +72,10 @@ export class BackgroundTaskManager implements ToolExecutor {
 
     async execute(
         call: LlmToolCallBlock,
-        observer: ToolExecutionObserver,
+        observer: ToolExecutionObserver & { signal?: AbortSignal },
         signal?: AbortSignal
     ): Promise<ToolExecutionResult> {
-        const result = await this.shell.execute(call, observer, signal);
+        const result = await this.shell.execute(call, observer, signal ?? observer.signal);
         if (result.task) {
             const task = this.tasks.get(result.task.id);
             if (call.name === EXEC_COMMAND_TOOL && !task) {

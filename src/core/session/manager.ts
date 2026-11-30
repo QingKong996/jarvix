@@ -1,3 +1,4 @@
+import type { JarvixEvent } from "../../protocol/event.ts";
 import type {
     JarvixSession,
     JarvixSessionContext,
@@ -41,6 +42,11 @@ import {
 } from "./persistence/store.ts";
 import type { LlmUserMessage } from "../../protocol/llm.ts";
 
+export type SessionManagerHooks = {
+    emit?: (sessionId: string, event: JarvixEvent) => void;
+    contextWindow?: () => number | null;
+};
+
 /** Owns the session instances currently loaded by the app. */
 export class SessionManager {
     private readonly sessions = new Map<string, Session>();
@@ -49,16 +55,19 @@ export class SessionManager {
     private readonly shellSessionBudget = new ShellSessionBudget();
     private readonly logger: JarvixLogger;
     private readonly observer: AgentObserver;
+    private readonly hooks: SessionManagerHooks;
 
     constructor(
         contextManagerFactory: ContextManagerFactory = createDefaultContextManager,
         toolManagers: readonly ToolManager[] = [],
         logger: JarvixLogger = noopLogger,
-        observer: AgentObserver = noopAgentObserver
+        observer: AgentObserver = noopAgentObserver,
+        hooks: SessionManagerHooks = {}
     ) {
         this.contextManagerFactory = contextManagerFactory;
         this.logger = logger;
         this.observer = observer;
+        this.hooks = hooks;
         for (const manager of toolManagers) {
             this.assertToolManagerAvailable(manager.id);
             this.toolManagers.set(manager.id, manager);
@@ -348,7 +357,13 @@ export class SessionManager {
                 tools,
                 this.contextManagerFactory,
                 this.logger,
-                this.observer
+                this.observer,
+                {
+                    emit: this.hooks.emit
+                        ? (event) => this.hooks.emit?.(session.meta.id, event)
+                        : undefined,
+                    contextWindow: this.hooks.contextWindow
+                }
             );
             tools.registerManager(createGoalToolManager({
                 getGoal: () => instance.meta.goal?.content,

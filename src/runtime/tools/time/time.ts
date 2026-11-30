@@ -4,14 +4,16 @@ import type {
     ToolExecutionObserver,
     ToolExecutionResult,
     ToolExecutor,
+    ToolPolicy,
     ToolStopEvent
 } from "../types.ts";
+import type { Tool } from "../tool-manager.ts";
 import {
     LOCAL_TIME_TOOL,
     SLEEP_TOOL,
     type LocalTimeView,
     type SleepView
-} from "./view.ts";
+} from "../../../protocol/tool.ts";
 
 export { LOCAL_TIME_TOOL, SLEEP_TOOL };
 
@@ -52,8 +54,15 @@ export const SLEEP_TOOL_DEFINITIONS: readonly LlmToolDefinition[] = [{
 }];
 
 /** Returns the host machine's current local time. */
-export class LocalTimeTool implements ToolExecutor {
+export class LocalTimeTool implements ToolExecutor, Tool {
     readonly definitions = LOCAL_TIME_TOOL_DEFINITIONS;
+    readonly policies: Readonly<Record<string, ToolPolicy>> = {
+        [LOCAL_TIME_TOOL]: {
+            category: "meta",
+            allowInVerifier: true,
+            isSafeCall: () => true
+        }
+    };
 
     handles(name: string): boolean {
         return name === LOCAL_TIME_TOOL;
@@ -95,8 +104,15 @@ export class LocalTimeTool implements ToolExecutor {
 }
 
 /** Blocks the current tool execution until the requested delay finishes or is aborted. */
-export class SleepTool implements ToolExecutor {
+export class SleepTool implements ToolExecutor, Tool {
     readonly definitions = SLEEP_TOOL_DEFINITIONS;
+    readonly policies: Readonly<Record<string, ToolPolicy>> = {
+        [SLEEP_TOOL]: {
+            category: "meta",
+            allowInVerifier: true,
+            isSafeCall: () => true
+        }
+    };
 
     handles(name: string): boolean {
         return name === SLEEP_TOOL;
@@ -104,9 +120,10 @@ export class SleepTool implements ToolExecutor {
 
     async execute(
         call: LlmToolCallBlock,
-        _observer: ToolExecutionObserver,
+        observer: ToolExecutionObserver & { signal?: AbortSignal },
         signal?: AbortSignal
     ): Promise<ToolExecutionResult> {
+        const activeSignal = signal ?? observer.signal;
         const parsed = sleepArguments.safeParse(call.arguments);
         if (!parsed.success) {
             return sleepResult(
@@ -118,12 +135,12 @@ export class SleepTool implements ToolExecutor {
             );
         }
         const { durationMs } = parsed.data;
-        if (signal?.aborted) {
+        if (activeSignal?.aborted) {
             return sleepResult(durationMs, Date.now(), 0, "Sleep interrupted after 0 ms.", "failed");
         }
 
         const startedAt = Date.now();
-        const outcome = await waitForDelay(durationMs, signal);
+        const outcome = await waitForDelay(durationMs, activeSignal);
         const elapsedMs = Date.now() - startedAt;
         if (outcome === "aborted") {
             return sleepResult(

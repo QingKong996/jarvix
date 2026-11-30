@@ -1,11 +1,9 @@
 import {
     forwardRef,
-    useEffect,
     useImperativeHandle,
     useRef,
     useState,
-    type FormEvent,
-    type KeyboardEvent
+    type FormEvent
 } from "react";
 import {
     ArrowUp,
@@ -36,39 +34,29 @@ import type {
     JarvixSessionContext
 } from "../../../../protocol/session.ts";
 import { CHAT_COLUMN, CONTENT_GUTTER } from "../../layout.ts";
-import { ContextUsageRing } from "./ContextUsageRing.tsx";
+import { quickTransition } from "../../motion.ts";
+import { SessionContextDialog } from "../sessions/SessionContextDialog.tsx";
 import { ComposerCommandMenu } from "./composer-command-menu.tsx";
 import {
-    composerCommands,
-    type ComposerCommand
-} from "./composer-command-catalog.ts";
-import {
-    cycleCommandIndex,
-    detectSlashCommand,
-    filterSlashCommands,
     parseGoalCommand,
     parseSkillCommand
 } from "./composer-commands.ts";
-import { ComposerPathMenu } from "./ComposerPathMenu.tsx";
 import {
-    completePathMentionText,
-    detectPathMention,
     pathMentionFor,
     resolvePathMentions,
     type SelectedPathMention
 } from "./composer-path-mentions.ts";
-import { skillMentionFor } from "./composer-skill-mentions.ts";
-import { pathCompletionKeyAction } from "./composer-path-keyboard.ts";
+import { ComposerModelMenu } from "./ComposerModelMenu.tsx";
+import { ComposerPathMenu } from "./ComposerPathMenu.tsx";
+import { ComposerPermissionMenu } from "./ComposerPermissionMenu.tsx";
 import {
     ComposerRichInput,
     type ComposerRichInputHandle,
     type EditorSnapshot
 } from "./ComposerRichInput.tsx";
+import { ContextUsageRing } from "./ContextUsageRing.tsx";
 import { GoalCard } from "./GoalCard.tsx";
-import { ComposerModelMenu } from "./ComposerModelMenu.tsx";
-import { ComposerPermissionMenu } from "./ComposerPermissionMenu.tsx";
-import { SessionContextDialog } from "../sessions/SessionContextDialog.tsx";
-import { quickTransition } from "../../motion.ts";
+import { useComposerMenus } from "./use-composer-menus.ts";
 
 type ComposerProps = {
     sessionId: string | null;
@@ -93,12 +81,6 @@ type ComposerProps = {
         query: string,
         context: JarvixSessionContext
     ) => Promise<JarvixPathCompletionResult>;
-};
-
-type PathNavigation = {
-    menuKey: string;
-    index: number;
-    path?: string;
 };
 
 export type ComposerHandle = {
@@ -135,73 +117,31 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     const [contextOpen, setContextOpen] = useState(false);
     const [inputFocused, setInputFocused] = useState(false);
     const [selection, setSelection] = useState({ start: 0, end: 0 });
-    const [commandNavigation, setCommandNavigation] = useState({ menuKey: "", index: 0 });
-    const [pathNavigation, setPathNavigation] = useState<PathNavigation>({
-        menuKey: "",
-        index: 0
-    });
     const [pathMentions, setPathMentions] = useState<SelectedPathMention[]>([]);
-    const [pathCompletions, setPathCompletions] = useState<{
-        menuKey: string;
-        result: JarvixPathCompletionResult;
-    }>({ menuKey: "", result: { entries: [] } });
     const richInputRef = useRef<ComposerRichInputHandle>(null);
+
     const selectedProject = projects.find((project) => project.id === sessionContext.projectId);
     const workingDirectoryName = sessionContext.workingDirectory
         ? sessionContext.workingDirectory.split(/[\\/]/).filter(Boolean).at(-1) ?? sessionContext.workingDirectory
         : null;
     const contextLabel = selectedProject?.name ?? workingDirectoryName ?? t("projects.temporary");
     const inputDisabled = disabled || saving || permissionSaving;
-    const commands = composerCommands(t, skills).filter(
-        (command) => !(running && command.id === "goal")
-    );
-    const slashTrigger = goalEditing
-        ? null
-        : detectSlashCommand(value, selection.start, selection.end);
-    const matchingCommands = slashTrigger
-        ? filterSlashCommands(commands, slashTrigger.query)
-        : [];
-    const commandMenuKey = slashTrigger
-        ? `${slashTrigger.tokenStart}:${slashTrigger.tokenEnd}:${slashTrigger.query}`
-        : "";
-    const commandMenuOpen = inputFocused && !inputDisabled && matchingCommands.length > 0;
-    const activeCommandIndex = !commandMenuOpen
-        ? -1
-        : commandNavigation.menuKey === commandMenuKey
-            ? Math.min(commandNavigation.index, matchingCommands.length - 1)
-            : 0;
-    const activeCommand = matchingCommands[activeCommandIndex];
-    const pathTrigger = detectPathMention(value, selection.start, selection.end);
-    const pathQuery = pathTrigger?.query ?? "";
-    const pathMenuKey = pathTrigger
-        ? `${pathTrigger.tokenStart}:${pathTrigger.tokenEnd}:${pathTrigger.query}`
-        : "";
-    const pathCompletionResult = pathCompletions.menuKey === pathMenuKey
-        ? pathCompletions.result
-        : null;
-    const matchingPaths = pathCompletionResult?.entries ?? [];
-    const pathCompletionPending = inputFocused
-        && !inputDisabled
-        && pathTrigger !== null
-        && pathCompletions.menuKey !== pathMenuKey;
-    const pathMenuOpen = inputFocused
-        && !inputDisabled
-        && pathTrigger !== null
-        && pathCompletionResult !== null
-        && matchingPaths.length > 0;
-    const activePathIndex = !pathMenuOpen
-        ? -1
-        : pathNavigation.menuKey === pathMenuKey
-            ? pathNavigation.path
-                ? Math.max(
-                    0,
-                    matchingPaths.findIndex(
-                        (path) => path.path === pathNavigation.path
-                    )
-                )
-                : Math.min(pathNavigation.index, matchingPaths.length - 1)
-            : 0;
-    const activePath = matchingPaths[activePathIndex];
+
+    const menus = useComposerMenus({
+        t,
+        skills,
+        running,
+        goalEditing,
+        inputFocused,
+        inputDisabled,
+        value,
+        selection,
+        pathMentions,
+        sessionContext,
+        richInputRef,
+        onPathComplete,
+        onEnterGoalEditing: () => setGoalEditing(true)
+    });
 
     useImperativeHandle(ref, () => ({
         addPathMentions(completions) {
@@ -218,54 +158,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             ) {
                 return;
             }
-            setPathNavigation({ menuKey: "", index: 0 });
-            setPathCompletions({
-                menuKey: "",
-                result: { entries: [] }
-            });
+            menus.clearPathMenu();
         }
-    }), [inputDisabled, pathMentions]);
-
-    useEffect(() => {
-        if (!pathTrigger || !inputFocused || inputDisabled) {
-            setPathCompletions((current) => current.menuKey === ""
-                ? current
-                : {
-                    menuKey: "",
-                    result: { entries: [] }
-                });
-            return;
-        }
-        let cancelled = false;
-        const menuKey = pathMenuKey;
-        const timer = window.setTimeout(() => {
-            void onPathComplete(pathQuery, sessionContext)
-                .then((result) => {
-                    if (!cancelled) {
-                        setPathCompletions({ menuKey, result });
-                    }
-                })
-                .catch(() => {
-                    if (!cancelled) {
-                        setPathCompletions({
-                            menuKey,
-                            result: { entries: [] }
-                        });
-                    }
-                });
-        }, 80);
-        return () => {
-            cancelled = true;
-            window.clearTimeout(timer);
-        };
-    }, [
-        inputDisabled,
-        inputFocused,
-        onPathComplete,
-        pathMenuKey,
-        pathQuery,
-        sessionContext
-    ]);
+    }), [inputDisabled, menus, pathMentions]);
 
     async function saveConfig(next: JarvixConfig): Promise<boolean> {
         setSaving(true);
@@ -364,12 +259,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         setValue("");
         setSelection({ start: 0, end: 0 });
         setPathMentions([]);
-        setCommandNavigation({ menuKey: "", index: 0 });
-        setPathNavigation({ menuKey: "", index: 0 });
-        setPathCompletions({
-            menuKey: "",
-            result: { entries: [] }
-        });
+        menus.resetMenus();
         richInputRef.current?.clear();
     }
 
@@ -379,137 +269,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         setPathMentions(snapshot.mentions);
     }
 
-    function setActiveCommandIndex(index: number): void {
-        setCommandNavigation({ menuKey: commandMenuKey, index });
-    }
-
-    function moveCommandSelection(delta: number): void {
-        if (!commandMenuOpen) {
-            return;
-        }
-
-        setActiveCommandIndex(cycleCommandIndex(
-            activeCommandIndex,
-            delta,
-            matchingCommands.length
-        ));
-    }
-
-    function setActivePathIndex(index: number): void {
-        setPathNavigation({ menuKey: pathMenuKey, index });
-    }
-
-    function movePathSelection(delta: number): void {
-        if (!pathMenuOpen) {
-            return;
-        }
-        setActivePathIndex(cycleCommandIndex(
-            activePathIndex,
-            delta,
-            matchingPaths.length
-        ));
-    }
-
-    function selectPath(completion: JarvixPathCompletion): void {
-        const initialMention = pathMentionFor(completion);
-        const mention = pathMentions.some(
-            (item) => item.token === initialMention.token
-                && item.path !== initialMention.path
-        )
-            ? pathMentionFor(completion, true)
-            : initialMention;
-        if (!richInputRef.current?.insertMention(mention)) {
-            return;
-        }
-        setPathNavigation({ menuKey: "", index: 0 });
-        setPathCompletions({
-            menuKey: "",
-            result: { entries: [] }
-        });
-    }
-
-    function completePathText(completion: JarvixPathCompletion): void {
-        if (!pathTrigger) {
-            return;
-        }
-        const { tokenStart, tokenEnd } = pathTrigger;
-        const completed = completePathMentionText(
-            value,
-            pathTrigger,
-            completion
-        );
-
-        richInputRef.current?.replaceRange(
-            tokenStart,
-            tokenEnd,
-            completed.token
-        );
-
-        const nextTrigger = completed.trigger;
-        if (!nextTrigger) {
-            setPathCompletions({
-                menuKey: "",
-                result: { entries: [] }
-            });
-            return;
-        }
-        const nextMenuKey = [
-            nextTrigger.tokenStart,
-            nextTrigger.tokenEnd,
-            nextTrigger.query
-        ].join(":");
-        setPathCompletions({
-            menuKey: nextMenuKey,
-            result: { entries: [completion] }
-        });
-        setPathNavigation({
-            menuKey: nextMenuKey,
-            index: 0,
-            path: completion.path
-        });
-    }
-
-    function selectCommand(command: ComposerCommand): void {
-        if (!slashTrigger) {
-            return;
-        }
-
-        if (command.id === "goal") {
-            const removalEnd = value[slashTrigger.tokenEnd] === " "
-                ? slashTrigger.tokenEnd + 1
-                : slashTrigger.tokenEnd;
-            richInputRef.current?.replaceRange(
-                slashTrigger.tokenStart,
-                removalEnd,
-                ""
-            );
-            setGoalEditing(true);
-            setCommandNavigation({ menuKey: "", index: 0 });
-            return;
-        }
-
-        if (command.skill) {
-            richInputRef.current?.replaceRangeWithSkillMention(
-                slashTrigger.tokenStart,
-                slashTrigger.tokenEnd,
-                skillMentionFor(command.skill)
-            );
-            setCommandNavigation({ menuKey: "", index: 0 });
-            return;
-        }
-
-        const insertion = `/${command.id} `;
-        richInputRef.current?.replaceRange(
-            slashTrigger.tokenStart,
-            slashTrigger.tokenEnd,
-            insertion
-        );
-        setCommandNavigation({ menuKey: "", index: 0 });
-    }
-
     function beginGoalEdit(content: string): void {
         setGoalEditing(true);
-        setCommandNavigation({ menuKey: "", index: 0 });
+        menus.clearCommandMenu();
         richInputRef.current?.setPlainText(content);
     }
 
@@ -522,106 +284,26 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         beginGoalEdit(goal?.content ?? "");
     }
 
-    function handleKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
-        if (event.nativeEvent.isComposing) {
-            return;
-        }
-
-        if (
-            pathCompletionPending
-            && event.key === "Enter"
-            && !event.shiftKey
-            && !event.ctrlKey
-            && !event.metaKey
-            && !event.altKey
-        ) {
-            event.preventDefault();
-            event.stopPropagation();
-            return;
-        }
-
-        if (pathMenuOpen && !event.ctrlKey && !event.metaKey && !event.altKey) {
-            const action = pathCompletionKeyAction(event.key, event.shiftKey);
-            if (action === "previous" || action === "next") {
-                event.preventDefault();
-                event.stopPropagation();
-                movePathSelection(action === "next" ? 1 : -1);
-                return;
-            }
-
-            if (action === "complete" && activePath) {
-                event.preventDefault();
-                event.stopPropagation();
-                completePathText(activePath);
-                return;
-            }
-
-            if (action === "confirm") {
-                event.preventDefault();
-                event.stopPropagation();
-                if (activePath) {
-                    selectPath(activePath);
-                }
-                return;
-            }
-        }
-
-        if (commandMenuOpen && !event.ctrlKey && !event.metaKey && !event.altKey) {
-            if (event.key === "Tab") {
-                event.preventDefault();
-                event.stopPropagation();
-                moveCommandSelection(event.shiftKey ? -1 : 1);
-                return;
-            }
-
-            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                event.preventDefault();
-                event.stopPropagation();
-                moveCommandSelection(event.key === "ArrowDown" ? 1 : -1);
-                return;
-            }
-
-            if (event.key === "Enter" && !event.shiftKey && activeCommand) {
-                event.preventDefault();
-                event.stopPropagation();
-                selectCommand(activeCommand);
-                return;
-            }
-        }
-
-        if (event.key !== "Enter") {
-            return;
-        }
-
-        if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) {
-            return;
-        }
-
-        event.preventDefault();
-        event.stopPropagation();
-        event.currentTarget.closest("form")?.requestSubmit();
-    }
-
     return (
         <>
             <div className={cn(CONTENT_GUTTER, "py-4")}>
                 <AnimatePresence initial={false}>
-                    {pathMenuOpen ? (
+                    {menus.pathMenuOpen ? (
                         <ComposerPathMenu
-                            paths={matchingPaths}
-                            query={pathQuery}
-                            activeIndex={activePathIndex}
+                            paths={menus.matchingPaths}
+                            query={menus.pathQuery}
+                            activeIndex={menus.activePathIndex}
                             label={t("composer.paths.label")}
-                            onActiveIndexChange={setActivePathIndex}
-                            onSelect={selectPath}
+                            onActiveIndexChange={menus.setActivePathIndex}
+                            onSelect={menus.selectPath}
                         />
-                    ) : commandMenuOpen ? (
+                    ) : menus.commandMenuOpen ? (
                         <ComposerCommandMenu
-                            commands={matchingCommands}
-                            activeIndex={activeCommandIndex}
+                            commands={menus.matchingCommands}
+                            activeIndex={menus.activeCommandIndex}
                             label={t("composer.commands.label")}
-                            onActiveIndexChange={setActiveCommandIndex}
-                            onSelect={selectCommand}
+                            onActiveIndexChange={menus.setActiveCommandIndex}
+                            onSelect={menus.selectCommand}
                         />
                     ) : null}
                 </AnimatePresence>
@@ -650,22 +332,22 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                             ariaLabel={goalEditing
                                 ? t("composer.goal.placeholder")
                                 : t("composer.placeholder")}
-                            ariaExpanded={commandMenuOpen || pathMenuOpen}
-                            ariaControls={pathMenuOpen
+                            ariaExpanded={menus.commandMenuOpen || menus.pathMenuOpen}
+                            ariaControls={menus.pathMenuOpen
                                 ? "composer-path-menu"
-                                : commandMenuOpen
+                                : menus.commandMenuOpen
                                     ? "composer-command-menu"
                                     : undefined}
-                            ariaActiveDescendant={pathMenuOpen && activePath
-                                ? `composer-path-${activePathIndex}`
-                                : activeCommand
-                                    ? `composer-command-${activeCommand.id}`
+                            ariaActiveDescendant={menus.pathMenuOpen && menus.activePath
+                                ? `composer-path-${menus.activePathIndex}`
+                                : menus.activeCommand
+                                    ? `composer-command-${menus.activeCommand.id}`
                                     : undefined}
                             onChange={handleEditorChange}
                             onSelectionChange={setSelection}
                             onFocus={() => setInputFocused(true)}
                             onBlur={() => setInputFocused(false)}
-                            onKeyDown={handleKeyDown}
+                            onKeyDown={menus.handleKeyDown}
                         />
 
                         <div className="flex min-w-0 items-center gap-1">

@@ -1,14 +1,11 @@
-import { useSyncExternalStore } from "react";
 import type { JarvixEvent } from "../../../protocol/event.ts";
 import type {
     PermissionReviewOutcome,
     PermissionReviewSource
 } from "../../../protocol/permission.ts";
+import { createSessionMapStore } from "../stores/session-map-store.ts";
 
-const EMPTY_REVIEWS: readonly PermissionReviewEntry[] = [];
 const MAX_REVIEWS_PER_SESSION = 100;
-const listeners = new Set<() => void>();
-let reviewsBySession = new Map<string, readonly PermissionReviewEntry[]>();
 
 export type PermissionReviewEntry = {
     id: string;
@@ -123,58 +120,9 @@ export function summarizePermissionReviews(
     };
 }
 
-export function ingestPermissionReviews(
-    sessionId: string,
-    events: readonly JarvixEvent[]
-): void {
-    const current = reviewsBySession.get(sessionId) ?? EMPTY_REVIEWS;
-    const next = reducePermissionReviews(current, events);
-    if (next === current) {
-        return;
-    }
-    reviewsBySession = new Map(reviewsBySession);
-    if (next.length === 0) {
-        reviewsBySession.delete(sessionId);
-    } else {
-        reviewsBySession.set(sessionId, next);
-    }
-    for (const listener of listeners) {
-        listener();
-    }
-}
+const store = createSessionMapStore(reducePermissionReviews);
 
-export function clearPermissionReviews(sessionId: string): void {
-    if (!reviewsBySession.has(sessionId)) {
-        return;
-    }
-    reviewsBySession = new Map(reviewsBySession);
-    reviewsBySession.delete(sessionId);
-    for (const listener of listeners) {
-        listener();
-    }
-}
-
-export function permissionReviewsFor(
-    sessionId: string | null
-): readonly PermissionReviewEntry[] {
-    return sessionId
-        ? reviewsBySession.get(sessionId) ?? EMPTY_REVIEWS
-        : EMPTY_REVIEWS;
-}
-
-function subscribe(listener: () => void): () => void {
-    listeners.add(listener);
-    return () => {
-        listeners.delete(listener);
-    };
-}
-
-export function usePermissionReviews(
-    sessionId: string | null
-): readonly PermissionReviewEntry[] {
-    return useSyncExternalStore(
-        subscribe,
-        () => permissionReviewsFor(sessionId),
-        () => EMPTY_REVIEWS
-    );
-}
+export const ingestPermissionReviews = store.ingest;
+export const clearPermissionReviews = store.clear;
+export const permissionReviewsFor = store.get;
+export const usePermissionReviews = store.use;

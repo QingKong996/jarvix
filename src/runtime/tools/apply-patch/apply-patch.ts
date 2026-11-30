@@ -9,6 +9,7 @@ import {
     applyParsedPatch,
     formatPatchChanges,
     formatPatchSummary,
+    patchWriteTargets,
     type AffectedPaths
 } from "./apply-patch-engine.ts";
 import {
@@ -19,19 +20,28 @@ import type {
     ToolExecutionResult,
     ToolExecutionObserver,
     ToolExecutor,
+    ToolPolicy,
     ToolStopEvent
 } from "../types.ts";
-import {
-    createGenericToolCallViewData
-} from "../tool-view.ts";
+import type { Tool } from "../tool-manager.ts";
 import {
     APPLY_PATCH_TOOL,
-    createApplyPatchToolCallViewData,
+    createToolCallViewData,
     type ApplyPatchView
-} from "./view.ts";
+} from "../../../protocol/tool.ts";
 import { resolve } from "node:path";
 
 export { APPLY_PATCH_TOOL };
+
+export function applyPatchTargetPaths(patch: string, cwd: string): string[] {
+    try {
+        return patchWriteTargets(parseApplyPatch(patch), cwd).map(
+            (target) => target.path
+        );
+    } catch {
+        return [];
+    }
+}
 
 const DEFAULT_CWD = process.cwd();
 
@@ -78,8 +88,14 @@ export type ApplyPatchToolOptions = {
 };
 
 /** Executes OpenAI apply_patch hunks against the local filesystem. */
-export class ApplyPatchTool implements ToolExecutor {
+export class ApplyPatchTool implements ToolExecutor, Tool {
     readonly definitions = APPLY_PATCH_TOOL_DEFINITIONS;
+    readonly policies: Readonly<Record<string, ToolPolicy>> = {
+        [APPLY_PATCH_TOOL]: {
+            category: "patch",
+            allowInVerifier: true
+        }
+    };
     private readonly defaultCwd?: string | (() => string | undefined);
 
     constructor(options: ApplyPatchToolOptions = {}) {
@@ -92,10 +108,11 @@ export class ApplyPatchTool implements ToolExecutor {
 
     async execute(
         call: LlmToolCallBlock,
-        _observer: ToolExecutionObserver,
+        observer: ToolExecutionObserver & { signal?: AbortSignal },
         signal?: AbortSignal
     ): Promise<ToolExecutionResult> {
-        if (signal?.aborted) {
+        const activeSignal = signal ?? observer.signal;
+        if (activeSignal?.aborted) {
             return failedResult(call, "Apply patch aborted.");
         }
 
@@ -114,7 +131,7 @@ export class ApplyPatchTool implements ToolExecutor {
         const cwd = this.resolveCwd(arguments_.data.cwd);
 
         try {
-            const affected = await applyParsedPatch(parsed, cwd, signal);
+            const affected = await applyParsedPatch(parsed, cwd, activeSignal);
             if (affected.error) {
                 return partialFailureResult(
                     { ...arguments_.data, cwd },
@@ -161,8 +178,7 @@ export class ApplyPatchTool implements ToolExecutor {
 }
 
 function failedResult(call: LlmToolCallBlock, message: string): ToolExecutionResult {
-    const data = createApplyPatchToolCallViewData(call.name, call.arguments, "failed")
-        ?? createGenericToolCallViewData(call.name, call.arguments, "failed");
+    const data = createToolCallViewData(call.name, call.arguments, "failed");
     return {
         content: message,
         data: { ...data, output: message },

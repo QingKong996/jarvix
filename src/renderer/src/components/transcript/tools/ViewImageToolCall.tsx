@@ -1,4 +1,4 @@
-import type { ViewImageView } from "../../../../../runtime/tools/view.ts";
+import type { ViewImageView } from "../../../../../protocol/tool.ts";
 
 type ViewImageToolCallProps = {
     data: ViewImageView;

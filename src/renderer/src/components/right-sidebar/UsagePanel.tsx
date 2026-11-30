@@ -2,14 +2,11 @@ import {
     useCallback,
     useEffect,
     useMemo,
-    useState,
-    type CSSProperties,
-    type ReactNode
+    useState
 } from "react";
 import {
     CalendarDays,
     LoaderCircle,
-    Pencil,
     RefreshCw
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -43,16 +40,26 @@ import {
 import {
     buildUsageBuckets,
     buildUsageChart,
-    formatBucketTooltip,
     summarizeUsage,
     USAGE_METRICS,
     usageModelKey,
     type UsageChartPoint,
     type UsageLabels,
-    type UsageMetric,
-    type UsageSummary
+    type UsageMetric
 } from "./usage-analytics.ts";
+import {
+    addLocalDays,
+    dateInputValue,
+    formatAxisValue,
+    formatBucketPoint,
+    formatCost,
+    formatInteger,
+    formatMetricValue,
+    startOfDateInput
+} from "./usage-format.ts";
 import { UsagePricingDialog } from "./UsagePricingDialog.tsx";
+import { UsageRequestRow } from "./UsageRequestRow.tsx";
+import { UsageSummaryCard } from "./UsageSummaryCard.tsx";
 
 type UsagePanelProps = {
     config: JarvixConfig | null;
@@ -69,6 +76,7 @@ type PricingEditor = {
 const bridge = window.jarvix;
 const REQUEST_PAGE_SIZE = 30;
 const AUTO_REFRESH_SECONDS = [0, 5, 10, 30] as const;
+const EMPTY_REQUESTS: UsageRequest[] = [];
 
 export function UsagePanel({
     config,
@@ -200,10 +208,7 @@ export function UsagePanel({
     }), [modelNames, providerNames, sessionNames, t]);
 
     const requests = stats?.requests ?? EMPTY_REQUESTS;
-    const summary = useMemo(
-        () => summarizeUsage(requests),
-        [requests]
-    );
+    const summary = useMemo(() => summarizeUsage(requests), [requests]);
     const buckets = useMemo(
         () => stats
             ? buildUsageBuckets(stats.period, stats.fromMs, stats.toMs, locale)
@@ -226,11 +231,7 @@ export function UsagePanel({
     function openPricingEditor(provider: string, model: string): void {
         const configured = configuredModels.get(usageModelKey(provider, model));
         if (!configured) return;
-        setPricingEditor({
-            provider,
-            model,
-            cost: configured.cost
-        });
+        setPricingEditor({ provider, model, cost: configured.cost });
     }
 
     async function savePricing(cost: ModelCost): Promise<void> {
@@ -350,7 +351,6 @@ export function UsagePanel({
                         </SelectContent>
                     </Select>
                 </div>
-
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto">
@@ -501,8 +501,7 @@ export function UsagePanel({
                                             className="w-full"
                                         >
                                             {t("rightSidebar.usage.loadMore", {
-                                                count: requests.length
-                                                    - visibleRequests
+                                                count: requests.length - visibleRequests
                                             })}
                                         </Button>
                                     </div>
@@ -537,169 +536,6 @@ export function UsagePanel({
     );
 }
 
-function UsageSummaryCard({
-    summary,
-    locale
-}: {
-    summary: UsageSummary;
-    locale: string;
-}) {
-    const { t } = useTranslation();
-    const speedValue = summary.averageTokensPerSecond
-        ? formatCompact(summary.averageTokensPerSecond, locale)
-        : "0";
-    return (
-        <section className="overflow-hidden rounded-xl border border-border bg-card">
-            <div className="grid grid-cols-2">
-                <div className="flex min-w-0 flex-col border-r border-border">
-                    <SummaryCell
-                        label={t("rightSidebar.usage.summary.tokens")}
-                        value={formatCompact(summary.totalTokens, locale)}
-                        className="border-b border-border"
-                    >
-                        {t("rightSidebar.usage.summary.tokenBreakdown", {
-                            input: formatCompact(summary.inputTokens, locale),
-                            output: formatCompact(summary.outputTokens, locale),
-                            cache: formatCompact(summary.cacheTokens, locale)
-                        })}
-                    </SummaryCell>
-                    <SummaryCell
-                        label={t("rightSidebar.usage.summary.cost")}
-                        value={formatCost(summary.costUsd, locale)}
-                        className="border-b border-border"
-                    >
-                        {t("rightSidebar.usage.activePrice")}
-                    </SummaryCell>
-                    <SummaryCell
-                        label={t("rightSidebar.usage.summary.outputSpeed")}
-                        value={(
-                            <span className="flex items-baseline gap-1">
-                                {speedValue}
-                                <span className="text-tiny font-normal text-muted-foreground">
-                                    {t("rightSidebar.usage.summary.tokensPerSecond")}
-                                </span>
-                            </span>
-                        )}
-                    >
-                        <span className="flex flex-wrap gap-x-2 gap-y-0.5">
-                            <span>
-                                {summary.speedSamples > 0
-                                    ? t("rightSidebar.usage.summary.timedSamples", {
-                                        count: summary.speedSamples
-                                    })
-                                    : t("rightSidebar.usage.summary.noTiming")}
-                            </span>
-                            {summary.ttftSamples > 0 ? (
-                                <span>
-                                    {t("rightSidebar.usage.summary.ttft", {
-                                        value: formatSeconds(
-                                            summary.averageTtftMs,
-                                            locale
-                                        ),
-                                        count: summary.ttftSamples
-                                    })}
-                                </span>
-                            ) : null}
-                        </span>
-                    </SummaryCell>
-                </div>
-
-                <div className="flex min-w-0 flex-col">
-                    <SummaryCell
-                        label={t("rightSidebar.usage.summary.requests")}
-                        value={formatInteger(summary.requests, locale)}
-                        className="flex-1 border-b border-border"
-                    >
-                        <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                            <span className="text-destructive">
-                                {t("rightSidebar.usage.summary.failed", {
-                                    count: summary.failed
-                                })}
-                            </span>
-                            <span className="text-success">
-                                {t("rightSidebar.usage.summary.successRate", {
-                                    rate: formatPercent(
-                                        summary.successRate,
-                                        locale
-                                    )
-                                })}
-                            </span>
-                        </span>
-                        <span className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5">
-                            <span>
-                                {t("rightSidebar.usage.summary.retried", {
-                                    count: summary.retried
-                                })}
-                            </span>
-                            <span>
-                                {t("rightSidebar.usage.summary.cancelled", {
-                                    count: summary.cancelled
-                                })}
-                            </span>
-                        </span>
-                        <span className="mt-2 flex flex-wrap gap-x-2 gap-y-0.5 border-t border-border pt-2">
-                            <span>
-                                {t("rightSidebar.usage.summary.responseChars", {
-                                    text: formatCompact(summary.textChars, locale),
-                                    thinking: formatCompact(
-                                        summary.thinkingChars,
-                                        locale
-                                    )
-                                })}
-                            </span>
-                            <span>
-                                {t("rightSidebar.usage.summary.charRate", {
-                                    value: formatCompact(
-                                        summary.averageCharsPerSecond,
-                                        locale
-                                    )
-                                })}
-                            </span>
-                        </span>
-                    </SummaryCell>
-                    <SummaryCell
-                        label={t("rightSidebar.usage.summary.cacheHitRate")}
-                        value={formatPercent(summary.cacheHitRate, locale)}
-                    >
-                        <span className="mt-1 block h-1.5 overflow-hidden rounded-full bg-surface-subtle">
-                            <span
-                                className="usage-bar-width block h-full rounded-full bg-success transition-width"
-                                style={{
-                                    "--usage-bar-width": `${Math.min(100, summary.cacheHitRate * 100)}%`
-                                } as CSSProperties}
-                            />
-                        </span>
-                    </SummaryCell>
-                </div>
-            </div>
-        </section>
-    );
-}
-
-function SummaryCell({
-    label,
-    value,
-    className,
-    children
-}: {
-    label: string;
-    value: ReactNode;
-    className?: string;
-    children?: ReactNode;
-}) {
-    return (
-        <div className={`min-w-0 px-3 py-2.5 ${className ?? ""}`}>
-            <p className="text-tiny text-muted-foreground">{label}</p>
-            <div className="mt-0.5 truncate text-xl font-semibold tracking-tight text-foreground tabular-nums">
-                {value}
-            </div>
-            <div className="mt-1 flex flex-col gap-0.5 text-tiny leading-relaxed text-muted-foreground">
-                {children}
-            </div>
-        </div>
-    );
-}
-
 function UsageChartTooltip({
     active,
     payload,
@@ -731,130 +567,6 @@ function UsageChartTooltip({
     );
 }
 
-function UsageRequestRow({
-    request,
-    locale,
-    labels,
-    editable,
-    onEdit
-}: {
-    request: UsageRequest;
-    locale: string;
-    labels: UsageLabels;
-    editable: boolean;
-    onEdit: () => void;
-}) {
-    const { t } = useTranslation();
-    const modelName = labels.modelNames.get(
-        usageModelKey(request.provider, request.model)
-    ) ?? (request.model || labels.unknownModel);
-    const providerName = labels.providerNames.get(request.provider)
-        ?? (request.provider || labels.unknownProvider);
-    const sessionName = labels.sessionNames.get(request.sessionId)
-        ?? (request.sessionId || labels.unknownAgent);
-    const speed = request.generationMs > 0
-        ? request.outputTokens / (request.generationMs / 1_000)
-        : request.tokensPerSecond;
-    return (
-        <article className="px-3 py-2.5">
-            <div className="flex min-w-0 items-start gap-2">
-                <span className={`mt-1.5 size-1.5 shrink-0 rounded-full ${
-                    outcomeDotClass(request.outcome)
-                }`} />
-                <div className="min-w-0 flex-1">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                        <p className="truncate text-mini font-medium text-foreground">
-                            {modelName}
-                        </p>
-                        <span className="shrink-0 rounded bg-surface-subtle px-1 py-0.5 text-micro text-muted-foreground">
-                            {t(`rightSidebar.usage.kinds.${request.turnKind}`)}
-                        </span>
-                        {request.retries > 0 ? (
-                            <span className="shrink-0 rounded bg-warning/10 px-1 py-0.5 text-micro text-warning">
-                                {t("rightSidebar.usage.retryCount", {
-                                    count: request.retries
-                                })}
-                            </span>
-                        ) : null}
-                    </div>
-                    <p className="mt-0.5 truncate text-micro text-muted-foreground">
-                        {providerName}
-                        <span aria-hidden="true"> · </span>
-                        {sessionName}
-                    </p>
-                </div>
-                <div className="flex shrink-0 items-start gap-1">
-                    <div className="text-right">
-                        <p className="text-mini font-medium tabular-nums text-foreground">
-                            {formatCost(request.costUsd, locale)}
-                        </p>
-                        <p className="mt-0.5 text-micro tabular-nums text-muted-foreground">
-                            {formatRequestTime(request.startedAtMs, locale)}
-                        </p>
-                    </div>
-                    {editable ? (
-                        <Button
-                            type="button"
-                            variant="muted"
-                            size="icon-xs"
-                            aria-label={t("rightSidebar.usage.editPrice")}
-                            title={t("rightSidebar.usage.editPrice")}
-                            onClick={onEdit}
-                            className="-mt-1 -mr-1"
-                        >
-                            <Pencil />
-                        </Button>
-                    ) : null}
-                </div>
-            </div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 pl-3.5 text-micro text-muted-foreground">
-                <span className={outcomeTextClass(request.outcome)}>
-                    {t(`rightSidebar.usage.outcomes.${request.outcome}`)}
-                </span>
-                <span>
-                    {t("rightSidebar.usage.requestTokens", {
-                        input: formatCompact(request.inputTokens, locale),
-                        output: formatCompact(request.outputTokens, locale),
-                        cache: formatCompact(
-                            request.cacheReadTokens + request.cacheWriteTokens,
-                            locale
-                        )
-                    })}
-                </span>
-                {speed > 0 ? (
-                    <span>
-                        {t("rightSidebar.usage.summary.speed", {
-                            value: formatCompact(speed, locale)
-                        })}
-                    </span>
-                ) : null}
-                {request.ttftMs > 0 ? (
-                    <span>
-                        {t("rightSidebar.usage.summary.firstToken", {
-                            value: formatSeconds(request.ttftMs, locale)
-                        })}
-                    </span>
-                ) : null}
-                <span>
-                    {formatDuration(request.durationMs, locale)}
-                </span>
-                {request.httpAttempts > 1 ? (
-                    <span>
-                        {t("rightSidebar.usage.attemptCount", {
-                            count: request.httpAttempts
-                        })}
-                    </span>
-                ) : null}
-                {request.errorCode ? (
-                    <span className="text-destructive">
-                        {request.errorCode}
-                    </span>
-                ) : null}
-            </div>
-        </article>
-    );
-}
-
 function DateInput({
     label,
     value,
@@ -874,161 +586,3 @@ function DateInput({
         />
     );
 }
-
-function formatInteger(value: number, locale: string): string {
-    return new Intl.NumberFormat(locale).format(value);
-}
-
-function formatCompact(value: number, locale: string): string {
-    return new Intl.NumberFormat(locale, {
-        notation: "compact",
-        maximumFractionDigits: 1
-    }).format(value);
-}
-
-function formatCost(value: number, locale: string): string {
-    const digits = value > 0 && value < 1 ? 4 : 2;
-    return new Intl.NumberFormat(locale, {
-        style: "currency",
-        currency: "USD",
-        minimumFractionDigits: digits,
-        maximumFractionDigits: digits
-    }).format(value);
-}
-
-function formatPercent(value: number, locale: string): string {
-    return new Intl.NumberFormat(locale, {
-        style: "percent",
-        minimumFractionDigits: 0,
-        maximumFractionDigits: 2
-    }).format(value);
-}
-
-function formatSeconds(ms: number, locale: string): string {
-    return new Intl.NumberFormat(locale, {
-        minimumFractionDigits: ms < 10_000 ? 1 : 0,
-        maximumFractionDigits: ms < 10_000 ? 1 : 0
-    }).format(ms / 1_000) + "s";
-}
-
-function formatDuration(ms: number, locale: string): string {
-    if (ms < 1_000) {
-        return tDurationMilliseconds(ms, locale);
-    }
-    return formatSeconds(ms, locale);
-}
-
-function tDurationMilliseconds(ms: number, locale: string): string {
-    return `${new Intl.NumberFormat(locale, {
-        maximumFractionDigits: 0
-    }).format(ms)}ms`;
-}
-
-function formatMetricValue(
-    value: number,
-    metric: UsageMetric,
-    locale: string
-): string {
-    switch (metric) {
-        case "tokens":
-        case "traffic":
-            return formatCompact(value, locale);
-        case "cost":
-            return formatCost(value, locale);
-        case "requests":
-            return formatInteger(value, locale);
-        case "speed":
-            return `${formatCompact(value, locale)}/s`;
-    }
-}
-
-function formatAxisValue(
-    value: number,
-    metric: UsageMetric,
-    locale: string
-): string {
-    if (metric === "cost") {
-        return new Intl.NumberFormat(locale, {
-            style: "currency",
-            currency: "USD",
-            notation: "compact",
-            maximumFractionDigits: 1
-        }).format(value);
-    }
-    return formatCompact(value, locale);
-}
-
-function formatRequestTime(ms: number, locale: string): string {
-    return new Intl.DateTimeFormat(locale, {
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit"
-    }).format(new Date(ms));
-}
-
-function formatBucketPoint(point: UsageChartPoint, locale: string): string {
-    return formatBucketTooltip({
-        startMs: point.startMs,
-        endMs: point.endMs,
-        label: point.label,
-        grain: point.grain
-    }, locale);
-}
-
-function outcomeDotClass(outcome: UsageRequest["outcome"]): string {
-    switch (outcome) {
-        case "completed":
-            return "bg-success";
-        case "error":
-            return "bg-destructive";
-        case "aborted":
-            return "bg-warning";
-    }
-}
-
-function outcomeTextClass(outcome: UsageRequest["outcome"]): string {
-    switch (outcome) {
-        case "completed":
-            return "text-success";
-        case "error":
-            return "text-destructive";
-        case "aborted":
-            return "text-warning";
-    }
-}
-
-function dateInputValue(dayOffset: number): string {
-    const date = new Date();
-    date.setDate(date.getDate() + dayOffset);
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, "0");
-    const day = String(date.getDate()).padStart(2, "0");
-    return `${year}-${month}-${day}`;
-}
-
-function startOfDateInput(value: string): number {
-    const [year, month, day] = value.split("-").map(Number);
-    if (
-        year === undefined
-        || month === undefined
-        || day === undefined
-        || !Number.isFinite(year)
-        || !Number.isFinite(month)
-        || !Number.isFinite(day)
-    ) {
-        return Number.NaN;
-    }
-    return new Date(year, month - 1, day).getTime();
-}
-
-function addLocalDays(ms: number, days: number): number {
-    const date = new Date(ms);
-    return new Date(
-        date.getFullYear(),
-        date.getMonth(),
-        date.getDate() + days
-    ).getTime();
-}
-
-const EMPTY_REQUESTS: UsageRequest[] = [];

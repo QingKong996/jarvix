@@ -4,7 +4,7 @@ import { motion } from "motion/react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
-import type { ToolTaskSnapshot } from "../../../../runtime/tools/types.ts";
+import type { ToolTaskSnapshot } from "../../../../protocol/tool.ts";
 import { useBackgroundTasks } from "../../background-tasks/store.ts";
 import { AnimatedCollapsibleContent, Collapsible, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { ScrollArea } from "@/components/ui/scroll-area";
