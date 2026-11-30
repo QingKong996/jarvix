@@ -625,6 +625,7 @@ const documentState = extract((state) => {
         rightSidebarOpen: rightSidebar !== null &&
             visible(window, rightSidebar),
         rightSidebarFitsViewport,
+        rightSidebarUsesPanel: window.matchMedia("(min-width: 60rem)").matches,
         overlayVisible,
         settingsOpen: settingsDialog !== null && visible(window, settingsDialog),
         viewportWidth: window.innerWidth,
@@ -734,7 +735,7 @@ export const rightSidebarMatchesViewport = always(() => {
     if (!documentState.current.rightSidebarOpen) {
         return !documentState.current.overlayVisible;
     }
-    return documentState.current.viewportWidth < 1280
-        ? documentState.current.overlayVisible
-        : !documentState.current.overlayVisible;
+    return documentState.current.rightSidebarUsesPanel
+        ? !documentState.current.overlayVisible
+        : documentState.current.overlayVisible;
 });
