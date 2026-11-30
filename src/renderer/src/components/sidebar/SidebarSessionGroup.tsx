@@ -15,6 +15,7 @@ import { dropTargetId, type SessionGroup } from "./session-groups.ts";
 type SidebarSessionGroupProps = {
     group: SessionGroup;
     activeSessionId: string | null;
+    runningSessionIds: ReadonlySet<string>;
     busy: boolean;
     onSelectSession(sessionId: string): void;
     onNewSession(projectId?: string | null): void;
@@ -28,6 +29,7 @@ type SidebarSessionGroupProps = {
 export function SidebarSessionGroup({
     group,
     activeSessionId,
+    runningSessionIds,
     busy,
     onSelectSession,
     onNewSession,
@@ -124,6 +126,7 @@ export function SidebarSessionGroup({
                                     <SidebarSessionItem
                                         session={session}
                                         active={session.id === activeSessionId}
+                                        running={runningSessionIds.has(session.id)}
                                         busy={busy}
                                         onSelect={onSelectSession}
                                         onRename={onRenameSession}

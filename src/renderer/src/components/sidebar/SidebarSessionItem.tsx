@@ -1,5 +1,5 @@
 import { useDraggable } from "@dnd-kit/core";
-import { Archive, Pencil, Sparkles, Trash2 } from "lucide-react";
+import { Archive, LoaderCircle, Pencil, Sparkles, Trash2 } from "lucide-react";
 import { motion } from "motion/react";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
@@ -16,6 +16,7 @@ import {
 type SidebarSessionItemProps = {
     session: JarvixSessionSummary;
     active: boolean;
+    running: boolean;
     busy: boolean;
     onSelect(sessionId: string): void;
     onRename(session: JarvixSessionSummary): void;
@@ -27,6 +28,7 @@ type SidebarSessionItemProps = {
 export function SidebarSessionItem({
     session,
     active,
+    running,
     busy,
     onSelect,
     onRename,
@@ -38,16 +40,18 @@ export function SidebarSessionItem({
     const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
         id: session.id,
         data: { session },
-        disabled: busy
+        disabled: busy || running
     });
+    const actionsDisabled = busy || running;
 
     return (
         <ContextMenu>
-            <ContextMenuTrigger asChild disabled={busy}>
+            <ContextMenuTrigger asChild disabled={actionsDisabled}>
                 <div
                     ref={setNodeRef}
                     data-session-id={session.id}
                     data-session-status={session.status}
+                    data-session-running={running ? "true" : undefined}
                     data-session-project={session.projectId ?? "temporary"}
                     data-session-working-directory={session.workingDirectory}
                     style={{ opacity: isDragging ? 0.35 : undefined }}
@@ -78,18 +82,29 @@ export function SidebarSessionItem({
                     >
                         <span className="min-w-0 flex-1 truncate">{session.name}</span>
                     </button>
-                    <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-label={t("sessions.archive")}
-                        title={t("sessions.archive")}
-                        disabled={busy}
-                        onClick={() => onArchive(session.id)}
-                        className="relative z-10 mr-1 shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100 group-focus-within:opacity-100"
-                    >
-                        <Archive />
-                    </Button>
+                    {running ? (
+                        <span
+                            role="status"
+                            aria-label={t("sessions.running")}
+                            title={t("sessions.running")}
+                            className="relative z-10 mr-2 inline-flex shrink-0 text-muted-foreground"
+                        >
+                            <LoaderCircle className="size-3.5 animate-spin" />
+                        </span>
+                    ) : (
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-label={t("sessions.archive")}
+                            title={t("sessions.archive")}
+                            disabled={busy}
+                            onClick={() => onArchive(session.id)}
+                            className="relative z-10 mr-1 shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100 group-focus-within:opacity-100"
+                        >
+                            <Archive />
+                        </Button>
+                    )}
                 </div>
             </ContextMenuTrigger>
             <ContextMenuContent className="w-44">

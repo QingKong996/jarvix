@@ -204,13 +204,7 @@ export function RightSidebar({
                     </Button>
                 </header>
 
-                <motion.div
-                    key={activeTab.id}
-                    initial={{ opacity: 0, y: 4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={quickTransition}
-                    className="flex min-h-0 flex-1 flex-col"
-                >
+                <div className="flex min-h-0 flex-1 flex-col">
                     {activeTab.panel === null ? (
                         <RightSidebarNewTab onOpenPanel={tabs.openPanel} />
                     ) : activeTab.panel === "context" ? (
@@ -230,7 +224,7 @@ export function RightSidebar({
                     ) : (
                         <PermissionReviewPanel sessionId={sessionId} />
                     )}
-                </motion.div>
+                </div>
             </motion.aside>
         </>
     );

@@ -6,6 +6,7 @@
     "sessions": {
         "new": "新建会话",
         "untitled": "未命名会话",
+        "running": "运行中",
         "archive": "归档",
         "delete": "永久删除",
         "deleteTitle": "永久删除会话",

@@ -6,6 +6,7 @@
     "sessions": {
         "new": "New session",
         "untitled": "Untitled session",
+        "running": "Running",
         "archive": "Archive",
         "delete": "Delete permanently",
         "deleteTitle": "Delete session permanently",

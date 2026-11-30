@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
@@ -70,6 +70,7 @@ function renderSidebar(
                 projects={[project]}
                 sessions={[projectSession, temporarySession]}
                 activeSessionId={projectSession.id}
+                runningSessionIds={new Set()}
                 busy={false}
                 onSelectSession={vi.fn()}
                 onNewProject={vi.fn()}
@@ -139,4 +140,21 @@ test("shows an empty state and disables session actions while busy", () => {
     expect(screen.getByText("暂无项目")).toBeTruthy();
     expect((screen.getByTestId("new-session") as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByTestId("new-project") as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("allows selecting a running session but disables its destructive actions", () => {
+    renderSidebar({
+        runningSessionIds: new Set([projectSession.id])
+    });
+
+    const row = document.querySelector<HTMLElement>(
+        `[data-session-id="${projectSession.id}"]`
+    );
+    expect(row?.getAttribute("data-session-running")).toBe("true");
+    expect(row).not.toBeNull();
+
+    const sessionButton = within(row!).getByRole("button", { name: "Fix CI" });
+    expect((sessionButton as HTMLButtonElement).disabled).toBe(false);
+    expect(within(row!).queryByRole("button", { name: "归档" })).toBeNull();
+    expect(within(row!).getByRole("status", { name: "运行中" })).toBeTruthy();
 });
