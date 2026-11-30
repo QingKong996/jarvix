@@ -1,12 +1,13 @@
-import { ChartColumn, ScanEye, ShieldCheck, Terminal } from "lucide-react";
+import { ChartColumn, Globe, ScanEye, ShieldCheck, Terminal } from "lucide-react";
 
-export type RightSidebarPanel = "context" | "background" | "usage" | "reviews";
+export type RightSidebarPanel = "context" | "background" | "usage" | "reviews" | "web";
 
 type RightSidebarLabelKey =
     | "rightSidebar.tabs.context"
     | "rightSidebar.tabs.background"
     | "rightSidebar.tabs.usage"
-    | "rightSidebar.tabs.reviews";
+    | "rightSidebar.tabs.reviews"
+    | "rightSidebar.tabs.web";
 
 type RightSidebarPanelDefinition = {
     panel: RightSidebarPanel;
@@ -30,6 +31,10 @@ const PANEL_DEFINITIONS = {
     reviews: {
         labelKey: "rightSidebar.tabs.reviews",
         icon: ShieldCheck
+    },
+    web: {
+        labelKey: "rightSidebar.tabs.web",
+        icon: Globe
     }
 } as const satisfies Record<RightSidebarPanel, Omit<RightSidebarPanelDefinition, "panel">>;
 

@@ -175,7 +175,16 @@
             "context": "透视",
             "background": "后台任务",
             "usage": "用量统计",
-            "reviews": "审核"
+            "reviews": "审核",
+            "web": "网页"
+        },
+        "web": {
+            "back": "后退",
+            "forward": "前进",
+            "reload": "刷新",
+            "stop": "停止",
+            "address": "地址",
+            "addressPlaceholder": "输入网址或搜索"
         },
         "reviews": {
             "breadcrumb": {

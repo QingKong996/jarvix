@@ -1,10 +1,8 @@
 import { useDraggable } from "@dnd-kit/core";
 import { Archive, LoaderCircle, Pencil, Sparkles, Trash2 } from "lucide-react";
-import { motion } from "motion/react";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
 import type { JarvixSessionSummary } from "../../../../protocol/session.ts";
-import { layoutSpring } from "../../motion.ts";
 import { Button } from "../ui/button.tsx";
 import {
     ContextMenu,
@@ -63,11 +61,9 @@ export function SidebarSessionItem({
                     )}
                 >
                     {active ? (
-                        <motion.span
+                        <span
                             aria-hidden="true"
-                            layoutId="active-session-highlight"
                             className="absolute inset-0 rounded-lg bg-accent"
-                            transition={layoutSpring}
                         />
                     ) : null}
                     <button
