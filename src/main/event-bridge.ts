@@ -1,5 +1,5 @@
 import type { Jarvix } from "../core/index.ts";
-import { appendBoundedOutput } from "../runtime/tools/output.ts";
+import { appendBoundedOutput } from "../protocol/tool.ts";
 import type { JarvixEvent } from "../protocol/event.ts";
 import { IPC_CHANNELS, type JarvixEventBatch } from "../protocol/ipc.ts";
 import type { MainWindowController } from "./window.ts";
@@ -12,7 +12,10 @@ type Flush = (events: JarvixEvent[]) => void;
  * Coalesces stream deltas in the main process so the renderer receives at most
  * one batch per interval. Lifecycle events flush immediately to keep their order.
  */
-function createStreamBatcher(flush: Flush): { push(event: JarvixEvent): void } {
+function createStreamBatcher(
+    flush: Flush,
+    onIdle: () => void
+): { push(event: JarvixEvent): void } {
     let pending: JarvixEvent[] = [];
     let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -22,11 +25,15 @@ function createStreamBatcher(flush: Flush): { push(event: JarvixEvent): void } {
             timer = null;
         }
         if (pending.length === 0) {
+            onIdle();
             return;
         }
         const events = pending;
         pending = [];
         flush(events);
+        if (pending.length === 0 && timer === null) {
+            onIdle();
+        }
     };
 
     return {
@@ -115,6 +122,10 @@ export function attachEventBridge(
             batcher = createStreamBatcher((events) => {
                 const batch: JarvixEventBatch = { sessionId, events };
                 windows.send(IPC_CHANNELS.event, batch);
+            }, () => {
+                if (batchers.get(sessionId) === batcher) {
+                    batchers.delete(sessionId);
+                }
             });
             batchers.set(sessionId, batcher);
         }

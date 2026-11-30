@@ -7,12 +7,15 @@ import type {
     ToolExecutionContext,
     ToolManager
 } from "../tool-manager.ts";
-import type { ToolExecutionResult } from "../types.ts";
-import { createGenericToolCallViewData } from "../tool-view.ts";
+import {
+    FINISH_GOAL_TOOL,
+    UPDATE_GOAL_TOOL,
+    createGenericToolCallViewData
+} from "../../../protocol/tool.ts";
+import type { ToolExecutionResult, ToolPolicy } from "../types.ts";
 
 export const GOAL_TOOL_MANAGER_ID = "jarvix.goal";
-export const UPDATE_GOAL_TOOL = "update_goal";
-export const FINISH_GOAL_TOOL = "finish_goal";
+export { FINISH_GOAL_TOOL, UPDATE_GOAL_TOOL };
 
 const TOOL_DEFINITIONS: readonly LlmToolDefinition[] = [
     {
@@ -69,9 +72,15 @@ export function createGoalToolManager(host: GoalToolHost): ToolManager {
     };
 }
 
+const GOAL_TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
+    [UPDATE_GOAL_TOOL]: { category: "meta", isSafeCall: () => true },
+    [FINISH_GOAL_TOOL]: { category: "meta", isSafeCall: () => true }
+};
+
 function createGoalTool(host: GoalToolHost): Tool {
     return {
         definitions: TOOL_DEFINITIONS,
+        policies: GOAL_TOOL_POLICIES,
         getRegisteredTools() {
             return host.getGoal() ? TOOL_DEFINITIONS : [];
         },

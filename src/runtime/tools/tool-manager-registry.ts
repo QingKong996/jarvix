@@ -15,6 +15,7 @@ import type {
     ToolExecutionObserver,
     ToolExecutionResult,
     ToolExecutor,
+    ToolPolicy,
     ToolStopEvent
 } from "./types.ts";
 import { DeferredToolLoader } from "./deferred-tools.ts";
@@ -67,6 +68,11 @@ export class ToolManagerRegistry implements ToolExecutor {
 
     handles(name: string): boolean {
         return this.tools.has(name);
+    }
+
+    getPolicy(name: string): ToolPolicy | undefined {
+        const tool = this.tools.get(name)?.tool;
+        return tool?.getPolicy?.(name) ?? tool?.policies?.[name];
     }
 
     hasActiveWork(): boolean {

@@ -1,4 +1,7 @@
-export { APPLY_PATCH_TOOL } from "./apply-patch/apply-patch.ts";
+export {
+    APPLY_PATCH_TOOL,
+    applyPatchTargetPaths
+} from "./apply-patch/apply-patch.ts";
 export {
     createDefaultToolManager,
     DEFAULT_TOOL_MANAGER_ID
@@ -31,7 +34,9 @@ export { ToolManagerRegistry } from "./tool-manager-registry.ts";
 export type {
     DeferredToolDefinition,
     DeferredToolLoadResult,
+    ToolCategory,
     ToolExecutionResult,
-    ToolExecutor
+    ToolExecutor,
+    ToolPolicy
 } from "./types.ts";
 export type { ToolManager } from "./tool-manager.ts";

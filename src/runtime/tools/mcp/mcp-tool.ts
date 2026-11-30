@@ -12,7 +12,8 @@ import type { Tool, ToolExecutionContext } from "../tool-manager.ts";
 import type {
     DeferredToolDefinition,
     DeferredToolLoadResult,
-    ToolExecutionResult
+    ToolExecutionResult,
+    ToolPolicy
 } from "../types.ts";
 import { createGenericToolCallViewData } from "../tool-view.ts";
 import { LOAD_TOOL } from "../deferred-tools.ts";
@@ -113,6 +114,11 @@ function exactToolMetadata(tool: McpCatalogTool): Readonly<Record<string, unknow
 /** Per-session MCP tool facade. Only explicitly loaded catalog tools are advertised. */
 export class McpTool implements Tool {
     readonly definitions: readonly LlmToolDefinition[];
+    readonly policies: Readonly<Record<string, ToolPolicy>> = {
+        [LIST_MCP_RESOURCES_TOOL]: { category: "other", isSafeCall: () => true },
+        [LIST_MCP_RESOURCE_TEMPLATES_TOOL]: { category: "other", isSafeCall: () => true },
+        [READ_MCP_RESOURCE_TOOL]: { category: "other", isSafeCall: () => true }
+    };
     private readonly loaded = new Set<string>();
     private readonly loadedOrder: string[] = [];
     private readonly host: McpToolHost;

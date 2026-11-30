@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
-import type { ViewImageView } from "../../../../../runtime/tools/view.ts";
+import type { ViewImageView } from "../../../../../protocol/tool.ts";
 import { ViewImageToolCall } from "./ViewImageToolCall.tsx";
 
 test("renders the image path and data URL", () => {

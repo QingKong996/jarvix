@@ -3,7 +3,7 @@ import type { LlmAssistantMessage } from "../../../../../protocol/llm.ts";
 import {
     MAX_TOOL_OUTPUT_CHARS,
     OUTPUT_TRUNCATION_NOTICE
-} from "../../../../../runtime/tools/output.ts";
+} from "../../../../../protocol/tool.ts";
 import { initialTranscriptState, transcriptReducer } from "./transcript.ts";
 
 const message: LlmAssistantMessage = {

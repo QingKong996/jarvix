@@ -1,5 +1,7 @@
-import type { ToolCallEndReason } from "../../../../../runtime/tools/types.ts";
-import type { ToolCallViewData } from "../../../../../runtime/tools/view.ts";
+import type {
+    ToolCallEndReason,
+    ToolCallViewData
+} from "../../../../../protocol/tool.ts";
 
 export type CommittedBlock =
     | {

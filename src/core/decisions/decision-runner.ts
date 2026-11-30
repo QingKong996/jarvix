@@ -13,16 +13,18 @@ import {
     DEFAULT_DECISION_MODEL,
     normalizeDecisionModelBaseUrl
 } from "../../protocol/config.ts";
-import type {
-    LlmAssistantMessage,
-    LlmReasoningLevel
-} from "../../protocol/llm.ts";
+import type { LlmReasoningLevel } from "../../protocol/llm.ts";
 import {
-    resolveConfiguredModel,
     resolveReasoningLevel,
     type ModelSelection
 } from "../../protocol/providers.ts";
-import type { LlmAdapter, LlmStream } from "../llm/index.ts";
+import {
+    collectLlmTextStream,
+    resolveLlmTarget,
+    runWithTimeout,
+    type LlmAdapter,
+    type TimeoutOutcome
+} from "../llm/index.ts";
 import type { JarvixLogger } from "../logger.ts";
 
 const DECISION_OUTPUT_MAX_LENGTH = 8_192;
@@ -104,30 +106,25 @@ async function decideWithPrompt<T>(
         && target !== "session"
         && !isDecisionModelTarget(target)
         ? target
-        : input.config.selectedModel;
-    const resolved = resolveConfiguredModel(input.config.providers, preferred);
-    if (!resolved) {
-        return unavailable("No model is configured for the decision.");
-    }
-    const model = input.llm.getModel(
-        resolved.selection.provider,
-        resolved.selection.id
-    );
-    if (!model) {
+        : undefined;
+    let resolved;
+    try {
+        resolved = resolveLlmTarget(input.llm, input.config, preferred);
+    } catch (error) {
+        const message = errorMessage(error);
         return unavailable(
-            `Model not found: ${resolved.selection.provider}/${resolved.selection.id}`
+            message === "No model configured"
+                ? "No model is configured for the decision."
+                : message
         );
     }
 
     const outcome = await runWithTimeout(
         input.signal,
         input.timeoutMs,
-        (signal) => {
-            const provider = input.config.providers?.find(
-                (item) => item.id === resolved.selection.provider
-            );
+        async (signal) => {
             const stream = input.llm.stream({
-                model,
+                model: resolved.model,
                 systemPrompt: promptWithOutputSchema(input.prompt),
                 messages: [{
                     role: "user",
@@ -135,19 +132,26 @@ async function decideWithPrompt<T>(
                     timestamp: Date.now()
                 }],
                 reasoning: resolveReasoningLevel(
-                    resolved.model,
+                    resolved.definition,
                     input.reasoning
                 ),
                 temperature: input.temperature,
                 maxTokens: input.maxTokens === undefined
                     ? undefined
-                    : Math.min(resolved.model.maxTokens, input.maxTokens),
-                apiKey: provider?.apiKey,
+                    : Math.min(resolved.definition.maxTokens, input.maxTokens),
+                apiKey: resolved.apiKey,
                 tools: [],
                 signal
             });
-            return readDecisionOutput(stream, signal);
-        }
+            const collected = await collectLlmTextStream(stream, {
+                signal,
+                maxLength: DECISION_OUTPUT_MAX_LENGTH,
+                abortedMessage: "Decision was aborted",
+                streamErrorMessage: "Decision model stream failed"
+            });
+            return collected.text;
+        },
+        "Decision timed out"
     );
     if (!outcome.ok) {
         if (outcome.reason === "error") {
@@ -171,7 +175,7 @@ async function decideWithPrompt<T>(
     return {
         ok: true,
         value: parsed.value,
-        model: model.id,
+        model: resolved.model.id,
         source: "llm"
     };
 }
@@ -229,7 +233,8 @@ async function decideWithSystemOne<T>(
                     )
                 }
             }, { signal });
-        }
+        },
+        "Decision timed out"
     );
     if (!outcome.ok) {
         if (outcome.reason === "error") {
@@ -267,55 +272,6 @@ async function decideWithSystemOne<T>(
     }
 }
 
-type RunOutcome<T> =
-    | { ok: true; value: T }
-    | {
-        ok: false;
-        reason: "aborted" | "timeout" | "error";
-        error?: unknown;
-    };
-
-async function runWithTimeout<T>(
-    signal: AbortSignal,
-    timeoutMs: number,
-    run: (signal: AbortSignal) => Promise<T>
-): Promise<RunOutcome<T>> {
-    const controller = new AbortController();
-    const forwardAbort = (): void => controller.abort();
-    if (signal.aborted) {
-        controller.abort();
-    } else {
-        signal.addEventListener("abort", forwardAbort, { once: true });
-    }
-    let timedOut = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-            timedOut = true;
-            controller.abort();
-            reject(new Error("Decision timed out"));
-        }, timeoutMs);
-    });
-
-    try {
-        return {
-            ok: true,
-            value: await Promise.race([run(controller.signal), timeout])
-        };
-    } catch (error) {
-        if (signal.aborted) {
-            return { ok: false, reason: "aborted" };
-        }
-        if (timedOut) {
-            return { ok: false, reason: "timeout" };
-        }
-        return { ok: false, reason: "error", error };
-    } finally {
-        clearTimeout(timer);
-        signal.removeEventListener("abort", forwardAbort);
-    }
-}
-
 function promptWithOutputSchema<T>(prompt: PromptDecision<T>): string {
     const schema = z.toJSONSchema(prompt.schema, { io: "output" });
     return [
@@ -348,58 +304,8 @@ function parseStructuredOutput<T>(
         : { ok: false };
 }
 
-async function readDecisionOutput(
-    stream: LlmStream,
-    signal: AbortSignal
-): Promise<string> {
-    let output = "";
-    let completed: LlmAssistantMessage | undefined;
-    for await (const event of stream) {
-        if (signal.aborted) {
-            throw new Error("Decision was aborted");
-        }
-        if (event.type === "text.delta") {
-            output = appendBounded(output, event.delta);
-        } else if (event.type === "done") {
-            completed = event.message;
-        } else if (event.type === "error") {
-            throw new Error(
-                event.message.errorMessage ?? "Decision model stream failed"
-            );
-        }
-    }
-    if (output.trim().length > 0) {
-        return output.trim();
-    }
-    return completedText(completed).trim();
-}
-
-function appendBounded(output: string, delta: string): string {
-    if (output.length >= DECISION_OUTPUT_MAX_LENGTH) {
-        return output;
-    }
-    const remaining = DECISION_OUTPUT_MAX_LENGTH - output.length;
-    return output + (
-        delta.length <= remaining ? delta : delta.slice(0, remaining)
-    );
-}
-
-function completedText(message: LlmAssistantMessage | undefined): string {
-    let output = "";
-    for (const block of message?.content ?? []) {
-        if (block.type !== "text") {
-            continue;
-        }
-        output = appendBounded(output, block.text);
-        if (output.length >= DECISION_OUTPUT_MAX_LENGTH) {
-            break;
-        }
-    }
-    return output;
-}
-
 function runFailure<T>(
-    outcome: Extract<RunOutcome<T>, { ok: false }>
+    outcome: Extract<TimeoutOutcome<T>, { ok: false }>
 ): DecisionOutcome<T> {
     switch (outcome.reason) {
         case "aborted":

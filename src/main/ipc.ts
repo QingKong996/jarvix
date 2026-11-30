@@ -1,6 +1,7 @@
 import { dialog, ipcMain } from "electron";
 import type { IpcMainInvokeEvent } from "electron";
 import { isAbsolute } from "node:path";
+import { z } from "zod";
 import type { Jarvix } from "../core/index.ts";
 import { assertStorageId } from "../core/storage-id.ts";
 import type { JarvixConfig } from "../protocol/config.ts";
@@ -8,23 +9,20 @@ import { IPC_CHANNELS } from "../protocol/ipc.ts";
 import { pathCompletionQuerySchema } from "../protocol/path-completion.ts";
 import {
     DEFAULT_PERMISSION_MODE,
-    permissionModeSchema,
-    type PermissionMode
+    permissionModeSchema
 } from "../protocol/permission.ts";
 import { createProjectInputSchema } from "../protocol/project.ts";
 import {
-    sessionGoalContentSchema,
     sessionContextSchema,
-    sessionNameSchema,
-    type JarvixSessionContext
+    sessionGoalContentSchema,
+    sessionNameSchema
 } from "../protocol/session.ts";
-import type { JarvixSkillListScope } from "../protocol/skill.ts";
 import { usageAuditQuerySchema } from "../protocol/usage.ts";
 import { mainLogger } from "./logger.ts";
 import { testDecisionModel } from "./services/decision-model-test.ts";
 import type { ModelCatalogService } from "./services/model-catalog.ts";
-import { syncProviderModels } from "./services/provider-model-sync.ts";
 import { completePaths, describePaths } from "./services/path-completion.ts";
+import { syncProviderModels } from "./services/provider-model-sync.ts";
 import type { UsageStatsService } from "./services/usage-stats.ts";
 import type { MainWindowController } from "./window.ts";
 
@@ -42,40 +40,34 @@ export type IpcDependencies = {
     updateConfig(payload: unknown): JarvixConfig | Promise<JarvixConfig>;
 };
 
-type IpcHandler = (
-    event: IpcMainInvokeEvent,
-    ...args: unknown[]
-) => unknown;
+const skillListScopeSchema = z.enum(["all", "user", "project"]).default("all");
 
-function handle(channel: string, handler: IpcHandler): void {
-    ipcMain.handle(channel, async (event, ...args: unknown[]) => {
-        const startedAt = performance.now();
-        const details = {
-            channel,
-            webContentsId: event.sender.id
-        };
-        log.debug("IPC handler started", details);
-        try {
-            const result = await handler(event, ...args);
-            const durationMs = elapsedMs(startedAt);
-            if (durationMs >= SLOW_IPC_MS) {
-                log.warn("IPC handler completed slowly", { ...details, durationMs });
-            } else {
-                log.debug("IPC handler completed", { ...details, durationMs });
-            }
-            return result;
-        } catch (error) {
-            log.error("IPC handler failed", error, {
-                ...details,
-                durationMs: elapsedMs(startedAt)
-            });
-            throw error;
-        }
-    });
-}
+const skillNameSchema = z.string()
+    .max(256)
+    .transform((value) => value.trim())
+    .refine((value) => value.length > 0);
+
+const absolutePathArraySchema = z.array(z.string().min(1))
+    .max(64)
+    .transform((values) => [...new Set(values)])
+    .refine((values) => values.every((item) => isAbsolute(item)));
+
+const workingDirectoriesSchema = z.array(z.string())
+    .max(64)
+    .transform((values) => [...new Set(values)])
+    .refine((values) => values.every((item) => isAbsolute(item)))
+    .default([]);
 
 function elapsedMs(startedAt: number): number {
     return Math.round((performance.now() - startedAt) * 10) / 10;
+}
+
+function parseWith<T>(schema: z.ZodType<T>, value: unknown, message: string): T {
+    const parsed = schema.safeParse(value);
+    if (!parsed.success) {
+        throw new Error(message);
+    }
+    return parsed.data;
 }
 
 function requirePayload(value: unknown, message: string): Record<string, unknown> {
@@ -92,74 +84,6 @@ function requireSessionId(value: unknown): string {
     return assertStorageId(value, "session");
 }
 
-function parseSessionContext(value: unknown): JarvixSessionContext {
-    const parsed = sessionContextSchema.safeParse(value ?? {});
-    if (!parsed.success) {
-        throw new Error("Invalid session context");
-    }
-    return parsed.data;
-}
-
-function parseSessionName(value: unknown): string {
-    const parsed = sessionNameSchema.safeParse(value);
-    if (!parsed.success) {
-        throw new Error("Invalid session name");
-    }
-    return parsed.data;
-}
-
-function parsePermissionMode(value: unknown): PermissionMode {
-    const parsed = permissionModeSchema.safeParse(value);
-    if (!parsed.success) {
-        throw new Error("Invalid permission mode");
-    }
-    return parsed.data;
-}
-
-function parseAbsolutePaths(value: unknown): string[] {
-    if (!Array.isArray(value) || value.length > 64) {
-        throw new Error("Invalid paths");
-    }
-    if (value.some((path) => typeof path !== "string" || path.length === 0)) {
-        throw new Error("Paths must be non-empty strings");
-    }
-    const unique = [...new Set(value)];
-    if (unique.some((path) => !isAbsolute(path))) {
-        throw new Error("Paths must be absolute");
-    }
-    return unique;
-}
-
-function parseWorkingDirectories(value: unknown): string[] {
-    if (value === undefined) {
-        return [];
-    }
-    if (!Array.isArray(value) || value.length > 64) {
-        throw new Error("Working directories must be an array");
-    }
-    const directories = value.filter(
-        (directory): directory is string => typeof directory === "string"
-    );
-    if (directories.length !== value.length) {
-        throw new Error("Working directories must be strings");
-    }
-    const unique = [...new Set(directories)];
-    if (unique.some((directory) => !isAbsolute(directory))) {
-        throw new Error("Working directories must be absolute");
-    }
-    return unique;
-}
-
-function parseSkillListScope(value: unknown): JarvixSkillListScope {
-    if (value === undefined || value === "all") {
-        return "all";
-    }
-    if (value === "user" || value === "project") {
-        return value;
-    }
-    throw new Error("Invalid skill scope");
-}
-
 export function registerIpc(dependencies: IpcDependencies): void {
     const {
         jarvix,
@@ -169,25 +93,48 @@ export function registerIpc(dependencies: IpcDependencies): void {
         getConfig,
         updateConfig
     } = dependencies;
-    const assertSender = (event: IpcMainInvokeEvent): void => windows.assertSender(event);
 
-    handle(IPC_CHANNELS.request, async (event, payload: unknown) => {
-        assertSender(event);
+    const handle = (
+        channel: string,
+        handler: (...args: unknown[]) => unknown
+    ): void => {
+        ipcMain.handle(channel, async (event: IpcMainInvokeEvent, ...args: unknown[]) => {
+            const startedAt = performance.now();
+            const details = { channel, webContentsId: event.sender.id };
+            log.debug("IPC handler started", details);
+            try {
+                windows.assertSender(event);
+                const result = await handler(...args);
+                const durationMs = elapsedMs(startedAt);
+                if (durationMs >= SLOW_IPC_MS) {
+                    log.warn("IPC handler completed slowly", { ...details, durationMs });
+                } else {
+                    log.debug("IPC handler completed", { ...details, durationMs });
+                }
+                return result;
+            } catch (error) {
+                log.error("IPC handler failed", error, {
+                    ...details,
+                    durationMs: elapsedMs(startedAt)
+                });
+                throw error;
+            }
+        });
+    };
+
+    handle(IPC_CHANNELS.request, async (payload: unknown) => {
         const request = requirePayload(payload, "Invalid request payload");
-        const { question, sessionId } = request;
-        if (typeof question !== "string") {
+        if (typeof request.question !== "string") {
             throw new Error("Question must be a string");
         }
-        return jarvix.request(question, requireSessionId(sessionId));
+        return jarvix.request(request.question, requireSessionId(request.sessionId));
     });
 
-    handle(IPC_CHANNELS.requestStop, (event, sessionId: unknown) => {
-        assertSender(event);
+    handle(IPC_CHANNELS.requestStop, (sessionId: unknown) => {
         jarvix.stopRequest(requireSessionId(sessionId));
     });
 
-    handle(IPC_CHANNELS.requestInject, (event, payload: unknown) => {
-        assertSender(event);
+    handle(IPC_CHANNELS.requestInject, (payload: unknown) => {
         const request = requirePayload(payload, "Invalid request payload");
         const { question, sessionId, promptId } = request;
         if (typeof question !== "string" || question.trim().length === 0) {
@@ -196,111 +143,70 @@ export function registerIpc(dependencies: IpcDependencies): void {
         if (typeof promptId !== "string" || promptId.trim().length === 0) {
             throw new Error("Prompt id must be a non-empty string");
         }
-        return jarvix.injectPrompt(
-            question,
-            requireSessionId(sessionId),
-            promptId
-        );
+        return jarvix.injectPrompt(question, requireSessionId(sessionId), promptId);
     });
 
-    handle(IPC_CHANNELS.pathsComplete, async (event, payload: unknown) => {
-        assertSender(event);
+    handle(IPC_CHANNELS.pathsComplete, async (payload: unknown) => {
         const request = requirePayload(payload, "Invalid path completion payload");
-        const query = pathCompletionQuerySchema.safeParse(request.query);
-        if (!query.success) {
-            throw new Error("Invalid path completion query");
-        }
         return completePaths(
-            query.data,
-            parseSessionContext(request.context)
+            parseWith(pathCompletionQuerySchema, request.query, "Invalid path completion query"),
+            parseWith(sessionContextSchema, request.context ?? {}, "Invalid session context")
         );
     });
 
-    handle(IPC_CHANNELS.pathsResolve, async (event, payload: unknown) => {
-        assertSender(event);
+    handle(IPC_CHANNELS.pathsResolve, async (payload: unknown) => {
         const request = requirePayload(payload, "Invalid path resolution payload");
         return describePaths(
-            parseAbsolutePaths(request.paths),
-            parseSessionContext(request.context)
+            parseWith(absolutePathArraySchema, request.paths, "Invalid paths"),
+            parseWith(sessionContextSchema, request.context ?? {}, "Invalid session context")
         );
     });
 
-    handle(IPC_CHANNELS.configGet, (event) => {
-        assertSender(event);
-        return getConfig();
-    });
+    handle(IPC_CHANNELS.configGet, () => getConfig());
 
-    handle(IPC_CHANNELS.catalogGet, (event, force: unknown) => {
-        assertSender(event);
-        return catalog.get(force === true);
-    });
+    handle(IPC_CHANNELS.configSet, (payload: unknown) => updateConfig(payload));
 
-    handle(IPC_CHANNELS.providerModelsSync, (event, provider: unknown) => {
-        assertSender(event);
-        return syncProviderModels(provider, fetch, providerLog);
-    });
+    handle(IPC_CHANNELS.catalogGet, (force: unknown) => catalog.get(force === true));
 
-    handle(IPC_CHANNELS.decisionModelTest, (event, request: unknown) => {
-        assertSender(event);
-        return testDecisionModel(request, fetch, decisionModelLog);
-    });
+    handle(IPC_CHANNELS.providerModelsSync, (provider: unknown) => (
+        syncProviderModels(provider, fetch, providerLog)
+    ));
 
-    handle(IPC_CHANNELS.usageStats, (event, payload: unknown) => {
-        assertSender(event);
-        const parsed = usageAuditQuerySchema.safeParse(
-            requirePayload(payload, "Invalid usage query")
-        );
-        if (!parsed.success) {
-            throw new Error("Invalid usage query");
-        }
-        return usage.stats(parsed.data);
-    });
+    handle(IPC_CHANNELS.decisionModelTest, (request: unknown) => (
+        testDecisionModel(request, fetch, decisionModelLog)
+    ));
 
-    handle(IPC_CHANNELS.configSet, (event, payload: unknown) => {
-        assertSender(event);
-        return updateConfig(payload);
-    });
+    handle(IPC_CHANNELS.usageStats, (payload: unknown) => (
+        usage.stats(parseWith(
+            usageAuditQuerySchema,
+            requirePayload(payload, "Invalid usage query"),
+            "Invalid usage query"
+        ))
+    ));
 
-    handle(IPC_CHANNELS.skillsList, (event, workingDirectories: unknown, scope: unknown) => {
-        assertSender(event);
-        return jarvix.listSkills(
-            parseWorkingDirectories(workingDirectories),
-            parseSkillListScope(scope)
-        );
-    });
+    handle(IPC_CHANNELS.skillsList, (workingDirectories: unknown, scope: unknown) => (
+        jarvix.listSkills(
+            parseWith(workingDirectoriesSchema, workingDirectories, "Invalid working directories"),
+            parseWith(skillListScopeSchema, scope, "Invalid skill scope")
+        )
+    ));
 
-    handle(IPC_CHANNELS.skillLoad, (event, payload: unknown) => {
-        assertSender(event);
+    handle(IPC_CHANNELS.skillLoad, (payload: unknown) => {
         const request = requirePayload(payload, "Invalid skill load payload");
-        if (
-            typeof request.name !== "string"
-            || request.name.trim().length === 0
-            || request.name.length > 256
-        ) {
-            throw new Error("Skill name must be a non-empty string");
-        }
         return jarvix.loadSkill(
             requireSessionId(request.sessionId),
-            request.name.trim()
+            parseWith(skillNameSchema, request.name, "Skill name must be a non-empty string")
         );
     });
 
-    handle(IPC_CHANNELS.projectCreate, (event, payload: unknown) => {
-        assertSender(event);
-        const parsed = createProjectInputSchema.safeParse(payload);
-        if (!parsed.success) {
-            throw new Error("Invalid project payload");
-        }
-        return jarvix.createProject(parsed.data.name, parsed.data.workingDirectories);
+    handle(IPC_CHANNELS.projectCreate, (payload: unknown) => {
+        const project = parseWith(createProjectInputSchema, payload, "Invalid project payload");
+        return jarvix.createProject(project.name, project.workingDirectories);
     });
 
-    handle(IPC_CHANNELS.projectsList, (event) => {
-        assertSender(event);
-        return jarvix.listProjects();
-    });
+    handle(IPC_CHANNELS.projectsList, () => jarvix.listProjects());
 
-    handle(IPC_CHANNELS.pickWorkingDirectories, async (event) => {
-        assertSender(event);
+    handle(IPC_CHANNELS.pickWorkingDirectories, async () => {
         const window = windows.current;
         if (!window) {
             return [];
@@ -311,8 +217,7 @@ export function registerIpc(dependencies: IpcDependencies): void {
         return result.canceled ? [] : result.filePaths;
     });
 
-    handle(IPC_CHANNELS.pickWorkingDirectory, async (event) => {
-        assertSender(event);
+    handle(IPC_CHANNELS.pickWorkingDirectory, async () => {
         const window = windows.current;
         if (!window) {
             return null;
@@ -323,47 +228,42 @@ export function registerIpc(dependencies: IpcDependencies): void {
         return result.canceled ? null : result.filePaths[0] ?? null;
     });
 
-    handle(IPC_CHANNELS.sessionCreate, (event, payload: unknown) => {
-        assertSender(event);
+    handle(IPC_CHANNELS.sessionCreate, (payload: unknown) => {
         const session = requirePayload(payload, "Invalid session payload");
         return jarvix.createSession(
-            parseSessionContext(session.context),
+            parseWith(sessionContextSchema, session.context ?? {}, "Invalid session context"),
             undefined,
             session.permission === undefined
                 ? DEFAULT_PERMISSION_MODE
-                : parsePermissionMode(session.permission)
+                : parseWith(permissionModeSchema, session.permission, "Invalid permission mode")
         );
     });
 
-    handle(IPC_CHANNELS.permissionSet, (event, payload: unknown) => {
-        assertSender(event);
+    handle(IPC_CHANNELS.permissionSet, (payload: unknown) => {
         const request = requirePayload(payload, "Invalid permission payload");
         return jarvix.setPermission(
             requireSessionId(request.sessionId),
-            parsePermissionMode(request.permission)
+            parseWith(permissionModeSchema, request.permission, "Invalid permission mode")
         );
     });
 
-    handle(IPC_CHANNELS.sessionUpdateContext, (event, payload: unknown) => {
-        assertSender(event);
+    handle(IPC_CHANNELS.sessionUpdateContext, (payload: unknown) => {
         const session = requirePayload(payload, "Invalid session context payload");
         return jarvix.updateSessionContext(
             requireSessionId(session.sessionId),
-            parseSessionContext(session.context)
+            parseWith(sessionContextSchema, session.context ?? {}, "Invalid session context")
         );
     });
 
-    handle(IPC_CHANNELS.sessionRename, (event, payload: unknown) => {
-        assertSender(event);
+    handle(IPC_CHANNELS.sessionRename, (payload: unknown) => {
         const session = requirePayload(payload, "Invalid session rename payload");
         return jarvix.renameSession(
             requireSessionId(session.sessionId),
-            parseSessionName(session.name)
+            parseWith(sessionNameSchema, session.name, "Invalid session name")
         );
     });
 
-    handle(IPC_CHANNELS.sessionAutoName, (event, payload: unknown) => {
-        assertSender(event);
+    handle(IPC_CHANNELS.sessionAutoName, (payload: unknown) => {
         const session = requirePayload(payload, "Invalid session auto-name payload");
         const { sessionId, firstPrompt } = session;
         if (firstPrompt !== undefined && typeof firstPrompt !== "string") {
@@ -372,51 +272,39 @@ export function registerIpc(dependencies: IpcDependencies): void {
         return jarvix.autoNameSession(requireSessionId(sessionId), firstPrompt);
     });
 
-    handle(IPC_CHANNELS.sessionArchive, (event, sessionId: unknown) => {
-        assertSender(event);
+    handle(IPC_CHANNELS.sessionArchive, (sessionId: unknown) => {
         jarvix.archiveSession(requireSessionId(sessionId));
     });
 
-    handle(IPC_CHANNELS.sessionUnarchive, (event, sessionId: unknown) => {
-        assertSender(event);
+    handle(IPC_CHANNELS.sessionUnarchive, (sessionId: unknown) => {
         jarvix.unarchiveSession(requireSessionId(sessionId));
     });
 
-    handle(IPC_CHANNELS.sessionDelete, (event, sessionId: unknown) => {
-        assertSender(event);
+    handle(IPC_CHANNELS.sessionDelete, (sessionId: unknown) => {
         jarvix.deleteSession(requireSessionId(sessionId));
     });
 
-    handle(IPC_CHANNELS.sessionGoalSet, (event, payload: unknown) => {
-        assertSender(event);
+    handle(IPC_CHANNELS.sessionGoalSet, (payload: unknown) => {
         const request = requirePayload(payload, "Invalid goal payload");
-        const content = sessionGoalContentSchema.safeParse(request.content);
-        if (!content.success) {
-            throw new Error("Invalid goal content");
-        }
         return jarvix.setGoal(
             requireSessionId(request.sessionId),
-            content.data
+            parseWith(sessionGoalContentSchema, request.content, "Invalid goal content")
         );
     });
 
-    handle(IPC_CHANNELS.sessionGoalClear, (event, sessionId: unknown) => {
-        assertSender(event);
+    handle(IPC_CHANNELS.sessionGoalClear, (sessionId: unknown) => {
         jarvix.clearGoal(requireSessionId(sessionId));
     });
 
-    handle(IPC_CHANNELS.sessionOpen, (event, sessionId: unknown) => {
-        assertSender(event);
-        return jarvix.loadSession(requireSessionId(sessionId));
-    });
+    handle(IPC_CHANNELS.sessionOpen, (sessionId: unknown) => (
+        jarvix.loadSession(requireSessionId(sessionId))
+    ));
 
-    handle(IPC_CHANNELS.sessionRelease, (event, sessionId: unknown) => {
-        assertSender(event);
-        return jarvix.releaseSession(requireSessionId(sessionId));
-    });
+    handle(IPC_CHANNELS.sessionRelease, (sessionId: unknown) => (
+        jarvix.releaseSession(requireSessionId(sessionId))
+    ));
 
-    handle(IPC_CHANNELS.sessionProviderContext, (event, sessionId: unknown) => {
-        assertSender(event);
+    handle(IPC_CHANNELS.sessionProviderContext, (sessionId: unknown) => {
         const id = requireSessionId(sessionId);
         return {
             ...jarvix.getProviderContext(id),
@@ -425,14 +313,7 @@ export function registerIpc(dependencies: IpcDependencies): void {
         };
     });
 
-    handle(IPC_CHANNELS.sessionsList, (event) => {
-        assertSender(event);
-        return jarvix.listSessions();
-    });
+    handle(IPC_CHANNELS.sessionsList, () => jarvix.listSessions());
 
-    handle(IPC_CHANNELS.sessionsListArchived, (event) => {
-        assertSender(event);
-        return jarvix.listArchivedSessions();
-    });
-
+    handle(IPC_CHANNELS.sessionsListArchived, () => jarvix.listArchivedSessions());
 }

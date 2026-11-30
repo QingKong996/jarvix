@@ -1,10 +1,9 @@
 import type { LlmToolCallBlock } from "../../../protocol/llm.ts";
 import type { ToolExecutionResult } from "../types.ts";
-import { createGenericToolCallViewData } from "../tool-view.ts";
 import {
-    createShellToolCallViewData,
+    createToolCallViewData,
     type ShellExecCommandView
-} from "./view.ts";
+} from "../../../protocol/tool.ts";
 import {
     sessionDisplayOutput,
     sessionStatus,
@@ -33,8 +32,7 @@ export function invalidArgumentsResult(
     call: LlmToolCallBlock,
     message: string
 ): ToolExecutionResult {
-    const data = createShellToolCallViewData(call.name, call.arguments, "failed")
-        ?? createGenericToolCallViewData(call.name, call.arguments, "failed");
+    const data = createToolCallViewData(call.name, call.arguments, "failed");
     return {
         content: `Invalid arguments for ${call.name}: ${message}`,
         data: { ...data, output: message },

@@ -11,7 +11,7 @@ import type {
     ResourceTemplate,
     Tool
 } from "@modelcontextprotocol/sdk/types.js";
-import { type JarvixLogger, noopLogger } from "../core/logger.ts";
+import { type JarvixLogger, noopLogger } from "../protocol/logger.ts";
 import type { JarvixMcpServerConfig } from "../protocol/config.ts";
 import type { LlmToolDefinition } from "../protocol/llm.ts";
 

@@ -2,8 +2,10 @@ import { useEffect, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { motion } from "motion/react";
 import { useTranslation } from "react-i18next";
-import type { ToolCallEndReason } from "../../../../runtime/tools/types.ts";
-import type { ToolCallViewData } from "../../../../runtime/tools/view.ts";
+import type {
+    ToolCallEndReason,
+    ToolCallViewData
+} from "../../../../protocol/tool.ts";
 import { AnimatedCollapsibleContent, Collapsible, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { quickTransition } from "../../motion.ts";
 import { ThinkingBlock } from "./ThinkingBlock.tsx";

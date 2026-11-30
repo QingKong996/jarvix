@@ -23,17 +23,17 @@ import {
     type ToolReviewResult
 } from "../../permissions/permission-reviewer.ts";
 import {
-    ToolManagerRegistry,
+    createDefaultTools,
     type ToolManager,
     type ToolExecutionResult,
-    type ToolExecutor
+    type ToolExecutor,
+    type ToolPolicy
 } from "../../../runtime/tools/index.ts";
-import { createDefaultTools } from "../../../runtime/tools/index.ts";
 import {
     createToolCallViewData,
     toToolResultDetails,
     type ToolCallViewData
-} from "../../../runtime/tools/view.ts";
+} from "../../../protocol/tool.ts";
 import type { SessionRuntime } from "./types.ts";
 
 type ToolCallRunnerOptions = {
@@ -71,9 +71,23 @@ export type ToolTelemetryContext = {
     onFinished?(result: ToolCallTelemetryResult): void;
 };
 
+type DynamicToolExecutor = ToolExecutor & {
+    registerManager(manager: ToolManager): void;
+    unregisterManager(managerId: string): Promise<void>;
+};
+
+function isDynamicToolExecutor(
+    tools: ToolExecutor
+): tools is DynamicToolExecutor {
+    return "registerManager" in tools
+        && typeof tools.registerManager === "function"
+        && "unregisterManager" in tools
+        && typeof tools.unregisterManager === "function";
+}
+
 export class ToolCallRunner {
     private readonly tools: ToolExecutor;
-    private readonly managerRegistry?: ToolManagerRegistry;
+    private readonly dynamicTools?: DynamicToolExecutor;
     private readonly append: (message: LlmMessage) => void;
     private readonly queueBackgroundExitNotice: ToolCallRunnerOptions["queueBackgroundExitNotice"];
     private readonly backgroundExitNotices = new Set<string>();
@@ -84,7 +98,7 @@ export class ToolCallRunner {
 
     constructor(options: ToolCallRunnerOptions) {
         this.tools = options.tools ?? createDefaultTools();
-        this.managerRegistry = this.tools instanceof ToolManagerRegistry
+        this.dynamicTools = isDynamicToolExecutor(this.tools)
             ? this.tools
             : undefined;
         this.append = options.append;
@@ -135,7 +149,7 @@ export class ToolCallRunner {
                 stepIndex: telemetry.stepIndex,
                 toolCallId: toolCall.id,
                 toolName: toolCall.name,
-                toolCategory: toolCategoryFor(toolCall.name),
+                toolCategory: toolCategoryFor(toolCall.name, this.tools.getPolicy?.(toolCall.name)),
                 startedAtMs,
                 argsBytes: jsonBytes(toolCall.arguments),
                 argsHash: hashJson(toolCall.arguments)
@@ -169,7 +183,11 @@ export class ToolCallRunner {
                 let reviewFailure: string | null = null;
                 if (
                     this.permission() === "auto-review"
-                    && shouldReviewToolCall(toolCall.name, toolCall.arguments)
+                    && shouldReviewToolCall(
+                        toolCall.name,
+                        toolCall.arguments,
+                        this.tools.getPolicy?.(toolCall.name)
+                    )
                 ) {
                     permissionRequests += 1;
                     const waitStartedAt = performance.now();
@@ -337,7 +355,7 @@ export class ToolCallRunner {
                 stepIndex: telemetry.stepIndex,
                 toolCallId: toolCall.id,
                 toolName: toolCall.name,
-                toolCategory: toolCategoryFor(toolCall.name),
+                toolCategory: toolCategoryFor(toolCall.name, this.tools.getPolicy?.(toolCall.name)),
                 startedAtMs,
                 argsBytes: jsonBytes(toolCall.arguments),
                 argsHash: hashJson(toolCall.arguments)
@@ -407,17 +425,17 @@ export class ToolCallRunner {
     }
 
     registerToolManager(manager: ToolManager): void {
-        if (!this.managerRegistry) {
+        if (!this.dynamicTools) {
             throw new Error("Tool manager registration requires a dynamic tool registry");
         }
-        this.managerRegistry.registerManager(manager);
+        this.dynamicTools.registerManager(manager);
     }
 
     async unregisterToolManager(managerId: string): Promise<void> {
-        if (!this.managerRegistry) {
+        if (!this.dynamicTools) {
             throw new Error("Tool manager registration requires a dynamic tool registry");
         }
-        await this.managerRegistry.unregisterManager(managerId);
+        await this.dynamicTools.unregisterManager(managerId);
     }
 
     dispose(): void {
@@ -529,7 +547,10 @@ function toolSpanIdFor(telemetry: ToolTelemetryContext): string {
     return `${telemetry.turnId}:tool${telemetry.stepIndex}`;
 }
 
-function toolCategoryFor(name: string): AgentToolCategory {
+function toolCategoryFor(name: string, policy?: ToolPolicy): AgentToolCategory {
+    if (policy?.category) {
+        return policy.category;
+    }
     switch (name) {
         case "exec_command":
         case "write_stdin":

@@ -4,12 +4,12 @@ import { motion } from "motion/react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
-import type { ToolCallEndReason } from "../../../../../runtime/tools/types.ts";
-import type { ToolCallViewData } from "../../../../../runtime/tools/view.ts";
 import {
     FINISH_GOAL_TOOL,
-    UPDATE_GOAL_TOOL
-} from "../../../../../runtime/tools/goal/goal-tools.ts";
+    UPDATE_GOAL_TOOL,
+    type ToolCallEndReason,
+    type ToolCallViewData
+} from "../../../../../protocol/tool.ts";
 import { ApplyPatchDiff } from "./ApplyPatchDiff.tsx";
 import { ShellToolCall } from "./ShellToolCall.tsx";
 import { LocalTimeToolCall, SleepToolCall } from "./TimeToolCall.tsx";

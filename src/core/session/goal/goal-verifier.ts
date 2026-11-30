@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import type { LlmAdapter, LlmRequest } from "../../llm/adapter.ts";
+import {
+    resolveLlmTarget,
+    type LlmAdapter,
+    type LlmRequest
+} from "../../llm/index.ts";
 import type {
     LlmAssistantMessage,
     LlmImageContent,
@@ -11,10 +15,7 @@ import type {
 import type { JarvixConfig } from "../../../protocol/config.ts";
 import type { PermissionMode } from "../../../protocol/permission.ts";
 import type { JarvixSessionMeta } from "../../../protocol/session.ts";
-import {
-    resolveConfiguredModel,
-    resolveReasoningLevel
-} from "../../../protocol/providers.ts";
+import { resolveReasoningLevel } from "../../../protocol/providers.ts";
 import { type JarvixLogger, noopLogger } from "../../logger.ts";
 import {
     reviewToolCall,
@@ -145,30 +146,23 @@ export class GoalVerifier {
             timestamp: Date.now()
         });
 
-        const resolved = resolveConfiguredModel(
-            input.config.providers,
-            input.config.selectedModel
-        );
-        if (!resolved) {
-            return failure(verificationId, file, "No model configured.");
-        }
-        const model = input.llm.getModel(resolved.selection.provider, resolved.selection.id);
-        if (!model) {
+        let target;
+        try {
+            target = resolveLlmTarget(input.llm, input.config);
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
             return failure(
                 verificationId,
                 file,
-                `Model not found: ${resolved.selection.provider}/${resolved.selection.id}`
+                message === "No model configured" ? "No model configured." : message
             );
         }
-        const provider = input.config.providers?.find(
-            (item) => item.id === resolved.selection.provider
-        );
         const requestBase: Omit<LlmRequest, "messages" | "tools" | "signal"> = {
-            model,
+            model: target.model,
             systemPrompt: verifierPrompt(input.goal, input.workingDirectories),
-            reasoning: resolveReasoningLevel(resolved.model, input.config.reasoning),
-            apiKey: provider?.apiKey,
-            maxTokens: resolved.model.maxTokens
+            reasoning: resolveReasoningLevel(target.definition, input.config.reasoning),
+            apiKey: target.apiKey,
+            maxTokens: target.definition.maxTokens
         };
         const definitions = toolDefinitions(input.tools, input.permission);
         const executableToolNames = new Set(
@@ -294,7 +288,12 @@ function toolDefinitions(
 ): readonly LlmToolDefinition[] {
     const available = tools.getRegisteredTools?.(permission) ?? tools.definitions;
     return [
-        ...available.filter((tool) => ALLOWED_TOOL_NAMES.has(tool.name)),
+        ...available.filter((tool) => {
+            const policy = tools.getPolicy?.(tool.name);
+            return policy !== undefined
+                ? policy.allowInVerifier === true
+                : ALLOWED_TOOL_NAMES.has(tool.name);
+        }),
         VERIFY_RESULT_DEFINITION
     ];
 }
@@ -345,7 +344,11 @@ async function executeTool(
     }
     if (
         input.permission === "auto-review"
-        && shouldReviewToolCall(call.name, call.arguments)
+        && shouldReviewToolCall(
+            call.name,
+            call.arguments,
+            input.tools.getPolicy?.(call.name)
+        )
     ) {
         const review = await reviewToolCall({
             toolName: call.name,

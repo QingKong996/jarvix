@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import type {
     ShellExecCommandView,
     ShellWriteStdinView
-} from "../../../../../runtime/tools/view.ts";
+} from "../../../../../protocol/tool.ts";
 
 type ShellToolCallProps = {
     data: ShellExecCommandView | ShellWriteStdinView;
