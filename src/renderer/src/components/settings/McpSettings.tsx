@@ -101,7 +101,7 @@ export function McpSettings({
                                         <span className="font-medium text-foreground">
                                             {name}
                                         </span>
-                                        <span className="rounded-md bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                        <span className="rounded-md bg-secondary px-1.5 py-0.5 text-tiny text-muted-foreground">
                                             {t(`settings.mcp.transports.${transport}`)}
                                         </span>
                                     </div>
@@ -123,23 +123,21 @@ export function McpSettings({
                                 </label>
                                 <Button
                                     type="button"
-                                    variant="ghost"
+                                    variant="muted"
                                     size="icon-sm"
                                     disabled={disabled}
                                     aria-label={t("settings.mcp.editNamed", { name })}
                                     onClick={() => setEditor({ kind: "edit", name })}
-                                    className="text-muted-foreground hover:text-foreground"
                                 >
                                     <Pencil />
                                 </Button>
                                 <Button
                                     type="button"
-                                    variant="ghost"
+                                    variant="danger"
                                     size="icon-sm"
                                     disabled={disabled}
                                     aria-label={t("settings.mcp.removeNamed", { name })}
                                     onClick={() => remove(name)}
-                                    className="text-muted-foreground hover:text-destructive"
                                 >
                                     <Trash2 />
                                 </Button>

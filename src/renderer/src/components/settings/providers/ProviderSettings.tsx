@@ -122,23 +122,21 @@ export function ProviderSettings({ providers, selectedModel, disabled, onChange 
                                 <span className="min-w-0 flex-1 truncate font-medium text-foreground" title={provider.name}>{provider.name}</span>
                                 <Button
                                     type="button"
-                                    variant="ghost"
+                                    variant="muted"
                                     size="icon-sm"
                                     disabled={disabled}
                                     aria-label={t("settings.providers.editNamed", { name: provider.name })}
                                     onClick={() => edit(provider)}
-                                    className="text-muted-foreground hover:text-foreground"
                                 >
                                     <Pencil />
                                 </Button>
                                 <Button
                                     type="button"
-                                    variant="ghost"
+                                    variant="danger"
                                     size="icon-sm"
                                     disabled={disabled}
                                     aria-label={t("settings.providers.removeNamed", { name: provider.name })}
                                     onClick={() => remove(provider)}
-                                    className="text-muted-foreground hover:text-destructive"
                                 >
                                     <Trash2 />
                                 </Button>
@@ -169,12 +167,11 @@ export function ProviderSettings({ providers, selectedModel, disabled, onChange 
                     </CollapsibleTrigger>
                     <Button
                         type="button"
-                        variant="ghost"
+                        variant="muted"
                         size="icon-sm"
                         disabled={disabled || loading}
                         aria-label={t("settings.providers.refresh")}
                         onClick={() => void refresh()}
-                        className="text-muted-foreground hover:text-foreground"
                     >
                         <RefreshCw className={loading ? "animate-spin" : undefined} />
                     </Button>

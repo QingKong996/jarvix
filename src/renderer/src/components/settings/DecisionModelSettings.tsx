@@ -95,27 +95,25 @@ export function DecisionModelSettings({
                             </div>
                             <Button
                                 type="button"
-                                variant="ghost"
+                                variant="muted"
                                 size="icon-sm"
                                 disabled={disabled}
                                 aria-label={t("settings.decisionModel.editNamed", {
                                     name: model.name
                                 })}
                                 onClick={() => setEditor({ config: model, editing: true })}
-                                className="text-muted-foreground hover:text-foreground"
                             >
                                 <Pencil />
                             </Button>
                             <Button
                                 type="button"
-                                variant="ghost"
+                                variant="danger"
                                 size="icon-sm"
                                 disabled={disabled}
                                 aria-label={t("settings.decisionModel.removeNamed", {
                                     name: model.name
                                 })}
                                 onClick={() => remove(model)}
-                                className="text-muted-foreground hover:text-destructive"
                             >
                                 <Trash2 />
                             </Button>

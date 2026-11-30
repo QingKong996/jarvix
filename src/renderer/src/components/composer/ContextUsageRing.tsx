@@ -1,7 +1,6 @@
 import { useRef, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import { motion } from "motion/react";
-import { cn } from "cn";
 import type { JarvixContextUsage } from "../../../../protocol/context-usage.ts";
 import { smoothTransition } from "../../motion.ts";
 

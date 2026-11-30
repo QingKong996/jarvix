@@ -59,7 +59,7 @@ function SelectContent({
         <motion.div
           data-slot="select-content"
           className={cn(
-            "bg-popover text-popover-foreground border-border-strong relative z-50 max-h-[var(--radix-select-content-available-height)] min-w-[8rem] origin-[var(--radix-select-content-transform-origin)] overflow-x-hidden overflow-y-auto rounded-xl border shadow-[0_6px_20px_rgb(0_0_0/0.06)] dark:shadow-[0_8px_24px_rgb(0_0_0/0.36)]",
+            "bg-popover text-popover-foreground border-border-strong relative z-50 max-h-[var(--radix-select-content-available-height)] min-w-[8rem] origin-[var(--radix-select-content-transform-origin)] overflow-x-hidden overflow-y-auto rounded-xl border shadow-popover dark:shadow-popover-dark",
             position === "popper" &&
               "data-[side=bottom]:translate-y-1 data-[side=left]:-translate-x-1 data-[side=right]:translate-x-1 data-[side=top]:-translate-y-1",
             className

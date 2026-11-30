@@ -238,14 +238,14 @@ export function DecisionModelDialog({
                             />
                             <Button
                                 type="button"
-                                variant="ghost"
+                                variant="muted"
                                 size="icon-xs"
                                 disabled={disabled || testing}
                                 aria-label={t(revealed
                                     ? "settings.providers.hideKey"
                                     : "settings.providers.revealKey")}
                                 onClick={() => setRevealed(!revealed)}
-                                className="absolute top-1/2 right-1.5 -translate-y-1/2 text-muted-foreground"
+                                className="absolute top-1/2 right-1.5 -translate-y-1/2"
                             >
                                 {revealed ? <EyeOff /> : <Eye />}
                             </Button>
@@ -271,7 +271,7 @@ export function DecisionModelDialog({
                             aria-live="polite"
                             className={
                                 testResult?.ok
-                                    ? "text-xs leading-relaxed text-emerald-700 dark:text-emerald-300"
+                                    ? "text-xs leading-relaxed text-success"
                                     : testResult
                                         ? "break-words text-xs leading-relaxed text-destructive"
                                         : "text-xs"

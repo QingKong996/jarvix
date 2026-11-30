@@ -2,9 +2,24 @@
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "jsPlugins": ["@shadcn/lint"],
   "rules": {
-    "shadcn/no-restyle": "error",
+    "shadcn/no-restyle": [
+      "error",
+      {
+        "allow": ["layout"],
+        "contracts": [
+          {
+            "pattern": "^(Collapsible|CollapsibleTrigger|AnimatedCollapsibleContent)$",
+            "allow": ["layout", "spacing", "color", "shape", "typography", "motion", "effects"]
+          },
+          {
+            "pattern": "^(DialogContent|DialogHeader|DialogDescription|DialogTitle|DropdownMenuContent|DropdownMenuItem|ContextMenuItem|ScrollArea|Input|Textarea|SelectTrigger|SelectItem)$",
+            "allow": ["layout", "spacing", "color", "shape", "typography"]
+          }
+        ]
+      }
+    ],
     "shadcn/no-raw-colors": "error",
-    "shadcn/no-arbitrary-values": "warn",
+    "shadcn/no-arbitrary-values": ["warn", { "allow": ["layout"] }],
     "shadcn/no-inline-styles": "warn",
     "shadcn/no-unknown-classes": "error",
     "shadcn/require-static-classes": "error"

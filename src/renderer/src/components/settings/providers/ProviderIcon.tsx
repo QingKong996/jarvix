@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type CSSProperties } from "react";
 import { Cpu } from "lucide-react";
 import {
     resolveProviderIcon,
@@ -22,14 +22,10 @@ export function ProviderIcon({ id, name, endpoint }: {
         return (
             <span
                 aria-hidden="true"
-                className="size-5 shrink-0 bg-current"
+                className="provider-icon-mask size-5 shrink-0 bg-current"
                 style={{
-                    maskImage: `url("${icon.url}")`,
-                    WebkitMaskImage: `url("${icon.url}")`,
-                    maskPosition: "center",
-                    maskRepeat: "no-repeat",
-                    maskSize: "contain"
-                }}
+                    "--provider-icon-url": `url("${icon.url}")`
+                } as CSSProperties}
             />
         );
     }

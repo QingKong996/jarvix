@@ -3,6 +3,7 @@ import {
     useEffect,
     useMemo,
     useState,
+    type CSSProperties,
     type ReactNode
 } from "react";
 import {
@@ -255,7 +256,7 @@ export function UsagePanel({
         <section className="@container flex h-full min-h-0 flex-col bg-background">
             <div className="shrink-0 border-b border-border bg-sidebar/45 px-3 py-2.5">
                 <div className="flex min-w-0 items-center gap-2">
-                    <p className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">
+                    <p className="min-w-0 flex-1 truncate text-mini text-muted-foreground">
                         <span className="text-foreground">
                             {t("rightSidebar.usage.breadcrumb.observe")}
                         </span>
@@ -269,16 +270,16 @@ export function UsagePanel({
                     <span className="shrink-0 text-sm font-semibold tabular-nums text-foreground">
                         {formatCost(summary.costUsd, locale)}
                     </span>
-                    <span className="hidden shrink-0 text-[10px] text-muted-foreground @min-[24rem]:inline">
+                    <span className="hidden shrink-0 text-tiny text-muted-foreground @min-[24rem]:inline">
                         {t("rightSidebar.usage.activePrice")}
                     </span>
                     <Button
                         type="button"
                         variant="outline"
-                        size="sm"
+                        size="compact"
                         disabled={loading || !bridge}
                         onClick={refresh}
-                        className="h-7 shrink-0 gap-1 px-2 text-[11px]"
+                        className="shrink-0"
                     >
                         <RefreshCw className={loading ? "animate-spin" : undefined} />
                         {t("rightSidebar.usage.update")}
@@ -293,7 +294,7 @@ export function UsagePanel({
                             aria-pressed={period === option}
                             onClick={() => setPeriod(option)}
                             className={[
-                                "inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/25",
+                                "inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-mini font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/25",
                                 period === option
                                     ? "border-border-strong bg-accent text-foreground"
                                     : "border-transparent bg-surface-subtle text-muted-foreground hover:text-foreground"
@@ -310,7 +311,7 @@ export function UsagePanel({
                                 value={customFrom}
                                 onChange={setCustomFrom}
                             />
-                            <span aria-hidden="true" className="text-[10px] text-muted-foreground">
+                            <span aria-hidden="true" className="text-tiny text-muted-foreground">
                                 –
                             </span>
                             <DateInput
@@ -327,7 +328,7 @@ export function UsagePanel({
                         <SelectTrigger
                             size="sm"
                             aria-label={t("rightSidebar.usage.autoRefresh")}
-                            className="ml-auto h-7 gap-1 rounded-lg px-2 text-[11px] text-muted-foreground"
+                            className="ml-auto h-7 gap-1 rounded-lg px-2 text-mini text-muted-foreground"
                         >
                             <SelectValue />
                         </SelectTrigger>
@@ -336,7 +337,7 @@ export function UsagePanel({
                                 <SelectItem
                                     key={seconds}
                                     value={String(seconds)}
-                                    className="py-1.5 text-[11px]"
+                                    className="py-1.5 text-mini"
                                 >
                                     {seconds === 0
                                         ? t("rightSidebar.usage.autoRefreshOff")
@@ -355,7 +356,7 @@ export function UsagePanel({
             <div className="min-h-0 flex-1 overflow-y-auto">
                 <div className="flex flex-col gap-3 px-3 py-3">
                     {displayError ? (
-                        <p role="alert" className="text-[11px] leading-relaxed text-destructive">
+                        <p role="alert" className="text-mini leading-relaxed text-destructive">
                             {displayError}
                         </p>
                     ) : null}
@@ -371,7 +372,7 @@ export function UsagePanel({
                                         aria-pressed={metric === option}
                                         onClick={() => setMetric(option)}
                                         className={[
-                                            "h-6 rounded-md px-2 text-[10px] font-medium transition-colors",
+                                            "h-6 rounded-md px-2 text-tiny font-medium transition-colors",
                                             metric === option
                                                 ? "bg-background text-foreground shadow-sm"
                                                 : "text-muted-foreground hover:text-foreground"
@@ -443,7 +444,7 @@ export function UsagePanel({
                                 </ResponsiveContainer>
                             </div>
                             {requests.length === 0 ? (
-                                <p className="pointer-events-none absolute inset-0 flex items-center justify-center text-[11px] text-muted-foreground">
+                                <p className="pointer-events-none absolute inset-0 flex items-center justify-center text-mini text-muted-foreground">
                                     {t("rightSidebar.usage.emptyChart")}
                                 </p>
                             ) : null}
@@ -458,7 +459,7 @@ export function UsagePanel({
                             <h3 className="text-xs font-medium text-foreground">
                                 {t("rightSidebar.usage.requests")}
                             </h3>
-                            <span className="text-[10px] tabular-nums text-muted-foreground">
+                            <span className="text-tiny tabular-nums text-muted-foreground">
                                 {formatInteger(requests.length, locale)}
                             </span>
                         </div>
@@ -493,11 +494,11 @@ export function UsagePanel({
                                         <Button
                                             type="button"
                                             variant="ghost"
-                                            size="sm"
+                                            size="sm-text"
                                             onClick={() => setVisibleRequests(
                                                 (count) => count + REQUEST_PAGE_SIZE
                                             )}
-                                            className="w-full text-[11px]"
+                                            className="w-full"
                                         >
                                             {t("rightSidebar.usage.loadMore", {
                                                 count: requests.length
@@ -508,7 +509,7 @@ export function UsagePanel({
                                 ) : null}
                             </>
                         ) : (
-                            <p className="px-3 py-8 text-center text-[11px] text-muted-foreground">
+                            <p className="px-3 py-8 text-center text-mini text-muted-foreground">
                                 {t("rightSidebar.usage.emptyRequests")}
                             </p>
                         )}
@@ -574,7 +575,7 @@ function UsageSummaryCard({
                         value={(
                             <span className="flex items-baseline gap-1">
                                 {speedValue}
-                                <span className="text-[10px] font-normal text-muted-foreground">
+                                <span className="text-tiny font-normal text-muted-foreground">
                                     {t("rightSidebar.usage.summary.tokensPerSecond")}
                                 </span>
                             </span>
@@ -662,10 +663,10 @@ function UsageSummaryCard({
                     >
                         <span className="mt-1 block h-1.5 overflow-hidden rounded-full bg-surface-subtle">
                             <span
-                                className="block h-full rounded-full bg-success transition-[width]"
+                                className="usage-bar-width block h-full rounded-full bg-success transition-width"
                                 style={{
-                                    width: `${Math.min(100, summary.cacheHitRate * 100)}%`
-                                }}
+                                    "--usage-bar-width": `${Math.min(100, summary.cacheHitRate * 100)}%`
+                                } as CSSProperties}
                             />
                         </span>
                     </SummaryCell>
@@ -688,11 +689,11 @@ function SummaryCell({
 }) {
     return (
         <div className={`min-w-0 px-3 py-2.5 ${className ?? ""}`}>
-            <p className="text-[10px] text-muted-foreground">{label}</p>
+            <p className="text-tiny text-muted-foreground">{label}</p>
             <div className="mt-0.5 truncate text-xl font-semibold tracking-tight text-foreground tabular-nums">
                 {value}
             </div>
-            <div className="mt-1 flex flex-col gap-0.5 text-[10px] leading-relaxed text-muted-foreground">
+            <div className="mt-1 flex flex-col gap-0.5 text-tiny leading-relaxed text-muted-foreground">
                 {children}
             </div>
         </div>
@@ -715,7 +716,7 @@ function UsageChartTooltip({
     if (!active || !point) return null;
     return (
         <div className="min-w-36 rounded-lg border border-border-strong bg-popover px-3 py-2 text-xs shadow-lg">
-            <p className="text-[10px] text-muted-foreground">
+            <p className="text-tiny text-muted-foreground">
                 {formatBucketPoint(point, locale)}
             </p>
             <p className="mt-1 flex items-baseline justify-between gap-3 tabular-nums">
@@ -762,21 +763,21 @@ function UsageRequestRow({
                 }`} />
                 <div className="min-w-0 flex-1">
                     <div className="flex min-w-0 items-center gap-1.5">
-                        <p className="truncate text-[11px] font-medium text-foreground">
+                        <p className="truncate text-mini font-medium text-foreground">
                             {modelName}
                         </p>
-                        <span className="shrink-0 rounded bg-surface-subtle px-1 py-0.5 text-[9px] text-muted-foreground">
+                        <span className="shrink-0 rounded bg-surface-subtle px-1 py-0.5 text-micro text-muted-foreground">
                             {t(`rightSidebar.usage.kinds.${request.turnKind}`)}
                         </span>
                         {request.retries > 0 ? (
-                            <span className="shrink-0 rounded bg-warning/10 px-1 py-0.5 text-[9px] text-warning">
+                            <span className="shrink-0 rounded bg-warning/10 px-1 py-0.5 text-micro text-warning">
                                 {t("rightSidebar.usage.retryCount", {
                                     count: request.retries
                                 })}
                             </span>
                         ) : null}
                     </div>
-                    <p className="mt-0.5 truncate text-[9px] text-muted-foreground">
+                    <p className="mt-0.5 truncate text-micro text-muted-foreground">
                         {providerName}
                         <span aria-hidden="true"> · </span>
                         {sessionName}
@@ -784,29 +785,29 @@ function UsageRequestRow({
                 </div>
                 <div className="flex shrink-0 items-start gap-1">
                     <div className="text-right">
-                        <p className="text-[11px] font-medium tabular-nums text-foreground">
+                        <p className="text-mini font-medium tabular-nums text-foreground">
                             {formatCost(request.costUsd, locale)}
                         </p>
-                        <p className="mt-0.5 text-[9px] tabular-nums text-muted-foreground">
+                        <p className="mt-0.5 text-micro tabular-nums text-muted-foreground">
                             {formatRequestTime(request.startedAtMs, locale)}
                         </p>
                     </div>
                     {editable ? (
                         <Button
                             type="button"
-                            variant="ghost"
+                            variant="muted"
                             size="icon-xs"
                             aria-label={t("rightSidebar.usage.editPrice")}
                             title={t("rightSidebar.usage.editPrice")}
                             onClick={onEdit}
-                            className="-mt-1 -mr-1 text-muted-foreground hover:text-foreground"
+                            className="-mt-1 -mr-1"
                         >
                             <Pencil />
                         </Button>
                     ) : null}
                 </div>
             </div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 pl-3.5 text-[9px] text-muted-foreground">
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 pl-3.5 text-micro text-muted-foreground">
                 <span className={outcomeTextClass(request.outcome)}>
                     {t(`rightSidebar.usage.outcomes.${request.outcome}`)}
                 </span>
@@ -869,7 +870,7 @@ function DateInput({
             aria-label={label}
             value={value}
             onChange={(event) => onChange(event.target.value)}
-            className="h-6 w-[6.6rem] bg-transparent px-0.5 text-[10px] text-foreground outline-none"
+            className="h-6 w-[6.6rem] bg-transparent px-0.5 text-tiny text-foreground outline-none"
         />
     );
 }

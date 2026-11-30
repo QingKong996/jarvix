@@ -36,7 +36,7 @@ export function PermissionReviewPanel({
         >
             <header className="shrink-0 border-b border-border bg-sidebar/45 px-3 py-2.5">
                 <div className="flex min-w-0 items-center gap-2">
-                    <p className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">
+                    <p className="min-w-0 flex-1 truncate text-mini text-muted-foreground">
                         <span className="text-foreground">
                             {t("rightSidebar.reviews.breadcrumb.observe")}
                         </span>
@@ -72,7 +72,7 @@ export function PermissionReviewPanel({
                 </div>
 
                 {summary.total > 0 ? (
-                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-muted-foreground">
+                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-tiny text-muted-foreground">
                         <span>
                             {t("rightSidebar.reviews.approvalRate", {
                                 value: formatPercent(
@@ -132,7 +132,7 @@ function SummaryCount({
 }) {
     return (
         <div className="min-w-0 rounded-lg border border-border/70 bg-surface-subtle px-2 py-1.5">
-            <p className="truncate text-[9px] text-muted-foreground">
+            <p className="truncate text-micro text-muted-foreground">
                 {label}
             </p>
             <p className={cn(
@@ -164,17 +164,17 @@ function ReviewItem({
                 <ReviewStatusIcon outcome={review.outcome} />
                 <div className="min-w-0 flex-1">
                     <div className="flex min-w-0 items-center gap-1.5">
-                        <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+                        <code className="min-w-0 flex-1 truncate font-mono text-mini text-foreground">
                             {review.toolName}
                         </code>
                         <span className={cn(
-                            "shrink-0 text-[9px] font-medium",
+                            "shrink-0 text-micro font-medium",
                             outcomeTextClass(review.outcome)
                         )}>
                             {t(`rightSidebar.reviews.status.${review.outcome}`)}
                         </span>
                     </div>
-                    <p className="mt-0.5 truncate text-[9px] text-muted-foreground">
+                    <p className="mt-0.5 truncate text-micro text-muted-foreground">
                         {review.model || t("rightSidebar.reviews.unknownModel")}
                         {review.source ? (
                             <>
@@ -187,12 +187,12 @@ function ReviewItem({
             </div>
 
             {review.reason ? (
-                <p className="mt-2 text-[11px] leading-relaxed break-words whitespace-pre-wrap text-muted-foreground">
+                <p className="mt-2 text-mini leading-relaxed break-words whitespace-pre-wrap text-muted-foreground">
                     {review.reason}
                 </p>
             ) : null}
 
-            <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[9px] text-muted-foreground">
+            <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-micro text-muted-foreground">
                 <span>{formatTime(review.startedAt, locale)}</span>
                 {review.durationMs === undefined ? null : (
                     <span>{formatDuration(review.durationMs, locale)}</span>

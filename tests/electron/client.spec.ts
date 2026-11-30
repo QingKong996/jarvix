@@ -24,7 +24,7 @@ type Client = {
 };
 
 const test = base.extend<{ client: Client }>({
-    client: async ({}, use) => {
+    client: async (_fixtures, use) => {
         const profile = createProfile();
         const app = await electron.launch({
             args: [

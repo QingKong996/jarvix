@@ -222,7 +222,6 @@ function collectReport(database, window) {
         },
         trends: buildTrends(currentSummary, previousSummary),
         findings: buildFindings({
-            runs: promptRuns,
             current: currentSummary,
             previous: previousSummary,
             tools: toolSummary,
@@ -820,7 +819,6 @@ function trend(key, label, current, previous, lowerIsBetter, format) {
 }
 
 function buildFindings({
-    runs,
     current,
     previous,
     tools,

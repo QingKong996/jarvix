@@ -7,7 +7,7 @@ type ViewImageToolCallProps = {
 export function ViewImageToolCall({ data }: ViewImageToolCallProps) {
     return (
         <div data-slot="view-image-tool" className="flex min-w-0 flex-col gap-2">
-            <span className="truncate font-mono text-[12px] text-muted-foreground">
+            <span className="truncate font-mono text-xs text-muted-foreground">
                 {data.path}
             </span>
             {data.imageUrl.length > 0 ? (
@@ -22,7 +22,7 @@ export function ViewImageToolCall({ data }: ViewImageToolCallProps) {
             {data.output.length > 0 ? (
                 <pre
                     role={data.status === "failed" ? "alert" : undefined}
-                    className="font-mono text-[12px] leading-relaxed whitespace-pre-wrap break-words text-destructive"
+                    className="font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-destructive"
                 >
                     {data.output}
                 </pre>

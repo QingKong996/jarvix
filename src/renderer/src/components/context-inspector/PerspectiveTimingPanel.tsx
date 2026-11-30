@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import { Clock3 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Cell, Pie, PieChart } from "recharts";
@@ -30,13 +31,13 @@ export function PerspectiveTimingPanel({ timing }: { timing: PerspectiveTiming }
             <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-1.5 text-foreground">
                     <Clock3 className="size-3.5 shrink-0 text-muted-foreground" />
-                    <h3 className="truncate text-[11px] font-medium">
+                    <h3 className="truncate text-mini font-medium">
                         {t("rightSidebar.context.timing.title")}
                     </h3>
                 </div>
                 {hasTiming && timing.startedAt !== null ? (
                     <span
-                        className="shrink-0 text-[10px] tabular-nums text-muted-foreground"
+                        className="shrink-0 text-tiny tabular-nums text-muted-foreground"
                         title={formatFullTime(timing.startedAt, locale)}
                     >
                         {formatClockTime(timing.startedAt, locale)}
@@ -77,10 +78,10 @@ export function PerspectiveTimingPanel({ timing }: { timing: PerspectiveTiming }
                                 </Pie>
                             </PieChart>
                             <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-                                <span className="text-[9px] text-muted-foreground">
+                                <span className="text-micro text-muted-foreground">
                                     {t("rightSidebar.context.timing.total")}
                                 </span>
-                                <span className="max-w-16 truncate text-[12px] font-semibold tabular-nums text-foreground">
+                                <span className="max-w-16 truncate text-xs font-semibold tabular-nums text-foreground">
                                     {formatDuration(timing.totalMs, locale)}
                                 </span>
                             </div>
@@ -90,13 +91,13 @@ export function PerspectiveTimingPanel({ timing }: { timing: PerspectiveTiming }
                             {categories.map((category) => (
                                 <div
                                     key={category.kind}
-                                    className="flex min-w-0 items-center gap-1.5 text-[10px]"
+                                    className="flex min-w-0 items-center gap-1.5 text-tiny"
                                 >
                                     <span
-                                        className="size-1.5 shrink-0 rounded-full"
+                                        className="timing-background size-1.5 shrink-0 rounded-full"
                                         style={{
-                                            backgroundColor: TIMING_COLORS[category.kind]
-                                        }}
+                                            "--timing-color": TIMING_COLORS[category.kind]
+                                        } as CSSProperties}
                                     />
                                     <span className="min-w-0 flex-1 truncate text-muted-foreground">
                                         {t(`rightSidebar.context.timing.kinds.${category.kind}`)}
@@ -114,12 +115,12 @@ export function PerspectiveTimingPanel({ timing }: { timing: PerspectiveTiming }
 
                     <div className="mt-2">
                         <div className="mb-1 flex items-center justify-between gap-2">
-                            <span className="text-[10px] text-muted-foreground">
+                            <span className="text-tiny text-muted-foreground">
                                 {t("rightSidebar.context.timing.timeline")}
                             </span>
                             {timing.endedAt !== null ? (
                                 <span
-                                    className="text-[10px] tabular-nums text-muted-foreground"
+                                    className="text-tiny tabular-nums text-muted-foreground"
                                     title={formatFullTime(timing.endedAt, locale)}
                                 >
                                     {formatClockTime(timing.endedAt, locale)}
@@ -145,17 +146,16 @@ export function PerspectiveTimingPanel({ timing }: { timing: PerspectiveTiming }
                                             span.label,
                                             formatDuration(span.durationMs, locale)
                                         ].filter(Boolean).join(" · ")}
-                                        className="h-full"
+                                        className="timing-grow timing-background h-full basis-0"
                                         style={{
-                                            flexBasis: 0,
-                                            flexGrow: span.durationMs,
-                                            backgroundColor: TIMING_COLORS[span.kind]
-                                        }}
+                                            "--timing-grow": span.durationMs,
+                                            "--timing-color": TIMING_COLORS[span.kind]
+                                        } as CSSProperties}
                                     />
                                 );
                             })}
                         </div>
-                        <div className="mt-1 flex justify-between text-[9px] tabular-nums text-muted-foreground">
+                        <div className="mt-1 flex justify-between text-micro tabular-nums text-muted-foreground">
                             <span>0</span>
                             <span>{formatDuration(timing.totalMs / 2, locale)}</span>
                             <span>{formatDuration(timing.totalMs, locale)}</span>
@@ -163,7 +163,7 @@ export function PerspectiveTimingPanel({ timing }: { timing: PerspectiveTiming }
                     </div>
                 </>
             ) : (
-                <p className="mt-1 text-[10px] text-muted-foreground">
+                <p className="mt-1 text-tiny text-muted-foreground">
                     {t("rightSidebar.context.timing.empty")}
                 </p>
             )}

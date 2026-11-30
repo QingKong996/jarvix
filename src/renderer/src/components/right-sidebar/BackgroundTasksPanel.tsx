@@ -111,7 +111,7 @@ function TaskOutput({ text, truncatedCharacters, streaming, open }: {
             viewportClassName="h-auto max-h-[inherit]"
         >
             {truncatedCharacters > 0 ? (
-                <p className="sticky top-0 border-b border-border bg-surface-subtle px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                <p className="sticky top-0 border-b border-border bg-surface-subtle px-2.5 py-1.5 text-mini text-muted-foreground">
                     {t("rightSidebar.outputTruncated", {
                         characters: truncatedCharacters.toLocaleString()
                     })}

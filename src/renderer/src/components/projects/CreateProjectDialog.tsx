@@ -126,14 +126,13 @@ export function CreateProjectDialog({ open, onOpenChange, onCreate }: CreateProj
                                         </span>
                                         <Button
                                             type="button"
-                                            variant="ghost"
+                                            variant="muted"
                                             size="icon-xs"
                                             aria-label={t("projects.removeDirectory")}
                                             onClick={() => setWorkingDirectories((current) => (
                                                 current.filter((item) => item !== directory)
                                             ))}
                                             disabled={saving}
-                                            className="text-muted-foreground hover:text-foreground"
                                         >
                                             <X />
                                         </Button>

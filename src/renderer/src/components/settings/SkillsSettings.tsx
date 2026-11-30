@@ -97,13 +97,13 @@ export function SkillsSettings({
                 </div>
                 <Button
                     type="button"
-                    variant="ghost"
+                    variant="muted"
                     size="icon-sm"
                     disabled={disabled || loading}
                     aria-label={t("skills.refresh")}
                     title={t("skills.refresh")}
                     onClick={() => void refresh()}
-                    className="shrink-0 text-muted-foreground hover:text-foreground"
+                    className="shrink-0"
                 >
                     <RefreshCw className={loading ? "animate-spin" : undefined} />
                 </Button>
@@ -128,14 +128,14 @@ export function SkillsSettings({
                                         <span className="font-medium text-foreground">
                                             {skill.name}
                                         </span>
-                                        <span className="rounded-md bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                        <span className="rounded-md bg-secondary px-1.5 py-0.5 text-tiny text-muted-foreground">
                                             {t(`skills.scopes.${skill.scope}`)}
                                         </span>
-                                        <span className="rounded-md bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                        <span className="rounded-md bg-secondary px-1.5 py-0.5 text-tiny text-muted-foreground">
                                             {t(`skills.sources.${skill.source}`)}
                                         </span>
                                         {skill.disableModelInvocation ? (
-                                            <span className="rounded-md bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                            <span className="rounded-md bg-secondary px-1.5 py-0.5 text-tiny text-muted-foreground">
                                                 {t("skills.manualOnly")}
                                             </span>
                                         ) : null}
@@ -144,13 +144,13 @@ export function SkillsSettings({
                                         {skill.description}
                                     </p>
                                     <p
-                                        className="mt-1 truncate text-[11px] text-muted-foreground/80"
+                                        className="mt-1 truncate text-mini text-muted-foreground/80"
                                         title={skill.location}
                                     >
                                         {skill.location}
                                     </p>
                                     {!skill.nameMatchesDirectory ? (
-                                        <p className="mt-1 text-[11px] leading-relaxed text-destructive">
+                                        <p className="mt-1 text-mini leading-relaxed text-destructive">
                                             {t("skills.nameMismatch", {
                                                 name: skill.name,
                                                 directory: skill.directoryName

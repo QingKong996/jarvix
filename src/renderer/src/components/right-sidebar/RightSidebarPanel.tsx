@@ -86,11 +86,8 @@ export function RightSidebarPanel({
         <>
             <ResizableHandle
                 data-testid="right-sidebar-resize-handle"
-                className={open ? undefined : "pointer-events-none"}
-                style={{
-                    opacity: open ? 1 : 0,
-                    transition: "opacity 240ms cubic-bezier(0.22, 1, 0.36, 1)"
-                }}
+                data-sidebar-handle=""
+                data-sidebar-hidden={open ? undefined : ""}
             />
             <ResizablePanel
                 id={RIGHT_SIDEBAR_PANEL_ID}
@@ -98,7 +95,7 @@ export function RightSidebarPanel({
                 minSize="40%"
                 maxSize="60%"
                 elementRef={panelRef}
-                style={{ overflow: "hidden" }}
+                className="overflow-hidden"
             >
                 {contentMounted ? (
                     <RightSidebar

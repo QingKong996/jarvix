@@ -2081,6 +2081,7 @@ test("keeps background task events and exit notices after stopping the request",
                     };
                 })();
             }
+            // oxlint-disable-next-line require-yield -- The fake stream waits for cancellation.
             return (async function* (): AsyncIterable<LlmStreamEvent> {
                 await new Promise<void>((resolvePromise) => {
                     if (request.signal?.aborted) {

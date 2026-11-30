@@ -52,12 +52,12 @@ export function SidebarSessionItem({
                     data-session-running={running ? "true" : undefined}
                     data-session-project={session.projectId ?? "temporary"}
                     data-session-working-directory={session.workingDirectory}
-                    style={{ opacity: isDragging ? 0.35 : undefined }}
                     className={cn(
                         "group relative flex h-9 w-full items-center overflow-hidden rounded-lg text-sm transition-colors",
                         active
                             ? "font-medium text-accent-foreground"
-                            : "text-muted-foreground hover:bg-accent/70 hover:text-foreground"
+                            : "text-muted-foreground hover:bg-accent/70 hover:text-foreground",
+                        isDragging && "opacity-35"
                     )}
                 >
                     {active ? (
@@ -90,13 +90,13 @@ export function SidebarSessionItem({
                     ) : (
                         <Button
                             type="button"
-                            variant="ghost"
+                            variant="reveal"
                             size="icon-xs"
                             aria-label={t("sessions.archive")}
                             title={t("sessions.archive")}
                             disabled={busy}
                             onClick={() => onArchive(session.id)}
-                            className="relative z-10 mr-1 shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100 group-focus-within:opacity-100"
+                            className="relative z-10 mr-1 shrink-0"
                         >
                             <Archive />
                         </Button>

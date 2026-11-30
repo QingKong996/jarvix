@@ -216,10 +216,9 @@ export function ProviderConfigDialog({ provider, selectedModel, disabled, onClos
                     event.preventDefault();
                     setModelPanelOpen(false);
                 }}
-                className="gap-0 overflow-hidden p-0"
+                className="dialog-max-width gap-0 overflow-hidden p-0"
                 style={{
-                    "--dialog-width": initialDialogWidth.current,
-                    maxWidth: "min(var(--dialog-width), calc(100% - 2rem))"
+                    "--dialog-width": initialDialogWidth.current
                 } as CSSProperties}
                 contentRef={contentRef}
             >

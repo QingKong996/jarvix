@@ -44,7 +44,7 @@ export function ComposerPathMenu({
             transition={quickTransition}
             className={cn(
                 CHAT_COLUMN,
-                "mb-2 overflow-hidden rounded-2xl border border-border-strong bg-popover p-1.5 shadow-[0_6px_20px_rgb(0_0_0/0.07)] dark:shadow-[0_8px_24px_rgb(0_0_0/0.38)]"
+                "mb-2 overflow-hidden rounded-2xl border border-border-strong bg-popover p-1.5 shadow-popover-strong dark:shadow-popover-strong-dark"
             )}
         >
             <div className="max-h-[min(24rem,50vh)] overflow-y-auto">
@@ -121,7 +121,7 @@ function HighlightedPath({
                 segment.highlighted ? (
                     <mark
                         key={index}
-                        className="rounded-[2px] bg-foreground/12 px-0 text-inherit"
+                        className="rounded-xs bg-foreground/12 px-0 text-inherit"
                     >
                         {segment.text}
                     </mark>

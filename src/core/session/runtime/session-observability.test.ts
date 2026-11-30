@@ -393,6 +393,7 @@ test("uses structured provider status when classifying LLM failures", async () =
     );
     const llm: LlmAdapter = {
         getModel: () => ({ ...MODEL }),
+        // oxlint-disable-next-line require-yield -- Fake stream throws before yielding.
         stream: (request: LlmRequest) => (async function* (): AsyncIterable<LlmStreamEvent> {
             request.onProviderRequest?.();
             request.onProviderResponse?.({ status: 401 });

@@ -98,7 +98,7 @@ export const ApplyPatchDiff = memo(function ApplyPatchDiff({ patch }: ApplyPatch
                     {preview.truncated ? (
                         <div
                             data-slot="apply-patch-preview-notice"
-                            className="border-t border-border bg-background/60 px-3 py-2 text-[11px] text-muted-foreground"
+                            className="border-t border-border bg-background/60 px-3 py-2 text-mini text-muted-foreground"
                         >
                             {t("tools.patchDetails.truncated")}
                             {preview.omittedLines > 0
@@ -122,8 +122,8 @@ function PatchLine({ line }: { line: string }) {
             data-kind={kind}
             className={cn(
                 "min-h-5 px-3 whitespace-pre",
-                kind === "add" && "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300",
-                kind === "remove" && "bg-red-500/15 text-red-800 dark:text-red-300",
+                kind === "add" && "bg-success/15 text-success",
+                kind === "remove" && "bg-destructive/15 text-destructive",
                 kind === "plain" && "text-muted-foreground"
             )}
         >

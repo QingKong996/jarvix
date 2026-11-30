@@ -51,10 +51,9 @@ export function ModelConfigPanel({
                 <Button
                     type="button"
                     size="icon-sm"
-                    variant="ghost"
+                    variant="muted"
                     aria-label={t("ui.dialog.close")}
                     onClick={onClose}
-                    className="text-muted-foreground hover:text-foreground"
                 >
                     <X />
                 </Button>

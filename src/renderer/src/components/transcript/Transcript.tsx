@@ -1,5 +1,6 @@
 import {
     memo,
+    type CSSProperties,
     useLayoutEffect,
     useMemo,
     useRef,
@@ -212,14 +213,14 @@ function TranscriptItemView({
             return (
                 <p
                     role="alert"
-                    className="rounded-xl border border-destructive/25 bg-destructive/5 px-3.5 py-2.5 text-[13px] leading-relaxed text-destructive"
+                    className="rounded-xl border border-destructive/25 bg-destructive/5 px-3.5 py-2.5 text-compact leading-relaxed text-destructive"
                 >
                     {item.error}
                 </p>
             );
         case "generating":
             return (
-                <p className="animate-pulse text-[13px] text-muted-foreground">
+                <p className="animate-pulse text-compact text-muted-foreground">
                     {t("transcript.generating")}
                 </p>
             );
@@ -309,8 +310,10 @@ function VirtualizedTranscript({
     return (
         <div className={CONTENT_GUTTER}>
             <div
-                className={cn("relative", CHAT_COLUMN)}
-                style={{ height: `${virtualizer.getTotalSize()}px` }}
+                className={cn("transcript-total-height relative", CHAT_COLUMN)}
+                style={{
+                    "--transcript-height": `${virtualizer.getTotalSize()}px`
+                } as CSSProperties}
             >
                 {virtualizer.getVirtualItems().map((virtualItem) => {
                     const item = items[virtualItem.index]!;
@@ -319,10 +322,10 @@ function VirtualizedTranscript({
                             key={virtualItem.key}
                             ref={virtualizer.measureElement}
                             data-index={virtualItem.index}
-                            className="absolute inset-x-0 top-0"
+                            className="transcript-item-offset absolute inset-x-0 top-0"
                             style={{
-                                transform: `translate3d(0, ${virtualItem.start}px, 0)`
-                            }}
+                                "--transcript-offset": `${virtualItem.start}px`
+                            } as CSSProperties}
                         >
                             <TranscriptItemView
                                 item={item}
@@ -357,8 +360,7 @@ export const Transcript = memo(function Transcript({
         <section
             ref={setScrollElement}
             data-session-id={sessionId ?? undefined}
-            className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
-            style={{ overflowAnchor: "none" }}
+            className="overflow-anchor-none min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
         >
             {VIRTUALIZATION_ENABLED ? (
                 scrollElement ? (
