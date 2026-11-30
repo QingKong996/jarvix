@@ -101,25 +101,23 @@ export function WebPanel() {
             <div className="flex h-11 shrink-0 items-center gap-1 border-b border-border px-2">
                 <Button
                     type="button"
-                    variant="ghost"
+                    variant="muted"
                     size="icon-xs"
                     aria-label={t("rightSidebar.web.back")}
                     title={t("rightSidebar.web.back")}
                     disabled={!canGoBack}
                     onClick={goBack}
-                    className="text-muted-foreground hover:text-foreground"
                 >
                     <ArrowLeft />
                 </Button>
                 <Button
                     type="button"
-                    variant="ghost"
+                    variant="muted"
                     size="icon-xs"
                     aria-label={t("rightSidebar.web.forward")}
                     title={t("rightSidebar.web.forward")}
                     disabled={!canGoForward}
                     onClick={goForward}
-                    className="text-muted-foreground hover:text-foreground"
                 >
                     <ArrowRight />
                 </Button>
@@ -149,7 +147,7 @@ export function WebPanel() {
                 </form>
                 <Button
                     type="button"
-                    variant="ghost"
+                    variant="muted"
                     size="icon-xs"
                     aria-label={loading
                         ? t("rightSidebar.web.stop")
@@ -158,7 +156,6 @@ export function WebPanel() {
                         ? t("rightSidebar.web.stop")
                         : t("rightSidebar.web.reload")}
                     onClick={reloadOrStop}
-                    className="text-muted-foreground hover:text-foreground"
                 >
                     {loading ? <X /> : <RotateCw />}
                 </Button>

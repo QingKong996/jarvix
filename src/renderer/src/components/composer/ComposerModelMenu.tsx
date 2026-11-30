@@ -91,12 +91,12 @@ export function ComposerModelMenu({ config, disabled, saving, onSave }: Composer
             <DropdownMenuTrigger asChild>
                 <Button
                     type="button"
-                    variant="ghost"
-                    size="sm"
+                    variant="muted"
+                    size="menu"
                     disabled={disabled || !config || saving}
                     data-testid="model-menu-trigger"
                     aria-label={triggerLabel}
-                    className="h-8 min-w-0 max-w-72 shrink justify-start gap-1.5 px-2.5 text-[13px] font-normal text-muted-foreground hover:text-foreground"
+                    className="min-w-0 max-w-72 shrink justify-start"
                     title={triggerLabel}
                 >
                     <span className="min-w-0 truncate text-foreground">{model || t("composer.model")}</span>

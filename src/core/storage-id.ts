@@ -1,4 +1,4 @@
-const INVALID_STORAGE_ID_CHARACTERS = /[\u0000-\u001f\u007f<>:"/\\|?*]/;
+const INVALID_STORAGE_ID_CHARACTERS = /[\p{Cc}<>:"/\\|?*]/u;
 const WINDOWS_RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 const STORAGE_ID_MAX_LENGTH = 200;
 

@@ -41,16 +41,16 @@ export function PerspectiveCachePanel({
             <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-1.5 text-foreground">
                     <Database className="size-3.5 shrink-0 text-muted-foreground" />
-                    <h3 className="truncate text-[11px] font-medium">
+                    <h3 className="truncate text-mini font-medium">
                         {t("rightSidebar.context.cache.title")}
                     </h3>
                 </div>
-                <span className="shrink-0 text-[13px] font-semibold tabular-nums text-foreground">
+                <span className="shrink-0 text-compact font-semibold tabular-nums text-foreground">
                     {formatHitRate(cache.latestHitRate, locale)}
                 </span>
             </div>
 
-            <div className="mt-1 flex items-center justify-between gap-2 text-[9px] text-muted-foreground">
+            <div className="mt-1 flex items-center justify-between gap-2 text-micro text-muted-foreground">
                 <span>
                     {t("rightSidebar.context.cache.average", {
                         rate: formatHitRate(cache.averageHitRate, locale)
@@ -164,14 +164,14 @@ function CacheTrendTooltip({
     const point = payload?.[0]?.payload;
     if (!active || !point) return null;
     return (
-        <div className="min-w-36 rounded-lg border border-border-strong bg-popover px-2.5 py-1.5 text-[10px] shadow-lg">
+        <div className="min-w-36 rounded-lg border border-border-strong bg-popover px-2.5 py-1.5 text-tiny shadow-lg">
             <div className="flex items-center justify-between gap-2">
                 <span className="font-medium text-foreground">
                     {t("rightSidebar.context.usage.step", {
                         step: point.step
                     })}
                 </span>
-                <span className="text-[9px] text-muted-foreground">
+                <span className="text-micro text-muted-foreground">
                     {formatFullTime(point.atMs, locale)}
                 </span>
             </div>
@@ -183,7 +183,7 @@ function CacheTrendTooltip({
                     {formatHitRate(point.hitRate, locale)}
                 </span>
             </p>
-            <p className="mt-0.5 text-[9px] text-muted-foreground tabular-nums">
+            <p className="mt-0.5 text-micro text-muted-foreground tabular-nums">
                 {t("rightSidebar.context.cache.cacheTokens", {
                     read: formatCompact(point.cacheReadTokens, locale),
                     write: formatCompact(point.cacheWriteTokens, locale)
@@ -192,8 +192,8 @@ function CacheTrendTooltip({
             {point.anomaly ? (
                 <p
                     className={point.anomaly === "high"
-                        ? "mt-1 text-[9px] text-warning"
-                        : "mt-1 text-[9px] text-destructive"}
+                        ? "mt-1 text-micro text-warning"
+                        : "mt-1 text-micro text-destructive"}
                 >
                     {t(point.anomaly === "high"
                         ? "rightSidebar.context.cache.anomalyHigh"

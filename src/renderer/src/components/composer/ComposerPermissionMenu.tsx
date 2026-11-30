@@ -70,15 +70,12 @@ export function ComposerPermissionMenu({
             <DropdownMenuTrigger asChild>
                 <Button
                     type="button"
-                    variant="ghost"
-                    size="sm"
+                    variant={fullAccess ? "warning" : "muted"}
+                    size="menu"
                     disabled={disabled || saving}
                     data-testid="permission-menu-trigger"
                     data-permission={permission}
-                    className={cn(
-                        "h-8 min-w-0 max-w-40 shrink justify-start gap-1.5 px-2.5 text-[13px] font-normal text-muted-foreground hover:text-foreground",
-                        fullAccess && "text-warning hover:text-warning"
-                    )}
+                    className="min-w-0 max-w-40 shrink justify-start"
                     title={`${t(current.label)}: ${t(current.description)}`}
                 >
                     <CurrentIcon className="size-3.5 shrink-0" />
@@ -131,7 +128,7 @@ export function ComposerPermissionMenu({
                             />
                             <span className="min-w-0 flex-1">
                                 <span className="block text-xs font-medium">{t(option.label)}</span>
-                                <span className="mt-0.5 block text-[11px] leading-4 text-muted-foreground">
+                                <span className="mt-0.5 block text-mini leading-4 text-muted-foreground">
                                     {t(option.description)}
                                 </span>
                             </span>

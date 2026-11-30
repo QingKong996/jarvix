@@ -260,7 +260,7 @@ export function App() {
                             minSize={200}
                             maxSize={320}
                             groupResizeBehavior="preserve-pixel-size"
-                            style={{ overflow: "hidden" }}
+                            className="overflow-hidden"
                         >
                             <Sidebar
                                 projects={projects}
@@ -286,7 +286,7 @@ export function App() {
                         <ResizablePanel
                             id="content"
                             minSize="30%"
-                            style={{ overflow: "hidden" }}
+                            className="overflow-hidden"
                         >
                             <main className="relative flex h-full min-h-0 min-w-0 flex-col bg-background">
                                 <AnimatePresence initial={false}>
@@ -301,13 +301,12 @@ export function App() {
                                             <Button
                                                 ref={rightSidebarTriggerRef}
                                                 type="button"
-                                                variant="ghost"
+                                                variant="muted"
                                                 size="icon-sm"
                                                 aria-label={t("rightSidebar.open")}
                                                 title={t("rightSidebar.open")}
                                                 onClick={openRightSidebar}
                                                 data-testid="right-sidebar-open"
-                                                className="text-muted-foreground hover:bg-accent hover:text-foreground"
                                             >
                                                 <PanelRightOpen />
                                             </Button>
@@ -387,7 +386,7 @@ export function App() {
                         className="pointer-events-none fixed inset-0 z-[100] flex items-center justify-center bg-black/35 p-6 dark:bg-black/55"
                         data-testid="file-drop-overlay"
                     >
-                        <div className="flex max-w-md items-center gap-3 rounded-2xl border border-dashed border-border-strong bg-popover px-6 py-4 shadow-[0_8px_28px_rgb(0_0_0/0.08)] dark:shadow-[0_12px_32px_rgb(0_0_0/0.4)]">
+                        <div className="flex max-w-md items-center gap-3 rounded-2xl border border-dashed border-border-strong bg-popover px-6 py-4 shadow-app dark:shadow-app-dark">
                             <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-secondary text-foreground">
                                 <FileUp className="size-5" />
                             </div>

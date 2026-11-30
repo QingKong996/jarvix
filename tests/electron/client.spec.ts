@@ -24,6 +24,7 @@ type Client = {
 };
 
 const test = base.extend<{ client: Client }>({
+    // oxlint-disable-next-line no-empty-pattern -- Playwright requires an object destructuring pattern.
     client: async ({}, use) => {
         const profile = createProfile();
         const app = await electron.launch({

@@ -29,7 +29,7 @@ export function ThinkingBlock({ text, streaming = false, label }: ThinkingBlockP
             <CollapsibleTrigger
                 type="button"
                 aria-label={displayLabel ?? t("system.message")}
-                className="group -ml-2 flex w-fit items-center gap-1.5 rounded-lg px-2 py-0 text-[13px] text-muted-foreground transition-colors outline-none select-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/25"
+                className="group -ml-2 flex w-fit items-center gap-1.5 rounded-lg px-2 py-0 text-compact text-muted-foreground transition-colors outline-none select-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/25"
             >
                 <motion.span
                     aria-hidden="true"
@@ -45,7 +45,7 @@ export function ThinkingBlock({ text, streaming = false, label }: ThinkingBlockP
             </CollapsibleTrigger>
 
             <AnimatedCollapsibleContent>
-                <p className="ml-1.5 border-l border-border pl-3.5 text-[13px] leading-relaxed whitespace-pre-wrap text-muted-foreground">
+                <p className="ml-1.5 border-l border-border pl-3.5 text-compact leading-relaxed whitespace-pre-wrap text-muted-foreground">
                     {text}
                 </p>
             </AnimatedCollapsibleContent>

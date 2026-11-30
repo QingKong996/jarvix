@@ -20,7 +20,7 @@ export function LocalTimeToolCall({ data }: { data: LocalTimeView }) {
                     <Clock3 className="size-4" />
                 </div>
                 <div className="min-w-0 flex-1">
-                    <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+                    <p className="text-mini font-medium tracking-wide text-muted-foreground uppercase">
                         {t("tools.localTime")}
                     </p>
                     <p className="font-mono text-xl leading-tight font-semibold text-foreground tabular-nums">
@@ -30,7 +30,7 @@ export function LocalTimeToolCall({ data }: { data: LocalTimeView }) {
                         {available ? date : null}
                     </p>
                 </div>
-                <div className="flex items-center gap-1.5 rounded-full border border-border/70 bg-background px-2.5 py-1 text-[11px]">
+                <div className="flex items-center gap-1.5 rounded-full border border-border/70 bg-background px-2.5 py-1 text-mini">
                     <span className="font-medium text-foreground">{data.timeZone || "—"}</span>
                     <span className="text-muted-foreground">
                         UTC{data.utcOffset || "—"}
@@ -77,7 +77,7 @@ export function SleepToolCall({ data }: { data: SleepView }) {
                     <Timer className={cn("size-4", active && "animate-pulse text-foreground")} />
                 </div>
                 <div className="min-w-0 flex-1">
-                    <p className="text-[11px] font-medium text-muted-foreground">{label}</p>
+                    <p className="text-mini font-medium text-muted-foreground">{label}</p>
                     <p
                         role="timer"
                         className="font-mono text-xl leading-tight font-semibold tracking-tight text-foreground tabular-nums"
@@ -94,7 +94,7 @@ export function SleepToolCall({ data }: { data: SleepView }) {
 function Metric({ label, value, divided = false }: { label: string; value: string; divided?: boolean }) {
     return (
         <div className={cn("min-w-0 px-3.5 py-2", divided && "border-l border-border")}>
-            <p className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase">{label}</p>
+            <p className="text-tiny font-medium tracking-wide text-muted-foreground uppercase">{label}</p>
             <p className="mt-0.5 truncate font-mono text-xs text-foreground tabular-nums">{value}</p>
         </div>
     );

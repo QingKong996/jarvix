@@ -17,17 +17,34 @@ const buttonVariants = cva(
           "bg-secondary text-secondary-foreground hover:bg-accent",
         ghost:
           "text-foreground hover:bg-accent hover:text-accent-foreground",
+        muted:
+          "text-muted-foreground hover:bg-accent hover:text-foreground",
+        "muted-accent":
+          "text-muted-foreground hover:bg-accent hover:text-accent-foreground",
+        danger:
+          "text-muted-foreground hover:bg-accent hover:text-destructive",
+        warning:
+          "text-warning hover:bg-accent hover:text-warning",
+        "muted-plain":
+          "text-muted-foreground hover:bg-transparent hover:text-foreground",
+        reveal:
+          "text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 group-focus-within:opacity-100",
         link: "text-foreground underline-offset-4 hover:underline",
       },
       size: {
         default: "h-9 px-4 py-2 has-[>svg]:px-3.5",
         xs: "h-6 gap-1 rounded-md px-2 text-xs has-[>svg]:px-1.5 [&_svg:not([class*='size-'])]:size-3.5",
-        sm: "h-8 gap-1.5 rounded-lg px-3 text-[13px] has-[>svg]:px-2.5 [&_svg:not([class*='size-'])]:size-3.5",
+        sm: "h-8 gap-1.5 rounded-lg px-3 text-compact has-[>svg]:px-2.5 [&_svg:not([class*='size-'])]:size-3.5",
         lg: "h-10 rounded-lg px-5 has-[>svg]:px-4",
         icon: "size-9",
         "icon-xs": "size-6 rounded-md [&_svg:not([class*='size-'])]:size-3.5",
         "icon-sm": "size-8 rounded-lg [&_svg:not([class*='size-'])]:size-4",
         "icon-lg": "size-10 rounded-lg",
+        menu: "h-8 gap-1.5 px-2.5 text-compact font-normal",
+        compact: "h-7 gap-1 px-2 text-mini",
+        "sm-text": "h-8 gap-1.5 rounded-lg px-3 text-mini has-[>svg]:px-2.5 [&_svg:not([class*='size-'])]:size-3.5",
+        "icon-xs-round": "size-6 rounded-full p-0",
+        "icon-sm-round": "size-8 rounded-full p-0",
       },
     },
     defaultVariants: {

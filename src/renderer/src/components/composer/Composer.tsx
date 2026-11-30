@@ -640,7 +640,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                             />
                         </div>
                     ) : null}
-                    <div className={cn(CHAT_COLUMN, "flex flex-col gap-2 rounded-2xl border border-border-strong bg-composer px-3.5 pt-3 pb-2.5 shadow-[0_2px_8px_rgb(0_0_0/0.03)] transition-colors focus-within:border-foreground/35 dark:shadow-none")}>
+                    <div className={cn(CHAT_COLUMN, "flex flex-col gap-2 rounded-2xl border border-border-strong bg-composer px-3.5 pt-3 pb-2.5 shadow-soft transition-colors focus-within:border-foreground/35 dark:shadow-none")}>
                         <ComposerRichInput
                             ref={richInputRef}
                             disabled={inputDisabled}
@@ -671,8 +671,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                         <div className="flex min-w-0 items-center gap-1">
                             <Button
                                 type="button"
-                                variant="ghost"
-                                size="sm"
+                                variant="muted"
+                                size="menu"
                                 onClick={() => setContextOpen(true)}
                                 disabled={disabled || running || saving || permissionSaving}
                                 aria-haspopup="dialog"
@@ -680,7 +680,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                                 data-testid="session-context-trigger"
                                 data-project-id={sessionContext.projectId}
                                 data-working-directory={sessionContext.workingDirectory}
-                                className="h-8 min-w-0 max-w-[45%] shrink justify-start gap-1.5 px-2.5 text-[13px] font-normal text-muted-foreground hover:text-foreground"
+                                className="min-w-0 max-w-[45%] shrink justify-start"
                                 title={contextLabel}
                             >
                                 <Folder className="size-3.5 shrink-0" />
@@ -704,18 +704,17 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                                         exit={{ opacity: 0, scale: 0.95 }}
                                         transition={quickTransition}
                                         data-testid="composer-goal-mode"
-                                        className="group inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-border bg-secondary pl-1 text-[13px] font-medium text-foreground transition-colors hover:border-border-strong"
+                                        className="group inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-border bg-secondary pl-1 text-compact font-medium text-foreground transition-colors hover:border-border-strong"
                                     >
                                         <Button
                                             type="button"
-                                            variant="ghost"
-                                            size="icon-xs"
+                                            variant="muted-plain"
+                                            size="icon-xs-round"
                                             onClick={toggleGoalEditing}
                                             disabled={inputDisabled || running}
                                             aria-label={t("composer.goal.exitEdit")}
                                             title={t("composer.goal.exitEdit")}
                                             data-testid="composer-goal-exit"
-                                            className="size-6 rounded-full p-0 text-muted-foreground hover:bg-transparent hover:text-foreground"
                                         >
                                             <Target className="size-3.5 shrink-0 text-foreground group-hover:hidden" />
                                             <X className="hidden size-3.5 shrink-0 group-hover:block" />
@@ -744,8 +743,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                                         <Button
                                             type="button"
                                             variant="default"
-                                            size="icon-sm"
-                                            className="shrink-0 rounded-full p-0"
+                                            size="icon-sm-round"
                                             aria-label={t("composer.stop")}
                                             title={t("composer.stop")}
                                             onClick={onStop}
@@ -757,8 +755,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                                         <Button
                                             type="submit"
                                             variant="default"
-                                            size="icon-sm"
-                                            className="shrink-0 rounded-full p-0"
+                                            size="icon-sm-round"
                                             aria-label={t("composer.send")}
                                             disabled={inputDisabled || (
                                                 goalEditing

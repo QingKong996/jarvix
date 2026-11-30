@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, type CSSProperties } from "react";
 import { Gauge } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
@@ -79,12 +79,12 @@ export function PerspectiveContextPanel({
             <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-1.5 text-foreground">
                     <Gauge className="size-3.5 shrink-0 text-muted-foreground" />
-                    <h3 className="truncate text-[11px] font-medium">
+                    <h3 className="truncate text-mini font-medium">
                         {t("rightSidebar.context.usage.title")}
                     </h3>
                 </div>
                 <span
-                    className={`shrink-0 text-[13px] font-semibold tabular-nums ${
+                    className={`shrink-0 text-compact font-semibold tabular-nums ${
                         ratio === null
                             ? "text-muted-foreground"
                             : usageTone(ratio)
@@ -94,7 +94,7 @@ export function PerspectiveContextPanel({
                 </span>
             </div>
 
-            <div className="mt-2 flex items-center justify-between gap-3 text-[10px]">
+            <div className="mt-2 flex items-center justify-between gap-3 text-tiny">
                 <span className="text-muted-foreground">
                     {t("rightSidebar.context.usage.tokens")}
                 </span>
@@ -122,29 +122,29 @@ export function PerspectiveContextPanel({
                         {parts.map((part) => (
                             <span
                                 key={part.kind}
-                                className="h-full"
+                                className="context-width context-background h-full"
                                 style={{
-                                    width: hasUsage
+                                    "--context-width": hasUsage
                                         ? `${Math.min(
                                             100,
                                             part.tokens / usage.contextWindow * 100
                                         )}%`
                                         : `${part.share * 100}%`,
-                                    backgroundColor: CONTEXT_COLORS[part.kind]
-                                }}
+                                    "--context-color": CONTEXT_COLORS[part.kind]
+                                } as CSSProperties}
                             />
                         ))}
                     </span>
                 ) : (
                     <span
-                        className={`block h-full rounded-full transition-[width] ${
+                        className={`context-width block h-full rounded-full transition-width ${
                             ratio === null ? "" : usageBarTone(ratio)
                         }`}
                         style={{
-                            width: ratio === null
+                            "--context-width": ratio === null
                                 ? "0%"
                                 : `${Math.min(100, ratio * 100)}%`
-                        }}
+                        } as CSSProperties}
                     />
                 )}
             </div>
@@ -158,17 +158,17 @@ export function PerspectiveContextPanel({
                         return (
                             <div
                                 key={part.kind}
-                                className="flex min-w-0 items-center gap-1.5 text-[9px]"
+                                className="flex min-w-0 items-center gap-1.5 text-micro"
                                 title={`${label} · ${formatInteger(
                                     part.tokens,
                                     locale
                                 )} · ${formatPercent(part.share, locale)}`}
                             >
                                 <span
-                                    className="size-1.5 shrink-0 rounded-full"
+                                    className="context-background size-1.5 shrink-0 rounded-full"
                                     style={{
-                                        backgroundColor: CONTEXT_COLORS[part.kind]
-                                    }}
+                                        "--context-color": CONTEXT_COLORS[part.kind]
+                                    } as CSSProperties}
                                 />
                                 <span className="min-w-0 flex-1 truncate text-muted-foreground">
                                     {label}
@@ -186,7 +186,7 @@ export function PerspectiveContextPanel({
             ) : null}
 
             <div className="mt-2.5">
-                <p className="text-[10px] text-muted-foreground">
+                <p className="text-tiny text-muted-foreground">
                     {t("rightSidebar.context.usage.trend")}
                 </p>
                 <div className="relative mt-1 h-24 w-full">
@@ -253,7 +253,7 @@ export function PerspectiveContextPanel({
                         </AreaChart>
                     </ResponsiveContainer>
                     {points.length === 0 ? (
-                        <p className="pointer-events-none absolute inset-0 flex items-center justify-center text-[10px] text-muted-foreground">
+                        <p className="pointer-events-none absolute inset-0 flex items-center justify-center text-tiny text-muted-foreground">
                             {t("rightSidebar.context.usage.emptyTrend")}
                         </p>
                     ) : null}
@@ -276,7 +276,7 @@ function ContextTrendTooltip({
     const point = payload?.[0]?.payload;
     if (!active || !point) return null;
     return (
-        <div className="min-w-32 rounded-lg border border-border-strong bg-popover px-2.5 py-1.5 text-[10px] shadow-lg">
+        <div className="min-w-32 rounded-lg border border-border-strong bg-popover px-2.5 py-1.5 text-tiny shadow-lg">
             <div className="flex items-center justify-between gap-2">
                 <span className="font-medium text-foreground">
                     {point.current
@@ -285,7 +285,7 @@ function ContextTrendTooltip({
                             step: point.step
                         })}
                 </span>
-                <span className="text-[9px] text-muted-foreground">
+                <span className="text-micro text-muted-foreground">
                     {formatFullTime(point.atMs, locale)}
                 </span>
             </div>

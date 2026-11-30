@@ -378,6 +378,7 @@ test("instruments every injected provider HTTP attempt", async () => {
             _context: Context,
             options?: { fetch?: typeof fetch }
         ) {
+            // oxlint-disable-next-line require-yield -- Fake stream intentionally emits no events.
             return (async function* (): AsyncIterable<never> {
                 await options?.fetch?.("https://example.test/v1", {});
                 await options?.fetch?.("https://example.test/v1", {});
@@ -430,6 +431,7 @@ test("reports provider HTTP attempts that fail before a response", async () => {
             _context: Context,
             options?: { fetch?: typeof fetch }
         ) {
+            // oxlint-disable-next-line require-yield -- Fake stream intentionally emits no events.
             return (async function* (): AsyncIterable<never> {
                 await options?.fetch?.("https://example.test/v1", {});
             })() as never;

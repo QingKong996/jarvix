@@ -9,7 +9,7 @@ import {
     type DragEndEvent,
     type DragStartEvent
 } from "@dnd-kit/core";
-import { FolderPlus, Plus, Settings, Settings2 } from "lucide-react";
+import { FolderPlus, Plus, Settings } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { JarvixProject } from "../../../../protocol/project.ts";
 import type { JarvixSessionSummary } from "../../../../protocol/session.ts";
@@ -91,7 +91,7 @@ export function Sidebar({
     return (
         <aside data-testid="session-sidebar" className="flex h-full min-h-0 flex-col bg-sidebar text-sidebar-foreground">
             <div className="flex h-14 shrink-0 items-center justify-between px-4">
-                <span className="text-[15px] font-semibold tracking-tight text-foreground">Jarvix</span>
+                <span className="text-body font-semibold tracking-tight text-foreground">Jarvix</span>
             </div>
 
             <div className="flex min-h-0 flex-1 flex-col px-3 pb-3">
@@ -111,14 +111,13 @@ export function Sidebar({
                     </p>
                     <Button
                         type="button"
-                        variant="ghost"
+                        variant="muted"
                         size="icon-xs"
                         aria-label={t("projects.new")}
                         title={t("projects.new")}
                         onClick={onNewProject}
                         disabled={busy}
                         data-testid="new-project"
-                        className="text-muted-foreground hover:text-foreground"
                     >
                         <FolderPlus />
                     </Button>
@@ -161,7 +160,7 @@ export function Sidebar({
 
                     <DragOverlay dropAnimation={null}>
                         {draggedSession ? (
-                            <div className="flex h-full w-full min-w-0 items-center gap-2 rounded-xl border border-border-strong bg-popover px-3.5 text-sm text-popover-foreground shadow-[0_6px_20px_rgb(0_0_0/0.06)] dark:shadow-[0_8px_24px_rgb(0_0_0/0.36)]">
+                            <div className="flex h-full w-full min-w-0 items-center gap-2 rounded-xl border border-border-strong bg-popover px-3.5 text-sm text-popover-foreground shadow-popover dark:shadow-popover-dark">
                                 <span className="truncate">{draggedSession.name}</span>
                             </div>
                         ) : null}

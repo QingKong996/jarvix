@@ -43,7 +43,7 @@ const components: Components = {
         <code
             {...props}
             className={cn(
-                "rounded-sm border border-border/70 bg-muted px-1.5 py-0.5 font-mono text-[0.85em]",
+                "rounded-sm border border-border/70 bg-muted px-1.5 py-0.5 font-mono text-caption",
                 props.className
             )}
         />

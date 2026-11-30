@@ -16,6 +16,92 @@
     --font-mono:
         "SF Mono", "Cascadia Mono", "Cascadia Code", "JetBrains Mono", ui-monospace, SFMono-Regular,
         Menlo, Monaco, Consolas, "Microsoft YaHei UI", monospace;
+    --text-micro: 0.5625rem;
+    --text-tiny: 0.625rem;
+    --text-mini: 0.6875rem;
+    --text-dense: 0.78125rem;
+    --text-compact: 0.8125rem;
+    --text-body: 0.9375rem;
+    --text-caption: 0.85em;
+    --shadow-soft: 0 2px 8px rgb(0 0 0 / 0.03);
+    --shadow-popover: 0 6px 20px rgb(0 0 0 / 0.06);
+    --shadow-popover-strong: 0 6px 20px rgb(0 0 0 / 0.07);
+    --shadow-float: 0 6px 16px rgb(0 0 0 / 0.07);
+    --shadow-panel: 0 0 24px rgb(0 0 0 / 0.12);
+    --shadow-app: 0 8px 28px rgb(0 0 0 / 0.08);
+    --shadow-dialog: 0 12px 36px rgb(0 0 0 / 0.09);
+    --shadow-popover-dark: 0 8px 24px rgb(0 0 0 / 0.36);
+    --shadow-popover-strong-dark: 0 8px 24px rgb(0 0 0 / 0.38);
+    --shadow-float-dark: 0 8px 20px rgb(0 0 0 / 0.38);
+    --shadow-panel-dark: 0 0 28px rgb(0 0 0 / 0.45);
+    --shadow-app-dark: 0 12px 32px rgb(0 0 0 / 0.4);
+    --shadow-dialog-dark: 0 16px 40px rgb(0 0 0 / 0.45);
+}
+
+@utility transition-width {
+    transition-property: width;
+    transition-duration: 150ms;
+    transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+@utility content-visibility-auto {
+    content-visibility: auto;
+}
+
+@utility contain-intrinsic-3rem {
+    contain-intrinsic-size: auto 3rem;
+}
+
+@utility no-scrollbar {
+    scrollbar-width: none;
+}
+
+@utility rounded-inherit {
+    border-radius: inherit;
+}
+
+@utility provider-icon-mask {
+    -webkit-mask-image: var(--provider-icon-url);
+    mask-image: var(--provider-icon-url);
+    mask-position: center;
+    mask-repeat: no-repeat;
+    mask-size: contain;
+}
+
+@utility dialog-max-width {
+    max-width: min(var(--dialog-width), calc(100% - 2rem));
+}
+
+@utility transcript-total-height {
+    height: var(--transcript-height);
+}
+
+@utility transcript-item-offset {
+    transform: translate3d(0, var(--transcript-offset), 0);
+}
+
+@utility overflow-anchor-none {
+    overflow-anchor: none;
+}
+
+@utility usage-bar-width {
+    width: var(--usage-bar-width);
+}
+
+@utility context-width {
+    width: var(--context-width);
+}
+
+@utility context-background {
+    background-color: var(--context-color);
+}
+
+@utility timing-background {
+    background-color: var(--timing-color);
+}
+
+@utility timing-grow {
+    flex-grow: var(--timing-grow);
 }
 
 @theme inline {
@@ -292,4 +378,13 @@
 
 [data-panel][id="right-sidebar"][data-sidebar-closed] {
     flex-grow: 0 !important;
+}
+
+[data-sidebar-handle] {
+    transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+[data-sidebar-handle][data-sidebar-hidden] {
+    pointer-events: none;
+    opacity: 0;
 }

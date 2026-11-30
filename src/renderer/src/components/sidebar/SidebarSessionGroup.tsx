@@ -82,24 +82,22 @@ export function SidebarSessionGroup({
                         <>
                             <Button
                                 type="button"
-                                variant="ghost"
+                                variant="muted"
                                 size="icon-xs"
                                 aria-label={t("projects.newSessionIn", { name: group.project.name })}
                                 title={t("projects.newSession")}
                                 onClick={() => onNewSession(group.project!.id)}
                                 disabled={busy}
-                                className="text-muted-foreground hover:text-foreground"
                             >
                                 <Plus />
                             </Button>
                             <Button
                                 type="button"
-                                variant="ghost"
+                                variant="muted"
                                 size="icon-xs"
                                 aria-label={t("projects.details.open")}
                                 title={t("projects.details.open")}
                                 onClick={() => onOpenProjectDetails(group.project!)}
-                                className="text-muted-foreground hover:text-foreground"
                             >
                                 <Settings2 />
                             </Button>

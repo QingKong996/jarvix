@@ -98,7 +98,7 @@ function DialogContent({
               ref={contentRef}
               data-slot="dialog-content"
               className={cn(
-                "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-5 rounded-2xl border border-border-strong bg-card p-6 shadow-[0_12px_36px_rgb(0_0_0/0.09)] dark:shadow-[0_16px_40px_rgb(0_0_0/0.45)] sm:max-w-md",
+                "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-5 rounded-2xl border border-border-strong bg-card p-6 shadow-dialog dark:shadow-dialog-dark sm:max-w-md",
                 className
               )}
               initial={{ opacity: 0, scale: 0.98 }}

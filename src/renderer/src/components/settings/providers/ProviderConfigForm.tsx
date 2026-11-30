@@ -118,12 +118,12 @@ export function ProviderConfigForm({
                     />
                     <Button
                         type="button"
-                        variant="ghost"
+                        variant="muted"
                         size="icon-xs"
                         disabled={fieldsDisabled}
                         aria-label={t(revealed ? "settings.providers.hideKey" : "settings.providers.revealKey")}
                         onClick={() => onRevealChange(!revealed)}
-                        className="absolute top-1/2 right-1.5 -translate-y-1/2 text-muted-foreground"
+                        className="absolute top-1/2 right-1.5 -translate-y-1/2"
                     >
                         {revealed ? <EyeOff /> : <Eye />}
                     </Button>
@@ -207,11 +207,11 @@ function ModelListItem({ model, active, disabled, removeDisabled, onSelect, onRe
             <Button
                 type="button"
                 size="icon-xs"
-                variant="ghost"
+                variant="danger"
                 disabled={removeDisabled}
                 aria-label={t("settings.providers.removeModel")}
                 onClick={onRemove}
-                className="mr-0.5 text-muted-foreground hover:text-destructive"
+                className="mr-0.5"
             >
                 <Minus />
             </Button>

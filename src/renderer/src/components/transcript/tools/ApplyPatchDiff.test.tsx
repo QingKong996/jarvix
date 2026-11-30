@@ -31,8 +31,8 @@ test("renders the original patch text with change backgrounds", () => {
 
     expect(html).toContain('data-kind="add"');
     expect(html).toContain('data-kind="remove"');
-    expect(html).toContain("bg-red-500/15");
-    expect(html).toContain("bg-emerald-500/15");
+    expect(html).toContain("bg-destructive/15");
+    expect(html).toContain("bg-success/15");
     expect(html).toContain("const enabled = false;");
     expect(html).toContain("const enabled = true;");
     expect(html.indexOf("*** Begin Patch"))

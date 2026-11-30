@@ -67,7 +67,7 @@ function DropdownMenuContent({
           >
             <motion.div
               className={cn(
-                "bg-popover text-popover-foreground border-border-strong z-50 min-w-[10.5rem] origin-[var(--radix-dropdown-menu-content-transform-origin)] overflow-hidden rounded-xl border p-1.5 shadow-[0_6px_20px_rgb(0_0_0/0.06)] dark:shadow-[0_8px_24px_rgb(0_0_0/0.36)]",
+                "bg-popover text-popover-foreground border-border-strong z-50 min-w-[10.5rem] origin-[var(--radix-dropdown-menu-content-transform-origin)] overflow-hidden rounded-xl border p-1.5 shadow-popover dark:shadow-popover-dark",
                 className
               )}
               initial={{ opacity: 0, scale: 0.98 }}
@@ -108,7 +108,7 @@ function DropdownMenuLabel({
     <DropdownMenuPrimitive.Label
       data-slot="dropdown-menu-label"
       className={cn(
-        "px-2.5 py-1.5 text-[11px] font-medium tracking-wide text-muted-foreground",
+        "px-2.5 py-1.5 text-mini font-medium tracking-wide text-muted-foreground",
         className
       )}
       {...props}

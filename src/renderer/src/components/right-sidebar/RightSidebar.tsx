@@ -102,7 +102,7 @@ export function RightSidebar({
                 className={cn(
                     "flex h-full min-h-0 w-full flex-col bg-sidebar",
                     variant === "overlay"
-                        ? "fixed inset-y-0 right-0 z-30 w-[min(44rem,calc(100vw-2rem))] border-l border-border-strong shadow-[0_0_24px_rgb(0_0_0/0.12)] dark:shadow-[0_0_28px_rgb(0_0_0/0.45)]"
+                        ? "fixed inset-y-0 right-0 z-30 w-[min(44rem,calc(100vw-2rem))] border-l border-border-strong shadow-panel dark:shadow-panel-dark"
                         : "shrink-0"
                 )}
             >
@@ -113,7 +113,7 @@ export function RightSidebar({
                     <div
                         role="tablist"
                         aria-label={t("rightSidebar.title")}
-                        className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                        className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto no-scrollbar [&::-webkit-scrollbar]:hidden"
                     >
                         <AnimatePresence initial={false}>
                             {tabs.state.tabs.map((tab) => {
@@ -162,7 +162,7 @@ export function RightSidebar({
                                                 className="relative flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left outline-none"
                                             >
                                                 <Icon className="size-3.5 shrink-0" />
-                                                <span className="truncate text-[13px] font-medium">
+                                                <span className="truncate text-compact font-medium">
                                                     {label}
                                                 </span>
                                             </button>
@@ -193,13 +193,13 @@ export function RightSidebar({
                     </div>
                     <Button
                         type="button"
-                        variant="ghost"
+                        variant="muted"
                         size="icon-sm"
                         aria-label={t("rightSidebar.close")}
                         title={t("rightSidebar.close")}
                         onClick={onClose}
                         data-testid="right-sidebar-close"
-                        className="shrink-0 text-muted-foreground hover:text-foreground"
+                        className="shrink-0"
                     >
                         <PanelRightClose />
                     </Button>

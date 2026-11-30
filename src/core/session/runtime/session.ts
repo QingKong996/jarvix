@@ -77,7 +77,6 @@ import {
 import { SessionPersistenceQueue } from "./persistence-queue.ts";
 import {
     ToolCallRunner,
-    type ToolCallTelemetryResult,
     type ToolTelemetryContext
 } from "./tool-runner.ts";
 import type { SessionRuntime } from "./types.ts";

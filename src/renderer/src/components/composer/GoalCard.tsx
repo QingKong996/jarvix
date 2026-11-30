@@ -59,43 +59,40 @@ export function GoalCard({
             >
                 {goal.content}
             </span>
-            <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+            <span className="shrink-0 text-mini tabular-nums text-muted-foreground">
                 {formatDuration(now - goal.createdAt)}
             </span>
             <div className="flex shrink-0 items-center">
                 <Button
                     type="button"
-                    variant="ghost"
+                    variant="muted-accent"
                     size="icon-xs"
                     aria-label={t("composer.goal.delete")}
                     title={t("composer.goal.delete")}
                     disabled={disabled}
                     onClick={onDelete}
-                    className="text-muted-foreground hover:bg-accent hover:text-accent-foreground"
                 >
                     <Trash2 />
                 </Button>
                 <Button
                     type="button"
-                    variant="ghost"
+                    variant="muted-accent"
                     size="icon-xs"
                     aria-label={running ? t("composer.goal.pause") : t("composer.goal.resume")}
                     title={running ? t("composer.goal.pause") : t("composer.goal.resume")}
                     disabled={disabled && !running}
                     onClick={running ? onPause : onResume}
-                    className="text-muted-foreground hover:bg-accent hover:text-accent-foreground"
                 >
                     {running ? <Pause /> : <Play />}
                 </Button>
                 <Button
                     type="button"
-                    variant="ghost"
+                    variant="muted-accent"
                     size="icon-xs"
                     aria-label={t("composer.goal.edit")}
                     title={t("composer.goal.edit")}
                     disabled={disabled || editDisabled}
                     onClick={onEdit}
-                    className="text-muted-foreground hover:bg-accent hover:text-accent-foreground"
                 >
                     <Pencil />
                 </Button>

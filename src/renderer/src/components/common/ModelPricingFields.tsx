@@ -103,14 +103,13 @@ export function ModelPricingFields({
                         </span>
                         <Button
                             type="button"
-                            variant="ghost"
+                            variant="danger"
                             size="icon-xs"
                             disabled={disabled}
                             aria-label={t("settings.providers.removePriceTier", {
                                 index: index + 1
                             })}
                             onClick={() => removeTier(index)}
-                            className="text-muted-foreground hover:text-destructive"
                         >
                             <Trash2 />
                         </Button>
