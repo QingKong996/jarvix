@@ -67,6 +67,7 @@ export function App() {
         activeSessionId,
         busy,
         running,
+        runningSessionIds,
         ready,
         createProject,
         startNewSession,
@@ -265,6 +266,7 @@ export function App() {
                                 projects={projects}
                                 sessions={sessions}
                                 activeSessionId={activeSessionId}
+                                runningSessionIds={runningSessionIds}
                                 busy={busy || !ready}
                                 onSelectSession={selectSession}
                                 onNewProject={openCreateProject}
@@ -313,12 +315,12 @@ export function App() {
                                     ) : null}
                                 </AnimatePresence>
                                 <Transcript
-                                    key={activeSessionId ?? "new"}
                                     sessionId={activeSessionId}
                                     concise={config?.conciseTranscript === true}
                                 />
                                 <Composer
                                     ref={composerRef}
+                                    sessionId={activeSessionId}
                                     disabled={!bridge || !ready || (busy && !running)}
                                     running={running}
                                     projects={projects}

@@ -16,14 +16,19 @@ type ContextInspectorProps = {
     contextUsage: JarvixContextUsage | null;
 };
 
+type LoadedContext = {
+    sessionId: string;
+    context: JarvixProviderContext;
+};
+
 export function ContextInspector({
     sessionId,
     providerContextRevision,
     contextUsage
 }: ContextInspectorProps) {
     const { t } = useTranslation();
-    const [context, setContext] = useState<JarvixProviderContext | null>(null);
-    const [failed, setFailed] = useState(false);
+    const [loaded, setLoaded] = useState<LoadedContext | null>(null);
+    const [failedSessionId, setFailedSessionId] = useState<string | null>(null);
     const requestIdRef = useRef(0);
     const loadedSessionIdRef = useRef<string | null>(null);
 
@@ -33,30 +38,38 @@ export function ContextInspector({
         const sessionChanged = loadedSessionIdRef.current !== sessionId;
         loadedSessionIdRef.current = sessionId;
         if (sessionChanged) {
-            setContext(null);
-            setFailed(false);
+            setLoaded(null);
+            setFailedSessionId(null);
         }
         if (!sessionId) {
             return;
         }
+        const requestedSessionId = sessionId;
 
-        void window.jarvix.getProviderContext(sessionId)
+        void window.jarvix.getProviderContext(requestedSessionId)
             .then((next) => {
                 if (requestIdRef.current !== requestId) {
                     return;
                 }
-                setContext(next);
-                setFailed(false);
+                setLoaded({
+                    sessionId: requestedSessionId,
+                    context: next
+                });
+                setFailedSessionId(null);
             })
             .catch(() => {
                 if (requestIdRef.current !== requestId) {
                     return;
                 }
-                setContext(null);
-                setFailed(true);
+                setLoaded(null);
+                setFailedSessionId(requestedSessionId);
             });
     }, [providerContextRevision, sessionId]);
 
+    const context = loaded?.sessionId === sessionId
+        ? loaded.context
+        : null;
+    const failed = failedSessionId !== null && failedSessionId === sessionId;
     const entries = useMemo(
         () => context ? contextMessagesFor(context) : [],
         [context]

@@ -1,5 +1,6 @@
 import {
     useCallback,
+    useRef,
     type Dispatch,
     type RefObject,
     type SetStateAction
@@ -17,7 +18,10 @@ import type {
     JarvixSessionContext
 } from "../../../protocol/session.ts";
 import { clearBackgroundTasks } from "../background-tasks/store.ts";
-import { hydrate } from "../components/transcript/state/transcript-store.ts";
+import {
+    activateTranscriptSession,
+    clearTranscriptSession
+} from "../components/transcript/state/transcript-store.ts";
 import { clearPermissionReviews } from "../permission-reviews/store.ts";
 
 export type SessionActionsOptions = {
@@ -28,13 +32,14 @@ export type SessionActionsOptions = {
     setActiveSessionId: Dispatch<SetStateAction<string | null>>;
     setContextUsage: Dispatch<SetStateAction<JarvixContextUsage | null>>;
     activeSessionIdRef: RefObject<string | null>;
-    hasUserMessagesRef: RefObject<boolean>;
+    selectionRevisionRef: RefObject<number>;
     activateSession: (session: JarvixSession | null) => void;
     releaseSession: (sessionId: string | null) => void;
     updateContextState: (context: JarvixSessionContext) => void;
     updatePermissionState: (permission: PermissionMode) => void;
     updateGoalState: (goal: JarvixGoal | null) => void;
     updateSessionName: (sessionId: string, name: string) => void;
+    removeSession: (sessionId: string) => void;
     refreshProjects: () => Promise<void>;
     refreshSessions: () => Promise<void>;
     refreshArchivedSessions: () => Promise<void>;
@@ -49,37 +54,38 @@ export function useSessionActions(options: SessionActionsOptions) {
         setActiveSessionId,
         setContextUsage,
         activeSessionIdRef,
-        hasUserMessagesRef,
+        selectionRevisionRef,
         activateSession,
         releaseSession,
         updateContextState,
         updatePermissionState,
         updateGoalState,
         updateSessionName,
+        removeSession,
         refreshProjects,
         refreshSessions,
         refreshArchivedSessions
     } = options;
+    const archivingSessionIdsRef = useRef(new Set<string>());
 
     const startNewSession = useCallback((projectId?: string | null): void => {
         if (!bridge || !ready || busy) {
             return;
         }
         const previousSessionId = activeSessionIdRef.current;
+        selectionRevisionRef.current += 1;
         activeSessionIdRef.current = null;
-        hasUserMessagesRef.current = false;
         setActiveSessionId(null);
         updateContextState(projectId ? { projectId } : {});
         updatePermissionState(DEFAULT_PERMISSION_MODE);
         updateGoalState(null);
         setContextUsage(null);
-        hydrate([]);
+        activateTranscriptSession(null, []);
         releaseSession(previousSessionId);
     }, [
         activeSessionIdRef,
         bridge,
         busy,
-        hasUserMessagesRef,
         ready,
         releaseSession,
         setActiveSessionId,
@@ -151,7 +157,9 @@ export function useSessionActions(options: SessionActionsOptions) {
         setBusy(true);
         try {
             const updated = await bridge.updateSessionContext(sessionId, context);
-            updateContextState(updated);
+            if (activeSessionIdRef.current === sessionId) {
+                updateContextState(updated);
+            }
             await refreshSessions();
         } finally {
             setBusy(false);
@@ -225,22 +233,30 @@ export function useSessionActions(options: SessionActionsOptions) {
     }, [bridge, busy, ready, setBusy, updateSessionName]);
 
     const archiveSession = useCallback(async (sessionId: string): Promise<boolean> => {
-        if (!bridge || !ready || busy) {
+        if (
+            !bridge ||
+            !ready ||
+            busy ||
+            archivingSessionIdsRef.current.has(sessionId)
+        ) {
             return false;
         }
-        setBusy(true);
+        archivingSessionIdsRef.current.add(sessionId);
         try {
             await bridge.archiveSession(sessionId);
+            removeSession(sessionId);
             if (activeSessionIdRef.current === sessionId) {
+                selectionRevisionRef.current += 1;
                 activateSession(null);
             }
             releaseSession(sessionId);
-            await Promise.all([refreshSessions(), refreshArchivedSessions()]);
+            clearTranscriptSession(sessionId);
+            await refreshArchivedSessions();
             return true;
         } catch {
             return false;
         } finally {
-            setBusy(false);
+            archivingSessionIdsRef.current.delete(sessionId);
         }
     }, [
         activateSession,
@@ -249,9 +265,8 @@ export function useSessionActions(options: SessionActionsOptions) {
         busy,
         ready,
         refreshArchivedSessions,
-        refreshSessions,
         releaseSession,
-        setBusy
+        removeSession
     ]);
 
     const unarchiveSession = useCallback(async (sessionId: string): Promise<boolean> => {
@@ -287,8 +302,10 @@ export function useSessionActions(options: SessionActionsOptions) {
             clearBackgroundTasks(sessionId);
             clearPermissionReviews(sessionId);
             if (activeSessionIdRef.current === sessionId) {
+                selectionRevisionRef.current += 1;
                 activateSession(null);
             }
+            clearTranscriptSession(sessionId);
             await Promise.all([refreshSessions(), refreshArchivedSessions()]);
             return true;
         } catch {
@@ -308,30 +325,35 @@ export function useSessionActions(options: SessionActionsOptions) {
     ]);
 
     const selectSession = useCallback(async (sessionId: string): Promise<void> => {
-        if (!bridge || !ready || busy || sessionId === activeSessionIdRef.current) {
+        if (!bridge || !ready) {
             return;
         }
-        setBusy(true);
+        const revision = ++selectionRevisionRef.current;
+        if (sessionId === activeSessionIdRef.current) {
+            return;
+        }
         try {
             const previousSessionId = activeSessionIdRef.current;
             const session = await bridge.openSession(sessionId);
-            if (session) {
-                activateSession(session);
-                releaseSession(previousSessionId);
+            if (!session) {
+                return;
             }
+            if (revision !== selectionRevisionRef.current) {
+                releaseSession(sessionId);
+                return;
+            }
+            activateSession(session);
+            releaseSession(previousSessionId);
         } catch {
             return;
-        } finally {
-            setBusy(false);
         }
     }, [
         activateSession,
         activeSessionIdRef,
         bridge,
-        busy,
         ready,
         releaseSession,
-        setBusy
+        selectionRevisionRef
     ]);
 
     return {

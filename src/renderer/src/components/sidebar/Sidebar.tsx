@@ -24,6 +24,7 @@ type SidebarProps = {
     projects: JarvixProject[];
     sessions: JarvixSessionSummary[];
     activeSessionId: string | null;
+    runningSessionIds: ReadonlySet<string>;
     busy: boolean;
     onSelectSession(sessionId: string): void;
     onNewProject(): void;
@@ -41,6 +42,7 @@ export function Sidebar({
     projects,
     sessions,
     activeSessionId,
+    runningSessionIds,
     busy,
     onSelectSession,
     onNewProject,
@@ -140,6 +142,7 @@ export function Sidebar({
                                 key={group.key}
                                 group={group}
                                 activeSessionId={activeSessionId}
+                                runningSessionIds={runningSessionIds}
                                 busy={busy}
                                 onSelectSession={onSelectSession}
                                 onNewSession={onNewSession}

@@ -71,6 +71,7 @@ import { SessionContextDialog } from "../sessions/SessionContextDialog.tsx";
 import { quickTransition } from "../../motion.ts";
 
 type ComposerProps = {
+    sessionId: string | null;
     disabled: boolean;
     running: boolean;
     projects: JarvixProject[];
@@ -105,6 +106,7 @@ export type ComposerHandle = {
 };
 
 export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer({
+    sessionId,
     disabled,
     running,
     projects,
@@ -726,7 +728,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                             </AnimatePresence>
 
                             <div className="ml-auto flex min-w-0 items-center justify-end gap-1.5">
-                                <ContextUsageRing usage={contextUsage} />
+                                <ContextUsageRing
+                                    key={sessionId ?? "new"}
+                                    usage={contextUsage}
+                                />
                                 <ComposerModelMenu
                                     config={config}
                                     disabled={disabled || running}
@@ -734,13 +739,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                                     onSave={saveConfig}
                                 />
 
-                                <motion.div
-                                    key={running && !goalEditing && value.trim().length === 0 ? "stop" : "send"}
-                                    initial={{ opacity: 0, scale: 0.92 }}
-                                    animate={{ opacity: 1, scale: 1 }}
-                                    transition={quickTransition}
-                                    className="shrink-0"
-                                >
+                                <div className="shrink-0">
                                     {running && !goalEditing && value.trim().length === 0 ? (
                                         <Button
                                             type="button"
@@ -771,7 +770,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                                             <ArrowUp aria-hidden="true" className="size-4" />
                                         </Button>
                                     )}
-                                </motion.div>
+                                </div>
                             </div>
                         </div>
                     </div>

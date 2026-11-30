@@ -12,7 +12,7 @@ import {
     type JarvixSessionContext,
     type JarvixSessionSummary
 } from "../../protocol/session.ts";
-import { hydrate } from "./components/transcript/state/transcript-store.ts";
+import { activateTranscriptSession } from "./components/transcript/state/transcript-store.ts";
 import { RequestEventGate } from "./request-event-gate.ts";
 import {
     loadArchivedSessions,
@@ -39,17 +39,19 @@ export function useSessions() {
     const [goal, setGoal] = useState<JarvixGoal | null>(null);
     const [providerContextRevision, setProviderContextRevision] = useState(0);
     const [busy, setBusy] = useState(false);
-    const [running, setRunning] = useState(false);
+    const [runningSessionIds, setRunningSessionIds] = useState<ReadonlySet<string>>(
+        () => new Set()
+    );
     const [ready, setReady] = useState(false);
     const [requestEventGate] = useState(() => new RequestEventGate());
     const activeSessionIdRef = useRef<string | null>(null);
-    const requestSessionIdRef = useRef<string | null>(null);
-    const requestCompletionRef = useRef<Promise<void> | null>(null);
-    const requestInFlightRef = useRef(false);
     const sessionContextRef = useRef<JarvixSessionContext>({});
     const sessionPermissionRef = useRef<PermissionMode>(DEFAULT_PERMISSION_MODE);
     const goalRef = useRef<JarvixGoal | null>(null);
-    const hasUserMessagesRef = useRef(false);
+    const hasUserMessagesBySessionRef = useRef(new Set<string>());
+    const selectionRevisionRef = useRef(0);
+    const sessionsRevisionRef = useRef(0);
+    const archivedSessionsRevisionRef = useRef(0);
 
     const updateContextState = useCallback((context: JarvixSessionContext): void => {
         sessionContextRef.current = context;
@@ -79,20 +81,42 @@ export function useSessions() {
         void bridge.releaseSession(sessionId).catch(() => undefined);
     }, []);
 
+    const setSessionRunning = useCallback((
+        sessionId: string,
+        running: boolean
+    ): void => {
+        setRunningSessionIds((current) => {
+            if (current.has(sessionId) === running) {
+                return current;
+            }
+            const next = new Set(current);
+            if (running) {
+                next.add(sessionId);
+            } else {
+                next.delete(sessionId);
+            }
+            return next;
+        });
+    }, []);
+
     const activateSession = useCallback((session: JarvixSession | null): void => {
-        activeSessionIdRef.current = session?.meta.id ?? null;
-        hasUserMessagesRef.current = session?.messages.some(
+        const sessionId = session?.meta.id ?? null;
+        activeSessionIdRef.current = sessionId;
+        const hasUserMessages = session?.messages.some(
             (message) => (
                 message.role === "user" &&
                 message.context !== "compact"
             )
         ) ?? false;
+        if (sessionId && hasUserMessages) {
+            hasUserMessagesBySessionRef.current.add(sessionId);
+        }
         setActiveSessionId(session?.meta.id ?? null);
         updateContextState(session ? sessionContextFrom(session.meta) : {});
         updatePermissionState(session?.meta.permission ?? DEFAULT_PERMISSION_MODE);
         updateGoalState(session?.meta.goal ?? null);
         setContextUsage(session?.contextUsage ?? null);
-        hydrate(session?.messages ?? []);
+        activateTranscriptSession(sessionId, session?.messages ?? []);
     }, [
         updateContextState,
         updateGoalState,
@@ -100,17 +124,35 @@ export function useSessions() {
     ]);
 
     const refreshSessions = useCallback(async (): Promise<void> => {
+        const revision = ++sessionsRevisionRef.current;
         const next = await loadSessions(bridge);
-        if (next) {
-            setSessions(next);
+        if (!next || revision !== sessionsRevisionRef.current) {
+            return;
         }
+        setSessions((current) => {
+            const names = new Map(
+                current.map((session) => [session.id, session.name])
+            );
+            return next.map((session) => {
+                const name = names.get(session.id);
+                return name === undefined || name === session.name
+                    ? session
+                    : { ...session, name };
+            });
+        });
     }, []);
 
     const refreshArchivedSessions = useCallback(async (): Promise<void> => {
+        const revision = ++archivedSessionsRevisionRef.current;
         const next = await loadArchivedSessions(bridge);
-        if (next) {
+        if (next && revision === archivedSessionsRevisionRef.current) {
             setArchivedSessions(next);
         }
+    }, []);
+
+    const removeSession = useCallback((sessionId: string): void => {
+        sessionsRevisionRef.current += 1;
+        setSessions((current) => current.filter((session) => session.id !== sessionId));
     }, []);
 
     const refreshProjects = useCallback(async (): Promise<void> => {
@@ -128,13 +170,14 @@ export function useSessions() {
         setActiveSessionId,
         setContextUsage,
         activeSessionIdRef,
-        hasUserMessagesRef,
+        selectionRevisionRef,
         activateSession,
         releaseSession,
         updateContextState,
         updateGoalState,
         updatePermissionState,
         updateSessionName,
+        removeSession,
         refreshProjects,
         refreshSessions,
         refreshArchivedSessions
@@ -160,20 +203,20 @@ export function useSessions() {
         ready,
         busy,
         setBusy,
-        setRunning,
         activeSessionIdRef,
-        requestSessionIdRef,
-        requestCompletionRef,
-        requestInFlightRef,
+        selectionRevisionRef,
         sessionContextRef,
         sessionPermissionRef,
         goalRef,
         setGoal: updateGoalState,
-        hasUserMessagesRef,
+        hasUserMessagesBySessionRef,
         requestEventGate,
         activateSession,
-        refreshSessions
+        refreshSessions,
+        setSessionRunning
     });
+
+    const running = activeSessionId !== null && runningSessionIds.has(activeSessionId);
 
     return {
         projects,
@@ -187,6 +230,7 @@ export function useSessions() {
         activeSessionId,
         busy,
         running,
+        runningSessionIds,
         ready,
         ...actions,
         send,

@@ -3,7 +3,8 @@ import type { JarvixEvent } from "../../../../../protocol/event.ts";
 import { initialTranscriptState, transcriptReducer, type TranscriptAction } from "./transcript.ts";
 import type { CommittedTurn, LiveTurn, TranscriptState } from "./types.ts";
 
-let state: TranscriptState = initialTranscriptState;
+const states = new Map<string | null, TranscriptState>();
+let activeSessionId: string | null = null;
 let sequence = 0;
 
 const committedListeners = new Set<() => void>();
@@ -16,15 +17,19 @@ function notify(listeners: Set<() => void>): void {
     }
 }
 
-function apply(action: TranscriptAction): void {
-    const next = transcriptReducer(state, action);
-    if (next === state) {
+function apply(sessionId: string | null, action: TranscriptAction): void {
+    const current = states.get(sessionId) ?? initialTranscriptState;
+    const next = transcriptReducer(current, action);
+    if (next === current) {
         return;
     }
-    const committedChanged = next.committed !== state.committed;
-    const liveChanged = next.live !== state.live;
-    const injectedChanged = next.injected !== state.injected;
-    state = next;
+    const committedChanged = next.committed !== current.committed;
+    const liveChanged = next.live !== current.live;
+    const injectedChanged = next.injected !== current.injected;
+    states.set(sessionId, next);
+    if (sessionId !== activeSessionId) {
+        return;
+    }
     if (committedChanged) {
         notify(committedListeners);
     }
@@ -58,30 +63,48 @@ export function subscribeInjected(listener: () => void): () => void {
 }
 
 export function getCommitted(): CommittedTurn[] {
-    return state.committed;
+    return states.get(activeSessionId)?.committed ?? initialTranscriptState.committed;
 }
 
 export function getLive(): LiveTurn | null {
-    return state.live;
+    return states.get(activeSessionId)?.live ?? initialTranscriptState.live;
 }
 
 export function getInjected(): CommittedTurn[] {
-    return state.injected;
+    return states.get(activeSessionId)?.injected ?? initialTranscriptState.injected;
 }
 
 /** Single entry for every batch relayed from the main process. */
-export function ingest(events: JarvixEvent[]): void {
-    apply({ type: "events.batch", events });
+export function ingest(sessionId: string, events: JarvixEvent[]): void {
+    apply(sessionId, { type: "events.batch", events });
 }
 
-/** Replace the transcript with the conversation restored at startup. */
-export function hydrate(messages: LlmMessage[]): void {
-    apply({ type: "session.loaded", messages });
+/** Select a session and restore its transcript only when no live state exists. */
+export function activateTranscriptSession(
+    sessionId: string | null,
+    messages: LlmMessage[]
+): void {
+    activeSessionId = sessionId;
+    if (sessionId !== null && states.has(sessionId)) {
+        return;
+    }
+    states.set(sessionId, transcriptReducer(initialTranscriptState, {
+        type: "session.loaded",
+        messages
+    }));
 }
 
-export function beginTurn(text: string): void {
+export function clearTranscriptSession(sessionId: string): void {
+    if (states.delete(sessionId) && sessionId === activeSessionId) {
+        notify(committedListeners);
+        notify(liveListeners);
+        notify(injectedListeners);
+    }
+}
+
+export function beginTurn(sessionId: string, text: string): void {
     sequence += 1;
-    apply({
+    apply(sessionId, {
         type: "turn.send",
         userId: `user-${sequence}`,
         assistantId: `assistant-${sequence}`,
@@ -89,25 +112,25 @@ export function beginTurn(text: string): void {
     });
 }
 
-export function injectUserPrompt(text: string): string {
+export function injectUserPrompt(sessionId: string, text: string): string {
     sequence += 1;
     const userId = `user-${sequence}`;
-    apply({ type: "turn.inject", userId, text });
+    apply(sessionId, { type: "turn.inject", userId, text });
     return userId;
 }
 
-export function discardInjectedPrompt(userId: string): void {
-    apply({ type: "turn.discard", userId });
+export function discardInjectedPrompt(sessionId: string, userId: string): void {
+    apply(sessionId, { type: "turn.discard", userId });
 }
 
-export function finishRequest(): void {
-    apply({ type: "turn.finish" });
+export function finishRequest(sessionId: string): void {
+    apply(sessionId, { type: "turn.finish" });
 }
 
-export function failRequest(error: string): void {
-    apply({ type: "request.error", error });
+export function failRequest(sessionId: string | null, error: string): void {
+    apply(sessionId, { type: "request.error", error });
 }
 
-export function stopTurn(): void {
-    apply({ type: "turn.stop" });
+export function stopTurn(sessionId: string): void {
+    apply(sessionId, { type: "turn.stop" });
 }

@@ -88,9 +88,7 @@ export function useSessionEvents(options: SessionEventsOptions): void {
                     break;
                 }
             }
-            if (batch.sessionId === activeSessionIdRef.current) {
-                ingest(events);
-            }
+            ingest(batch.sessionId, events);
         });
 
         void (async () => {
