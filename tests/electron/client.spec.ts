@@ -24,13 +24,14 @@ type Client = {
     app: ElectronApplication;
     page: Page;
     runtimeErrors: string[];
+    restart(): Promise<Page>;
 };
 
 const test = base.extend<{ client: Client; withBranchFixture: boolean }>({
     withBranchFixture: [false, { option: true }],
     client: async ({ withBranchFixture }, use) => {
         const profile = createProfile(withBranchFixture);
-        const app = await electron.launch({
+        const launch = () => electron.launch({
             args: [
                 repoRoot,
                 `--user-data-dir=${join(profile.home, "electron-profile")}`,
@@ -40,13 +41,28 @@ const test = base.extend<{ client: Client; withBranchFixture: boolean }>({
             env: profile.environment
         });
 
-        try {
+        const runtimeErrors: string[] = [];
+        const firstWindow = async (app: ElectronApplication): Promise<Page> => {
             const page = await app.firstWindow();
-            const runtimeErrors: string[] = [];
             page.on("pageerror", (error) => {
                 runtimeErrors.push(error.message);
             });
-            await use({ app, page, runtimeErrors });
+            return page;
+        };
+
+        let app = await launch();
+        try {
+            const page = await firstWindow(app);
+            await use({
+                app,
+                page,
+                runtimeErrors,
+                async restart() {
+                    await app.close();
+                    app = await launch();
+                    return firstWindow(app);
+                }
+            });
         } finally {
             await app.close();
             rmSync(profile.home, {
@@ -192,6 +208,37 @@ test("resizes the sidebars down to their minimum widths", async ({ client }) => 
     await page.getByTestId("right-sidebar-open").click();
     await expect.poll(async () => Math.round((await rightSidebar.boundingBox())?.width ?? 0))
         .toBe(256);
+});
+
+test("restores the left sidebar pixel width when restarting in a narrower window", async ({ client }) => {
+    const { app, page } = client;
+    const leftSidebar = page.getByTestId("session-sidebar");
+    const leftHandle = page.locator('[role="separator"][aria-controls="sidebar"]');
+    await expect(page.getByTestId("app-shell")).toHaveAttribute("data-busy", "false");
+    await app.evaluate(({ BrowserWindow }) => {
+        BrowserWindow.getAllWindows()[0]?.setSize(1920, 720);
+    });
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeGreaterThan(1600);
+    await expect.poll(async () => Number(await leftHandle.getAttribute("aria-valuemax")))
+        .toBeLessThan(21);
+
+    const handle = await leftHandle.boundingBox();
+    if (!handle) {
+        throw new Error("Left sidebar resize handle is not visible");
+    }
+    const handleX = handle.x + handle.width / 2;
+    const handleY = handle.y + handle.height / 2;
+    await page.mouse.move(handleX, handleY);
+    await page.mouse.down();
+    await page.mouse.move(handleX + 120, handleY, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(async () => Math.round((await leftSidebar.boundingBox())?.width ?? 0)).toBe(320);
+
+    const restartedPage = await client.restart();
+    const restoredSidebar = restartedPage.getByTestId("session-sidebar");
+    await expect(restartedPage.getByTestId("app-shell")).toHaveAttribute("data-busy", "false");
+    await expect.poll(() => restartedPage.evaluate(() => window.innerWidth)).toBeLessThan(1200);
+    await expect.poll(async () => Math.round((await restoredSidebar.boundingBox())?.width ?? 0)).toBe(320);
 });
 
 test("opens and closes the create project dialog", async ({ client }) => {
