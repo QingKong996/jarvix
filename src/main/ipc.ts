@@ -15,6 +15,7 @@ import { createProjectInputSchema } from "../protocol/project.ts";
 import {
     sessionContextSchema,
     sessionGoalContentSchema,
+    sessionMessageSelectionSchema,
     sessionNameSchema
 } from "../protocol/session.ts";
 import { usageAuditQuerySchema } from "../protocol/usage.ts";
@@ -41,6 +42,7 @@ export type IpcDependencies = {
 };
 
 const skillListScopeSchema = z.enum(["all", "user", "project"]).default("all");
+const promptIdSchema = z.string().trim().min(1).max(256);
 
 const skillNameSchema = z.string()
     .max(256)
@@ -127,7 +129,11 @@ export function registerIpc(dependencies: IpcDependencies): void {
         if (typeof request.question !== "string") {
             throw new Error("Question must be a string");
         }
-        return jarvix.request(request.question, requireSessionId(request.sessionId));
+        return jarvix.request(
+            request.question,
+            requireSessionId(request.sessionId),
+            parseWith(promptIdSchema.optional(), request.promptId, "Invalid prompt id")
+        );
     });
 
     handle(IPC_CHANNELS.requestStop, (sessionId: unknown) => {
@@ -236,6 +242,14 @@ export function registerIpc(dependencies: IpcDependencies): void {
             session.permission === undefined
                 ? DEFAULT_PERMISSION_MODE
                 : parseWith(permissionModeSchema, session.permission, "Invalid permission mode")
+        );
+    });
+
+    handle(IPC_CHANNELS.sessionFork, (payload: unknown) => {
+        const request = requirePayload(payload, "Invalid session fork payload");
+        return jarvix.forkSession(
+            requireSessionId(request.sessionId),
+            parseWith(sessionMessageSelectionSchema, request.selection, "Invalid message selection")
         );
     });
 

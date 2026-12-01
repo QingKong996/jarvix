@@ -1,9 +1,11 @@
 import type { JarvixEvent } from "../../protocol/event.ts";
+import type { Language } from "../../protocol/config.ts";
 import type {
     JarvixSession,
     JarvixSessionContext,
     JarvixSessionSummary,
-    JarvixSessionStatus
+    JarvixSessionStatus,
+    SessionMessageSelection
 } from "../../protocol/session.ts";
 import { sessionContextFrom } from "../../protocol/session.ts";
 import type { PermissionMode } from "../../protocol/permission.ts";
@@ -27,6 +29,8 @@ import {
     type ContextManagerFactory
 } from "./runtime/context-manager.ts";
 import { workingDirectoriesFor } from "./directories.ts";
+import { forkHistoryAt } from "./branch.ts";
+import { forkSessionName } from "./naming.ts";
 import { Session } from "./runtime/session.ts";
 import {
     createSession,
@@ -89,6 +93,21 @@ export class SessionManager {
             hasWorkingDirectory: session.meta.workingDirectory !== undefined
         });
         return session;
+    }
+
+    fork(parentSessionId: string, selection: SessionMessageSelection, language?: Language): Session {
+        const parent = this.require(parentSessionId);
+        parent.assertCanFork();
+        const messages = forkHistoryAt(parent.snapshot().messages, selection);
+        const child = this.track(createSession(
+            sessionContextFrom(parent.meta),
+            forkSessionName(parent.meta.name, language),
+            undefined,
+            parent.meta.permission,
+            { parentSessionId, messages }
+        ));
+        this.logger.info("Session forked", { sessionId: child.meta.id, parentSessionId });
+        return child;
     }
 
     load(id: string): Session | null {

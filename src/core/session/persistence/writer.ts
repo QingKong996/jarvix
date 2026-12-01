@@ -15,6 +15,7 @@ import type { JarvixSessionMeta } from "../../../protocol/session.ts";
 import type { LlmMessage } from "../../../protocol/llm.ts";
 import {
     assertSessionMetaFits,
+    ensureMessageRecordId,
     serializeRecord,
     type SessionRecord
 } from "./records.ts";
@@ -22,28 +23,43 @@ import { sessionMetaFileFor } from "./paths.ts";
 
 const SESSION_FILE_MODE = 0o600;
 
-export function createSessionFile(file: string, meta: JarvixSessionMeta): void {
-    const contents = serializeRecord(meta);
-    assertSessionMetaFits(contents);
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, contents, {
-        encoding: "utf8",
-        mode: SESSION_FILE_MODE
+export function createSessionFile(
+    file: string,
+    meta: JarvixSessionMeta,
+    messages: readonly LlmMessage[] = []
+): void {
+    const header = serializeRecord(meta);
+    assertSessionMetaFits(header);
+    writeAtomically(file, (descriptor) => {
+        writeFileSync(descriptor, header, "utf8");
+        for (const message of messages) {
+            writeFileSync(descriptor, serializeRecord({
+                type: "message",
+                id: ensureMessageRecordId(message),
+                message
+            }), "utf8");
+        }
     });
 }
 
 export function writeSessionMeta(file: string, meta: JarvixSessionMeta): void {
-    const target = sessionMetaFileFor(file);
     const contents = serializeRecord(meta);
     assertSessionMetaFits(contents);
+    writeAtomically(sessionMetaFileFor(file), (descriptor) => {
+        writeFileSync(descriptor, contents, "utf8");
+    });
+}
+
+function writeAtomically(target: string, write: (descriptor: number) => void): void {
     const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
     mkdirSync(dirname(target), { recursive: true });
     try {
-        writeFileSync(temporary, contents, {
-            encoding: "utf8",
-            flag: "wx",
-            mode: SESSION_FILE_MODE
-        });
+        const descriptor = openSync(temporary, "wx", SESSION_FILE_MODE);
+        try {
+            write(descriptor);
+        } finally {
+            closeSync(descriptor);
+        }
         renameSync(temporary, target);
     } catch (error) {
         try {

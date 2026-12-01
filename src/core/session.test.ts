@@ -157,6 +157,73 @@ function stalledLlm(seen: LlmMessage[][], signals: AbortSignal[]): LlmAdapter {
     };
 }
 
+test("forks at the selected message and persists the immediate parent across reloads", async () => {
+    home.path = join(base, "session-branch-home");
+    const llm: LlmAdapter = {
+        getModel: () => MODEL,
+        stream: async function* (request) {
+            const prompt = request.messages.findLast((message) => message.role === "user")?.content;
+            const reply = assistantMessage(prompt === "child question" ? "**Child answer**" : "same answer");
+            yield {
+                type: "done",
+                message: {
+                    ...reply,
+                    content: [
+                        { type: "thinking", thinking: "private reasoning" },
+                        ...reply.content,
+                        { type: "text", text: "extra paragraph" }
+                    ]
+                }
+            };
+        }
+    };
+    const jarvix = new Jarvix({ llm, config: TEST_CONFIG });
+    const project = createProject(jarvix);
+    const parentId = jarvix.createSession({ projectId: project.id }, "Parent", "full-access").meta.id;
+    await jarvix.request("duplicate question", parentId);
+    await jarvix.request("duplicate question", parentId);
+    const parent = jarvix.loadSession(parentId)!;
+    const branchPoint = { messageId: parent.messageIds![3]!, blockIndex: 1 };
+    const child = jarvix.forkSession(parentId, branchPoint);
+    const childId = child.meta.id;
+
+    expect(child.meta).toMatchObject({ parentSessionId: parentId, projectId: project.id, permission: "full-access" });
+    expect(child.meta.name).toBe("分支-Parent");
+    expect(child.messages).toEqual([
+        ...parent.messages.slice(0, 3),
+        expect.objectContaining({ role: "assistant", content: [{ type: "text", text: "same answer" }] })
+    ]);
+    jarvix.renameSession(childId, "Renamed child");
+    await jarvix.request("child question", childId);
+    await jarvix.shutdown();
+
+    const restarted = new Jarvix({ llm, config: TEST_CONFIG });
+    try {
+        const reopened = restarted.loadSession(childId)!;
+        expect(reopened.meta.parentSessionId).toBe(parentId);
+        expect(restarted.listSessions().find((session) => session.id === childId)?.parentSessionId).toBe(parentId);
+        expect(reopened.messages.slice(0, child.messages.length)).toEqual(child.messages);
+        expect(reopened.messages.at(-1)).toMatchObject({ role: "assistant", content: [
+            { type: "thinking", thinking: "private reasoning" },
+            { type: "text", text: "**Child answer**" },
+            { type: "text", text: "extra paragraph" }
+        ] });
+        expect(restarted.loadSession(parentId)?.messages).toEqual(parent.messages);
+
+        const assistantMessageId = reopened.messageIds!.at(-1)!;
+        expect(() => restarted.forkSession(childId, { messageId: assistantMessageId, blockIndex: 0 }))
+            .toThrow("not available");
+
+        const nested = restarted.forkSession(childId, { messageId: reopened.messageIds![4]! });
+        expect(nested.meta.parentSessionId).toBe(childId);
+        expect(nested.meta.name).toBe("分支-Renamed child");
+        expect(nested.messages).toEqual(reopened.messages.slice(0, -1));
+        expect(loadSession(nested.meta.id)?.meta.parentSessionId).toBe(childId);
+    } finally {
+        await restarted.shutdown();
+    }
+});
+
 test("persists each turn and resumes the stored history for the next request", async () => {
     home.path = join(base, "resume-home");
     const directory = join(home.path, ".jarvix", "sessions");

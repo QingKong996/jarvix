@@ -38,6 +38,7 @@ export type TranscriptAction =
     } | {
         type: "session.loaded";
         messages: LlmMessage[];
+        messageIds?: readonly string[];
     };
 
 export const initialTranscriptState: TranscriptState = {
@@ -94,7 +95,7 @@ export function transcriptReducer(state: TranscriptState, action: TranscriptActi
             return action.events.reduce(applyEvent, state);
         case "session.loaded":
             return {
-                committed: hydrateSession(action.messages),
+                committed: hydrateSession(action.messages, action.messageIds),
                 live: null,
                 injected: []
             };
@@ -112,6 +113,7 @@ function applyEvent(state: TranscriptState, event: JarvixEvent): TranscriptState
         case "thinking.delta":
             return upsertLiveBlock(state, event.index, "thinking", event.delta);
         case "done":
+            return commitMessage(state, event.message, event.messageId);
         case "error":
             return commitMessage(state, event.message);
         case "request.error":
@@ -138,8 +140,9 @@ function applyEvent(state: TranscriptState, event: JarvixEvent): TranscriptState
         case "permission.review.start":
         case "permission.review.end":
             return state;
+        case "prompt.committed":
         case "prompt.injected":
-            return commitInjectedPrompt(state, event.promptId, event.text);
+            return commitUserPrompt(state, event.promptId, event.text, event.messageId);
         case "tool.start":
             return updateToolBlock(state, event.toolCallId, (block) => ({
                 ...block,
@@ -174,27 +177,38 @@ function appendSystemMessage(state: TranscriptState, message: LlmSystemMessage):
     };
 }
 
-function commitInjectedPrompt(
+function commitUserPrompt(
     state: TranscriptState,
     promptId: string,
-    text: string
+    text: string,
+    messageId?: string
 ): TranscriptState {
-    if (state.committed.some((turn) => turn.id === promptId)) {
-        return state.injected.some((turn) => turn.id === promptId)
-            ? { ...state, injected: state.injected.filter((turn) => turn.id !== promptId) }
-            : state;
+    const injected = state.injected.some((turn) => turn.id === promptId)
+        ? state.injected.filter((turn) => turn.id !== promptId)
+        : state.injected;
+    const existing = state.committed.find((turn) => turn.id === promptId || (
+        messageId !== undefined && turn.messageId === messageId
+    ));
+    if (existing) {
+        const committed = messageId !== undefined && existing.messageId !== messageId
+            ? state.committed.map((turn) => turn === existing ? { ...turn, messageId } : turn)
+            : state.committed;
+        return committed === state.committed && injected === state.injected
+            ? state
+            : { ...state, committed, injected };
     }
     return {
         ...state,
         committed: [...state.committed, {
             id: promptId,
+            messageId,
             role: "user",
             text,
             blocks: [],
             error: null,
             reason: null
         }],
-        injected: state.injected.filter((turn) => turn.id !== promptId)
+        injected
     };
 }
 
@@ -219,7 +233,8 @@ function upsertLiveBlock(
 
 function commitMessage(
     state: TranscriptState,
-    message: LlmAssistantMessage
+    message: LlmAssistantMessage,
+    messageId?: string
 ): TranscriptState {
     const live = state.live;
     if (!live) {
@@ -228,6 +243,7 @@ function commitMessage(
     return {
         committed: [...state.committed, {
             id: live.id,
+            messageId,
             role: "assistant",
             text: "",
             blocks: message.content.flatMap(toHistoryBlock),

@@ -14,8 +14,11 @@ import {
 import { tmpdir } from "node:os";
 import { join, parse, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { SESSION_FORMAT_VERSION } from "../../src/core/session/persistence/records.ts";
+import type { JarvixBridge } from "../../src/protocol/ipc.ts";
 
 const repoRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
+const branchFixtureSessionId = "message-action-parent";
 
 type Client = {
     app: ElectronApplication;
@@ -23,10 +26,10 @@ type Client = {
     runtimeErrors: string[];
 };
 
-const test = base.extend<{ client: Client }>({
-    // oxlint-disable-next-line no-empty-pattern -- Playwright requires an object destructuring pattern.
-    client: async ({}, use) => {
-        const profile = createProfile();
+const test = base.extend<{ client: Client; withBranchFixture: boolean }>({
+    withBranchFixture: [false, { option: true }],
+    client: async ({ withBranchFixture }, use) => {
+        const profile = createProfile(withBranchFixture);
         const app = await electron.launch({
             args: [
                 repoRoot,
@@ -140,7 +143,50 @@ test("opens and closes the create project dialog", async ({ client }) => {
     await expect(page.getByTestId("create-project-dialog")).toBeHidden();
 });
 
-function createProfile(): {
+test.describe("session branches", () => {
+    test.use({ withBranchFixture: true });
+
+    test("branches from a message and opens the new child session", async ({ client }) => {
+        const { page, runtimeErrors } = client;
+        const transcript = page.locator("main section[data-session-id]");
+        await expect(transcript).toHaveAttribute("data-session-id", branchFixtureSessionId);
+        await expect(transcript.getByText("Later parent prompt")).toBeVisible();
+
+        const answerRow = transcript.locator("[data-index]").filter({ has: page.getByText("Branch test answer") });
+        await expect(answerRow.getByRole("button", { name: "复制消息" })).toBeVisible();
+        const forkButton = answerRow.getByRole("button", { name: "从此消息创建子会话" });
+        const confirmation = page.getByRole("dialog", { name: "从此消息创建分支？" });
+        await forkButton.click();
+        await expect(confirmation).toBeVisible();
+        await confirmation.getByRole("button", { name: "取消" }).click();
+        await expect(confirmation).toBeHidden();
+        await expect(transcript).toHaveAttribute("data-session-id", branchFixtureSessionId);
+        await expect(page.getByTestId("session-sidebar").locator("[data-session-id]")).toHaveCount(1);
+
+        await forkButton.click();
+        await confirmation.getByRole("button", { name: "创建分支" }).click();
+
+        await expect(transcript).not.toHaveAttribute("data-session-id", branchFixtureSessionId);
+        const childId = await transcript.getAttribute("data-session-id");
+        expect(childId).toBeTruthy();
+        await expect(transcript.getByText("Later parent prompt")).toHaveCount(0);
+        const child = await page.evaluate(async (sessionId) => {
+            const { jarvix } = window as unknown as { jarvix: JarvixBridge };
+            return (await jarvix.listSessions()).find((session) => session.id === sessionId);
+        }, childId);
+        expect(child).toMatchObject({ parentSessionId: branchFixtureSessionId, name: "分支-Branch fixture" });
+        await expect(page.getByRole("button", { name: "分支-Branch fixture" })).toBeVisible();
+
+        await expect(answerRow.getByRole("button", { name: "从此消息创建子会话" })).toBeVisible();
+        await page.locator(`[data-session-id="${branchFixtureSessionId}"] button`).first().click();
+        await expect(transcript).toHaveAttribute("data-session-id", branchFixtureSessionId);
+        await expect(transcript.getByText("Branch test answer")).toHaveCount(1);
+        await expect(transcript.getByText("Later parent prompt")).toBeVisible();
+        expect(runtimeErrors).toEqual([]);
+    });
+});
+
+function createProfile(withBranchFixture: boolean): {
     home: string;
     environment: Record<string, string>;
 } {
@@ -151,6 +197,9 @@ function createProfile(): {
     mkdirSync(appData, { recursive: true });
     mkdirSync(localAppData, { recursive: true });
     mkdirSync(configDirectory, { recursive: true });
+    if (withBranchFixture) {
+        writeBranchFixture(configDirectory);
+    }
     writeFileSync(
         join(configDirectory, "config.json"),
         `${JSON.stringify({ language: "zh", theme: "light" }, null, 2)}\n`,
@@ -172,6 +221,47 @@ function createProfile(): {
             ELECTRON_DISABLE_SECURITY_WARNINGS: "1"
         }
     };
+}
+
+function writeBranchFixture(configDirectory: string): void {
+    const sessionsDirectory = join(configDirectory, "sessions");
+    mkdirSync(sessionsDirectory);
+    const timestamp = Date.now();
+    const records = [
+        {
+            type: "session",
+            version: SESSION_FORMAT_VERSION,
+            id: branchFixtureSessionId,
+            name: "Branch fixture",
+            createdAt: timestamp,
+            status: "active",
+            permission: "auto-review"
+        },
+        { type: "message", id: "first-prompt", message: { role: "user", content: "First parent prompt", timestamp } },
+        {
+            type: "message",
+            id: "branch-answer",
+            message: {
+                role: "assistant",
+                content: [
+                    { type: "thinking", thinking: "Private branch reasoning" },
+                    { type: "text", text: "**Branch test answer**" }
+                ],
+                provider: "test",
+                model: "test",
+                api: "openai-completions",
+                usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0, cost: 0 },
+                stopReason: "stop",
+                timestamp
+            }
+        },
+        { type: "message", id: "later-prompt", message: { role: "user", content: "Later parent prompt", timestamp } }
+    ];
+    writeFileSync(
+        join(sessionsDirectory, `${branchFixtureSessionId}.jsonl`),
+        `${records.map((record) => JSON.stringify(record)).join("\n")}\n`,
+        "utf8"
+    );
 }
 
 function definedEnvironment(): Record<string, string> {

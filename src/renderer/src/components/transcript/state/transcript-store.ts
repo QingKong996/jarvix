@@ -82,7 +82,8 @@ export function ingest(sessionId: string, events: JarvixEvent[]): void {
 /** Select a session and restore its transcript only when no live state exists. */
 export function activateTranscriptSession(
     sessionId: string | null,
-    messages: LlmMessage[]
+    messages: LlmMessage[],
+    messageIds?: readonly string[]
 ): void {
     activeSessionId = sessionId;
     if (sessionId !== null && states.has(sessionId)) {
@@ -90,7 +91,8 @@ export function activateTranscriptSession(
     }
     states.set(sessionId, transcriptReducer(initialTranscriptState, {
         type: "session.loaded",
-        messages
+        messages,
+        messageIds
     }));
 }
 
@@ -102,14 +104,16 @@ export function clearTranscriptSession(sessionId: string): void {
     }
 }
 
-export function beginTurn(sessionId: string, text: string): void {
+export function beginTurn(sessionId: string, text: string): string {
     sequence += 1;
+    const userId = `user-${sequence}`;
     apply(sessionId, {
         type: "turn.send",
-        userId: `user-${sequence}`,
+        userId,
         assistantId: `assistant-${sequence}`,
         text
     });
+    return userId;
 }
 
 export function injectUserPrompt(sessionId: string, text: string): string {

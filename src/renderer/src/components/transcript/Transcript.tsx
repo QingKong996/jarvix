@@ -9,13 +9,18 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
+import type { SessionMessageSelection } from "../../../../protocol/session.ts";
 import { useCommitted, useInjected, useLive } from "./state/transcript-hooks.ts";
 import type { CommittedTurn, LiveTurn } from "./state/types.ts";
 import { CHAT_COLUMN, CONTENT_GUTTER } from "../../layout.ts";
+import { ForkSessionDialog } from "../sessions/ForkSessionDialog.tsx";
+import { CopyMessageButton } from "./CopyMessageButton.tsx";
+import { ForkMessageButton } from "./ForkMessageButton.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { ProcessGroup, type ProcessGroupEntry } from "./ProcessGroup.tsx";
 
 const TRANSCRIPT_GAP_PX = 12;
+const MESSAGE_ACTION_HEIGHT_PX = 28;
 const VIRTUALIZATION_ENABLED = typeof window !== "undefined"
     && typeof window.ResizeObserver === "function";
 
@@ -23,6 +28,16 @@ type TranscriptData = {
     committed: readonly CommittedTurn[];
     live: LiveTurn | null;
     injected: readonly CommittedTurn[];
+};
+
+type ForkMessageAction = {
+    disabled: boolean;
+    request: (selection: SessionMessageSelection, trigger: HTMLButtonElement) => void;
+};
+
+type ForkTarget = {
+    sessionId: string;
+    selection: SessionMessageSelection;
 };
 
 type TranscriptItem =
@@ -34,11 +49,13 @@ type TranscriptItem =
         kind: "user";
         key: string;
         text: string;
+        selection?: SessionMessageSelection;
     } | {
         kind: "text";
         key: string;
         text: string;
         streaming: boolean;
+        selection?: SessionMessageSelection;
     } | {
         kind: "error";
         key: string;
@@ -74,7 +91,8 @@ function buildTranscriptItems({
         items.push({
             kind: "user",
             key: `user:${turn.id}`,
-            text: turn.text
+            text: turn.text,
+            selection: turn.messageId ? { messageId: turn.messageId } : undefined
         });
     };
 
@@ -119,7 +137,8 @@ function buildTranscriptItems({
                 kind: "text",
                 key: `text:${turn.id}:${index}`,
                 text: block.text,
-                streaming: false
+                streaming: false,
+                selection: turn.messageId ? { messageId: turn.messageId, blockIndex: index } : undefined
             });
         }
 
@@ -177,12 +196,32 @@ function buildTranscriptItems({
     return items;
 }
 
+function TranscriptMessageActions({ text, selection, fork }: {
+    text: string;
+    selection?: SessionMessageSelection;
+    fork?: ForkMessageAction;
+}) {
+    if (!text.trim()) {
+        return null;
+    }
+    return (
+        <div className="flex items-center gap-1">
+            <CopyMessageButton text={text} />
+            {fork && selection ? (
+                <ForkMessageButton disabled={fork.disabled} selection={selection} onFork={fork.request} />
+            ) : null}
+        </div>
+    );
+}
+
 function TranscriptItemView({
     item,
-    concise
+    concise,
+    fork
 }: {
     item: TranscriptItem;
     concise: boolean;
+    fork?: ForkMessageAction;
 }) {
     const { t } = useTranslation();
 
@@ -196,18 +235,22 @@ function TranscriptItemView({
             );
         case "user":
             return (
-                <div className="flex justify-end">
-                    <p className="max-w-[82%] self-end rounded-2xl bg-secondary px-4 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap text-secondary-foreground">
+                <div className="flex flex-col items-end gap-1">
+                    <p className="max-w-[82%] rounded-2xl bg-secondary px-4 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap text-secondary-foreground">
                         {item.text}
                     </p>
+                    <TranscriptMessageActions text={item.text} selection={item.selection} fork={fork} />
                 </div>
             );
         case "text":
             return (
-                <Markdown
-                    text={item.text}
-                    streaming={item.streaming}
-                />
+                <div className="flex flex-col gap-1">
+                    <Markdown
+                        text={item.text}
+                        streaming={item.streaming}
+                    />
+                    <TranscriptMessageActions text={item.text} selection={item.selection} fork={fork} />
+                </div>
             );
         case "error":
             return (
@@ -235,9 +278,9 @@ function estimateTranscriptItemSize(
         case "process":
             return concise ? 28 : 160;
         case "user":
-            return 64;
+            return 64 + MESSAGE_ACTION_HEIGHT_PX;
         case "text":
-            return 200;
+            return 200 + MESSAGE_ACTION_HEIGHT_PX;
         case "error":
             return 72;
         case "generating":
@@ -247,10 +290,12 @@ function estimateTranscriptItemSize(
 
 function StaticTranscript({
     items,
-    concise
+    concise,
+    fork
 }: {
     items: readonly TranscriptItem[];
     concise: boolean;
+    fork?: ForkMessageAction;
 }) {
     return (
         <div className={cn("py-8", CONTENT_GUTTER)}>
@@ -260,6 +305,7 @@ function StaticTranscript({
                         key={item.key}
                         item={item}
                         concise={concise}
+                        fork={fork}
                     />
                 ))}
             </div>
@@ -271,11 +317,13 @@ function VirtualizedTranscript({
     items,
     sessionId,
     concise,
+    fork,
     scrollElement
 }: {
     items: readonly TranscriptItem[];
     sessionId: string | null;
     concise: boolean;
+    fork?: ForkMessageAction;
     scrollElement: HTMLElement;
 }) {
     const count = items.length;
@@ -330,6 +378,7 @@ function VirtualizedTranscript({
                             <TranscriptItemView
                                 item={item}
                                 concise={concise}
+                                fork={fork}
                             />
                         </div>
                     );
@@ -341,12 +390,18 @@ function VirtualizedTranscript({
 
 export const Transcript = memo(function Transcript({
     sessionId,
-    concise = false
+    concise = false,
+    forkDisabled = false,
+    onForkMessage
 }: {
     sessionId: string | null;
     concise?: boolean;
+    forkDisabled?: boolean;
+    onForkMessage?: (sessionId: string, selection: SessionMessageSelection) => Promise<boolean>;
 }) {
     const [scrollElement, setScrollElement] = useState<HTMLElement | null>(null);
+    const [forkTarget, setForkTarget] = useState<ForkTarget | null>(null);
+    const forkTriggerRef = useRef<HTMLButtonElement | null>(null);
     const committed = useCommitted();
     const live = useLive();
     const injected = useInjected();
@@ -355,6 +410,14 @@ export const Transcript = memo(function Transcript({
         live,
         injected
     }), [committed, live, injected]);
+    const fork: ForkMessageAction | undefined = sessionId && onForkMessage ? {
+        disabled: forkDisabled,
+        request: (selection, trigger) => {
+            forkTriggerRef.current = trigger;
+            setForkTarget({ sessionId, selection });
+        }
+    } : undefined;
+    const pendingFork = forkTarget?.sessionId === sessionId ? forkTarget : null;
 
     return (
         <section
@@ -368,12 +431,24 @@ export const Transcript = memo(function Transcript({
                         items={items}
                         sessionId={sessionId}
                         concise={concise}
+                        fork={fork}
                         scrollElement={scrollElement}
                     />
                 ) : null
             ) : (
-                <StaticTranscript items={items} concise={concise} />
+                <StaticTranscript items={items} concise={concise} fork={fork} />
             )}
+            {onForkMessage ? (
+                <ForkSessionDialog
+                    open={pendingFork !== null}
+                    disabled={forkDisabled}
+                    trigger={forkTriggerRef}
+                    onClose={() => setForkTarget(null)}
+                    onConfirm={() => pendingFork
+                        ? onForkMessage(pendingFork.sessionId, pendingFork.selection)
+                        : Promise.resolve(false)}
+                />
+            ) : null}
         </section>
     );
 });

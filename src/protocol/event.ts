@@ -34,7 +34,8 @@ type JarvixToolEvent =
     endReason: ToolCallEndReason;
   };
 
-export type JarvixEvent = LlmStreamEvent
+export type JarvixEvent = Exclude<LlmStreamEvent, { type: "done" }>
+  | (Extract<LlmStreamEvent, { type: "done" }> & { messageId?: string })
   | JarvixToolEvent
   | ToolTaskEvent
   | {
@@ -75,9 +76,15 @@ export type JarvixEvent = LlmStreamEvent
     type: "goal.updated";
     goal: JarvixGoal | null;
   } | {
+    type: "prompt.committed";
+    promptId: string;
+    text: string;
+    messageId: string;
+  } | {
     type: "prompt.injected";
     promptId: string;
     text: string;
+    messageId?: string;
   } | {
     type: "context.usage";
     usage: JarvixContextUsage;

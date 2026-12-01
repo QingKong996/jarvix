@@ -4,9 +4,9 @@ import type { JarvixBridge, JarvixEventBatch } from "../protocol/ipc.ts";
 import { IPC_CHANNELS } from "../protocol/ipc.ts";
 
 const bridge: JarvixBridge = {
-    request: (question, sessionId) => ipcRenderer.invoke(
+    request: (question, sessionId, promptId) => ipcRenderer.invoke(
         IPC_CHANNELS.request,
-        { question, sessionId }
+        { question, sessionId, promptId }
     ),
     injectPrompt: (question, sessionId, promptId) => ipcRenderer.invoke(
         IPC_CHANNELS.requestInject,
@@ -61,6 +61,10 @@ const bridge: JarvixBridge = {
     createSession: (context = {}, permission) => ipcRenderer.invoke(
         IPC_CHANNELS.sessionCreate,
         { context, permission }
+    ),
+    forkSession: (sessionId, selection) => ipcRenderer.invoke(
+        IPC_CHANNELS.sessionFork,
+        { sessionId, selection }
     ),
     updateSessionContext: (sessionId, context) => ipcRenderer.invoke(
         IPC_CHANNELS.sessionUpdateContext,

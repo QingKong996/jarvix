@@ -150,6 +150,13 @@
     },
     "transcript": {
         "generating": "Generating…",
+        "copyMessage": "Copy message",
+        "copied": "Copied",
+        "copyFailed": "Could not copy message",
+        "forkMessage": "Branch from this message",
+        "forkTitle": "Branch from this message?",
+        "forkConfirm": "Create branch",
+        "forkFailed": "Could not create a child session",
         "process": {
             "label": "Execution details",
             "toolCalls_one": "{{count}} tool call",

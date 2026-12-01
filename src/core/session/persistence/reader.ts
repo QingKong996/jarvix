@@ -315,14 +315,18 @@ function readSessionSummary(
         cache.set(file, { version, summary: null });
         return null;
     }
+    const lastMessageAt = readLastMessageTimestamp(file) ?? meta.createdAt;
     const summary: JarvixSessionSummary = {
         id: meta.id,
         name: meta.name,
         createdAt: meta.createdAt,
-        updatedAt: readLastMessageTimestamp(file) ?? meta.createdAt,
+        updatedAt: meta.parentSessionId
+            ? Math.max(meta.createdAt, lastMessageAt)
+            : lastMessageAt,
         status: meta.status,
         ...(meta.archivedAt !== undefined ? { archivedAt: meta.archivedAt } : {}),
         ...(meta.goal ? { goal: meta.goal } : {}),
+        ...(meta.parentSessionId ? { parentSessionId: meta.parentSessionId } : {}),
         ...(meta.projectId ? { projectId: meta.projectId } : {}),
         ...(meta.workingDirectory ? { workingDirectory: meta.workingDirectory } : {})
     };

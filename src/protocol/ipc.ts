@@ -13,7 +13,8 @@ import type {
     JarvixGoal,
     JarvixSession,
     JarvixSessionContext,
-    JarvixSessionSummary
+    JarvixSessionSummary,
+    SessionMessageSelection
 } from "./session.ts";
 import type {
     JarvixSkill,
@@ -41,6 +42,7 @@ export const IPC_CHANNELS = {
     pickWorkingDirectories: "jarvix:working-directories:pick",
     pickWorkingDirectory: "jarvix:working-directory:pick",
     sessionCreate: "jarvix:session:create",
+    sessionFork: "jarvix:session:fork",
     sessionUpdateContext: "jarvix:session:update-context",
     permissionSet: "jarvix:permission:set",
     sessionRename: "jarvix:session:rename",
@@ -63,7 +65,7 @@ export type JarvixEventBatch = {
 };
 
 export type JarvixBridge = {
-    request(question: string, sessionId: string): Promise<void>;
+    request(question: string, sessionId: string, promptId?: string): Promise<void>;
     injectPrompt(
         question: string,
         sessionId: string,
@@ -96,6 +98,7 @@ export type JarvixBridge = {
     pickWorkingDirectories(): Promise<string[]>;
     pickWorkingDirectory(): Promise<string | null>;
     createSession(context?: JarvixSessionContext, permission?: PermissionMode): Promise<JarvixSession>;
+    forkSession(sessionId: string, selection: SessionMessageSelection): Promise<JarvixSession>;
     updateSessionContext(
         sessionId: string,
         context: JarvixSessionContext

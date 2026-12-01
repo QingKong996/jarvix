@@ -150,6 +150,13 @@
     },
     "transcript": {
         "generating": "生成中…",
+        "copyMessage": "复制消息",
+        "copied": "已复制",
+        "copyFailed": "复制失败",
+        "forkMessage": "从此消息创建子会话",
+        "forkTitle": "从此消息创建分支？",
+        "forkConfirm": "创建分支",
+        "forkFailed": "无法创建子会话",
         "process": {
             "label": "执行详情",
             "toolCalls_other": "{{count}} 次工具调用",

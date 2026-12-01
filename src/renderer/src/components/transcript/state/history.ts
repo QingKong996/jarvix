@@ -24,11 +24,12 @@ type HistoryToolCallLocation = {
 };
 
 /** Restore persisted messages as committed turns, in file order. */
-export function hydrateSession(messages: LlmMessage[]): CommittedTurn[] {
+export function hydrateSession(messages: LlmMessage[], messageIds?: readonly string[]): CommittedTurn[] {
     const turns: CommittedTurn[] = [];
     const toolCalls = new Map<string, HistoryToolCallLocation>();
     for (const [index, message] of messages.entries()) {
-        const id = `history-${index}`;
+        const messageId = messageIds?.[index];
+        const id = messageId ? `history:${messageId}` : `history-${index}`;
         if (message.role === "system" && message.context !== undefined) {
             continue;
         }
@@ -57,6 +58,7 @@ export function hydrateSession(messages: LlmMessage[]): CommittedTurn[] {
             }
             turns.push({
                 id,
+                messageId,
                 role: "user",
                 text: message.content,
                 blocks: [],
@@ -70,6 +72,7 @@ export function hydrateSession(messages: LlmMessage[]): CommittedTurn[] {
             const blocks = message.content.flatMap(toHistoryBlock);
             turns.push({
                 id,
+                messageId,
                 role: "assistant",
                 text: "",
                 blocks,
