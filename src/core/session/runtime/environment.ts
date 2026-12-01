@@ -1,5 +1,6 @@
 import type { LlmSystemMessage } from "../../../protocol/llm.ts";
 import type { PermissionMode } from "../../../protocol/permission.ts";
+import { localTimeSnapshot } from "../../../runtime/local-time.ts";
 
 export const SYSTEM_PROMPT = [
     "You are Jarvix, a coding agent running in the user's desktop environment.",
@@ -48,6 +49,7 @@ export function environmentContextFor(
     permission: PermissionMode,
     workingDirectories: readonly string[] = []
 ): LlmSystemMessage {
+    const { localTime, timeZone, epochMillis } = localTimeSnapshot();
     const access = permission === "full-access"
         ? [
             `- permission: ${permission}`,
@@ -74,8 +76,12 @@ export function environmentContextFor(
             "Access control:",
             ...access,
             ...workingDirectoriesLines,
+            "Time at capture:",
+            `- timestamp (Unix ms): ${epochMillis}`,
+            `- local time: ${localTime}`,
+            `- time zone: ${timeZone}`,
             "</environment_context>"
         ].join("\n"),
-        timestamp: Date.now()
+        timestamp: epochMillis
     };
 }

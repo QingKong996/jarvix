@@ -10,7 +10,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { AgentInstructions } from "./agent-instructions.ts";
 import { SkillCatalog } from "../../skills/skill-catalog.ts";
 import { DefaultContextManager } from "./context-manager.ts";
-import { ContextSnapshotTracker } from "./context-injection.ts";
+import { CONTEXT_SNAPSHOT_KEYS, ContextSnapshotTracker } from "./context-injection.ts";
 
 const testHome = vi.hoisted(() => ({ path: "" }));
 
@@ -26,7 +26,7 @@ beforeEach(() => {
     );
 });
 
-test("exposes skills, environment, and AGENTS.md as snapshot sources", () => {
+test("exposes environment, AGENTS.md, and skills as snapshot sources in order", () => {
     const root = mkdtempSync(join(tmpdir(), "jarvix-context-initial-"));
     const home = join(root, "home");
     const workspace = join(root, "workspace");
@@ -56,20 +56,55 @@ test("exposes skills, environment, and AGENTS.md as snapshot sources", () => {
 
         expect(context).toHaveLength(3);
         expect(context[0]).toMatchObject({
-            declaration: expect.stringContaining("skills"),
-            content: expect.stringContaining("<name>tdd</name>")
-        });
-        expect(context[1]).toMatchObject({
             declaration: expect.stringContaining("environment"),
             content: expect.stringContaining("<environment_context>")
         });
-        expect(context[2]).toMatchObject({
+        expect(context[1]).toMatchObject({
             declaration: expect.stringContaining("AGENTS.md"),
             content: expect.stringContaining("project rules")
+        });
+        expect(context[2]).toMatchObject({
+            declaration: expect.stringContaining("skills"),
+            content: expect.stringContaining("<name>tdd</name>")
         });
         expect(discover).toHaveBeenCalledTimes(1);
     } finally {
         rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test("captures local time without refreshing the environment when only time changes", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+        const manager = new DefaultContextManager(() => "auto-review");
+        const tracker = new ContextSnapshotTracker();
+        const source = (directory: string) => manager.contextSource(
+            CONTEXT_SNAPSHOT_KEYS.environment,
+            [directory]
+        )!;
+        const capturedAt = Date.parse("2026-03-15T12:34:56.789Z");
+        vi.setSystemTime(capturedAt);
+
+        const [initial] = tracker.initialize([source("C:\\workspace")]);
+        expect(initial?.timestamp).toBe(capturedAt);
+        expect(initial?.content).toContain(`- timestamp (Unix ms): ${capturedAt}`);
+        expect(initial?.content).toContain(`- time zone: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`);
+        const localTime = initial?.content.match(/^- local time: (.+)$/m)?.[1];
+        expect(localTime).toMatch(/[+-]\d{2}:\d{2}$/);
+        expect(Date.parse(localTime ?? "")).toBe(capturedAt);
+
+        const changedAt = capturedAt + 60_000;
+        vi.setSystemTime(changedAt);
+
+        expect(tracker.refresh([source("C:\\workspace")])).toEqual([]);
+        expect(tracker.refresh([source("C:\\other")])).toEqual([
+            expect.objectContaining({
+                content: expect.stringContaining(`- timestamp (Unix ms): ${changedAt}`),
+                timestamp: changedAt
+            })
+        ]);
+    } finally {
+        vi.useRealTimers();
     }
 });
 
