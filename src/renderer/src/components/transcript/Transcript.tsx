@@ -12,10 +12,12 @@ import { cn } from "cn";
 import { useCommitted, useInjected, useLive } from "./state/transcript-hooks.ts";
 import type { CommittedTurn, LiveTurn } from "./state/types.ts";
 import { CHAT_COLUMN, CONTENT_GUTTER } from "../../layout.ts";
+import { CopyMessageButton } from "./CopyMessageButton.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { ProcessGroup, type ProcessGroupEntry } from "./ProcessGroup.tsx";
 
 const TRANSCRIPT_GAP_PX = 12;
+const MESSAGE_ACTION_HEIGHT_PX = 28;
 const VIRTUALIZATION_ENABLED = typeof window !== "undefined"
     && typeof window.ResizeObserver === "function";
 
@@ -196,18 +198,22 @@ function TranscriptItemView({
             );
         case "user":
             return (
-                <div className="flex justify-end">
-                    <p className="max-w-[82%] self-end rounded-2xl bg-secondary px-4 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap text-secondary-foreground">
+                <div className="flex flex-col items-end gap-1">
+                    <p className="max-w-[82%] rounded-2xl bg-secondary px-4 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap text-secondary-foreground">
                         {item.text}
                     </p>
+                    <CopyMessageButton text={item.text} />
                 </div>
             );
         case "text":
             return (
-                <Markdown
-                    text={item.text}
-                    streaming={item.streaming}
-                />
+                <div className="flex flex-col gap-1">
+                    <Markdown
+                        text={item.text}
+                        streaming={item.streaming}
+                    />
+                    <CopyMessageButton text={item.text} />
+                </div>
             );
         case "error":
             return (
@@ -235,9 +241,9 @@ function estimateTranscriptItemSize(
         case "process":
             return concise ? 28 : 160;
         case "user":
-            return 64;
+            return 64 + MESSAGE_ACTION_HEIGHT_PX;
         case "text":
-            return 200;
+            return 200 + MESSAGE_ACTION_HEIGHT_PX;
         case "error":
             return 72;
         case "generating":

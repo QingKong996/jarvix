@@ -150,6 +150,9 @@
     },
     "transcript": {
         "generating": "Generating…",
+        "copyMessage": "Copy message",
+        "copied": "Copied",
+        "copyFailed": "Could not copy message",
         "process": {
             "label": "Execution details",
             "toolCalls_one": "{{count}} tool call",

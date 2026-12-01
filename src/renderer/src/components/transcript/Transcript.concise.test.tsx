@@ -80,7 +80,7 @@ const { committed } = vi.hoisted(() => ({
                 },
                 {
                     type: "text",
-                    text: "Final answer"
+                    text: "**Final answer**"
                 }
             ]
         }
@@ -137,6 +137,26 @@ test("keeps process groups expanded by default in complete mode", async () => {
     expect(await screen.findAllByText("执行详情")).toHaveLength(1);
     expect(await screen.findAllByText("思考过程")).toHaveLength(2);
     expect(screen.getByText("系统消息")).toBeTruthy();
+});
+
+test("copies user and assistant text without including process details", async () => {
+    const user = userEvent.setup();
+    render(
+        <I18nextProvider i18n={i18n}>
+            <Transcript sessionId="session-test" />
+        </I18nextProvider>
+    );
+
+    expect(await screen.findAllByText("思考过程")).toHaveLength(2);
+    const buttons = screen.getAllByRole("button", { name: "复制消息" });
+    expect(buttons).toHaveLength(2);
+
+    await user.click(buttons[0]!);
+    expect(await navigator.clipboard.readText()).toBe("User prompt");
+    expect(buttons[0]!.getAttribute("title")).toBe("已复制");
+
+    await user.click(buttons[1]!);
+    expect(await navigator.clipboard.readText()).toBe("**Final answer**");
 });
 
 test("allows manually collapsing a process group in complete mode", async () => {
