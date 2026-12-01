@@ -96,6 +96,8 @@ export async function runWithTimeout<T>(
 
 export type CollectedLlmText = {
     text: string;
+    completedText?: string;
+    truncated: boolean;
     message?: LlmAssistantMessage;
     usage?: LlmUsage;
     durationMs: number;
@@ -134,10 +136,13 @@ export async function collectLlmTextStream(
             throw new Error(event.message.errorMessage ?? options.streamErrorMessage);
         }
     }
-    const text = (output.trim() || completedText(completed, options.maxLength)).trim();
+    const completedOutput = completed ? completedText(completed, options.maxLength + 1) : undefined;
+    const text = output.trim() || completedOutput || "";
     const endedAt = performance.now();
     return {
-        text,
+        text: text.slice(0, options.maxLength).trim(),
+        completedText: completedOutput?.slice(0, options.maxLength).trim(),
+        truncated: receivedTextChars > options.maxLength || (completedOutput?.length ?? 0) > options.maxLength,
         message: completed,
         usage: completed?.usage,
         durationMs: Math.round(endedAt - startedAt),

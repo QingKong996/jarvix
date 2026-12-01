@@ -24,7 +24,7 @@ import {
     type AgentTurnFinished,
     type AgentTurnStarted
 } from "./observability/index.ts";
-import { SESSION_NAME_MAX_LENGTH, type JarvixGoalStatus } from "../protocol/session.ts";
+import type { JarvixGoalStatus } from "../protocol/session.ts";
 import { UPDATE_GOAL_TOOL } from "../protocol/tool.ts";
 import {
     availableSkillsContext,
@@ -120,7 +120,7 @@ function fakeLlm(reply: string, seen: LlmMessage[][]): LlmAdapter {
     };
 }
 
-function gatedLlm(seen: LlmMessage[][], gate: Promise<void>): LlmAdapter {
+function gatedLlm(seen: LlmMessage[][], gate: Promise<void>, replyOverride?: string): LlmAdapter {
     return {
         getModel: () => MODEL,
         stream(request) {
@@ -129,7 +129,7 @@ function gatedLlm(seen: LlmMessage[][], gate: Promise<void>): LlmAdapter {
                 message.role === "user" &&
                 message.context !== "system-reminder"
             ));
-            const reply = question?.role === "user" ? `reply:${question.content}` : "reply";
+            const reply = replyOverride ?? (question?.role === "user" ? `reply:${question.content}` : "reply");
             const message = assistantMessage(reply);
             return (async function* (): AsyncIterable<LlmStreamEvent> {
                 yield { type: "start" };
@@ -697,7 +697,7 @@ test("renames sessions manually and from the first user prompt", async () => {
     const directory = join(home.path, ".jarvix", "sessions");
     const requests: LlmMessage[][] = [];
     const jarvix = new Jarvix({
-        llm: fakeLlm('  **"Focused title".**  ', requests),
+        llm: fakeLlm('{"title":"Focused title"}', requests),
         config: TEST_CONFIG
     });
     const session = jarvix.createSession({}, SESSION_NAME);
@@ -747,12 +747,13 @@ test("records automatic naming as a separate observed run", async () => {
         llm: {
             getModel: () => MODEL,
             stream: () => (async function* (): AsyncIterable<LlmStreamEvent> {
-                yield { type: "text.delta", index: 0, delta: "Naming run" };
+                const reply = '{"title":"Naming run"}';
+                yield { type: "text.delta", index: 0, delta: reply };
                 await new Promise((resolve) => setTimeout(resolve, 3));
                 yield {
                     type: "done",
                     message: {
-                        ...assistantMessage("Naming run"),
+                        ...assistantMessage(reply),
                         usage: {
                             inputTokens: 3,
                             outputTokens: 5,
@@ -806,7 +807,7 @@ test("names released sessions without loading their full history", async () => {
     const directory = join(home.path, ".jarvix", "sessions");
     const requests: LlmMessage[][] = [];
     const jarvix = new Jarvix({
-        llm: fakeLlm("Stored prompt title", requests),
+        llm: fakeLlm('{"title":"Stored prompt title"}', requests),
         config: TEST_CONFIG
     });
     const session = jarvix.createSession({}, SESSION_NAME);
@@ -831,7 +832,7 @@ test("does not overwrite a title changed while automatic naming is in flight", a
         releaseName = resolve;
     });
     const jarvix = new Jarvix({
-        llm: gatedLlm(requests, nameGate),
+        llm: gatedLlm(requests, nameGate, '{"title":"Generated title"}'),
         config: TEST_CONFIG
     });
     const session = jarvix.createSession({}, SESSION_NAME);
@@ -882,16 +883,25 @@ test("times out session auto-naming when the provider stream stalls", async () =
     expect(jarvix.loadSession(session.meta.id)?.meta.name).toBe(SESSION_NAME);
 });
 
-test("bounds automatic naming output when a provider ignores max tokens", async () => {
+test("preserves the saved session name when automatic naming returns invalid JSON", async () => {
     home.path = join(base, "naming-output-bound-home");
+    const requests: LlmMessage[][] = [];
     const jarvix = new Jarvix({
-        llm: fakeLlm("x".repeat(100_000), []),
+        llm: fakeLlm(JSON.stringify({ title: "x".repeat(100_000) }), requests),
         config: TEST_CONFIG
     });
     const session = jarvix.createSession({}, SESSION_NAME);
+    const renamed = vi.fn();
+    jarvix.subscribe((event) => {
+        if (event.type === "session.renamed") renamed(event.name);
+    });
 
-    expect(await jarvix.autoNameSession(session.meta.id, "Name this session"))
-        .toBe("x".repeat(SESSION_NAME_MAX_LENGTH));
+    await expect(jarvix.autoNameSession(session.meta.id, "Name this session"))
+        .rejects.toThrow("The model returned an invalid session name");
+    expect(jarvix.loadSession(session.meta.id)?.meta.name).toBe(SESSION_NAME);
+    expect(loadSession(session.meta.id)?.meta.name).toBe(SESSION_NAME);
+    expect(renamed).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(1);
 });
 
 test("creates temporary sessions by default and validates explicit project context", () => {

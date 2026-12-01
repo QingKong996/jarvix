@@ -206,6 +206,11 @@ export type LlmProviderResponse = {
     retryAfterMs?: number;
 };
 
+export type LlmResponseSchema = {
+    name: string;
+    schema: Record<string, unknown>;
+};
+
 /** One assistant response request. */
 export type LlmRequest = {
     model: LlmModelRef;
@@ -214,6 +219,7 @@ export type LlmRequest = {
     reasoning?: LlmReasoningLevel;
     temperature?: number;
     maxTokens?: number;
+    responseSchema?: LlmResponseSchema;
     /** Provider credential. Adapters that resolve credentials themselves may ignore it. */
     apiKey?: string;
     tools?: readonly LlmToolDefinition[];

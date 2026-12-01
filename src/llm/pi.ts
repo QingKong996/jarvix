@@ -10,6 +10,7 @@ import type {
     Message,
     Model,
     Models,
+    SimpleStreamOptions,
     TextContent,
     ThinkingContent,
     Tool,
@@ -19,6 +20,7 @@ import type {
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import type { ProviderConfig } from "../protocol/providers.ts";
 import { configuredModels } from "./providers.ts";
+import { streamStructuredResponse } from "./structured-response.ts";
 import type {
     LlmAdapter,
     LlmAssistantMessage,
@@ -42,7 +44,6 @@ export type PiAdapterOptions = {
 /** Exposes pi-ai through the unified [`LlmAdapter`] contract. */
 export function createPiAdapter(options: PiAdapterOptions = {}): LlmAdapter {
     const models = options.models ?? builtinModels();
-    const baseFetch = options.fetch ?? globalThis.fetch;
     let previous: readonly ProviderConfig[] | undefined;
     let configured: Models | undefined;
     function collection(provider: string): Models {
@@ -67,32 +68,37 @@ export function createPiAdapter(options: PiAdapterOptions = {}): LlmAdapter {
                 throw new Error(`Unknown model: ${request.model.provider}/${request.model.id}`);
             }
 
-            return toLlmStream(
-                activeModels.streamSimple(model, toPiContext(request), {
-                    apiKey: request.apiKey,
+            const stream = (input: LlmRequest, onPayload?: SimpleStreamOptions["onPayload"]) => toLlmStream(
+                activeModels.streamSimple(model, toPiContext(input), {
+                    apiKey: input.apiKey,
                     // pi-ai's simple contract has no explicit "none" effort.
-                    reasoning: request.reasoning === "none" ? undefined : request.reasoning,
-                    temperature: request.temperature,
-                    maxTokens: request.maxTokens,
-                    signal: request.signal,
-                    fetch: instrumentedFetch(request, baseFetch)
+                    reasoning: input.reasoning === "none" ? undefined : input.reasoning,
+                    temperature: input.temperature,
+                    maxTokens: input.maxTokens,
+                    signal: input.signal,
+                    onPayload,
+                    fetch: instrumentedFetch(input, options.fetch)
                 })
             );
+            return request.responseSchema
+                ? streamStructuredResponse(request, request.responseSchema, model.api, stream)
+                : stream(request);
         }
     };
 }
 
 function instrumentedFetch(
     request: LlmRequest,
-    fallback: FetchFunction
+    fetch?: FetchFunction
 ): FetchFunction | undefined {
     if (
         !request.onProviderRequest
         && !request.onProviderResponse
         && !request.onProviderError
     ) {
-        return undefined;
+        return fetch;
     }
+    const fallback = fetch ?? globalThis.fetch;
     return async (input, init) => {
         notify(request.onProviderRequest);
         let response: Response;

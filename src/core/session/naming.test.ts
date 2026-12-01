@@ -1,5 +1,5 @@
-import { expect, test } from "vitest";
-import type { LlmAdapter } from "../llm/index.ts";
+import { expect, test, vi } from "vitest";
+import type { LlmAdapter, LlmRequest } from "../llm/index.ts";
 import type {
     LlmAssistantMessage,
     LlmModelInfo,
@@ -64,18 +64,10 @@ function replyLlm(text: string, streamText = text): LlmAdapter {
 }
 
 test.each([
-    [
-        "an English markdown label",
-        "# **Title: \"Fix the login race\"**。\nignored line",
-        "Fix the login race"
-    ],
-    [
-        "a Chinese markdown label",
-        "## 会话标题： “修复登录竞态”。",
-        "修复登录竞态"
-    ],
-    ["surrounding quotes", "\"Release checklist\"", "Release checklist"]
-])("normalizes %s", async (_label, response, expected) => {
+    ["a concise English title", '{"title":"Fix the login race"}', "Fix the login race"],
+    ["a formatted JSON object", ' \n{\n  "title": " 修复登录竞态 "\n}\n ', "修复登录竞态"],
+    ["the maximum title length", JSON.stringify({ title: "x".repeat(SESSION_NAME_MAX_LENGTH) }), "x".repeat(SESSION_NAME_MAX_LENGTH)]
+])("accepts %s", async (_label, response, expected) => {
     const name = await generateSessionName(
         replyLlm(response),
         CONFIG,
@@ -87,7 +79,7 @@ test.each([
 
 test("falls back to the completed assistant message when no text was streamed", async () => {
     const name = await generateSessionName(
-        replyLlm("  \"修复登录竞态\"  ", ""),
+        replyLlm('{"title":"修复登录竞态"}', ""),
         CONFIG,
         "修复登录竞态"
     );
@@ -95,9 +87,53 @@ test("falls back to the completed assistant message when no text was streamed", 
     expect(name).toBe("修复登录竞态");
 });
 
-test("rejects a response that contains no usable title", async () => {
-    await expect(generateSessionName(replyLlm(" \n ### \n "), CONFIG, "Name it"))
-        .rejects.toThrow("The model returned an empty session name");
+test("passes the title schema to the adapter", async () => {
+    const llm = replyLlm('{"title":"Login race"}');
+    const originalStream = llm.stream;
+    llm.stream = vi.fn((request: LlmRequest) => originalStream(request));
+
+    await expect(generateSessionName(llm, CONFIG, "Name it")).resolves.toBe("Login race");
+    expect(llm.stream).toHaveBeenCalledWith(expect.objectContaining({
+        responseSchema: {
+            name: "session_name",
+            schema: expect.objectContaining({
+                type: "object",
+                required: ["title"],
+                additionalProperties: false,
+                properties: { title: { type: "string", minLength: 1, maxLength: SESSION_NAME_MAX_LENGTH } }
+            })
+        }
+    }));
+});
+
+test("validates the completed message instead of accepting a valid streamed prefix", async () => {
+    const prefix = '{"title":"Login race"}';
+
+    await expect(generateSessionName(replyLlm(`${prefix}\nextra`, prefix), CONFIG, "Name it"))
+        .rejects.toThrow("The model returned an invalid session name");
+});
+
+test.each([
+    ["plain text", "Fix the login race"],
+    ["Markdown fences", '```json\n{"title":"Login race"}\n```'],
+    ["trailing commentary", '{"title":"Login race"}\nHere is your title'],
+    ["trailing commentary after the stream limit", '{"title":"Login race"}' + " ".repeat(5_000) + "extra"],
+    ["an extra field", '{"title":"Login race","summary":"Fix it"}'],
+    ["a missing title", '{}'],
+    ["a non-string title", '{"title":42}'],
+    ["a blank title", '{"title":"   "}'],
+    ["a multiline title", '{"title":"Login\\nRace"}'],
+    ["an overlong title", JSON.stringify({ title: "x".repeat(SESSION_NAME_MAX_LENGTH + 1) })]
+])("rejects %s", async (_label, response) => {
+    await expect(generateSessionName(replyLlm(response), CONFIG, "Name it"))
+        .rejects.toThrow("The model returned an invalid session name");
+});
+
+test("rejects output truncated in the completed message even if its prefix is valid JSON", async () => {
+    const output = '{"title":"Login race"}' + " ".repeat(5_000) + "extra";
+
+    await expect(generateSessionName(replyLlm(output, ""), CONFIG, "Name it"))
+        .rejects.toThrow("The model returned an invalid session name");
 });
 
 test("prefixes branch titles without splitting Unicode in a long parent title", () => {
