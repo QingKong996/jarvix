@@ -226,6 +226,60 @@ test("forks at the selected message and persists the immediate parent across rel
     }
 });
 
+test("forks from an interrupted reply and retains its text after reopening", async () => {
+    home.path = join(base, "interrupted-branch-home");
+    const partialText = "Already streamed";
+    const llm: LlmAdapter = {
+        getModel: () => MODEL,
+        stream: async function* ({ signal }) {
+            yield { type: "start" };
+            yield { type: "thinking.delta", index: 0, delta: "unfinished reasoning" };
+            yield { type: "text.delta", index: 1, delta: partialText };
+            if (!signal?.aborted) {
+                await new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve(), { once: true }));
+            }
+        }
+    };
+    const jarvix = new Jarvix({ llm, config: TEST_CONFIG });
+    const parentId = jarvix.createSession({}, "Interrupted parent").meta.id;
+    let interruptedMessageId: string | undefined;
+    const unsubscribe = jarvix.subscribe((event, sessionId) => {
+        if (sessionId === parentId && event.type === "text.delta") {
+            jarvix.stopRequest(parentId);
+        } else if (sessionId === parentId && event.type === "done") {
+            interruptedMessageId = event.messageId;
+        }
+    });
+    let selection;
+    try {
+        await jarvix.request("first question", parentId);
+        expect(interruptedMessageId).toEqual(expect.any(String));
+        selection = { messageId: interruptedMessageId!, blockIndex: 1 };
+        const child = jarvix.forkSession(parentId, selection);
+        expect(child.messages.at(-1)).toMatchObject({
+            role: "assistant",
+            stopReason: "stop",
+            content: [{ type: "text", text: partialText }]
+        });
+    } finally {
+        unsubscribe();
+        await jarvix.shutdown();
+    }
+
+    const restarted = new Jarvix({ llm, config: TEST_CONFIG });
+    try {
+        const parent = restarted.loadSession(parentId)!;
+        expect(parent.messageIds?.at(-1)).toBe(interruptedMessageId);
+        expect(parent.messages.at(-1)).toMatchObject({ stopReason: "aborted" });
+        expect(restarted.forkSession(parentId, selection).messages.at(-1)).toMatchObject({
+            stopReason: "stop",
+            content: [{ type: "text", text: partialText }]
+        });
+    } finally {
+        await restarted.shutdown();
+    }
+});
+
 test("persists each turn and resumes the stored history for the next request", async () => {
     home.path = join(base, "resume-home");
     const directory = join(home.path, ".jarvix", "sessions");

@@ -22,7 +22,8 @@ export function forkHistoryAt(
 
     const content = message.content.slice(0, blockIndex + 1);
     const hasToolCalls = message.content.some((block) => block.type === "toolCall");
-    if (content.length === message.content.length && !hasToolCalls && message.stopReason !== "toolUse") {
+    if (content.length === message.content.length && !hasToolCalls
+        && message.stopReason !== "toolUse" && message.stopReason !== "aborted") {
         return messages.slice(0, index + 1);
     }
 

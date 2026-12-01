@@ -64,7 +64,8 @@ export function transcriptReducer(state: TranscriptState, action: TranscriptActi
                     }
                 ],
                 live: { id: action.assistantId, blocks: [] },
-                injected: []
+                injected: [],
+                stoppedTurnId: undefined
             };
         case "turn.inject":
             return {
@@ -121,7 +122,8 @@ function applyEvent(state: TranscriptState, event: JarvixEvent): TranscriptState
         case "start":
             return state.live ? state : {
                 ...state,
-                live: { id: `stream-${state.committed.length}`, blocks: [] }
+                live: { id: `stream-${state.committed.length}`, blocks: [] },
+                stoppedTurnId: undefined
             };
         case "text.end":
         case "thinking.end":
@@ -239,12 +241,25 @@ function commitMessage(
 ): TranscriptState {
     const live = state.live;
     if (!live) {
-        return state;
+        if (!messageId) {
+            return state;
+        }
+        if (state.stoppedTurnId) {
+            const turnId = state.stoppedTurnId;
+            const committed = state.committed.map((turn) => turn.id === turnId
+                ? assistantTurn(turnId, message, messageId)
+                : turn);
+            return { ...state, committed, stoppedTurnId: undefined };
+        }
+        if (message.stopReason !== "aborted" || state.committed.some((turn) => turn.messageId === messageId)) {
+            return state;
+        }
     }
     return {
-        committed: [...state.committed, assistantTurn(live.id, message, messageId)],
+        committed: [...state.committed, assistantTurn(live?.id ?? `history:${messageId}`, message, messageId)],
         live: null,
-        injected: state.injected
+        injected: state.injected,
+        stoppedTurnId: undefined
     };
 }
 
@@ -304,6 +319,7 @@ function stopLive(state: TranscriptState): TranscriptState {
             reason: "aborted"
         }],
         live: null,
-        injected: []
+        injected: [],
+        stoppedTurnId: live.id
     };
 }

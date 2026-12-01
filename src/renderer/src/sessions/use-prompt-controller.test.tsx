@@ -11,7 +11,12 @@ import type {
     JarvixGoal,
     JarvixSessionContext
 } from "../../../protocol/session.ts";
-import { clearTranscriptSession } from "../components/transcript/state/transcript-store.ts";
+import {
+    activateTranscriptSession,
+    clearTranscriptSession,
+    getCommitted,
+    ingest
+} from "../components/transcript/state/transcript-store.ts";
 import { RequestEventGate } from "../request-event-gate.ts";
 import { usePromptController } from "./use-prompt-controller.ts";
 
@@ -91,4 +96,59 @@ test("runs requests concurrently when the user switches sessions", async () => {
         expect(setSessionRunning).toHaveBeenCalledWith("session-a", false);
         expect(setSessionRunning).toHaveBeenCalledWith("session-b", false);
     });
+});
+
+test("keeps the request running until a stopped reply can be committed for branching", async () => {
+    activateTranscriptSession("session-a", []);
+    let complete = (): void => undefined;
+    const bridge = {
+        request: vi.fn(() => new Promise<void>((resolve) => { complete = resolve; })),
+        stopRequest: vi.fn(async () => undefined)
+    } as unknown as JarvixBridge;
+    const setSessionRunning = vi.fn();
+    const requestEventGate = new RequestEventGate();
+    const { result } = renderHook(() => usePromptController({
+        bridge,
+        ready: true,
+        busy: false,
+        setBusy: vi.fn(),
+        activeSessionIdRef: { current: "session-a" },
+        selectionRevisionRef: { current: 0 },
+        sessionContextRef: { current: {} },
+        sessionPermissionRef: { current: DEFAULT_PERMISSION_MODE },
+        goalRef: { current: null },
+        setGoal: vi.fn(),
+        hasUserMessagesBySessionRef: { current: new Set(["session-a"]) },
+        requestEventGate,
+        activateSession: vi.fn(),
+        refreshSessions: vi.fn(async () => undefined),
+        setSessionRunning
+    }));
+
+    const sending = result.current.send("question");
+    await waitFor(() => expect(bridge.request).toHaveBeenCalled());
+    ingest("session-a", [{ type: "text.delta", index: 0, delta: "partial" }]);
+    await result.current.stop();
+    expect(bridge.stopRequest).toHaveBeenCalledWith("session-a");
+    expect(setSessionRunning.mock.calls).toEqual([["session-a", true]]);
+
+    ingest("session-a", requestEventGate.filter("session-a", [{
+        type: "done",
+        messageId: "saved-interrupted-reply",
+        message: {
+            role: "assistant",
+            provider: "test",
+            model: "test",
+            api: "test",
+            content: [{ type: "text", text: "partial" }],
+            usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0, cost: 0 },
+            stopReason: "aborted",
+            timestamp: 1
+        }
+    }]));
+    complete();
+    await sending;
+
+    expect(getCommitted().at(-1)).toMatchObject({ messageId: "saved-interrupted-reply", reason: "aborted" });
+    expect(setSessionRunning.mock.calls).toEqual([["session-a", true], ["session-a", false]]);
 });

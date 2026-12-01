@@ -48,4 +48,5 @@ export type TranscriptState = {
     committed: CommittedTurn[];
     live: LiveTurn | null;
     injected: CommittedTurn[];
+    stoppedTurnId?: string;
 };
