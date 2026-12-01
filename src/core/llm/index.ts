@@ -12,3 +12,4 @@ export {
     type ResolvedLlmTarget,
     type TimeoutOutcome
 } from "./resolve.ts";
+export { defineStructuredOutput, requestStructuredOutput } from "./structured-output.ts";
