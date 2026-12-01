@@ -21,6 +21,7 @@ import { Sidebar } from "./components/sidebar/Sidebar.tsx";
 import { Transcript } from "./components/transcript/Transcript.tsx";
 import { Button } from "./components/ui/button.tsx";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "./components/ui/resizable.tsx";
+import { WindowTitleBar } from "./components/WindowTitleBar.tsx";
 import { useSessions } from "./use-sessions.ts";
 import type { JarvixConfig } from "../../protocol/config.ts";
 import type { JarvixPathCompletionResult } from "../../protocol/path-completion.ts";
@@ -250,9 +251,10 @@ export function App() {
             <div
                 data-testid="app-shell"
                 data-busy={busy || !ready ? "true" : "false"}
-                className="relative flex h-full overflow-hidden"
+                className="flex h-full flex-col overflow-hidden"
             >
-                <div className="min-w-0 flex-1">
+                <WindowTitleBar />
+                <div className="relative min-h-0 flex-1">
                     <ResizablePanelGroup
                         id={LAYOUT_ID}
                         orientation="horizontal"
@@ -295,30 +297,22 @@ export function App() {
                             className="overflow-hidden"
                         >
                             <main className="relative flex h-full min-h-0 min-w-0 flex-col bg-background">
-                                <AnimatePresence initial={false}>
-                                    {!rightSidebarOpen ? (
-                                        <motion.div
-                                            key="right-sidebar-open"
-                                            initial={{ opacity: 0, scale: 0.94 }}
-                                            animate={{ opacity: 1, scale: 1 }}
-                                            exit={{ opacity: 0, scale: 0.94 }}
-                                            className="absolute top-3 right-3 z-10"
+                                {!rightSidebarOpen ? (
+                                    <div className="absolute top-3 right-3 z-10">
+                                        <Button
+                                            ref={rightSidebarTriggerRef}
+                                            type="button"
+                                            variant="muted"
+                                            size="icon-sm"
+                                            aria-label={t("rightSidebar.open")}
+                                            title={t("rightSidebar.open")}
+                                            onClick={openRightSidebar}
+                                            data-testid="right-sidebar-open"
                                         >
-                                            <Button
-                                                ref={rightSidebarTriggerRef}
-                                                type="button"
-                                                variant="muted"
-                                                size="icon-sm"
-                                                aria-label={t("rightSidebar.open")}
-                                                title={t("rightSidebar.open")}
-                                                onClick={openRightSidebar}
-                                                data-testid="right-sidebar-open"
-                                            >
-                                                <PanelRightOpen />
-                                            </Button>
-                                        </motion.div>
-                                    ) : null}
-                                </AnimatePresence>
+                                            <PanelRightOpen />
+                                        </Button>
+                                    </div>
+                                ) : null}
                                 <Transcript
                                     sessionId={activeSessionId}
                                     concise={config?.conciseTranscript === true}
@@ -366,23 +360,23 @@ export function App() {
                             />
                         ) : null}
                     </ResizablePanelGroup>
+                    <AnimatePresence>
+                        {rightSidebarOpen && !rightSidebarInPanel ? (
+                            <RightSidebar
+                                key="right-sidebar-overlay"
+                                variant="overlay"
+                                tabs={rightSidebarTabs}
+                                sessionId={activeSessionId}
+                                providerContextRevision={providerContextRevision}
+                                contextUsage={contextUsage}
+                                config={config}
+                                sessions={sessions}
+                                onConfigChange={handleConfigChange}
+                                onClose={closeRightSidebar}
+                            />
+                        ) : null}
+                    </AnimatePresence>
                 </div>
-                <AnimatePresence>
-                    {rightSidebarOpen && !rightSidebarInPanel ? (
-                        <RightSidebar
-                            key="right-sidebar-overlay"
-                            variant="overlay"
-                            tabs={rightSidebarTabs}
-                            sessionId={activeSessionId}
-                            providerContextRevision={providerContextRevision}
-                            contextUsage={contextUsage}
-                            config={config}
-                            sessions={sessions}
-                            onConfigChange={handleConfigChange}
-                            onClose={closeRightSidebar}
-                        />
-                    ) : null}
-                </AnimatePresence>
             </div>
 
             <AnimatePresence>
