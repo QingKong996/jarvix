@@ -35,6 +35,7 @@ import {
     type PermissionReviewModel,
     type Theme
 } from "../../protocol/config.ts";
+import { webSearchConfigSchema } from "../../protocol/web-search.ts";
 
 export type ConfigDefaults = {
     language: Language;
@@ -194,6 +195,7 @@ function configSchema(defaults: ConfigDefaults) {
                 (providers) => new Set(providers.map((provider) => provider.id)).size === providers.length,
                 "Duplicate provider IDs"
             ).optional(),
+            webSearch: webSearchConfigSchema.optional(),
             selectedModel: modelSelectionSchema.optional(),
             reasoning: z.enum(REASONING_LEVELS).optional(),
             permissionReviewModel: permissionReviewModelSchema
@@ -222,6 +224,7 @@ function configSchema(defaults: ConfigDefaults) {
             language,
             theme,
             providers,
+            webSearch,
             selectedModel,
             reasoning,
             permissionReviewModel,
@@ -248,6 +251,9 @@ function configSchema(defaults: ConfigDefaults) {
             );
             return {
                 ...(providers ? { providers } : {}),
+                ...(webSearch && (webSearch.searchProvider || webSearch.fetchProvider || webSearch.apiKeys)
+                    ? { webSearch }
+                    : {}),
                 ...(nextSelection ? { selectedModel: nextSelection } : {}),
                 ...(nextReasoning ? { reasoning: nextReasoning } : {}),
                 ...(nextPermissionReviewModel

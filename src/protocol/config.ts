@@ -1,6 +1,7 @@
 import type { JarvixSkillSettings } from "./skill.ts";
 
 import type { ModelSelection, ProviderConfig, ReasoningLevel } from "./providers.ts";
+import type { WebSearchConfig } from "./web-search.ts";
 
 export const MCP_SERVER_TRANSPORTS = ["stdio", "http", "sse"] as const;
 
@@ -88,6 +89,7 @@ export type PermissionReviewModel =
 /** Config data object shared across IPC, the core runtime and the main-process store. */
 export type JarvixConfig = {
     providers?: ProviderConfig[];
+    webSearch?: WebSearchConfig;
     selectedModel?: ModelSelection;
     reasoning?: ReasoningLevel;
     /** Model used for automatic permission review. Defaults to the session model. */

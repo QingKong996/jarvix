@@ -2,9 +2,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, expect, test, vi } from "vitest";
 import { i18n } from "../../../../../i18n/index.ts";
-import type {
-    ToolCallEndReason,
-    ToolCallViewData
+import {
+    WEB_SEARCH_TOOL,
+    type ToolCallEndReason,
+    type ToolCallViewData,
+    type WebSearchView
 } from "../../../../../protocol/tool.ts";
 import { ToolCallBlock } from "./ToolCallBlock.tsx";
 
@@ -114,4 +116,47 @@ test("keeps completed image results expanded", () => {
 
     expect(html).toContain("shot.png");
     expect(html).toContain("data:image/png;base64,AAAA");
+});
+
+const searchView: WebSearchView = {
+    kind: "web.search",
+    query: "Jarvix release notes",
+    provider: null,
+    results: [],
+    output: "",
+    status: "running"
+};
+
+test("renders a completed web search as a list of safe, clickable results", () => {
+    const html = renderTool({
+        ...searchView,
+        provider: "deepseek",
+        results: [
+            { title: "Release notes", url: "https://example.com/releases", snippet: "New search tools" },
+            { title: "Unsafe result", url: "javascript:void(0)", snippet: "" }
+        ],
+        status: "completed"
+    }, "exited", WEB_SEARCH_TOOL);
+
+    expect(html).toContain('data-slot="web-search-tool"');
+    expect(html).toContain("Jarvix release notes");
+    expect(html).toContain("DeepSeek");
+    expect(html).toContain("1 条结果");
+    expect(html).toContain("Release notes");
+    expect(html).toContain("New search tools");
+    expect(html).toContain('href="https://example.com/releases" target="_blank" rel="noopener noreferrer"');
+    expect(html).not.toContain("Unsafe result");
+    expect(html).not.toContain("<pre");
+});
+
+test("shows running, empty and failed searches without generic JSON output", () => {
+    const running = renderTool(searchView, null, WEB_SEARCH_TOOL);
+    const empty = renderTool({ ...searchView, status: "completed" }, "exited", WEB_SEARCH_TOOL);
+    const failed = renderTool({ ...searchView, status: "failed", output: "Provider unavailable" }, "exited", WEB_SEARCH_TOOL);
+
+    expect(running).toContain('role="status"');
+    expect(running).toContain("搜索中…");
+    expect(empty).toContain("未找到结果");
+    expect(failed).toContain('role="alert"');
+    expect(failed).toContain("Provider unavailable");
 });

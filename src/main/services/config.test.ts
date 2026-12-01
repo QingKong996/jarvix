@@ -147,6 +147,55 @@ test("saveConfig and loadConfig round-trip the config data object", () => {
     expect(readdirSync(paths.directory)).toEqual(["config.json"]);
 });
 
+test("persists independent web search and fetch providers and validates their credentials", () => {
+    const paths = configPaths(join(base, "web-search"));
+    const apiKeys = { brave: "brave-test-key", tavily: "tavily-test-key", deepseek: "fixture-deepseek-key" };
+
+    saveConfig({ webSearch: {
+        searchProvider: "brave",
+        fetchProvider: "deepseek",
+        apiKeys: { ...apiKeys, deepseek: " fixture-deepseek-key " }
+    } }, paths, defaults);
+    expect(loadConfig(paths, defaults).webSearch).toEqual({ searchProvider: "brave", fetchProvider: "deepseek", apiKeys });
+
+    saveConfig({ webSearch: { fetchProvider: "deepseek", apiKeys } }, paths, defaults);
+    expect(loadConfig(paths, defaults).webSearch).toEqual({ fetchProvider: "deepseek", apiKeys });
+    expect(parseConfig({ webSearch: { fetchProvider: "direct" } }, defaults).webSearch).toEqual({ fetchProvider: "direct" });
+    expect(parseConfig({ webSearch: { apiKeys: {} } }, defaults)).not.toHaveProperty("webSearch");
+    expect(() => parseConfig({ webSearch: { searchProvider: "tavily" } }, defaults)).toThrow(/webSearch.searchProvider/);
+    expect(() => parseConfig({ webSearch: { searchProvider: "brave", fetchProvider: "deepseek", apiKeys: { brave: apiKeys.brave } } }, defaults))
+        .toThrow(/webSearch.fetchProvider/);
+    expect(() => parseConfig({ webSearch: { fetchProvider: "brave", apiKeys } }, defaults)).toThrow(/webSearch.fetchProvider/);
+});
+
+test("round-trips AnySearch in anonymous mode independently of its tool selections", () => {
+    const paths = configPaths(join(base, "web-anysearch"));
+    const apiKeys = { anysearch: "" };
+
+    saveConfig({ webSearch: { apiKeys: { anysearch: "   " } } }, paths, defaults);
+    expect(loadConfig(paths, defaults).webSearch).toEqual({ apiKeys });
+
+    const selections = { searchProvider: "anysearch", fetchProvider: "anysearch" } as const;
+    saveConfig({ webSearch: selections }, paths, defaults);
+    expect(loadConfig(paths, defaults).webSearch).toEqual({ ...selections, apiKeys });
+
+    expect(parseConfig({ webSearch: { apiKeys: { anysearch: " fixture-anysearch-key " } } }, defaults).webSearch)
+        .toEqual({ apiKeys: { anysearch: "fixture-anysearch-key" } });
+    expect(() => parseConfig({ webSearch: { apiKeys: { anysearch: "invalid key" } } }, defaults))
+        .toThrow(/webSearch.apiKeys.anysearch/);
+    expect(() => parseConfig({ webSearch: { apiKeys: { tavily: "" } } }, defaults))
+        .toThrow(/webSearch.apiKeys.tavily/);
+});
+
+test("migrates the old web provider setting without changing how either tool connects", () => {
+    const apiKeys = { brave: "brave-test-key", deepseek: "fixture-deepseek-key" };
+
+    expect(parseConfig({ webSearch: { provider: "deepseek", apiKeys } }, defaults).webSearch)
+        .toEqual({ searchProvider: "deepseek", fetchProvider: "deepseek", apiKeys });
+    expect(parseConfig({ webSearch: { provider: "brave", apiKeys } }, defaults).webSearch)
+        .toEqual({ searchProvider: "brave", apiKeys });
+});
+
 test("round-trips the context compaction threshold and rejects invalid values", () => {
     expect(parseConfig({
         contextCompactionThreshold: 32_000

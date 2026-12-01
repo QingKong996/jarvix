@@ -1,4 +1,5 @@
 import type { LlmJsonObject } from "./llm.ts";
+import { webSearchResultsSchema, type WebSearchResults } from "./web-search.ts";
 
 export const APPLY_PATCH_TOOL = "apply_patch";
 export const EXEC_COMMAND_TOOL = "exec_command";
@@ -6,6 +7,8 @@ export const WRITE_STDIN_TOOL = "write_stdin";
 export const LOCAL_TIME_TOOL = "get_local_time";
 export const SLEEP_TOOL = "sleep";
 export const VIEW_IMAGE_TOOL = "view_image";
+export const WEB_SEARCH_TOOL = "web_search";
+export const WEB_FETCH_TOOL = "web_fetch";
 export const UPDATE_GOAL_TOOL = "update_goal";
 export const FINISH_GOAL_TOOL = "finish_goal";
 
@@ -102,6 +105,12 @@ export type ViewImageView = {
     status: ToolCallStatus;
 };
 
+export type WebSearchView = WebSearchResults & {
+    kind: "web.search";
+    output: string;
+    status: ToolCallStatus;
+};
+
 export type GenericToolView = {
     kind: "generic";
     name: string;
@@ -115,6 +124,7 @@ export type ToolCallViewData =
     | ApplyPatchView
     | TimeToolCallViewData
     | ViewImageView
+    | WebSearchView
     | GenericToolView;
 
 export type ToolCallOutputDelta =
@@ -225,6 +235,15 @@ export function createToolCallViewData(
                 output: "",
                 status
             };
+        case WEB_SEARCH_TOOL:
+            return {
+                kind: "web.search",
+                query: stringArgument(arguments_.query).trim(),
+                provider: null,
+                results: [],
+                output: "",
+                status
+            };
         default:
             return createGenericToolCallViewData(name, arguments_, status);
     }
@@ -276,6 +295,8 @@ export function isToolCallViewData(value: unknown): value is ToolCallViewData {
             return typeof value.path === "string"
                 && typeof value.mimeType === "string"
                 && typeof value.imageUrl === "string";
+        case "web.search":
+            return webSearchResultsSchema.safeParse(value).success;
         default:
             return false;
     }

@@ -359,10 +359,18 @@
         "writeStdin": "写入 Shell",
         "applyPatch": "修改文件",
         "viewImage": "查看图片",
+        "webSearch": "搜索网页",
+        "webFetch": "读取网页",
         "localTime": "本地时间",
         "sleep": "等待",
         "updateGoal": "更新目标",
         "finishGoal": "结束目标",
+        "webSearchDetails": {
+            "searching": "搜索中…",
+            "resultList": "搜索结果",
+            "results_zero": "未找到结果",
+            "results_other": "{{count}} 条结果"
+        },
         "localTimeDetails": {
             "utcOffset": "UTC 偏移",
             "unixTimestamp": "Unix 时间戳"
@@ -394,10 +402,24 @@
         "sections": {
             "model": "模型",
             "advanced": "高级",
+            "webSearch": "网页工具",
             "skills": "技能",
             "mcp": "MCP",
             "archived": "已归档",
             "general": "通用"
+        },
+        "webSearch": {
+            "provider": "供应商",
+            "search": "搜索",
+            "fetch": "读取",
+            "actions": "操作",
+            "searchNamed": "{{name}} 网页搜索",
+            "fetchNamed": "{{name}} 网页读取",
+            "addProvider": "添加供应商",
+            "chooseProvider": "选择供应商",
+            "anonymousApiKeyHint": "留空即可匿名使用 AnySearch。匿名请求按 IP 限流，并受每日免费额度限制。",
+            "invalidApiKey": "请输入有效的 API Key。",
+            "invalidConfig": "请为各个选中的供应商填写有效的 API Key。"
         },
         "archived": {
             "title": "已归档会话",

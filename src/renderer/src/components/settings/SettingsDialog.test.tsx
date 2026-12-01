@@ -275,6 +275,161 @@ test("switches settings sections and renders archived sessions", async () => {
     expect(screen.getByText("Old investigation")).toBeTruthy();
 });
 
+test("adds a provider from the dialog and switches supported web capabilities independently", async () => {
+    const user = userEvent.setup();
+    renderDialog(vi.fn(), vi.fn(), {
+        ...config,
+        webSearch: { searchProvider: "brave", apiKeys: { brave: "brave-test-key" } }
+    });
+
+    await user.click(screen.getByRole("button", { name: "网页工具" }));
+    const webTools = within(screen.getByRole("region", { name: "网页工具" }));
+    const providers = within(webTools.getByRole("table", { name: "已添加的供应商" }));
+    expect(providers.getByRole("columnheader", { name: "搜索" })).toBeTruthy();
+    expect(providers.getByRole("columnheader", { name: "读取" })).toBeTruthy();
+    const brave = within(providers.getByRole("row", { name: /Brave Search/ }));
+    expect(brave.getByRole("switch", { name: "Brave Search 网页搜索", checked: true })).toBeTruthy();
+    expect(brave.getAllByRole("switch")).toHaveLength(1);
+    expect(webTools.queryByLabelText(/API Key/)).toBeNull();
+
+    await user.click(webTools.getByRole("button", { name: "添加供应商" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "添加供应商" }));
+    const provider = dialog.getByRole("combobox", { name: "供应商" });
+    const key = dialog.getByLabelText<HTMLInputElement>("API Key");
+    const saveProvider = dialog.getByRole<HTMLButtonElement>("button", { name: "保存" });
+    expect(key.disabled).toBe(true);
+    expect(saveProvider.disabled).toBe(true);
+    await user.click(provider);
+    const options = within(await screen.findByRole("listbox"));
+    expect(options.queryByRole("option", { name: "Brave Search" })).toBeNull();
+    await user.click(options.getByRole("option", { name: "Tavily" }));
+    await user.type(key, "fixture-tavily-key");
+    await user.click(provider);
+    await user.click(await screen.findByRole("option", { name: "DeepSeek" }));
+    expect(key.getAttribute("type")).toBe("password");
+    expect(key.value).toBe("");
+    await user.click(saveProvider);
+    expect((await dialog.findByRole("alert")).textContent).toContain("API Key");
+    await user.type(key, " fixture-deepseek-key ");
+    await user.click(saveProvider);
+    expect(setConfig).not.toHaveBeenCalled();
+    expect(webTools.queryByLabelText(/API Key/)).toBeNull();
+
+    const deepSeek = within(providers.getByRole("row", { name: /DeepSeek/ }));
+    const braveSearch = brave.getByRole("switch", { name: "Brave Search 网页搜索" });
+    const deepSeekSearch = deepSeek.getByRole("switch", { name: "DeepSeek 网页搜索" });
+    const deepSeekFetch = deepSeek.getByRole("switch", { name: "DeepSeek 网页读取" });
+    await user.click(deepSeekFetch);
+    expect(braveSearch.getAttribute("aria-checked")).toBe("true");
+    await user.click(deepSeekSearch);
+    expect(braveSearch.getAttribute("aria-checked")).toBe("false");
+    expect(deepSeekFetch.getAttribute("aria-checked")).toBe("true");
+    await user.click(deepSeekFetch);
+    expect(deepSeekSearch.getAttribute("aria-checked")).toBe("true");
+    expect(deepSeekFetch.getAttribute("aria-checked")).toBe("false");
+    await user.click(deepSeekFetch);
+    await user.click(deepSeekSearch);
+    submitSettingsForm();
+
+    await waitFor(() => {
+        expect(setConfig).toHaveBeenCalledWith(expect.objectContaining({
+            webSearch: {
+                fetchProvider: "deepseek",
+                apiKeys: { brave: "brave-test-key", deepseek: "fixture-deepseek-key" }
+            }
+        }));
+    });
+});
+
+test("preserves a cancelled web provider edit and resets both selections when it is removed", async () => {
+    const user = userEvent.setup();
+    renderDialog(vi.fn(), vi.fn(), {
+        ...config,
+        webSearch: {
+            searchProvider: "deepseek",
+            fetchProvider: "deepseek",
+            apiKeys: { deepseek: "fixture-deepseek-key", tavily: "fixture-tavily-key" }
+        }
+    });
+
+    await user.click(screen.getByRole("button", { name: "网页工具" }));
+    const webTools = within(screen.getByRole("region", { name: "网页工具" }));
+    await user.click(webTools.getByRole("button", { name: "编辑 DeepSeek" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "DeepSeek" }));
+    const key = dialog.getByLabelText<HTMLInputElement>("API Key");
+    expect(key.value).toBe("fixture-deepseek-key");
+    await user.clear(key);
+    await user.click(dialog.getByRole("button", { name: "取消" }));
+
+    await user.click(webTools.getByRole("button", { name: "编辑 DeepSeek" }));
+    const reopened = within(await screen.findByRole("dialog", { name: "DeepSeek" }));
+    expect(reopened.getByLabelText<HTMLInputElement>("API Key").value).toBe("fixture-deepseek-key");
+    await user.click(reopened.getByRole("button", { name: "取消" }));
+    await user.click(webTools.getByRole("button", { name: "删除 DeepSeek" }));
+
+    const remaining = webTools.getAllByRole("switch");
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]?.getAttribute("aria-checked")).toBe("false");
+    await user.click(webTools.getByRole("button", { name: "添加供应商" }));
+    const addDialog = within(await screen.findByRole("dialog", { name: "添加供应商" }));
+    await user.click(addDialog.getByRole("combobox", { name: "供应商" }));
+    expect(await screen.findByRole("option", { name: "DeepSeek" })).toBeTruthy();
+    await user.keyboard("{Escape}");
+    await user.click(addDialog.getByRole("button", { name: "取消" }));
+    submitSettingsForm();
+
+    await waitFor(() => {
+        expect(setConfig).toHaveBeenCalledWith(expect.objectContaining({
+            webSearch: { apiKeys: { tavily: "fixture-tavily-key" } }
+        }));
+    });
+});
+
+test("disables adding web providers when every provider is configured", async () => {
+    const user = userEvent.setup();
+    renderDialog(vi.fn(), vi.fn(), {
+        ...config,
+        webSearch: {
+            apiKeys: { brave: "brave-test-key", tavily: "fixture-tavily-key", deepseek: "fixture-deepseek-key", anysearch: "" }
+        }
+    });
+
+    await user.click(screen.getByRole("button", { name: "网页工具" }));
+    const addProvider = screen.getByRole<HTMLButtonElement>("button", { name: "添加供应商" });
+    expect(addProvider.disabled).toBe(true);
+});
+
+test("adds AnySearch with no key and keeps both tool switches opt-in", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+
+    await user.click(screen.getByRole("button", { name: "网页工具" }));
+    const webTools = within(screen.getByRole("region", { name: "网页工具" }));
+    const addProvider = webTools.getByRole("button", { name: "添加供应商" });
+    await user.click(addProvider);
+    const dialog = within(await screen.findByRole("dialog", { name: "添加供应商" }));
+    await user.click(dialog.getByRole("combobox", { name: "供应商" }));
+    await user.click(await screen.findByRole("option", { name: "AnySearch" }));
+
+    const key = dialog.getByLabelText<HTMLInputElement>("API Key");
+    expect(key.required).toBe(false);
+    expect(key.value).toBe("");
+    expect(dialog.getByText(/留空即可匿名使用 AnySearch/).id).toBe(key.getAttribute("aria-describedby"));
+    await user.click(dialog.getByRole("button", { name: "保存" }));
+
+    const anySearch = within(webTools.getByRole("row", { name: /AnySearch/ }));
+    const searchSwitch = anySearch.getByRole("switch", { name: "AnySearch 网页搜索", checked: false });
+    anySearch.getByRole("switch", { name: "AnySearch 网页读取", checked: false });
+    await user.click(searchSwitch);
+    submitSettingsForm();
+
+    await waitFor(() => {
+        expect(setConfig).toHaveBeenCalledWith(expect.objectContaining({
+            webSearch: { searchProvider: "anysearch", apiKeys: { anysearch: "" } }
+        }));
+    });
+});
+
 test("blocks saving an invalid compaction threshold", async () => {
     const user = userEvent.setup();
     renderDialog();

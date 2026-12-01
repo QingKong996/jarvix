@@ -6,11 +6,14 @@ import type {
     LlmAssistantMessage,
     LlmMessage,
     LlmModelInfo,
+    LlmRequest,
     LlmStreamEvent,
     LlmToolCallBlock
 } from "../protocol/llm.ts";
 import type { LlmAdapter } from "../core/llm/index.ts";
 import { providerConfigSchema } from "../protocol/providers.ts";
+import { LOCAL_TIME_TOOL, WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from "../protocol/tool.ts";
+import type { WebSearchConfig } from "../protocol/web-search.ts";
 import { Jarvix } from "../core/index.ts";
 import type { ToolManager } from "./tools/tool-manager.ts";
 import { createGenericToolCallViewData } from "./tools/tool-view.ts";
@@ -154,6 +157,97 @@ test("registers and unloads a manager for loaded and new sessions", async () => 
             content: "Unknown tool: external_echo"
         }));
         expect(await jarvix.unregisterToolManager("external")).toBe(false);
+    } finally {
+        jarvix.dispose();
+    }
+});
+
+test("updates the available web tools in an existing session after saving settings", async () => {
+    home.path = join(base, "web-tools-home");
+    const apiKeys = { brave: "brave-test-key", deepseek: "fixture-deepseek-key" };
+    const seen: string[][] = [];
+    const jarvix = new Jarvix({
+        config: TEST_CONFIG,
+        llm: {
+            getModel: () => MODEL,
+            stream(request) {
+                seen.push(request.tools?.map(({ name }) => name) ?? []);
+                return streamMessage(assistantMessage([{ type: "text", text: "done" }]));
+            }
+        }
+    });
+
+    try {
+        const session = jarvix.createSession({}, "Web tools", "full-access");
+        await jarvix.request("Read a page", session.meta.id);
+        jarvix.setConfig({
+            ...TEST_CONFIG,
+            webSearch: { searchProvider: "brave", apiKeys }
+        });
+        await jarvix.request("Search the web", session.meta.id);
+        jarvix.setConfig({ ...TEST_CONFIG, webSearch: { fetchProvider: "deepseek", apiKeys } });
+        await jarvix.request("Read another page", session.meta.id);
+        jarvix.setConfig({ ...TEST_CONFIG, webSearch: { apiKeys } });
+        await jarvix.request("Continue without web tools", session.meta.id);
+
+        expect(seen.map((names) => names.filter((name) => name === WEB_SEARCH_TOOL || name === WEB_FETCH_TOOL)))
+            .toEqual([[], [WEB_SEARCH_TOOL], [WEB_FETCH_TOOL], []]);
+    } finally {
+        jarvix.dispose();
+    }
+});
+
+test("sends additions, replacements, and removals of web tools during an active run", async () => {
+    home.path = join(base, "web-tool-deltas-home");
+    const apiKeys = { brave: "brave-test-key", deepseek: "fixture-deepseek-key" };
+    const settings: WebSearchConfig[] = [
+        { searchProvider: "anysearch", fetchProvider: "anysearch", apiKeys: { ...apiKeys, anysearch: "" } },
+        { searchProvider: "deepseek", apiKeys },
+        { apiKeys: { ...apiKeys, anysearch: "" } }
+    ];
+    const requests: LlmRequest[] = [];
+    const jarvix = new Jarvix({
+        config: TEST_CONFIG,
+        llm: {
+            getModel: () => MODEL,
+            stream(request): AsyncIterable<LlmStreamEvent> {
+                requests.push(request);
+                const webSearch = settings[requests.length - 1];
+                if (!webSearch) {
+                    return streamMessage(assistantMessage([{ type: "text", text: "done" }]));
+                }
+                jarvix.setConfig({ ...TEST_CONFIG, webSearch });
+                return streamMessage(assistantMessage([{
+                    type: "toolCall",
+                    id: `local-time-${requests.length}`,
+                    name: LOCAL_TIME_TOOL,
+                    arguments: {}
+                }], "toolUse"));
+            }
+        }
+    });
+
+    try {
+        const session = jarvix.createSession({}, "Web tool deltas", "full-access");
+        await jarvix.request("Continue while web settings change", session.meta.id);
+
+        expect(requests.map(({ tools }) => tools?.filter(({ name }) => name === WEB_SEARCH_TOOL || name === WEB_FETCH_TOOL)))
+            .toEqual([[], [], [], []]);
+        const [enabled, replaced, disabled] = requests.slice(1).map(({ messages }) => messages.at(-1));
+        expect(enabled).toMatchObject({
+            role: "system",
+            toolsAdded: [{ name: WEB_SEARCH_TOOL }, { name: WEB_FETCH_TOOL }]
+        });
+        expect(replaced).toMatchObject({
+            role: "system",
+            toolsAdded: [{ name: WEB_SEARCH_TOOL, parameters: { properties: { query: { maxLength: 128 } } } }],
+            toolsRemoved: [{ name: WEB_SEARCH_TOOL }, { name: WEB_FETCH_TOOL }]
+        });
+        expect(disabled).toMatchObject({
+            role: "system",
+            toolsRemoved: [{ name: WEB_SEARCH_TOOL }]
+        });
+        expect(disabled).not.toHaveProperty("toolsAdded");
     } finally {
         jarvix.dispose();
     }
