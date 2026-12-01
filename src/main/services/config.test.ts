@@ -196,34 +196,63 @@ test("migrates the old web provider setting without changing how either tool con
         .toEqual({ searchProvider: "brave", apiKeys });
 });
 
-test("round-trips the context compaction threshold and rejects invalid values", () => {
+test("round-trips the context compaction percentage and rejects invalid values", () => {
     expect(parseConfig({
-        contextCompactionThreshold: 32_000
+        contextCompactionThresholdPercent: 100
     }, defaults)).toMatchObject({
         language: "zh",
         theme: "dark",
-        contextCompactionThreshold: 32_000
+        contextCompactionThresholdPercent: 100
     });
     expect(parseConfig({}, defaults)).not.toHaveProperty(
-        "contextCompactionThreshold"
+        "contextCompactionThresholdPercent"
     );
-    for (const invalid of [0, -1, 1.5, "1000", null]) {
+    for (const invalid of [0, -1, 100.1, "10", null]) {
         expect(() => parseConfig({
-            contextCompactionThreshold: invalid
-        }, defaults)).toThrow(/Invalid config/);
+            contextCompactionThresholdPercent: invalid
+        }, defaults)).toThrow(/contextCompactionThresholdPercent/);
     }
 
     const paths = configPaths(join(base, "compaction-threshold"));
     saveConfig({
         language: "en",
         theme: "light",
-        contextCompactionThreshold: 24_000
+        contextCompactionThresholdPercent: 12.5
     }, paths, defaults);
     expect(loadConfig(paths, defaults)).toEqual({
         language: "en",
         theme: "light",
-        contextCompactionThreshold: 24_000
+        contextCompactionThresholdPercent: 12.5
     });
+});
+
+test("migrates a token threshold using the selected model's context window", () => {
+    const provider = {
+        id: "custom:test",
+        name: "Test",
+        protocol: "openai-completions",
+        baseUrl: "http://localhost:8080/v1",
+        models: [
+            { id: "short", name: "Short", contextWindow: 32_000 },
+            { id: "long", name: "Long", contextWindow: 128_000 }
+        ]
+    };
+    const legacy = {
+        language: "en",
+        providers: [provider],
+        selectedModel: { provider: provider.id, id: "long" },
+        contextCompactionThreshold: 16_000
+    };
+    const migrated = parseConfig(legacy, defaults);
+
+    expect(migrated).toMatchObject({
+        language: "en",
+        selectedModel: legacy.selectedModel,
+        contextCompactionThresholdPercent: 12.5
+    });
+    expect(serializeConfig(migrated, defaults)).not.toHaveProperty("contextCompactionThreshold");
+    expect(parseConfig({ ...legacy, contextCompactionThresholdPercent: 20 }, defaults))
+        .toHaveProperty("contextCompactionThresholdPercent", 20);
 });
 
 test("round-trips the concise transcript preference", () => {

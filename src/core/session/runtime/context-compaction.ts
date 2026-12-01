@@ -46,25 +46,25 @@ export type CompactionSelectionOptions = {
 
 export function contextCompactionReserveTokens(
     contextWindow: number,
-    configured?: number
+    thresholdPercent?: number
 ): number {
     const window = Math.max(1, Math.floor(contextWindow));
     const automatic = Math.min(
         Math.floor(window * CONTEXT_COMPACTION_DEFAULT_RATIO),
         CONTEXT_COMPACTION_DEFAULT_MAX_TOKENS
     );
-    const requested = configured !== undefined && configured > 0
-        ? Math.floor(configured)
+    const requested = thresholdPercent !== undefined && thresholdPercent > 0
+        ? Math.max(1, Math.floor(window * thresholdPercent / 100))
         : automatic;
     return Math.max(0, Math.min(window - 1, requested));
 }
 
 export function contextCompactionTriggerTokens(
     contextWindow: number,
-    configured?: number
+    thresholdPercent?: number
 ): number {
     const window = Math.max(1, Math.floor(contextWindow));
-    return Math.max(0, window - contextCompactionReserveTokens(window, configured));
+    return Math.max(0, window - contextCompactionReserveTokens(window, thresholdPercent));
 }
 
 export function selectCompactionRange(
@@ -235,7 +235,7 @@ export type CompactHistoryInput = {
     sessionId: string;
     history: LlmMessage[];
     contextWindow: number;
-    threshold?: number;
+    thresholdPercent?: number;
     llm: LlmAdapter;
     observer: AgentObserver;
     logger: JarvixLogger;
@@ -253,7 +253,7 @@ export async function compactHistoryIfNeeded(
 ): Promise<void> {
     const triggerTokens = contextCompactionTriggerTokens(
         input.contextWindow,
-        input.threshold
+        input.thresholdPercent
     );
     for (
         let attempt = 0;

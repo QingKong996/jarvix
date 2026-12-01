@@ -264,6 +264,9 @@ test("switches settings sections and renders archived sessions", async () => {
 
     await screen.findByTestId("settings-dialog");
     await screen.findByText("尚未添加供应商");
+    const navigation = within(screen.getByRole("navigation", { name: "设置" }));
+    expect(navigation.getAllByRole("button").slice(0, 3).map((button) => button.textContent))
+        .toEqual(["通用", "高级", "模型"]);
 
     await user.click(screen.getByTestId("settings-section-general"));
     expect(screen.getByTestId("settings-section-general").getAttribute("aria-current"))
@@ -282,8 +285,8 @@ test("adds a provider from the dialog and switches supported web capabilities in
         webSearch: { searchProvider: "brave", apiKeys: { brave: "brave-test-key" } }
     });
 
-    await user.click(screen.getByRole("button", { name: "网页工具" }));
-    const webTools = within(screen.getByRole("region", { name: "网页工具" }));
+    await user.click(screen.getByRole("button", { name: "搜索服务" }));
+    const webTools = within(screen.getByRole("region", { name: "搜索服务" }));
     const providers = within(webTools.getByRole("table", { name: "已添加的供应商" }));
     expect(providers.getByRole("columnheader", { name: "搜索" })).toBeTruthy();
     expect(providers.getByRole("columnheader", { name: "读取" })).toBeTruthy();
@@ -352,8 +355,8 @@ test("preserves a cancelled web provider edit and resets both selections when it
         }
     });
 
-    await user.click(screen.getByRole("button", { name: "网页工具" }));
-    const webTools = within(screen.getByRole("region", { name: "网页工具" }));
+    await user.click(screen.getByRole("button", { name: "搜索服务" }));
+    const webTools = within(screen.getByRole("region", { name: "搜索服务" }));
     await user.click(webTools.getByRole("button", { name: "编辑 DeepSeek" }));
     const dialog = within(await screen.findByRole("dialog", { name: "DeepSeek" }));
     const key = dialog.getByLabelText<HTMLInputElement>("API Key");
@@ -394,7 +397,7 @@ test("disables adding web providers when every provider is configured", async ()
         }
     });
 
-    await user.click(screen.getByRole("button", { name: "网页工具" }));
+    await user.click(screen.getByRole("button", { name: "搜索服务" }));
     const addProvider = screen.getByRole<HTMLButtonElement>("button", { name: "添加供应商" });
     expect(addProvider.disabled).toBe(true);
 });
@@ -403,8 +406,8 @@ test("adds AnySearch with no key and keeps both tool switches opt-in", async () 
     const user = userEvent.setup();
     renderDialog();
 
-    await user.click(screen.getByRole("button", { name: "网页工具" }));
-    const webTools = within(screen.getByRole("region", { name: "网页工具" }));
+    await user.click(screen.getByRole("button", { name: "搜索服务" }));
+    const webTools = within(screen.getByRole("region", { name: "搜索服务" }));
     const addProvider = webTools.getByRole("button", { name: "添加供应商" });
     await user.click(addProvider);
     const dialog = within(await screen.findByRole("dialog", { name: "添加供应商" }));
@@ -430,18 +433,19 @@ test("adds AnySearch with no key and keeps both tool switches opt-in", async () 
     });
 });
 
-test("blocks saving an invalid compaction threshold", async () => {
+test.each(["0", "100.1", "invalid"])("blocks saving %s as a compaction percentage", async (value) => {
     const user = userEvent.setup();
     renderDialog();
 
-    await screen.findByText("尚未添加供应商");
+    await user.click(screen.getByTestId("settings-section-advanced"));
+    await user.type(screen.getByLabelText("上下文压缩阈值"), value);
     await user.click(screen.getByTestId("settings-section-general"));
-    const threshold = screen.getByLabelText("上下文压缩阈值");
-    await user.type(threshold, "0");
-    submitSettingsForm();
+    await user.click(screen.getByTestId("settings-save"));
 
     expect((await screen.findByRole("alert")).textContent)
-        .toBe("上下文压缩阈值必须是正整数。");
+        .toBe("上下文压缩阈值必须大于 0%，且不超过 100%。");
+    expect(screen.getByTestId("settings-section-advanced").getAttribute("aria-current"))
+        .toBe("page");
     expect(setConfig).not.toHaveBeenCalled();
 });
 
@@ -451,8 +455,8 @@ test("confirms before closing when settings have unsaved changes", async () => {
     renderDialog(onOpenChange);
 
     await screen.findByText("尚未添加供应商");
-    await user.click(screen.getByTestId("settings-section-general"));
-    await user.type(screen.getByLabelText("上下文压缩阈值"), "4096");
+    await user.click(screen.getByTestId("settings-section-advanced"));
+    await user.type(screen.getByLabelText("上下文压缩阈值"), "12.5");
     await user.click(screen.getByTestId("dialog-close"));
 
     const confirmDialog = await screen.findByRole("dialog", {
@@ -474,8 +478,8 @@ test("saves from the unsaved changes confirmation", async () => {
     renderDialog(onOpenChange);
 
     await screen.findByText("尚未添加供应商");
-    await user.click(screen.getByTestId("settings-section-general"));
-    await user.type(screen.getByLabelText("上下文压缩阈值"), "4096");
+    await user.click(screen.getByTestId("settings-section-advanced"));
+    await user.type(screen.getByLabelText("上下文压缩阈值"), "12.5");
     await user.click(screen.getByTestId("dialog-close"));
 
     const confirmDialog = await screen.findByRole("dialog", {
@@ -485,7 +489,7 @@ test("saves from the unsaved changes confirmation", async () => {
 
     await waitFor(() => {
         expect(setConfig).toHaveBeenCalledWith(expect.objectContaining({
-            contextCompactionThreshold: 4_096
+            contextCompactionThresholdPercent: 12.5
         }));
         expect(onOpenChange).toHaveBeenCalledWith(false);
     });
@@ -503,22 +507,21 @@ test("closes without confirmation when settings are unchanged", async () => {
     expect(screen.queryByRole("dialog", { name: "保存更改？" })).toBeNull();
 });
 
-test("saves general settings and closes the dialog", async () => {
+test("saves a compaction percentage from advanced settings and closes the dialog", async () => {
     const user = userEvent.setup();
     const onOpenChange = vi.fn();
     const onSaved = vi.fn();
     renderDialog(onOpenChange, onSaved);
 
-    await screen.findByText("尚未添加供应商");
-    await user.click(screen.getByTestId("settings-section-general"));
-    await user.type(screen.getByLabelText("上下文压缩阈值"), "4096");
-    submitSettingsForm();
+    await user.click(screen.getByTestId("settings-section-advanced"));
+    await user.type(screen.getByLabelText("上下文压缩阈值"), "12.5");
+    await user.click(screen.getByTestId("settings-save"));
 
     await waitFor(() => {
         expect(setConfig).toHaveBeenCalledWith(expect.objectContaining({
             language: "zh",
             theme: "light",
-            contextCompactionThreshold: 4_096,
+            contextCompactionThresholdPercent: 12.5,
             providers: [],
             mcpServers: {},
             skills: {}
@@ -526,6 +529,20 @@ test("saves general settings and closes the dialog", async () => {
         expect(onSaved).toHaveBeenCalledOnce();
         expect(onOpenChange).toHaveBeenCalledWith(false);
     });
+});
+
+test("clears a saved compaction percentage to restore the automatic threshold", async () => {
+    const user = userEvent.setup();
+    renderDialog(vi.fn(), vi.fn(), { ...config, contextCompactionThresholdPercent: 12.5 });
+
+    await user.click(screen.getByTestId("settings-section-advanced"));
+    const threshold = screen.getByRole<HTMLInputElement>("textbox", { name: "上下文压缩阈值" });
+    expect(threshold.value).toBe("12.5");
+    await user.clear(threshold);
+    await user.click(screen.getByTestId("settings-save"));
+
+    await waitFor(() => expect(setConfig).toHaveBeenCalledOnce());
+    expect(setConfig.mock.lastCall?.[0]).not.toHaveProperty("contextCompactionThresholdPercent");
 });
 
 test("saves concise transcript mode from general settings", async () => {

@@ -7,6 +7,7 @@ import { ContextMessage } from "./ContextMessage.tsx";
 import { contextMessagesFor } from "./context-messages.ts";
 import { PerspectiveCachePanel } from "./PerspectiveCachePanel.tsx";
 import { PerspectiveContextPanel } from "./PerspectiveContextPanel.tsx";
+import { PerspectivePerformancePanel } from "./PerspectivePerformancePanel.tsx";
 import { PerspectiveTimingPanel } from "./PerspectiveTimingPanel.tsx";
 import { perspectiveTimingFor } from "./perspective-timing.ts";
 
@@ -113,17 +114,18 @@ export function ContextInspector({
             data-testid="context-inspector"
             className="flex h-full min-h-0 flex-col bg-background text-foreground"
         >
-            <PerspectiveContextPanel
-                usage={contextUsage}
-                history={context.usageHistory ?? []}
-                breakdown={context.breakdown}
-            />
-            <PerspectiveCachePanel history={context.cacheHistory ?? []} />
-            {timing ? <PerspectiveTimingPanel timing={timing} /> : null}
             <ScrollArea
                 className="min-h-0 flex-1"
                 viewportClassName="[&>div]:!block"
             >
+                <PerspectivePerformancePanel performance={context.performance} />
+                <PerspectiveContextPanel
+                    usage={contextUsage}
+                    history={context.usageHistory ?? []}
+                    breakdown={context.breakdown}
+                />
+                <PerspectiveCachePanel history={context.cacheHistory ?? []} />
+                {timing ? <PerspectiveTimingPanel timing={timing} /> : null}
                 <div
                     data-testid="context-inspector-messages"
                     className="flex flex-col"

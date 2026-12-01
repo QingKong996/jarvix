@@ -11,8 +11,14 @@ test("derives the default reserve from the smaller of ten percent and 64K", () =
     expect(contextCompactionReserveTokens(1_000_000)).toBe(64_000);
     expect(contextCompactionReserveTokens(128_000)).toBe(12_800);
     expect(contextCompactionReserveTokens(64_000)).toBe(6_400);
-    expect(contextCompactionReserveTokens(128_000, 20_000)).toBe(20_000);
     expect(contextCompactionTriggerTokens(128_000)).toBe(115_200);
+});
+
+test("reserves the configured percentage of each model's context window", () => {
+    expect(contextCompactionReserveTokens(128_000, 12.5)).toBe(16_000);
+    expect(contextCompactionReserveTokens(1_000_000, 12.5)).toBe(125_000);
+    expect(contextCompactionTriggerTokens(128_000, 12.5)).toBe(112_000);
+    expect(contextCompactionTriggerTokens(128_000, 100)).toBe(1);
 });
 
 test("expands the selected range by doubling while preserving older and recent messages", () => {

@@ -168,7 +168,7 @@ export function Sidebar({
                 </DndContext>
             </div>
 
-            <div className="border-t border-border/70 p-3">
+            <div className="p-3">
                 <NavigationItem onClick={onOpenSettings} icon={<Settings />} data-testid="open-settings">
                     {t("nav.settings")}
                 </NavigationItem>

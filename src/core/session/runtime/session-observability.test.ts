@@ -150,6 +150,7 @@ test("records structured prompt, turn, and tool telemetry", async () => {
         dispose: () => undefined
     };
     const observer = recordingObserver();
+    const recordedTurnsAtContextUpdate: number[] = [];
     const session = new Session(
         meta,
         [],
@@ -163,9 +164,14 @@ test("records structured prompt, turn, and tool telemetry", async () => {
         llm,
         config: CONFIG,
         workingDirectories: [],
-        emit: () => undefined
+        emit: (event) => {
+            if (event.type === "context.usage") {
+                recordedTurnsAtContextUpdate.push(observer.turnsFinished.length);
+            }
+        }
     });
 
+    expect(recordedTurnsAtContextUpdate.at(-1)).toBe(2);
     expect(observer.runsStarted).toHaveLength(1);
     expect(observer.runsStarted[0]).toMatchObject({
         runType: "prompt",
@@ -266,6 +272,7 @@ test("records structured prompt, turn, and tool telemetry", async () => {
 
 test("records a failed LLM stream with its error stage", async () => {
     const observer = recordingObserver();
+    const recordedTurnsAtContextUpdate: number[] = [];
     const session = new Session(
         meta,
         [],
@@ -294,9 +301,14 @@ test("records a failed LLM stream with its error stage", async () => {
         llm,
         config: CONFIG,
         workingDirectories: [],
-        emit: () => undefined
+        emit: (event) => {
+            if (event.type === "context.usage") {
+                recordedTurnsAtContextUpdate.push(observer.turnsFinished.length);
+            }
+        }
     })).rejects.toThrow("429 Too Many Requests");
 
+    expect(recordedTurnsAtContextUpdate.at(-1)).toBe(1);
     expect(observer.turnsFinished[0]).toMatchObject({
         outcome: "error",
         errorCode: "llm_rate_limited",

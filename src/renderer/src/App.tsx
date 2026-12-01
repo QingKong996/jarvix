@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileUp, PanelRightOpen } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useTranslation } from "react-i18next";
-import { useDefaultLayout } from "react-resizable-panels";
+import { useDefaultLayout, useGroupRef } from "react-resizable-panels";
 import {
     Composer,
     type ComposerHandle
@@ -11,7 +11,10 @@ import { CreateProjectDialog } from "./components/projects/CreateProjectDialog.t
 import { ProjectDetailsDialog } from "./components/projects/ProjectDetailsDialog.tsx";
 import { RightSidebar } from "./components/right-sidebar/RightSidebar.tsx";
 import { RightSidebarPanel } from "./components/right-sidebar/RightSidebarPanel.tsx";
-import { useRightSidebarLayout } from "./components/right-sidebar/use-right-sidebar-layout.ts";
+import {
+    RIGHT_SIDEBAR_PANEL_ID,
+    useRightSidebarLayout
+} from "./components/right-sidebar/use-right-sidebar-layout.ts";
 import { useRightSidebarTabs } from "./components/right-sidebar/use-right-sidebar-tabs.ts";
 import { SettingsDialog } from "./components/settings/SettingsDialog.tsx";
 import { Sidebar } from "./components/sidebar/Sidebar.tsx";
@@ -40,6 +43,7 @@ export function App() {
     const [draggingFiles, setDraggingFiles] = useState(false);
     const composerRef = useRef<ComposerHandle>(null);
     const dragDepthRef = useRef(0);
+    const panelGroupRef = useGroupRef();
     const rightSidebarTabs = useRightSidebarTabs();
     const {
         open: rightSidebarOpen,
@@ -251,13 +255,14 @@ export function App() {
                     <ResizablePanelGroup
                         id={LAYOUT_ID}
                         orientation="horizontal"
+                        groupRef={panelGroupRef}
                         defaultLayout={defaultLayout}
                         onLayoutChanged={onLayoutChanged}
                     >
                         <ResizablePanel
                             id="sidebar"
                             defaultSize={280}
-                            minSize={200}
+                            minSize={160}
                             maxSize={320}
                             groupResizeBehavior="preserve-pixel-size"
                             className="overflow-hidden"
@@ -345,6 +350,8 @@ export function App() {
                         {rightSidebarPanelPresent ? (
                             <RightSidebarPanel
                                 open={rightSidebarInPanel}
+                                groupRef={panelGroupRef}
+                                savedSize={defaultLayout?.[RIGHT_SIDEBAR_PANEL_ID]}
                                 tabs={rightSidebarTabs}
                                 sessionId={activeSessionId}
                                 providerContextRevision={providerContextRevision}

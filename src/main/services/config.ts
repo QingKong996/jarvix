@@ -27,6 +27,7 @@ import {
     MCP_SERVER_TRANSPORTS,
     SUPPORTED_LANGUAGES,
     SUPPORTED_THEMES,
+    contextCompactionThresholdPercentSchema,
     normalizeDecisionModelBaseUrl,
     type DecisionModelConfig,
     type DecisionModelSelection,
@@ -206,7 +207,8 @@ function configSchema(defaults: ConfigDefaults) {
             language: z.enum(SUPPORTED_LANGUAGES).catch(defaults.language),
             theme: z.enum(SUPPORTED_THEMES).catch(defaults.theme),
             conciseTranscript: z.boolean().catch(false).optional(),
-            contextCompactionThreshold: z.number().int().positive().optional(),
+            contextCompactionThresholdPercent: contextCompactionThresholdPercentSchema.optional(),
+            contextCompactionThreshold: z.number().int().positive().optional().catch(undefined),
             skills: z.record(z.string().min(1), z.boolean()).optional(),
             mcpServers: z.record(
                 z.string().min(1),
@@ -231,11 +233,19 @@ function configSchema(defaults: ConfigDefaults) {
             decisionModels,
             decisionModel,
             conciseTranscript,
+            contextCompactionThresholdPercent,
             contextCompactionThreshold,
             skills,
             mcpServers
         }) => {
             const resolved = resolveConfiguredModel(providers, selectedModel);
+            const thresholdPercent = contextCompactionThresholdPercent ?? (
+                contextCompactionThreshold !== undefined && resolved
+                    ? Math.min(100, Math.ceil(
+                        contextCompactionThreshold * 10_000 / resolved.model.contextWindow
+                    ) / 100)
+                    : undefined
+            );
             const nextSelection = resolved?.selection ?? selectedModel;
             const nextReasoning = resolved || reasoning
                 ? resolveReasoningLevel(resolved?.model, reasoning)
@@ -265,8 +275,8 @@ function configSchema(defaults: ConfigDefaults) {
                 ...(conciseTranscript !== undefined
                     ? { conciseTranscript }
                     : {}),
-                ...(contextCompactionThreshold !== undefined
-                    ? { contextCompactionThreshold }
+                ...(thresholdPercent !== undefined
+                    ? { contextCompactionThresholdPercent: thresholdPercent }
                     : {}),
                 ...(skills && Object.keys(skills).length > 0
                     ? { skills }

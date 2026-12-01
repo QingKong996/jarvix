@@ -273,7 +273,7 @@ function configDetails(config: JarvixConfig): Record<string, unknown> {
         reasoning: config.reasoning,
         language: config.language,
         theme: config.theme,
-        contextCompactionThreshold: config.contextCompactionThreshold,
+        contextCompactionThresholdPercent: config.contextCompactionThresholdPercent,
         mcpServerCount: Object.keys(config.mcpServers ?? {}).length
     };
 }

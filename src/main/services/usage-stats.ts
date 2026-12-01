@@ -4,7 +4,9 @@ import { type JarvixLogger, noopLogger } from "../../core/logger.ts";
 import type { JarvixConfig } from "../../protocol/config.ts";
 import type {
     JarvixCacheUsagePoint,
-    JarvixContextUsagePoint
+    JarvixContextUsagePoint,
+    JarvixSessionPerformance,
+    JarvixSessionPerformancePoint
 } from "../../protocol/provider-context.ts";
 import type { ModelCost } from "../../protocol/providers.ts";
 import type {
@@ -61,6 +63,14 @@ type CacheUsageRow = {
     input_tokens: number | null;
     cache_read_tokens: number | null;
     cache_write_tokens: number | null;
+};
+
+type SessionPerformanceRow = {
+    outcome: "completed" | "error";
+    started_at_ms: number;
+    ttft_ms: number | null;
+    generation_ms: number | null;
+    output_tokens: number | null;
 };
 
 type UsageWindow = {
@@ -133,6 +143,16 @@ const CACHE_USAGE_ROWS_SQL = `
     WHERE cache_read_tokens IS NOT NULL
         OR cache_write_tokens IS NOT NULL
     ORDER BY step_index DESC
+    LIMIT ?
+`;
+
+const SESSION_PERFORMANCE_ROWS_SQL = `
+    SELECT outcome, started_at_ms, ttft_ms, generation_ms, output_tokens
+    FROM turns
+    WHERE session_id = ?
+        AND turn_kind = 'main'
+        AND outcome IN ('completed', 'error')
+    ORDER BY started_at_ms DESC, turn_id DESC
     LIMIT ?
 `;
 
@@ -239,6 +259,83 @@ export class UsageStatsService {
             database?.close();
         }
     }
+
+    sessionPerformance(sessionId: string, limit = 60): JarvixSessionPerformance | undefined {
+        if (!existsSync(this.databasePath)) {
+            return undefined;
+        }
+
+        let database: DatabaseSync | undefined;
+        try {
+            database = new DatabaseSync(this.databasePath, { readOnly: true });
+            database.exec("PRAGMA busy_timeout = 1000");
+            const rows = database.prepare(SESSION_PERFORMANCE_ROWS_SQL).all(
+                sessionId,
+                Math.max(1, Math.min(200, Math.round(limit)))
+            ) as unknown as SessionPerformanceRow[];
+            return rows.length > 0 ? summarizeSessionPerformance(rows.reverse()) : undefined;
+        } catch (error) {
+            this.logger.warn("Session performance query failed", {
+                sessionId,
+                reason: error instanceof Error ? error.message : String(error)
+            });
+            return undefined;
+        } finally {
+            database?.close();
+        }
+    }
+}
+
+function summarizeSessionPerformance(rows: readonly SessionPerformanceRow[]): JarvixSessionPerformance {
+    let completed = 0;
+    let latestTokensPerSecond: number | null = null;
+    let latestTtftMs: number | null = null;
+    let ttftSamples = 0;
+    let totalTtftMs = 0;
+    let timedGenerationMs = 0;
+    let timedOutputTokens = 0;
+
+    const history = rows.map((row, index): JarvixSessionPerformancePoint => {
+        let ttftMs: number | null = null;
+        let tokensPerSecond: number | null = null;
+        if (row.outcome === "completed") {
+            completed += 1;
+            if (row.ttft_ms !== null && row.ttft_ms >= 0) {
+                ttftMs = row.ttft_ms;
+                latestTtftMs = ttftMs;
+                ttftSamples += 1;
+                totalTtftMs += ttftMs;
+            }
+            const generationMs = numberValue(row.generation_ms);
+            const outputTokens = numberValue(row.output_tokens);
+            if (generationMs > 0 && outputTokens > 0) {
+                tokensPerSecond = outputTokens * 1_000 / generationMs;
+                latestTokensPerSecond = tokensPerSecond;
+                timedGenerationMs += generationMs;
+                timedOutputTokens += outputTokens;
+            }
+        }
+        const step = index + 1;
+        return {
+            step,
+            atMs: row.started_at_ms,
+            tokensPerSecond,
+            successRate: completed / step,
+            ttftMs
+        };
+    });
+
+    return {
+        requests: rows.length,
+        completed,
+        latestTokensPerSecond,
+        averageTokensPerSecond: timedGenerationMs > 0
+            ? timedOutputTokens * 1_000 / timedGenerationMs
+            : null,
+        latestTtftMs,
+        averageTtftMs: ttftSamples > 0 ? totalTtftMs / ttftSamples : null,
+        history
+    };
 }
 
 function usageRequest(row: UsageRow, config: JarvixConfig): UsageRequest {

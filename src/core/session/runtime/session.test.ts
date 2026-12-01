@@ -120,7 +120,7 @@ const COMPACTION_CONFIG = {
         provider: COMPACTION_PROVIDER.id,
         id: "test-model"
     },
-    contextCompactionThreshold: 5_000
+    contextCompactionThresholdPercent: 17
 };
 const NO_TOOLS: ToolExecutor = {
     definitions: [],

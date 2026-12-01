@@ -15,6 +15,24 @@ export type JarvixCacheUsagePoint = {
     cacheWriteTokens: number;
 };
 
+export type JarvixSessionPerformancePoint = {
+    step: number;
+    atMs: number;
+    tokensPerSecond: number | null;
+    successRate: number;
+    ttftMs: number | null;
+};
+
+export type JarvixSessionPerformance = {
+    requests: number;
+    completed: number;
+    latestTokensPerSecond: number | null;
+    averageTokensPerSecond: number | null;
+    latestTtftMs: number | null;
+    averageTtftMs: number | null;
+    history: readonly JarvixSessionPerformancePoint[];
+};
+
 export type JarvixContextBreakdown = {
     systemPrompt: number;
     tools: number;
@@ -30,4 +48,5 @@ export type JarvixProviderContext = {
     breakdown?: JarvixContextBreakdown;
     usageHistory?: readonly JarvixContextUsagePoint[];
     cacheHistory?: readonly JarvixCacheUsagePoint[];
+    performance?: JarvixSessionPerformance;
 };
