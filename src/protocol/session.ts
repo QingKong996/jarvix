@@ -19,16 +19,27 @@ export const sessionGoalContentSchema = z
     .min(1)
     .max(SESSION_GOAL_MAX_LENGTH);
 
+export const SESSION_GOAL_STATUSES = ["in_progress", "paused", "completed"] as const;
+export const sessionGoalStatusSchema = z.enum(SESSION_GOAL_STATUSES);
+export type JarvixGoalStatus = z.infer<typeof sessionGoalStatusSchema>;
+
 export type JarvixGoal = {
     content: string;
+    status: JarvixGoalStatus;
     createdAt: number;
     updatedAt: number;
 };
 
-export function sessionGoalFrom(content: string, previous?: JarvixGoal): JarvixGoal {
+export type JarvixGoalUpdate = Partial<Pick<JarvixGoal, "content" | "status">>;
+
+export function sessionGoalFrom(
+    update: JarvixGoalUpdate,
+    previous?: JarvixGoal
+): JarvixGoal {
     const now = Date.now();
     return {
-        content: sessionGoalContentSchema.parse(content),
+        content: sessionGoalContentSchema.parse(update.content ?? previous?.content),
+        status: update.status ?? previous?.status ?? "in_progress",
         createdAt: previous?.createdAt ?? now,
         updatedAt: now
     };

@@ -513,7 +513,7 @@ export class Jarvix {
     }
 
     stopRequest(sessionId: string): void {
-        this.sessions.require(sessionId).abort();
+        this.sessions.require(sessionId).stopRequest();
     }
 
     async shutdown(): Promise<void> {

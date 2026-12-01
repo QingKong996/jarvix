@@ -92,8 +92,7 @@ export class ApplyPatchTool implements ToolExecutor, Tool {
     readonly definitions = APPLY_PATCH_TOOL_DEFINITIONS;
     readonly policies: Readonly<Record<string, ToolPolicy>> = {
         [APPLY_PATCH_TOOL]: {
-            category: "patch",
-            allowInVerifier: true
+            category: "patch"
         }
     };
     private readonly defaultCwd?: string | (() => string | undefined);

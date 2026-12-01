@@ -1,66 +1,71 @@
+import { z } from "zod";
 import type {
     LlmToolCallBlock,
     LlmToolDefinition
 } from "../../../protocol/llm.ts";
+import {
+    SESSION_GOAL_MAX_LENGTH,
+    SESSION_GOAL_STATUSES,
+    sessionGoalContentSchema,
+    sessionGoalStatusSchema,
+    type JarvixGoalUpdate
+} from "../../../protocol/session.ts";
 import type {
     Tool,
     ToolExecutionContext,
     ToolManager
 } from "../tool-manager.ts";
 import {
-    FINISH_GOAL_TOOL,
     UPDATE_GOAL_TOOL,
     createGenericToolCallViewData
 } from "../../../protocol/tool.ts";
 import type { ToolExecutionResult, ToolPolicy } from "../types.ts";
 
 export const GOAL_TOOL_MANAGER_ID = "jarvix.goal";
-export { FINISH_GOAL_TOOL, UPDATE_GOAL_TOOL };
+export { UPDATE_GOAL_TOOL };
+
+const goalUpdateSchema = z.strictObject({
+    content: sessionGoalContentSchema.optional(),
+    status: sessionGoalStatusSchema.optional()
+}).refine(
+    (update) => update.content !== undefined || update.status !== undefined,
+    "Provide content, status, or both."
+);
 
 const TOOL_DEFINITIONS: readonly LlmToolDefinition[] = [
     {
         name: UPDATE_GOAL_TOOL,
         description: [
-            "Replace the active goal content.",
-            "Use this when the user changes the goal or when new information makes the goal more precise.",
-            "This tool cannot complete, pause, or change the goal status."
+            "Update the status or content of the current session goal. Provide at least one field.",
+            "Pausing or completing stops automatic work on the goal. Include any user-facing summary before calling."
         ].join(" "),
         parameters: {
             type: "object",
             properties: {
                 content: {
                     type: "string",
-                    description: "The complete replacement goal."
+                    minLength: 1,
+                    maxLength: SESSION_GOAL_MAX_LENGTH,
+                    description: "The complete replacement goal when the user changes or clarifies it. Omit to keep its current content."
+                },
+                status: {
+                    type: "string",
+                    enum: [...SESSION_GOAL_STATUSES],
+                    description: [
+                        "Use in_progress to resume when the user asks, paused when asked to pause or blocked,",
+                        "and completed only when the objective has been achieved. Omit to keep the current status."
+                    ].join(" ")
                 }
             },
-            required: ["content"],
-            additionalProperties: false
-        }
-    },
-    {
-        name: FINISH_GOAL_TOOL,
-        description: [
-            "Request independent verification that the active goal is complete.",
-            "Call this with no arguments.",
-            "If verification fails, the verifier reason is returned as the tool result."
-        ].join(" "),
-        parameters: {
-            type: "object",
-            properties: {},
+            minProperties: 1,
             additionalProperties: false
         }
     }
 ];
 
-export type GoalFinishResult = {
-    passed: boolean;
-    reason: string;
-};
-
 export type GoalToolHost = {
-    getGoal(): string | undefined;
-    updateGoal(content: string): void;
-    finishGoal(signal: AbortSignal): Promise<GoalFinishResult>;
+    hasGoal(): boolean;
+    updateGoal(update: JarvixGoalUpdate): void;
 };
 
 export function createGoalToolManager(host: GoalToolHost): ToolManager {
@@ -73,8 +78,7 @@ export function createGoalToolManager(host: GoalToolHost): ToolManager {
 }
 
 const GOAL_TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
-    [UPDATE_GOAL_TOOL]: { category: "meta", isSafeCall: () => true },
-    [FINISH_GOAL_TOOL]: { category: "meta", isSafeCall: () => true }
+    [UPDATE_GOAL_TOOL]: { category: "meta", isSafeCall: () => true }
 };
 
 function createGoalTool(host: GoalToolHost): Tool {
@@ -82,14 +86,11 @@ function createGoalTool(host: GoalToolHost): Tool {
         definitions: TOOL_DEFINITIONS,
         policies: GOAL_TOOL_POLICIES,
         getRegisteredTools() {
-            return host.getGoal() ? TOOL_DEFINITIONS : [];
+            return host.hasGoal() ? TOOL_DEFINITIONS : [];
         },
         async execute(call, context) {
             if (call.name === UPDATE_GOAL_TOOL) {
                 return updateGoal(call, context, host);
-            }
-            if (call.name === FINISH_GOAL_TOOL) {
-                return finishGoal(call, context, host);
             }
             return toolResult(call, `Unknown goal tool: ${call.name}`, true);
         }
@@ -101,28 +102,26 @@ function updateGoal(
     context: ToolExecutionContext,
     host: GoalToolHost
 ): ToolExecutionResult {
-    if (!host.getGoal()) {
-        return toolResult(call, "There is no active goal.", true);
+    if (!host.hasGoal()) {
+        return toolResult(call, "There is no session goal to update.", true);
     }
-    const unexpected = Object.keys(call.arguments).filter((key) => key !== "content");
-    if (unexpected.length > 0) {
+    const parsed = goalUpdateSchema.safeParse(call.arguments);
+    if (!parsed.success) {
         return toolResult(
             call,
-            `update_goal only accepts content. Unexpected fields: ${unexpected.join(", ")}`,
+            `Invalid arguments for update_goal:\n${z.prettifyError(parsed.error)}`,
             true
         );
     }
-    const content = call.arguments.content;
-    if (typeof content !== "string" || content.trim().length === 0) {
-        return toolResult(call, "update_goal requires non-empty content.", true);
-    }
+    const { status } = parsed.data;
+    const output = status === undefined ? "Goal updated." : `Goal status: ${status}.`;
     try {
-        host.updateGoal(content);
+        host.updateGoal(parsed.data);
         context.onOutput({
             kind: "generic",
-            output: "Goal updated."
+            output
         });
-        return toolResult(call, "Goal updated.");
+        return toolResult(call, output);
     } catch (error) {
         return toolResult(
             call,
@@ -130,29 +129,6 @@ function updateGoal(
             true
         );
     }
-}
-
-async function finishGoal(
-    call: LlmToolCallBlock,
-    context: ToolExecutionContext,
-    host: GoalToolHost
-): Promise<ToolExecutionResult> {
-    if (!host.getGoal()) {
-        return toolResult(call, "There is no active goal.", true);
-    }
-    if (Object.keys(call.arguments).length > 0) {
-        return toolResult(
-            call,
-            "finish_goal does not accept arguments, including a summary.",
-            true
-        );
-    }
-    const result = await host.finishGoal(context.signal);
-    return toolResult(
-        call,
-        result.reason,
-        !result.passed
-    );
 }
 
 function toolResult(

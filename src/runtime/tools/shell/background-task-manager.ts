@@ -43,12 +43,10 @@ export class BackgroundTaskManager implements ToolExecutor, Tool {
     readonly definitions: readonly LlmToolDefinition[];
     readonly policies: Readonly<Record<string, ToolPolicy>> = {
         [EXEC_COMMAND_TOOL]: {
-            category: "shell",
-            allowInVerifier: true
+            category: "shell"
         },
         [WRITE_STDIN_TOOL]: {
             category: "shell",
-            allowInVerifier: true,
             isSafeCall: (arguments_) => arguments_.command === ""
         }
     };

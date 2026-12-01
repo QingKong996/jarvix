@@ -9,7 +9,6 @@ type GoalCardProps = {
     goal: JarvixGoal;
     running: boolean;
     disabled: boolean;
-    editDisabled: boolean;
     onDelete(): void;
     onPause(): void;
     onResume(): void;
@@ -20,7 +19,6 @@ export function GoalCard({
     goal,
     running,
     disabled,
-    editDisabled,
     onDelete,
     onPause,
     onResume,
@@ -28,16 +26,25 @@ export function GoalCard({
 }: GoalCardProps) {
     const { t } = useTranslation();
     const [now, setNow] = useState(() => Date.now());
+    const completed = goal.status === "completed";
+    const inProgress = goal.status === "in_progress";
+    const canPause = inProgress && running;
+    const action = canPause ? t("composer.goal.pause") : t("composer.goal.resume");
 
     useEffect(() => {
-        const timer = setInterval(() => setNow(Date.now()), 1_000);
+        if (!inProgress) {
+            return;
+        }
+        const tick = () => setNow(Date.now());
+        const timer = setInterval(tick, 1_000);
+        tick();
         return () => clearInterval(timer);
-    }, []);
+    }, [inProgress, goal.createdAt]);
 
     return (
         <div
             data-testid="goal-card"
-            data-running={running ? "true" : "false"}
+            data-status={goal.status}
             className={cn(
                 "flex min-w-0 items-center gap-2 rounded-xl border border-border/80",
                 "bg-surface-subtle px-3 py-2 text-foreground"
@@ -47,11 +54,11 @@ export function GoalCard({
                 aria-hidden="true"
                 className={cn(
                     "size-4 shrink-0",
-                    running ? "text-foreground" : "text-muted-foreground"
+                    inProgress ? "text-foreground" : "text-muted-foreground"
                 )}
             />
             <span className="shrink-0 text-xs font-medium">
-                {running ? t("composer.goal.running") : t("composer.goal.paused")}
+                {t(`composer.goal.${goal.status}`)}
             </span>
             <span
                 className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
@@ -60,7 +67,7 @@ export function GoalCard({
                 {goal.content}
             </span>
             <span className="shrink-0 text-mini tabular-nums text-muted-foreground">
-                {formatDuration(now - goal.createdAt)}
+                {formatDuration((inProgress ? now : goal.updatedAt) - goal.createdAt)}
             </span>
             <div className="flex shrink-0 items-center">
                 <Button
@@ -74,24 +81,26 @@ export function GoalCard({
                 >
                     <Trash2 />
                 </Button>
-                <Button
-                    type="button"
-                    variant="muted-accent"
-                    size="icon-xs"
-                    aria-label={running ? t("composer.goal.pause") : t("composer.goal.resume")}
-                    title={running ? t("composer.goal.pause") : t("composer.goal.resume")}
-                    disabled={disabled && !running}
-                    onClick={running ? onPause : onResume}
-                >
-                    {running ? <Pause /> : <Play />}
-                </Button>
+                {!completed ? (
+                    <Button
+                        type="button"
+                        variant="muted-accent"
+                        size="icon-xs"
+                        aria-label={action}
+                        title={action}
+                        disabled={!canPause && (disabled || running)}
+                        onClick={canPause ? onPause : onResume}
+                    >
+                        {canPause ? <Pause /> : <Play />}
+                    </Button>
+                ) : null}
                 <Button
                     type="button"
                     variant="muted-accent"
                     size="icon-xs"
                     aria-label={t("composer.goal.edit")}
                     title={t("composer.goal.edit")}
-                    disabled={disabled || editDisabled}
+                    disabled={disabled || running}
                     onClick={onEdit}
                 >
                     <Pencil />

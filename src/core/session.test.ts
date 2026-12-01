@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterAll, expect, test, vi } from "vitest";
 import type { LlmAdapter } from "./llm/index.ts";
 import type { LlmRequest } from "./llm/adapter.ts";
+import type { JarvixEvent } from "../protocol/event.ts";
 import type {
     LlmAssistantMessage,
     LlmMessage,
@@ -23,7 +24,8 @@ import {
     type AgentTurnFinished,
     type AgentTurnStarted
 } from "./observability/index.ts";
-import { SESSION_NAME_MAX_LENGTH } from "../protocol/session.ts";
+import { SESSION_NAME_MAX_LENGTH, type JarvixGoalStatus } from "../protocol/session.ts";
+import { UPDATE_GOAL_TOOL } from "../protocol/tool.ts";
 import {
     availableSkillsContext,
     SkillCatalog
@@ -1013,7 +1015,7 @@ test("emits each goal change and context refresh exactly once", async () => {
         role: "system",
         context: "injected",
         content: expect.stringContaining(
-            "The active goal was replaced."
+            "The session goal was replaced."
         )
     });
     jarvix.clearGoal(session.meta.id);
@@ -1021,7 +1023,7 @@ test("emits each goal change and context refresh exactly once", async () => {
         role: "system",
         context: "injected",
         content: expect.stringContaining(
-            "The active goal was cleared. No goal is active."
+            "The session goal was cleared.\n\nNo goal is active."
         )
     });
 
@@ -1029,104 +1031,158 @@ test("emits each goal change and context refresh exactly once", async () => {
     expect(contextUsageEvents).toBe(3);
 });
 
-test("restores a goal without running it and uses a fresh verifier for finish_goal", async () => {
+test("pauses, restores, resumes, and completes a goal directly through update_goal", async () => {
     home.path = join(base, "goal-home");
     const requests: LlmRequest[] = [];
+    const replies = [
+        assistantMessage("Still working."),
+        toolCallMessage(UPDATE_GOAL_TOOL, { status: "paused" }),
+        assistantMessage("The goal is paused."),
+        toolCallMessage(UPDATE_GOAL_TOOL, { status: "in_progress" }),
+        toolCallMessage(UPDATE_GOAL_TOOL, { status: "completed" })
+    ];
     const llm: LlmAdapter = {
         getModel: () => MODEL,
-        stream(request) {
+        async *stream(request) {
             requests.push({
                 ...request,
                 messages: [...request.messages]
             });
-            const verifier = request.systemPrompt?.includes("independent goal verifier") === true;
-            const message = verifier
-                ? toolCallMessage("verify_result", {
-                    passed: true,
-                    reason: "The result is present."
-                })
-                : toolCallMessage("finish_goal", {});
-            return (async function* (): AsyncIterable<LlmStreamEvent> {
-                yield { type: "start" };
-                yield { type: "done", message };
-            })();
+            const message = replies.shift();
+            if (!message) {
+                throw new Error("Unexpected model turn");
+            }
+            yield { type: "done", message };
         }
     };
     const jarvix = new Jarvix({ llm, config: TEST_CONFIG });
-    const session = jarvix.createSession({}, SESSION_NAME);
-    jarvix.setGoal(session.meta.id, "Ship feature A");
+    const sessionId = jarvix.createSession({}, SESSION_NAME).meta.id;
+    const goal = jarvix.setGoal(sessionId, "Ship feature A");
+    const statuses: Array<JarvixGoalStatus | undefined> = [];
+    const trackStatus = (event: JarvixEvent) => {
+        if (event.type === "goal.updated") {
+            statuses.push(event.goal?.status);
+        }
+    };
+    jarvix.subscribe(trackStatus);
 
-    const restarted = new Jarvix({ llm, config: TEST_CONFIG });
-    expect(restarted.loadSession(session.meta.id)?.meta.goal?.content)
-        .toBe("Ship feature A");
-    expect(requests).toHaveLength(0);
-
-    await restarted.request("", session.meta.id);
-
+    await jarvix.request("", sessionId);
     expect(requests).toHaveLength(2);
+    expect(requests[0]?.tools?.map((tool) => tool.name)).toContain(UPDATE_GOAL_TOOL);
     expect(requests[0]?.messages.at(-1)).toMatchObject({
         role: "system",
-        context: "injected",
         content: expect.stringContaining("<goal>\nShip feature A\n</goal>")
     });
-    expect(requests[0]?.tools?.map((tool) => tool.name)).toContain("finish_goal");
-    expect(requests[1]?.systemPrompt).toContain("independent goal verifier");
-    expect(requests[1]?.tools?.map((tool) => tool.name)).toContain("verify_result");
-    expect(requests[1]?.tools?.map((tool) => tool.name)).not.toContain("finish_goal");
-    expect(requests[1]?.tools?.map((tool) => tool.name)).not.toContain("update_goal");
-    expect(requests[1]?.messages.map((message) => message.role)).toEqual([
-        "system",
-        "user"
-    ]);
-    expect(requests[1]?.messages[1]).toMatchObject({
-        role: "user",
-        content: "<goal>\nShip feature A\n</goal>"
+    expect(requests[1]?.messages).toContainEqual(expect.objectContaining({
+        role: "system",
+        content: expect.stringContaining('call update_goal with status "completed"')
+    }));
+    expect(jarvix.loadSession(sessionId)?.meta.goal?.status).toBe("paused");
+    await jarvix.shutdown();
+
+    const restarted = new Jarvix({ llm, config: TEST_CONFIG });
+    restarted.subscribe(trackStatus);
+    expect(restarted.loadSession(sessionId)?.meta.goal).toMatchObject({
+        content: goal.content,
+        status: "paused"
     });
-    expect(restarted.loadSession(session.meta.id)?.meta.goal).toBeUndefined();
+    expect(requests).toHaveLength(2);
+
+    await restarted.request("What's the current status?", sessionId);
+    expect(requests).toHaveLength(3);
+    expect(requests[2]?.messages.findLast((message) => (
+        message.role === "system" && message.contextKey === "goal"
+    ))).toMatchObject({
+        role: "system",
+        content: expect.stringContaining("The session goal is paused.")
+    });
+
+    await restarted.request("Resume the goal.", sessionId);
+    expect(requests).toHaveLength(5);
+    expect(requests[3]?.tools?.map((tool) => tool.name)).toContain(UPDATE_GOAL_TOOL);
+    expect(requests[4]?.messages.findLast((message) => (
+        message.role === "system" && message.contextKey === "goal"
+    ))).toMatchObject({
+        role: "system",
+        content: expect.stringContaining("The session goal is in progress.")
+    });
+    expect(restarted.listSessions()[0]?.goal).toMatchObject({
+        content: goal.content,
+        status: "completed",
+        createdAt: goal.createdAt
+    });
+    expect(statuses).toEqual(["paused", "in_progress", "completed"]);
+    await expect(restarted.request("", sessionId)).rejects.toThrow("unfinished goal");
+    await restarted.shutdown();
 });
 
-test("continues an injected prompt normally after goal verification succeeds", async () => {
-    home.path = join(base, "goal-injected-prompt-home");
-    const requests: LlmRequest[] = [];
-    let mainCalls = 0;
-    let releaseVerifier!: () => void;
-    let verifierStarted!: () => void;
-    const verifierGate = new Promise<void>((resolve) => {
-        releaseVerifier = resolve;
-    });
-    const verifierReady = new Promise<void>((resolve) => {
-        verifierStarted = resolve;
+test("persists a user stop as a pause and resumes on an empty request", async () => {
+    home.path = join(base, "goal-stop-home");
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+        markStarted = resolve;
     });
     const llm: LlmAdapter = {
         getModel: () => MODEL,
-        stream(request) {
+        stream: vi.fn<LlmAdapter["stream"]>()
+            .mockImplementationOnce(async function* (request) {
+                const stopped = new Promise<void>((resolve) => {
+                    request.signal?.addEventListener("abort", () => resolve(), { once: true });
+                });
+                markStarted();
+                yield { type: "start" };
+                await stopped;
+            })
+            .mockImplementationOnce(async function* () {
+                yield { type: "done", message: toolCallMessage(UPDATE_GOAL_TOOL, { status: "completed" }) };
+            })
+    };
+    const jarvix = new Jarvix({ llm, config: TEST_CONFIG });
+    const sessionId = jarvix.createSession({}, SESSION_NAME).meta.id;
+    jarvix.setGoal(sessionId, "Ship feature A");
+
+    const request = jarvix.request("", sessionId);
+    await started;
+    jarvix.stopRequest(sessionId);
+    await request;
+    expect(jarvix.listSessions()[0]?.goal?.status).toBe("paused");
+
+    await jarvix.request("", sessionId);
+    expect(llm.stream).toHaveBeenCalledTimes(2);
+    expect(jarvix.listSessions()[0]?.goal?.status).toBe("completed");
+    await jarvix.shutdown();
+});
+
+test("continues an injected prompt normally after the agent completes the goal", async () => {
+    home.path = join(base, "goal-injected-prompt-home");
+    const requests: LlmRequest[] = [];
+    let releaseTurn!: () => void;
+    let turnStarted!: () => void;
+    const turnGate = new Promise<void>((resolve) => {
+        releaseTurn = resolve;
+    });
+    const firstTurnReady = new Promise<void>((resolve) => {
+        turnStarted = resolve;
+    });
+    const llm: LlmAdapter = {
+        getModel: () => MODEL,
+        async *stream(request) {
             requests.push({
                 ...request,
                 messages: [...request.messages]
             });
-            if (request.systemPrompt?.includes("independent goal verifier")) {
-                verifierStarted();
-                return (async function* (): AsyncIterable<LlmStreamEvent> {
-                    await verifierGate;
-                    yield {
-                        type: "done",
-                        message: toolCallMessage("verify_result", {
-                            passed: true,
-                            reason: "The goal is complete."
-                        })
-                    };
-                })();
+            const turn = requests.length;
+            if (turn === 1) {
+                turnStarted();
+                await turnGate;
             }
 
-            mainCalls += 1;
-            const message = mainCalls === 1
-                ? toolCallMessage("finish_goal", {})
-                : mainCalls === 2
+            const message = turn === 1
+                ? toolCallMessage(UPDATE_GOAL_TOOL, { status: "completed" })
+                : turn === 2
                     ? toolCallMessage("get_local_time", {})
                     : assistantMessage("Follow-up complete.");
-            return (async function* (): AsyncIterable<LlmStreamEvent> {
-                yield { type: "done", message };
-            })();
+            yield { type: "done", message };
         }
     };
     const jarvix = new Jarvix({ llm, config: TEST_CONFIG });
@@ -1134,19 +1190,18 @@ test("continues an injected prompt normally after goal verification succeeds", a
     jarvix.setGoal(session.meta.id, "Ship feature A");
 
     const request = jarvix.request("", session.meta.id);
-    await verifierReady;
+    await firstTurnReady;
     const injected = jarvix.injectPrompt(
         "Now explain the result",
         session.meta.id,
-        "prompt-after-verification"
+        "prompt-after-completion"
     );
-    releaseVerifier();
+    releaseTurn();
     await request;
 
     expect(injected).toBe(true);
-    expect(mainCalls).toBe(3);
-    expect(requests).toHaveLength(4);
-    expect(requests[2]?.messages.some((message) => (
+    expect(requests).toHaveLength(3);
+    expect(requests[1]?.messages.some((message) => (
         message.role === "user" &&
         message.content === "Now explain the result"
     ))).toBe(true);

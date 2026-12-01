@@ -10,6 +10,7 @@ import { assertStorageId } from "../../storage-id.ts";
 import {
     defaultSessionName,
     type JarvixGoal,
+    type JarvixGoalUpdate,
     type JarvixSession,
     type JarvixSessionContext,
     type JarvixSessionMeta,
@@ -98,14 +99,14 @@ export function updateSessionPermission(
     });
 }
 
-/** Replace the session goal while preserving its messages. */
+/** Update the session goal while preserving its messages. */
 export function updateSessionGoal(
     id: string,
-    content: string,
+    update: JarvixGoalUpdate,
     directory = defaultSessionDirectory()
 ): JarvixGoal {
     const meta = mutateSessionMeta(id, directory, (next) => {
-        next.goal = sessionGoalFrom(content, next.goal);
+        next.goal = sessionGoalFrom(update, next.goal);
     });
     return meta.goal!;
 }

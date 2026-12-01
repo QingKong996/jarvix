@@ -78,13 +78,6 @@ export function appendSessionRecord(file: string, record: SessionRecord): void {
     });
 }
 
-export function appendSessionMessageToFile(file: string, message: LlmMessage): void {
-    appendSessionRecord(file, {
-        type: "message",
-        message
-    });
-}
-
 function trailingRecordSeparator(file: string): string {
     const descriptor = openSync(file, "r");
     try {

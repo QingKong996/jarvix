@@ -107,9 +107,9 @@
         "goal": {
             "button": "目标",
             "placeholder": "描述你的目标，并设置可衡量的预期成果，以取得最佳效果",
-            "running": "目标进行中",
+            "in_progress": "目标进行中",
             "paused": "目标已暂停",
-            "pausedStalled": "目标已停滞",
+            "completed": "目标已完成",
             "delete": "删除目标",
             "pause": "暂停目标",
             "resume": "继续目标",

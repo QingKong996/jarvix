@@ -5,7 +5,6 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
 import {
-    FINISH_GOAL_TOOL,
     UPDATE_GOAL_TOOL,
     WEB_FETCH_TOOL,
     WEB_SEARCH_TOOL,
@@ -137,7 +136,7 @@ function toolLabel(toolName: string, data: ToolCallViewData, t: TFunction<"trans
     if (toolName === UPDATE_GOAL_TOOL) {
         return t("tools.updateGoal");
     }
-    if (toolName === FINISH_GOAL_TOOL) {
+    if (toolName === "finish_goal") {
         return t("tools.finishGoal");
     }
     if (toolName === WEB_SEARCH_TOOL) {

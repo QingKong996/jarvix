@@ -10,7 +10,6 @@ export const VIEW_IMAGE_TOOL = "view_image";
 export const WEB_SEARCH_TOOL = "web_search";
 export const WEB_FETCH_TOOL = "web_fetch";
 export const UPDATE_GOAL_TOOL = "update_goal";
-export const FINISH_GOAL_TOOL = "finish_goal";
 
 export const MAX_TOOL_OUTPUT_CHARS = 128 * 1024;
 export const OUTPUT_TRUNCATION_NOTICE = "\n[... earlier output truncated ...]\n";

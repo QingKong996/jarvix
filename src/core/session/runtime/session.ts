@@ -12,6 +12,7 @@ import type { JarvixProviderContext } from "../../../protocol/provider-context.t
 import type { PermissionMode } from "../../../protocol/permission.ts";
 import type {
     JarvixGoal,
+    JarvixGoalUpdate,
     JarvixSession,
     JarvixSessionMeta
 } from "../../../protocol/session.ts";
@@ -25,15 +26,10 @@ import {
 } from "../../observability/index.ts";
 import {
     createDefaultTools,
-    type GoalFinishResult,
     type ToolExecutor,
     type ToolManager
 } from "../../../runtime/tools/index.ts";
 import { workingDirectoriesFor } from "../directories.ts";
-import {
-    GoalVerifier,
-    verifierResultText
-} from "../goal/goal-verifier.ts";
 import {
     clearSessionGoal,
     updateSessionGoal
@@ -105,7 +101,6 @@ type TurnContext = {
     requestStartedAt: number;
     request: Omit<LlmRequest, "messages" | "signal" | "tools">;
     run: RunRecorder;
-    autoContinue: boolean;
 };
 
 /** In-memory state for one conversation. */
@@ -116,7 +111,6 @@ export class Session {
     private readonly pendingMessages = new PendingMessageQueue();
     private readonly contextManager: ContextManager;
     private readonly toolRunner: ToolCallRunner;
-    private readonly tools: ToolExecutor;
     private readonly logger: JarvixLogger;
     private readonly observer: AgentObserver;
     private readonly hooks: SessionHooks;
@@ -130,12 +124,9 @@ export class Session {
     private shutdownPromise: Promise<void> | null = null;
     private activeRun: RunRecorder | null = null;
     private toolState: RunToolState | null = null;
-    private goalFinished = false;
     private contextInitialized = false;
     private readonly contextSnapshots = new ContextSnapshotTracker();
-    private goalContext: string | null = null;
     private goalContextMessage: LlmSystemMessage | null = null;
-    private readonly goalVerifier = new GoalVerifier();
 
     constructor(
         meta: JarvixSessionMeta,
@@ -163,18 +154,9 @@ export class Session {
                 );
             }
         }
-        const goalFingerprint = this.meta.goal
-            ? hashText(this.meta.goal.content)
-            : null;
-        const persistedGoal = [...persistedContext].reverse().find((message) => (
-            message.contextKey === "goal"
-            && message.contextFingerprint === goalFingerprint
-        ));
-        if (persistedGoal && this.meta.goal) {
-            this.goalContext = this.meta.goal.content;
-            this.goalContextMessage = persistedGoal;
-        }
-        this.tools = tools;
+        this.goalContextMessage = persistedContext.findLast(
+            (message) => message.contextKey === "goal"
+        ) ?? null;
         this.persistence = new SessionPersistenceQueue(meta.id);
         this.toolRunner = new ToolCallRunner({
             tools,
@@ -207,10 +189,9 @@ export class Session {
             throw new Error(`Session is busy: ${this.meta.id}`);
         }
         const prompt = question.trim();
-        if (prompt.length === 0 && !this.meta.goal) {
-            throw new Error("A request requires a prompt or an active goal");
+        if (prompt.length === 0 && (!this.meta.goal || this.meta.goal.status === "completed")) {
+            throw new Error("A request requires a prompt or an unfinished goal");
         }
-        this.goalFinished = false;
         const selectedModel = runtime.config.selectedModel;
         const run = new RunRecorder({
             observer: this.observer,
@@ -243,6 +224,9 @@ export class Session {
             const workingDirectories = runtime.workingDirectories ?? [];
             this.initializeContext(workingDirectories);
             this.refreshContext(workingDirectories);
+            if (prompt.length === 0 && this.meta.goal?.status === "paused") {
+                this.updateGoal({ status: "in_progress" });
+            }
             if (prompt.length > 0) {
                 stage = "persistence";
                 const message: LlmUserMessage = {
@@ -307,8 +291,7 @@ export class Session {
                     apiKey,
                     maxTokens: definition.maxTokens
                 },
-                run,
-                autoContinue: false
+                run
             };
             stage = "compaction";
             await this.compactContextIfNeeded(turn);
@@ -328,7 +311,7 @@ export class Session {
                 stage = "compaction";
                 await this.compactContextIfNeeded(turn);
                 stage = "llm_stream";
-                const decision = await this.takeTurn(turn, turn.autoContinue);
+                const decision = await this.takeTurn(turn);
                 if (signal.aborted) {
                     outcome = "aborted";
                     break;
@@ -339,20 +322,17 @@ export class Session {
                 }
                 stage = "persistence";
                 if (this.flushPendingTurnMessages(runtime)) {
-                    turn.autoContinue = false;
                     round = 0;
                     continue;
                 }
                 if (decision === "complete") {
-                    if (this.meta.goal && !this.goalFinished) {
-                        turn.autoContinue = true;
+                    if (this.meta.goal?.status === "in_progress") {
                         round = 0;
                         continue;
                     }
                     outcome = "completed";
                     break;
                 }
-                turn.autoContinue = false;
                 round += 1;
             }
         } catch (error) {
@@ -423,74 +403,29 @@ export class Session {
         }
     }
 
-    setGoal(content: string): JarvixGoal {
-        const previous = this.meta.goal?.content ?? null;
-        const goal = updateSessionGoal(this.meta.id, content);
-        this.meta.goal = goal;
-        this.goalFinished = false;
-        if (this.goalContext !== goal.content) {
-            this.injectGoalContext(
-                previous !== null && previous !== goal.content
-                    ? "The active goal was replaced. Only the latest goal is active."
-                    : "An active goal was set for this session.",
-                goal.content
-            );
+    stopRequest(): void {
+        this.abort();
+        if (this.meta.goal?.status === "in_progress") {
+            this.updateGoal({ status: "paused" });
         }
-        this.emitGoal();
-        return goal;
+    }
+
+    setGoal(content: string): JarvixGoal {
+        return this.saveGoal({ content, status: "in_progress" });
+    }
+
+    updateGoal(update: JarvixGoalUpdate): JarvixGoal {
+        if (!this.meta.goal) {
+            throw new Error("There is no session goal to update.");
+        }
+        return this.saveGoal(update);
     }
 
     clearGoal(): void {
-        const hadGoal = this.meta.goal !== undefined || this.goalContext !== null;
         clearSessionGoal(this.meta.id);
         delete this.meta.goal;
-        this.goalFinished = false;
-        if (hadGoal) {
-            this.appendContext({
-                declaration: "The active goal was cleared. No goal is active.",
-                content: "No goal is active.",
-                contextKey: "goal",
-                contextFingerprint: hashText("cleared")
-            });
-            this.goalContext = null;
-            this.goalContextMessage = null;
-        }
+        this.syncGoalContext("The session goal was cleared.");
         this.emitGoal();
-    }
-
-    async finishGoal(signal: AbortSignal): Promise<GoalFinishResult> {
-        const runtime = this.lastRuntime;
-        if (!this.meta.goal) {
-            return {
-                passed: false,
-                reason: "There is no active goal."
-            };
-        }
-        if (!runtime) {
-            return {
-                passed: false,
-                reason: "The session runtime is unavailable."
-            };
-        }
-        const verification = await this.goalVerifier.verify({
-            sessionId: this.meta.id,
-            goal: this.meta.goal.content,
-            permission: this.meta.permission,
-            workingDirectories: runtime.workingDirectories ?? [],
-            llm: runtime.llm,
-            config: runtime.config,
-            tools: this.tools,
-            signal,
-            logger: this.logger
-        });
-        if (verification.passed) {
-            this.clearGoal();
-            this.goalFinished = true;
-        }
-        return {
-            passed: verification.passed,
-            reason: verifierResultText(verification)
-        };
     }
 
     injectPrompt(question: string, promptId: string): boolean {
@@ -551,12 +486,7 @@ export class Session {
         for (const message of persisted) {
             this.persistence.enqueue(message);
         }
-        if (this.meta.goal && this.goalContext !== this.meta.goal.content) {
-            this.injectGoalContext(
-                "A persisted goal is active for this session.",
-                this.meta.goal.content
-            );
-        }
+        this.syncGoalContext();
         this.contextInitialized = true;
     }
 
@@ -659,10 +589,7 @@ export class Session {
         this.toolRunner.dispose();
     }
 
-    private async takeTurn(
-        turn: TurnContext,
-        autoContinue: boolean
-    ): Promise<TurnDecision> {
+    private async takeTurn(turn: TurnContext): Promise<TurnDecision> {
         const { runtime, signal, run } = turn;
         if (signal.aborted) {
             return "failed";
@@ -677,9 +604,7 @@ export class Session {
         const assistantTiming = new AssistantTimingCollector(Date.now());
         this.syncToolState();
         const toolState = this.toolState;
-        const requestContext = this.contextManager.prepareRequest(this.history, {
-            requireFinishGoal: autoContinue
-        });
+        const requestContext = this.contextManager.prepareRequest(this.history);
         const messages = requestContext.messages;
         if (toolState) {
             for (const change of toolState.changes) {
@@ -788,50 +713,48 @@ export class Session {
             cacheReadTokens: completed.usage.cacheReadTokens,
             durationMs: elapsedMs(streamStartedAt)
         });
-        if (toolCalls.length > 0) {
-            const toolTelemetry = run.telemetryForToolCalls(
-                turnId,
-                turnIndex,
-                toolCalls
-            );
-            try {
-                for (const [index, toolCall] of toolCalls.entries()) {
-                    if (signal.aborted) {
-                        for (let remaining = index; remaining < toolCalls.length; remaining += 1) {
-                            this.toolRunner.cancel(
-                                toolCalls[remaining]!,
-                                runtime,
-                                toolTelemetry[remaining]
-                            );
-                        }
-                        break;
+        if (toolCalls.length === 0) {
+            this.toolUseOpen = false;
+            return "complete";
+        }
+        const initialGoalStatus = this.meta.goal?.status;
+        const toolTelemetry = run.telemetryForToolCalls(
+            turnId,
+            turnIndex,
+            toolCalls
+        );
+        try {
+            for (const [index, toolCall] of toolCalls.entries()) {
+                if (signal.aborted) {
+                    for (let remaining = index; remaining < toolCalls.length; remaining += 1) {
+                        this.toolRunner.cancel(
+                            toolCalls[remaining]!,
+                            runtime,
+                            toolTelemetry[remaining]
+                        );
                     }
-                    await this.executeToolCall(
-                        toolCall,
-                        runtime,
-                        signal,
-                        toolTelemetry[index]
-                    );
-                    this.syncToolState();
-                    this.emitContextUsage(turn);
+                    break;
                 }
-            } finally {
-                this.toolUseOpen = false;
+                await this.executeToolCall(
+                    toolCall,
+                    runtime,
+                    signal,
+                    toolTelemetry[index]
+                );
+                this.syncToolState();
+                this.emitContextUsage(turn);
             }
-            if (!signal.aborted) {
-                this.appendAgentInstructionsForToolCalls(toolCalls, runtime);
-            }
-        } else {
+        } finally {
             this.toolUseOpen = false;
         }
-
         if (signal.aborted) {
             return "failed";
         }
-        if (this.goalFinished) {
-            return "complete";
-        }
-        return toolCalls.length > 0 ? "continue" : "complete";
+        this.appendAgentInstructionsForToolCalls(toolCalls, runtime);
+        const status = this.meta.goal?.status;
+        return status !== initialGoalStatus && (status === "paused" || status === "completed")
+            ? "complete"
+            : "continue";
     }
 
     private async compactContextIfNeeded(turn: TurnContext): Promise<void> {
@@ -855,17 +778,14 @@ export class Session {
                 this.streamOpen = open;
             },
             onCompacted: (message, selected) => {
-                const goalCompacted = this.goalContextMessage !== null
-                    && selected.includes(this.goalContextMessage);
+                const goalContext = this.goalContextMessage;
                 this.persistence.enqueueCompaction(message, selected);
-                if (goalCompacted && this.goalContext !== null) {
-                    this.injectGoalContext(
-                        [
-                            "The active goal remains in effect after earlier",
-                            "context was compacted."
-                        ].join(" "),
-                        this.goalContext
-                    );
+                if (goalContext && selected.includes(goalContext)) {
+                    this.goalContextMessage = this.appendContext({
+                        content: goalContext.content,
+                        contextKey: goalContext.contextKey,
+                        contextFingerprint: goalContext.contextFingerprint
+                    });
                 }
                 this.emitContextUsage(turn);
             }
@@ -1129,7 +1049,6 @@ export class Session {
             timestamp: Date.now()
         };
         this.append(message);
-        this.goalFinished = false;
         if (this.activeRun) {
             this.activeRun.injectedPrompts += 1;
         }
@@ -1178,19 +1097,34 @@ export class Session {
         return message;
     }
 
-    private injectGoalContext(
-        declaration: string,
-        goal: string
-    ): LlmSystemMessage {
-        const message = this.appendContext({
-            declaration,
-            content: goalContextContent(goal),
+    private saveGoal(update: JarvixGoalUpdate): JarvixGoal {
+        const previous = this.meta.goal;
+        const goal = updateSessionGoal(this.meta.id, update);
+        this.meta.goal = goal;
+        this.syncGoalContext(!previous
+            ? "An active goal was set for this session."
+            : previous.content !== goal.content
+                ? "The session goal was replaced. Only the latest goal applies."
+                : undefined);
+        this.emitGoal();
+        return goal;
+    }
+
+    private syncGoalContext(declaration?: string): void {
+        const goal = this.meta.goal;
+        if (!goal && !this.goalContextMessage) {
+            return;
+        }
+        const fingerprint = hashText(goal ? `${goal.status}\0${goal.content}` : "cleared");
+        if (this.goalContextMessage?.contextFingerprint === fingerprint) {
+            return;
+        }
+        this.goalContextMessage = this.appendContext({
+            declaration: declaration ?? "The current session goal state supersedes any earlier goal state.",
+            content: goal ? goalContextContent(goal) : "No goal is active.",
             contextKey: "goal",
-            contextFingerprint: hashText(goal)
+            contextFingerprint: fingerprint
         });
-        this.goalContext = goal;
-        this.goalContextMessage = message;
-        return message;
     }
 
     /** Update memory first, then flush the pending write queue in order. */
@@ -1200,11 +1134,20 @@ export class Session {
     }
 }
 
-function goalContextContent(goal: string): string {
+function goalContextContent(goal: JarvixGoal): string {
+    const description = goal.status === "in_progress"
+        ? [
+            "The session goal is in progress. Continue working rather than stopping after an interim response.",
+            'When the goal is achieved, call update_goal with status "completed".',
+            'If a required decision or external change blocks progress, call update_goal with status "paused".'
+        ].join("\n")
+        : goal.status === "paused"
+            ? "The session goal is paused. Do not resume it unless the user asks."
+            : "The session goal is completed and no longer active.";
     return [
-        "The active goal is:",
+        description,
         "<goal>",
-        goal,
+        goal.content,
         "</goal>"
     ].join("\n");
 }

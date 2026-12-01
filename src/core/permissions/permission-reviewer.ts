@@ -53,7 +53,6 @@ const SAFE_TOOL_NAMES = new Set([
     "tool_search",
     "load_tool",
     "update_goal",
-    "finish_goal",
     "list_mcp_resources",
     "list_mcp_resource_templates",
     "read_mcp_resource"
