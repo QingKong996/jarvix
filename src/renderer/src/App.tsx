@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileUp, PanelRightOpen } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useTranslation } from "react-i18next";
-import { useDefaultLayout, useGroupRef } from "react-resizable-panels";
+import { useGroupRef } from "react-resizable-panels";
 import {
     Composer,
     type ComposerHandle
@@ -11,10 +11,7 @@ import { CreateProjectDialog } from "./components/projects/CreateProjectDialog.t
 import { ProjectDetailsDialog } from "./components/projects/ProjectDetailsDialog.tsx";
 import { RightSidebar } from "./components/right-sidebar/RightSidebar.tsx";
 import { RightSidebarPanel } from "./components/right-sidebar/RightSidebarPanel.tsx";
-import {
-    RIGHT_SIDEBAR_PANEL_ID,
-    useRightSidebarLayout
-} from "./components/right-sidebar/use-right-sidebar-layout.ts";
+import { useRightSidebarLayout } from "./components/right-sidebar/use-right-sidebar-layout.ts";
 import { useRightSidebarTabs } from "./components/right-sidebar/use-right-sidebar-tabs.ts";
 import { SettingsDialog } from "./components/settings/SettingsDialog.tsx";
 import { Sidebar } from "./components/sidebar/Sidebar.tsx";
@@ -22,6 +19,7 @@ import { Transcript } from "./components/transcript/Transcript.tsx";
 import { Button } from "./components/ui/button.tsx";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "./components/ui/resizable.tsx";
 import { WindowTitleBar } from "./components/WindowTitleBar.tsx";
+import { LEFT_SIDEBAR_PANEL_ID, MAIN_LAYOUT_ID, useMainPanelLayout } from "./use-main-panel-layout.ts";
 import { useSessions } from "./use-sessions.ts";
 import type { JarvixConfig } from "../../protocol/config.ts";
 import type { JarvixPathCompletionResult } from "../../protocol/path-completion.ts";
@@ -31,8 +29,6 @@ import type { JarvixSkill } from "../../protocol/skill.ts";
 import { quickTransition } from "./motion.ts";
 
 const bridge = window.jarvix;
-
-const LAYOUT_ID = "jarvix:main";
 
 export function App() {
     const { t } = useTranslation();
@@ -55,11 +51,7 @@ export function App() {
         closeSidebar: closeRightSidebar,
         triggerRef: rightSidebarTriggerRef
     } = useRightSidebarLayout();
-    const { defaultLayout, onLayoutChanged } = useDefaultLayout({
-        id: LAYOUT_ID,
-        panelIds,
-        onlySaveAfterUserInteractions: true
-    });
+    const { groupElementRef, leftDefaultWidth, savedRightSize, onLayoutChanged } = useMainPanelLayout(panelIds);
     const {
         projects,
         sessions,
@@ -256,15 +248,15 @@ export function App() {
                 <WindowTitleBar />
                 <div className="relative min-h-0 flex-1">
                     <ResizablePanelGroup
-                        id={LAYOUT_ID}
+                        id={MAIN_LAYOUT_ID}
                         orientation="horizontal"
                         groupRef={panelGroupRef}
-                        defaultLayout={defaultLayout}
+                        elementRef={groupElementRef}
                         onLayoutChanged={onLayoutChanged}
                     >
                         <ResizablePanel
-                            id="sidebar"
-                            defaultSize={280}
+                            id={LEFT_SIDEBAR_PANEL_ID}
+                            defaultSize={leftDefaultWidth}
                             minSize={160}
                             maxSize={320}
                             groupResizeBehavior="preserve-pixel-size"
@@ -348,7 +340,7 @@ export function App() {
                             <RightSidebarPanel
                                 open={rightSidebarInPanel}
                                 groupRef={panelGroupRef}
-                                savedSize={defaultLayout?.[RIGHT_SIDEBAR_PANEL_ID]}
+                                savedSize={savedRightSize}
                                 tabs={rightSidebarTabs}
                                 sessionId={activeSessionId}
                                 providerContextRevision={providerContextRevision}
