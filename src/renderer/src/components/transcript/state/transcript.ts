@@ -5,7 +5,7 @@ import type {
 } from "../../../../../protocol/llm.ts";
 import type { JarvixEvent } from "../../../../../protocol/event.ts";
 import { appendToolOutput } from "../../../../../protocol/tool.ts";
-import { hydrateSession, systemTurn, toHistoryBlock } from "./history.ts";
+import { assistantTurn, hydrateSession, systemTurn } from "./history.ts";
 import { updateToolBlock } from "./tool-blocks.ts";
 import type {
     LiveBlock,
@@ -162,7 +162,8 @@ function applyEvent(state: TranscriptState, event: JarvixEvent): TranscriptState
                 ...block,
                 data: event.data,
                 isError: event.isError,
-                endReason: event.endReason
+                endReason: event.endReason,
+                ...(event.durationMs === undefined ? {} : { durationMs: event.durationMs })
             }));
         case "system.message":
             return appendSystemMessage(state, event.message);
@@ -241,15 +242,7 @@ function commitMessage(
         return state;
     }
     return {
-        committed: [...state.committed, {
-            id: live.id,
-            messageId,
-            role: "assistant",
-            text: "",
-            blocks: message.content.flatMap(toHistoryBlock),
-            error: message.errorMessage ?? null,
-            reason: message.stopReason
-        }],
+        committed: [...state.committed, assistantTurn(live.id, message, messageId)],
         live: null,
         injected: state.injected
     };

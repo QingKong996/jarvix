@@ -25,6 +25,7 @@ const { committed } = vi.hoisted(() => ({
             text: "",
             error: null,
             reason: null,
+            processingMs: 3_600_000,
             blocks: [
                 {
                     type: "thinking",
@@ -42,7 +43,8 @@ const { committed } = vi.hoisted(() => ({
                         status: "completed"
                     },
                     isError: false,
-                    endReason: null
+                    endReason: null,
+                    durationMs: 86_400_000
                 }
             ]
         },
@@ -61,6 +63,7 @@ const { committed } = vi.hoisted(() => ({
             text: "",
             error: null,
             reason: null,
+            processingMs: 3_784_000,
             blocks: [
                 {
                     type: "thinking",
@@ -115,7 +118,7 @@ test("auto-collapses consecutive process blocks and expands manually", async () 
         </I18nextProvider>
     );
 
-    expect(await screen.findAllByText("执行详情")).toHaveLength(1);
+    expect(await screen.findByRole("button", { name: "执行详情 2 次工具调用 2 次思考 1天2时3分4秒" })).toBeTruthy();
     expect(screen.getByText("2 次工具调用")).toBeTruthy();
     expect(screen.getByText("2 次思考")).toBeTruthy();
     expect(screen.queryByText("思考过程")).toBeNull();

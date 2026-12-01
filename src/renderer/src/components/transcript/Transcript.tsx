@@ -45,6 +45,7 @@ type TranscriptItem =
         kind: "process";
         key: string;
         entries: ProcessGroupEntry[];
+        durationMs?: number;
     } | {
         kind: "user";
         key: string;
@@ -72,6 +73,13 @@ function buildTranscriptItems({
 }: TranscriptData): TranscriptItem[] {
     const items: TranscriptItem[] = [];
     let processEntries: ProcessGroupEntry[] = [];
+    let processDurationMs: number | undefined;
+
+    const addProcessDuration = (durationMs: number | undefined): void => {
+        if (durationMs !== undefined && Number.isFinite(durationMs) && durationMs >= 0) {
+            processDurationMs = (processDurationMs ?? 0) + durationMs;
+        }
+    };
 
     const flushProcess = (): void => {
         const first = processEntries[0];
@@ -81,9 +89,11 @@ function buildTranscriptItems({
         items.push({
             kind: "process",
             key: `process:${first.key}`,
-            entries: processEntries
+            entries: processEntries,
+            durationMs: processDurationMs
         });
         processEntries = [];
+        processDurationMs = undefined;
     };
 
     const pushUser = (turn: CommittedTurn): void => {
@@ -110,7 +120,12 @@ function buildTranscriptItems({
             continue;
         }
 
+        let processingMs = turn.processingMs;
         for (const [index, block] of turn.blocks.entries()) {
+            if (block.type !== "text") {
+                addProcessDuration(processingMs);
+                processingMs = undefined;
+            }
             if (block.type === "thinking") {
                 processEntries.push({
                     kind: "thinking",
@@ -120,6 +135,7 @@ function buildTranscriptItems({
                 continue;
             }
             if (block.type === "tool") {
+                addProcessDuration(block.durationMs);
                 processEntries.push({
                     kind: "tool",
                     key: `tool:${block.toolCallId}`,
@@ -231,6 +247,7 @@ function TranscriptItemView({
                 <ProcessGroup
                     entries={item.entries}
                     defaultOpen={!concise}
+                    durationMs={item.durationMs}
                 />
             );
         case "user":

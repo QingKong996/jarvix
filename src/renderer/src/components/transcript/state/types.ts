@@ -17,6 +17,7 @@ export type CommittedBlock =
         data: ToolCallViewData;
         isError: boolean;
         endReason: ToolCallEndReason | null;
+        durationMs?: number;
     };
 
 /** Immutable history entry. Only `done` commits an assistant turn here. */
@@ -28,6 +29,7 @@ export type CommittedTurn = {
     blocks: CommittedBlock[];
     error: string | null;
     reason: string | null;
+    processingMs?: number;
 };
 
 /** Streaming state for the single in-flight assistant turn. */

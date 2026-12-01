@@ -31,12 +31,14 @@ export type ProcessGroupEntry =
 
 export function ProcessGroup({
     entries,
-    defaultOpen
+    defaultOpen,
+    durationMs
 }: {
     entries: readonly ProcessGroupEntry[];
     defaultOpen: boolean;
+    durationMs?: number;
 }) {
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const [open, setOpen] = useState(defaultOpen);
     const toolCount = entries.filter((entry) => entry.kind === "tool").length;
     const thinkingCount = entries.filter(
@@ -100,6 +102,14 @@ export function ProcessGroup({
                         </span>
                     </>
                 ) : null}
+                {durationMs !== undefined ? (
+                    <>
+                        <span aria-hidden="true" className="opacity-50">·</span>
+                        <time className="tabular-nums" dateTime={`PT${Math.floor(durationMs / 1000)}S`}>
+                            {formatDuration(durationMs, i18n.resolvedLanguage ?? i18n.language)}
+                        </time>
+                    </>
+                ) : null}
             </CollapsibleTrigger>
 
             <AnimatedCollapsibleContent>
@@ -136,4 +146,25 @@ export function ProcessGroup({
             </AnimatedCollapsibleContent>
         </Collapsible>
     );
+}
+
+function formatDuration(durationMs: number, locale: string): string {
+    let remainingSeconds = Math.floor(durationMs / 1000);
+    const chineseNumber = /^zh(?:-|$)/i.test(locale) ? new Intl.NumberFormat(locale) : null;
+    const parts: string[] = [];
+    for (const [unit, unitSeconds, chineseUnit] of [
+        ["day", 86400, "天"],
+        ["hour", 3600, "时"],
+        ["minute", 60, "分"],
+        ["second", 1, "秒"]
+    ] as const) {
+        const count = Math.floor(remainingSeconds / unitSeconds);
+        remainingSeconds %= unitSeconds;
+        if (count > 0 || (unit === "second" && parts.length === 0)) {
+            parts.push(chineseNumber
+                ? `${chineseNumber.format(count)}${chineseUnit}`
+                : new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "narrow" }).format(count));
+        }
+    }
+    return chineseNumber ? parts.join("") : new Intl.ListFormat(locale, { style: "narrow", type: "unit" }).format(parts);
 }

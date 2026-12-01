@@ -454,7 +454,8 @@ export class ToolCallRunner {
             toolName: toolCall.name,
             data: result.data,
             isError: result.isError,
-            endReason: result.endReason
+            endReason: result.endReason,
+            ...(timing ? { durationMs: timing.durationMs } : {})
         });
 
         const message: LlmToolResultMessage = {
