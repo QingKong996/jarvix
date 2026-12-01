@@ -309,7 +309,8 @@ export function registerIpc(dependencies: IpcDependencies): void {
         return {
             ...jarvix.getProviderContext(id),
             usageHistory: usage.contextHistory(id),
-            cacheHistory: usage.cacheHistory(id)
+            cacheHistory: usage.cacheHistory(id),
+            performance: usage.sessionPerformance(id)
         };
     });
 

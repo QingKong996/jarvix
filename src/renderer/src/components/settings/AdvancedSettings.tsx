@@ -4,6 +4,7 @@ import type {
     PermissionReviewModel
 } from "../../../../protocol/config.ts";
 import type { ProviderConfig } from "../../../../protocol/providers.ts";
+import { Input } from "../ui/input.tsx";
 import {
     Select,
     SelectContent,
@@ -16,22 +17,26 @@ type AdvancedSettingsProps = {
     permissionReviewModel: PermissionReviewModel;
     providers: readonly ProviderConfig[];
     decisionModels: readonly DecisionModelConfig[];
+    compactionThresholdPercent: string;
     disabled: boolean;
-    onChange: (model: PermissionReviewModel) => void;
+    onPermissionReviewModelChange: (model: PermissionReviewModel) => void;
+    onCompactionThresholdChange: (value: string) => void;
 };
 
 export function AdvancedSettings({
     permissionReviewModel,
     providers,
     decisionModels,
+    compactionThresholdPercent,
     disabled,
-    onChange
+    onPermissionReviewModelChange,
+    onCompactionThresholdChange
 }: AdvancedSettingsProps) {
     const { t } = useTranslation();
 
     return (
         <div className="flex flex-col divide-y divide-border text-sm">
-            <div className="flex items-start justify-between gap-4">
+            <div className="flex items-start justify-between gap-4 pb-4">
                 <div className="flex flex-col gap-1">
                     <label
                         htmlFor="settings-permission-review-model"
@@ -46,7 +51,7 @@ export function AdvancedSettings({
                 <Select
                     value={permissionReviewModelValue(permissionReviewModel)}
                     disabled={disabled}
-                    onValueChange={(value) => onChange(
+                    onValueChange={(value) => onPermissionReviewModelChange(
                         parsePermissionReviewModelValue(value)
                     )}
                 >
@@ -89,6 +94,29 @@ export function AdvancedSettings({
                         }))}
                     </SelectContent>
                 </Select>
+            </div>
+
+            <div className="flex items-start justify-between gap-4 pt-4">
+                <div className="flex flex-col gap-1">
+                    <label htmlFor="settings-compaction-threshold" className="font-medium text-foreground">
+                        {t("settings.advanced.compactionThreshold")}
+                    </label>
+                    <p id="settings-compaction-threshold-description" className="text-xs leading-relaxed text-muted-foreground">
+                        {t("settings.advanced.compactionThresholdDescription")}
+                    </p>
+                </div>
+                <div className="flex w-44 shrink-0 items-center gap-2">
+                    <Input
+                        id="settings-compaction-threshold"
+                        aria-describedby="settings-compaction-threshold-description"
+                        inputMode="decimal"
+                        value={compactionThresholdPercent}
+                        placeholder={t("settings.advanced.compactionThresholdPlaceholder")}
+                        disabled={disabled}
+                        onChange={(event) => onCompactionThresholdChange(event.target.value)}
+                    />
+                    <span aria-hidden="true" className="text-muted-foreground">%</span>
+                </div>
             </div>
         </div>
     );

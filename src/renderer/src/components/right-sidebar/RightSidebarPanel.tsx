@@ -1,86 +1,79 @@
-import { useLayoutEffect, useRef, useState, type ComponentProps } from "react";
+import { useLayoutEffect, useRef, useState, type ComponentProps, type RefObject } from "react";
+import type { GroupImperativeHandle } from "react-resizable-panels";
 import { ResizableHandle, ResizablePanel } from "@/components/ui/resizable";
 import { RightSidebar } from "./RightSidebar.tsx";
 import { RIGHT_SIDEBAR_PANEL_ID } from "./use-right-sidebar-layout.ts";
 
 const PANEL_TRANSITION = "flex-grow 240ms cubic-bezier(0.22, 1, 0.36, 1)";
+const DEFAULT_OPEN_SIZE = 50;
 
 type RightSidebarPanelProps = Omit<ComponentProps<typeof RightSidebar>, "variant"> & {
     open: boolean;
+    groupRef: RefObject<GroupImperativeHandle | null>;
+    savedSize?: number;
 };
 
 export function RightSidebarPanel({
     open,
+    groupRef,
+    savedSize,
     onClose,
     ...sidebarProps
 }: RightSidebarPanelProps) {
-    const panelRef = useRef<HTMLDivElement>(null);
-    const mountedRef = useRef(false);
+    const elementRef = useRef<HTMLDivElement>(null);
+    const expandedSizeRef = useRef(savedSize || DEFAULT_OPEN_SIZE);
     const [contentMounted, setContentMounted] = useState(open);
 
     useLayoutEffect(() => {
-        const panel = panelRef.current;
-        if (!panel) {
+        const element = elementRef.current;
+        if (!element) {
             return;
         }
 
-        let frame = 0;
-        let fallbackTimer = 0;
-        const finishTransition = (): void => {
-            window.clearTimeout(fallbackTimer);
-            panel.style.transition = "";
-            panel.removeEventListener("transitionend", handleTransitionEnd);
-        };
-        const handleTransitionEnd = (event: TransitionEvent): void => {
-            if (event.propertyName === "flex-grow") {
-                finishTransition();
-                if (!open) {
-                    setContentMounted(false);
-                }
+        element.style.transition = PANEL_TRANSITION;
+        let timeout = 0;
+        const frame = window.requestAnimationFrame(() => {
+            const group = groupRef.current;
+            if (!group) {
+                return;
             }
-        };
-
-        if (!mountedRef.current) {
-            mountedRef.current = true;
-            panel.style.transition = "none";
-            panel.setAttribute("data-sidebar-closed", "");
-            if (!open) {
+            const layout = group.getLayout();
+            const size = layout[RIGHT_SIDEBAR_PANEL_ID];
+            const contentSize = layout.content;
+            if (size === undefined || contentSize === undefined) {
+                return;
+            }
+            if (!open && size === 0) {
+                element.style.transition = "";
                 setContentMounted(false);
                 return;
             }
-            void panel.offsetWidth;
-            panel.style.transition = PANEL_TRANSITION;
-            frame = requestAnimationFrame(() => {
-                panel.addEventListener("transitionend", handleTransitionEnd);
-                panel.removeAttribute("data-sidebar-closed");
-            });
-            return () => {
-                cancelAnimationFrame(frame);
-                finishTransition();
-            };
-        }
 
+            if (!open) {
+                expandedSizeRef.current = size;
+            }
+            const nextSize = open ? expandedSizeRef.current : 0;
+            group.setLayout({
+                ...layout,
+                content: Math.max(0, contentSize + size - nextSize),
+                [RIGHT_SIDEBAR_PANEL_ID]: nextSize
+            });
+            timeout = window.setTimeout(() => {
+                element.style.transition = "";
+                if (!open) {
+                    setContentMounted(false);
+                }
+            }, 240);
+        });
         if (open) {
             setContentMounted(true);
-        } else {
-            fallbackTimer = window.setTimeout(() => {
-                finishTransition();
-                setContentMounted(false);
-            }, 300);
         }
-        panel.style.transition = PANEL_TRANSITION;
-        panel.addEventListener("transitionend", handleTransitionEnd);
-        if (open) {
-            panel.removeAttribute("data-sidebar-closed");
-        } else {
-            panel.setAttribute("data-sidebar-closed", "");
-        }
-
         return () => {
-            window.clearTimeout(fallbackTimer);
-            panel.removeEventListener("transitionend", handleTransitionEnd);
+            window.cancelAnimationFrame(frame);
+            window.clearTimeout(timeout);
+            element.style.transition = "";
         };
-    }, [open]);
+    }, [open, groupRef]);
 
     return (
         <>
@@ -88,13 +81,16 @@ export function RightSidebarPanel({
                 data-testid="right-sidebar-resize-handle"
                 data-sidebar-handle=""
                 data-sidebar-hidden={open ? undefined : ""}
+                disabled={!open}
             />
             <ResizablePanel
                 id={RIGHT_SIDEBAR_PANEL_ID}
-                defaultSize="50%"
-                minSize="40%"
+                defaultSize="0%"
+                minSize={256}
                 maxSize="60%"
-                elementRef={panelRef}
+                collapsible={!open}
+                disabled={!open}
+                elementRef={elementRef}
                 className="overflow-hidden"
             >
                 {contentMounted ? (

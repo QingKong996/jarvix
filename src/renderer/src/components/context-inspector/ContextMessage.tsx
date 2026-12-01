@@ -1,7 +1,6 @@
 import { useMemo, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { cn } from "cn";
 import type { ContextMessageEntry } from "./context-messages.ts";
 
 type KindLabelKey =
@@ -54,11 +53,8 @@ export function ContextMessage({ entry }: { entry: ContextMessageEntry }) {
                 className="group"
                 onToggle={(event) => setOpen(event.currentTarget.open)}
             >
-                <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 transition-colors outline-none hover:bg-muted/50 focus-visible:bg-muted/60 [&::-webkit-details-marker]:hidden">
-                    <span className={cn(
-                        "inline-flex shrink-0 rounded-full border px-2 py-0.5 text-tiny leading-tight font-medium",
-                        style.badge
-                    )}>
+                <summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 px-3 py-2 transition-colors outline-none hover:bg-muted/50 focus-visible:bg-muted/60 [&::-webkit-details-marker]:hidden">
+                    <span className={`inline-flex shrink-0 rounded border px-1.5 py-px text-tiny leading-tight ${style.badge}`}>
                         {t(style.labelKey)}
                     </span>
                     <span className="min-w-0 flex-1 truncate font-mono text-mini text-muted-foreground">

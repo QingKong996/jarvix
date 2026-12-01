@@ -376,10 +376,6 @@
     border-inline-start: 1px solid var(--border);
 }
 
-[data-panel][id="right-sidebar"][data-sidebar-closed] {
-    flex-grow: 0 !important;
-}
-
 [data-sidebar-handle] {
     transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }

@@ -101,6 +101,35 @@ test("opens settings and persists a theme change through IPC", async ({ client }
     expect(config.theme).toBe("dark");
 });
 
+test("resizes the sidebars down to their minimum widths", async ({ client }) => {
+    const { page } = client;
+    const leftSidebar = page.getByTestId("session-sidebar");
+    const rightSidebar = page.getByRole("complementary", { name: "右侧栏" });
+    const rightPanel = page.locator('[data-panel][id="right-sidebar"]');
+    const leftHandle = page.locator('[role="separator"][aria-controls="sidebar"]');
+    const rightHandle = page.getByTestId("right-sidebar-resize-handle");
+
+    await leftHandle.press("Home");
+    await expect.poll(async () => Math.round((await leftSidebar.boundingBox())?.width ?? 0))
+        .toBe(160);
+
+    await page.getByTestId("right-sidebar-open").click();
+    await expect.poll(async () => (await rightSidebar.boundingBox())?.width ?? 0)
+        .toBeGreaterThan(400);
+    await expect.poll(() => rightPanel.evaluate((panel) => panel.getAnimations().length))
+        .toBe(0);
+    await rightHandle.press("End");
+    await expect.poll(async () => Math.round((await rightSidebar.boundingBox())?.width ?? 0))
+        .toBe(256);
+
+    await page.getByTestId("right-sidebar-close").click();
+    await expect(rightSidebar).toBeHidden();
+    expect(Math.round((await leftSidebar.boundingBox())?.width ?? 0)).toBe(160);
+    await page.getByTestId("right-sidebar-open").click();
+    await expect.poll(async () => Math.round((await rightSidebar.boundingBox())?.width ?? 0))
+        .toBe(256);
+});
+
 test("opens and closes the create project dialog", async ({ client }) => {
     const { page } = client;
 

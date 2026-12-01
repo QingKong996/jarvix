@@ -712,7 +712,6 @@ export class Session {
                             run.failure ??= failureFor("persistence", error);
                             throw error;
                         }
-                        this.emitContextUsage(turn);
                         this.toolUseOpen = event.message.stopReason === "toolUse";
                     }
                 },
@@ -729,6 +728,7 @@ export class Session {
             });
         } finally {
             this.streamOpen = false;
+            this.emitContextUsage(turn);
         }
 
         if (signal.aborted) {
@@ -820,7 +820,7 @@ export class Session {
             sessionId: this.meta.id,
             history: this.history,
             contextWindow: turn.contextWindow,
-            threshold: turn.runtime.config.contextCompactionThreshold,
+            thresholdPercent: turn.runtime.config.contextCompactionThresholdPercent,
             llm: turn.runtime.llm,
             observer: this.observer,
             logger: this.logger,

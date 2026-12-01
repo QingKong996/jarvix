@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { JarvixSkillSettings } from "./skill.ts";
 
 import type { ModelSelection, ProviderConfig, ReasoningLevel } from "./providers.ts";
@@ -86,6 +87,8 @@ export type PermissionReviewModel =
     | DecisionModelSelection
     | ModelSelection;
 
+export const contextCompactionThresholdPercentSchema = z.number().positive().max(100);
+
 /** Config data object shared across IPC, the core runtime and the main-process store. */
 export type JarvixConfig = {
     providers?: ProviderConfig[];
@@ -100,8 +103,8 @@ export type JarvixConfig = {
     theme?: Theme;
     /** Collapse consecutive reasoning and tool activity in the transcript. */
     conciseTranscript?: boolean;
-    /** Remaining context headroom in tokens that triggers local compaction. */
-    contextCompactionThreshold?: number;
+    /** Remaining percentage of the context window that triggers local compaction. */
+    contextCompactionThresholdPercent?: number;
     /** Per-skill overrides keyed by the absolute SKILL.md path. */
     skills?: JarvixSkillSettings;
     /** MCP servers keyed by the name exposed to the model. */

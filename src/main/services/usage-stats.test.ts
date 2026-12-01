@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
+import type { AgentTurnFinished, AgentTurnKind } from "../../core/observability/index.ts";
 import type { JarvixConfig } from "../../protocol/config.ts";
 import { SqliteAgentObserver } from "../observability/sqlite-observer.ts";
 import { UsageStatsService, usageWindow } from "./usage-stats.ts";
@@ -264,6 +265,76 @@ test("returns persisted cache usage for each main step", () => {
             }
         ]);
     } finally {
+        rmSync(directory, { recursive: true, force: true });
+    }
+});
+
+test("summarizes recent main requests without treating missing timing as zero", () => {
+    const { directory, databasePath } = temporaryDatabase();
+    const observer = new SqliteAgentObserver({ databasePath, appVersion: "test" });
+    const recordTurn = (
+        sessionId: string,
+        startedAtMs: number,
+        result?: Omit<AgentTurnFinished, "durationMs" | "endedAtMs">,
+        turnKind: AgentTurnKind = "main"
+    ): void => {
+        const runId = `run-${startedAtMs}`;
+        const turnId = `turn-${startedAtMs}`;
+        observer.runStarted({ runId, sessionId, runType: "prompt", startedAtMs });
+        observer.turnStarted({ turnId, sessionId, runId, turnKind, startedAtMs });
+        if (result) {
+            observer.turnFinished(turnId, {
+                endedAtMs: startedAtMs + 4_000,
+                durationMs: 4_000,
+                ...result
+            });
+        }
+    };
+
+    try {
+        recordTurn("session", 1_000, {
+            outcome: "completed", ttftMs: 1_000, generationMs: 3_000, outputTokens: 210
+        });
+        recordTurn("session", 2_000, {
+            outcome: "completed", ttftMs: 0, generationMs: 1_000, outputTokens: 30
+        });
+        recordTurn("session", 3_000, { outcome: "completed", outputTokens: 300 });
+        recordTurn("session", 4_000, { outcome: "error", ttftMs: 9_000 });
+        recordTurn("session", 5_000, { outcome: "aborted" });
+        recordTurn("session", 6_000);
+        recordTurn("session", 7_000, { outcome: "error" }, "compaction");
+        recordTurn("other-session", 8_000, { outcome: "error" });
+
+        const usage = new UsageStatsService({ databasePath, getConfig: () => ({}) });
+        expect(usage.sessionPerformance("session")).toEqual({
+            requests: 4,
+            completed: 3,
+            latestTokensPerSecond: 30,
+            averageTokensPerSecond: 60,
+            latestTtftMs: 0,
+            averageTtftMs: 500,
+            history: [
+                { step: 1, atMs: 1_000, tokensPerSecond: 70, successRate: 1, ttftMs: 1_000 },
+                { step: 2, atMs: 2_000, tokensPerSecond: 30, successRate: 1, ttftMs: 0 },
+                { step: 3, atMs: 3_000, tokensPerSecond: null, successRate: 1, ttftMs: null },
+                { step: 4, atMs: 4_000, tokensPerSecond: null, successRate: 0.75, ttftMs: null }
+            ]
+        });
+        expect(usage.sessionPerformance("session", 2)).toEqual({
+            requests: 2,
+            completed: 1,
+            latestTokensPerSecond: null,
+            averageTokensPerSecond: null,
+            latestTtftMs: null,
+            averageTtftMs: null,
+            history: [
+                { step: 1, atMs: 3_000, tokensPerSecond: null, successRate: 1, ttftMs: null },
+                { step: 2, atMs: 4_000, tokensPerSecond: null, successRate: 0.5, ttftMs: null }
+            ]
+        });
+        expect(usage.sessionPerformance("empty-session")).toBeUndefined();
+    } finally {
+        observer.close();
         rmSync(directory, { recursive: true, force: true });
     }
 });

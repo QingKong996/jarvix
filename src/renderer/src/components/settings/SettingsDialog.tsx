@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
+    contextCompactionThresholdPercentSchema,
     type DecisionModelConfig,
     DEFAULT_THEME,
     type JarvixConfig,
@@ -61,7 +62,7 @@ type SettingsSnapshot = {
     language: Language;
     theme: Theme;
     conciseTranscript: boolean;
-    compactionThreshold: string;
+    compactionThresholdPercent: string;
     skills: JarvixSkillSettings;
     mcpServers: Record<string, JarvixMcpServerConfig>;
     webSearch: WebSearchConfig;
@@ -73,13 +74,13 @@ function activeLanguage(i18nLanguage: string): Language {
     return i18nLanguage === "en" ? "en" : "zh";
 }
 
-function parseCompactionThreshold(value: string): number | undefined | null {
+function parseCompactionThresholdPercent(value: string): number | undefined | null {
     const trimmed = value.trim();
     if (trimmed.length === 0) {
         return undefined;
     }
-    const parsed = Number(trimmed);
-    return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+    const parsed = contextCompactionThresholdPercentSchema.safeParse(Number(trimmed));
+    return parsed.success ? parsed.data : null;
 }
 
 function configSnapshot(
@@ -94,8 +95,7 @@ function configSnapshot(
         language: config?.language ?? activeLanguage(i18nLanguage),
         theme: config?.theme ?? DEFAULT_THEME,
         conciseTranscript: config?.conciseTranscript ?? false,
-        compactionThreshold:
-            config?.contextCompactionThreshold?.toString() ?? "",
+        compactionThresholdPercent: config?.contextCompactionThresholdPercent?.toString() ?? "",
         skills: config?.skills ?? {},
         mcpServers: config?.mcpServers ?? {},
         webSearch: config?.webSearch ?? {}
@@ -173,9 +173,10 @@ export function SettingsDialog({
         if (!bridge || !config || saving) {
             return;
         }
-        const threshold = parseCompactionThreshold(draft.compactionThreshold);
-        if (threshold === null) {
-            setError(t("settings.general.compactionThresholdInvalid"));
+        const thresholdPercent = parseCompactionThresholdPercent(draft.compactionThresholdPercent);
+        if (thresholdPercent === null) {
+            setSection("advanced");
+            setError(t("settings.advanced.compactionThresholdInvalid"));
             return;
         }
         const webSearch = webSearchConfigSchema.safeParse(draft.webSearch);
@@ -187,7 +188,7 @@ export function SettingsDialog({
         setError(null);
         try {
             const {
-                contextCompactionThreshold: _currentThreshold,
+                contextCompactionThresholdPercent: _currentThresholdPercent,
                 permissionReviewModel: _currentPermissionReviewModel,
                 decisionModels: _currentDecisionModels,
                 ...baseConfig
@@ -199,8 +200,8 @@ export function SettingsDialog({
                 conciseTranscript: draft.conciseTranscript,
                 providers: draft.providers,
                 selectedModel: draft.selectedModel,
-                ...(threshold !== undefined
-                    ? { contextCompactionThreshold: threshold }
+                ...(thresholdPercent !== undefined
+                    ? { contextCompactionThresholdPercent: thresholdPercent }
                     : {}),
                 ...(draft.permissionReviewModel !== "session"
                     ? { permissionReviewModel: draft.permissionReviewModel }
@@ -256,13 +257,6 @@ export function SettingsDialog({
                         className="flex w-48 shrink-0 flex-col gap-1 border-r border-border bg-sidebar p-3"
                     >
                         <SettingsSectionButton
-                            active={section === "model"}
-                            icon={<Cpu />}
-                            label={t("settings.sections.model")}
-                            onClick={() => setSection("model")}
-                            testId="settings-section-model"
-                        />
-                        <SettingsSectionButton
                             active={section === "general"}
                             icon={<Settings2 />}
                             label={t("settings.sections.general")}
@@ -275,6 +269,13 @@ export function SettingsDialog({
                             label={t("settings.sections.advanced")}
                             onClick={() => setSection("advanced")}
                             testId="settings-section-advanced"
+                        />
+                        <SettingsSectionButton
+                            active={section === "model"}
+                            icon={<Cpu />}
+                            label={t("settings.sections.model")}
+                            onClick={() => setSection("model")}
+                            testId="settings-section-model"
                         />
                         <SettingsSectionButton
                             active={section === "webSearch"}
@@ -346,12 +347,10 @@ export function SettingsDialog({
                                 language={draft.language}
                                 theme={draft.theme}
                                 conciseTranscript={draft.conciseTranscript}
-                                compactionThreshold={draft.compactionThreshold}
                                 disabled={disabled}
                                 onLanguageChange={(language) => patchDraft({ language })}
                                 onThemeChange={(theme) => patchDraft({ theme })}
                                 onConciseTranscriptChange={(conciseTranscript) => patchDraft({ conciseTranscript })}
-                                onCompactionThresholdChange={(compactionThreshold) => patchDraft({ compactionThreshold })}
                             />
                         </div>
                         <div className={section === "advanced" ? undefined : "hidden"}>
@@ -359,8 +358,10 @@ export function SettingsDialog({
                                 permissionReviewModel={draft.permissionReviewModel}
                                 providers={draft.providers}
                                 decisionModels={draft.decisionModels}
+                                compactionThresholdPercent={draft.compactionThresholdPercent}
                                 disabled={disabled}
-                                onChange={(permissionReviewModel) => patchDraft({ permissionReviewModel })}
+                                onPermissionReviewModelChange={(permissionReviewModel) => patchDraft({ permissionReviewModel })}
+                                onCompactionThresholdChange={(compactionThresholdPercent) => patchDraft({ compactionThresholdPercent })}
                             />
                         </div>
                         {section === "webSearch" ? (

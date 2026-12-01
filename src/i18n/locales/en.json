@@ -323,6 +323,19 @@
                     "tool": "Tool calls"
                 }
             },
+            "performance": {
+                "title": "Request performance",
+                "scope": "Last 60 model requests in this session, excluding cancellations",
+                "tps": "TPS",
+                "successRate": "Success rate",
+                "firstToken": "First-token latency",
+                "trend": "{{metric}} trend",
+                "cumulativeSuccessRateTrend": "Cumulative success rate trend",
+                "request": "Request {{step}}",
+                "emptyTrend": "No trend data",
+                "average": "Avg {{value}}",
+                "unavailable": "—"
+            },
             "timing": {
                 "title": "Time observation",
                 "total": "Active",
@@ -407,7 +420,7 @@
         "sections": {
             "model": "Model",
             "advanced": "Advanced",
-            "webSearch": "Web tools",
+            "webSearch": "Search services",
             "skills": "Skills",
             "mcp": "MCP",
             "archived": "Archived",
@@ -564,7 +577,11 @@
         "advanced": {
             "permissionReviewModel": "Permission review model",
             "permissionReviewModelDescription": "Model used to review tool calls before execution.",
-            "sameAsSession": "Same as session"
+            "sameAsSession": "Same as session",
+            "compactionThreshold": "Context compaction threshold",
+            "compactionThresholdDescription": "Compact when the remaining context falls below this percentage. Leave blank to use 10% of the context window, capped at 64,000 tokens.",
+            "compactionThresholdPlaceholder": "Auto",
+            "compactionThresholdInvalid": "The context compaction threshold must be greater than 0% and at most 100%."
         },
         "general": {
             "language": "Language",
@@ -575,10 +592,6 @@
                 "complete": "Complete",
                 "concise": "Concise"
             },
-            "compactionThreshold": "Context compaction threshold",
-            "compactionThresholdDescription": "Trigger local compaction by remaining tokens. Leave blank to use the smaller of 10% of the context window or 64K.",
-            "compactionThresholdPlaceholder": "Auto",
-            "compactionThresholdInvalid": "The context compaction threshold must be a positive integer.",
             "themes": {
                 "dark": "Dark",
                 "light": "Light"

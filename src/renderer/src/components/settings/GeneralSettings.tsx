@@ -5,19 +5,16 @@ import {
     type Language,
     type Theme
 } from "../../../../protocol/config.ts";
-import { Input } from "../ui/input.tsx";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.tsx";
 
 type GeneralSettingsProps = {
     language: Language;
     theme: Theme;
     conciseTranscript: boolean;
-    compactionThreshold: string;
     disabled: boolean;
     onLanguageChange: (language: Language) => void;
     onThemeChange: (theme: Theme) => void;
     onConciseTranscriptChange: (concise: boolean) => void;
-    onCompactionThresholdChange: (value: string) => void;
 };
 
 const LANGUAGE_LABELS: Record<Language, string> = {
@@ -37,12 +34,10 @@ export function GeneralSettings({
     language,
     theme,
     conciseTranscript,
-    compactionThreshold,
     disabled,
     onLanguageChange,
     onThemeChange,
-    onConciseTranscriptChange,
-    onCompactionThresholdChange
+    onConciseTranscriptChange
 }: GeneralSettingsProps) {
     const { t } = useTranslation();
 
@@ -100,7 +95,7 @@ export function GeneralSettings({
                 </Select>
             </div>
 
-            <div className="flex items-start justify-between gap-4 py-4">
+            <div className="flex items-start justify-between gap-4 pt-4">
                 <div className="flex flex-col gap-1">
                     <label htmlFor="settings-transcript-flow" className="font-medium text-foreground">
                         {t("settings.general.transcriptFlow")}
@@ -128,28 +123,6 @@ export function GeneralSettings({
                         </SelectItem>
                     </SelectContent>
                 </Select>
-            </div>
-
-            <div className="flex items-start justify-between gap-4 pt-4">
-                <div className="flex flex-col gap-1">
-                    <label htmlFor="settings-compaction-threshold" className="font-medium text-foreground">
-                        {t("settings.general.compactionThreshold")}
-                    </label>
-                    <p className="text-xs leading-relaxed text-muted-foreground">
-                        {t("settings.general.compactionThresholdDescription")}
-                    </p>
-                </div>
-                <Input
-                    id="settings-compaction-threshold"
-                    type="number"
-                    min={1}
-                    step={1024}
-                    value={compactionThreshold}
-                    placeholder={t("settings.general.compactionThresholdPlaceholder")}
-                    disabled={disabled}
-                    className="w-44 shrink-0"
-                    onChange={(event) => onCompactionThresholdChange(event.target.value)}
-                />
             </div>
         </div>
     );
