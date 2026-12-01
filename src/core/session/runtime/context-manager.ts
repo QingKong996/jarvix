@@ -108,9 +108,9 @@ export class DefaultContextManager implements ContextManager {
         workingDirectories: readonly string[] = []
     ): readonly ContextSnapshotSource[] {
         return [
-            this.contextSource(CONTEXT_SNAPSHOT_KEYS.skills, workingDirectories)!,
             this.contextSource(CONTEXT_SNAPSHOT_KEYS.environment, workingDirectories)!,
-            this.contextSource(CONTEXT_SNAPSHOT_KEYS.agents, workingDirectories)!
+            this.contextSource(CONTEXT_SNAPSHOT_KEYS.agents, workingDirectories)!,
+            this.contextSource(CONTEXT_SNAPSHOT_KEYS.skills, workingDirectories)!
         ];
     }
 
@@ -211,26 +211,26 @@ export class DefaultContextManager implements ContextManager {
     private environmentSource(
         workingDirectories: readonly string[]
     ): ContextSnapshotSource {
-        const content = environmentContextFor(
-            this.permission(),
-            workingDirectories
-        ).content;
+        const permission = this.permission();
+        const { content, timestamp } = environmentContextFor(permission, workingDirectories);
         return {
             key: CONTEXT_SNAPSHOT_KEYS.environment,
-            fingerprint: content,
+            fingerprint: JSON.stringify([permission, workingDirectories]),
             initial: {
                 declaration: [
                     "The session environment was initialized for the",
                     "current permission and working directories."
                 ].join(" "),
-                content
+                content,
+                timestamp
             },
             change: () => ({
                 declaration: [
                     "The session environment changed. Apply the current",
                     "permission and working directories."
                 ].join(" "),
-                content
+                content,
+                timestamp
             })
         };
     }

@@ -265,7 +265,7 @@ test("loads model-disabled skills manually as hidden tail context", async () => 
         .toEqual(["user", "assistant"]);
 });
 
-test("injects available skills at session creation as leading context", async () => {
+test("injects environment, AGENTS.md, then available skills at session creation", async () => {
     home.path = join(base, "session-skill-home");
     const workspace = join(home.path, "workspace");
     const skillDirectory = join(
@@ -274,6 +274,8 @@ test("injects available skills at session creation as leading context", async ()
         "skills",
         "tdd"
     );
+    mkdirSync(workspace, { recursive: true });
+    writeFileSync(join(workspace, "AGENTS.md"), "project rules", "utf8");
     mkdirSync(skillDirectory, { recursive: true });
     writeFileSync(join(skillDirectory, "SKILL.md"), [
         "---",
@@ -285,8 +287,9 @@ test("injects available skills at session creation as leading context", async ()
     ].join("\n"), "utf8");
     const catalog = new SkillCatalog({ homeDirectory: home.path });
     const discover = vi.spyOn(catalog, "discover");
+    const requests: LlmMessage[][] = [];
     const jarvix = new Jarvix({
-        llm: fakeLlm("ok", []),
+        llm: fakeLlm("ok", requests),
         config: TEST_CONFIG,
         skillCatalog: catalog
     });
@@ -296,23 +299,15 @@ test("injects available skills at session creation as leading context", async ()
     expect(discover).toHaveBeenCalledTimes(1);
 
     const context = jarvix.getProviderContext(session.meta.id);
-    expect(context.messages[0]).toMatchObject({
-        role: "system",
-        context: "injected",
-        content: expect.stringContaining(
-            "Available skills were discovered when the session was created."
-        )
-    });
-    expect(context.messages[1]).toMatchObject({
-        role: "system",
-        context: "injected",
-        content: expect.stringContaining("<environment_context>")
-    });
-    expect(context.messages[0]).toMatchObject({
-        content: expect.stringContaining("<name>tdd</name>")
-    });
+    const prefix = context.messages.slice(0, 3);
+    expect(prefix).toMatchObject([
+        { role: "system", context: "injected", contextKey: "environment" },
+        { role: "system", context: "injected", contextKey: "agents" },
+        { role: "system", context: "injected", contextKey: "skills" }
+    ]);
     expect(discover).toHaveBeenCalledTimes(1);
     await jarvix.request("hello", session.meta.id);
+    expect(requests[0]?.slice(0, 3)).toEqual(prefix);
     expect(discover).toHaveBeenCalledTimes(2);
     expect(jarvix.loadSession(session.meta.id)?.messages.map((message) => (
         message.role

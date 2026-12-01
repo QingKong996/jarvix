@@ -14,6 +14,7 @@ import {
     type LocalTimeView,
     type SleepView
 } from "../../../protocol/tool.ts";
+import { localTimeSnapshot } from "../../local-time.ts";
 
 export { LOCAL_TIME_TOOL, SLEEP_TOOL };
 
@@ -83,14 +84,7 @@ export class LocalTimeTool implements ToolExecutor, Tool {
             });
         }
 
-        const now = new Date();
-        const utcOffset = formatUtcOffset(now);
-        const value = {
-            localTime: formatLocalIso(now, utcOffset),
-            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-            utcOffset,
-            epochMillis: now.getTime()
-        };
+        const value = localTimeSnapshot();
         return localTimeResult(JSON.stringify(value, null, 2), "completed", value);
     }
 
@@ -176,25 +170,6 @@ function waitForDelay(durationMs: number, signal?: AbortSignal): Promise<"comple
         };
         signal?.addEventListener("abort", abort, { once: true });
     });
-}
-
-function formatLocalIso(date: Date, utcOffset: string): string {
-    return [
-        `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`,
-        `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`,
-        utcOffset
-    ].join("");
-}
-
-function formatUtcOffset(date: Date): string {
-    const offsetMinutes = -date.getTimezoneOffset();
-    const sign = offsetMinutes < 0 ? "-" : "+";
-    const absoluteOffset = Math.abs(offsetMinutes);
-    return `${sign}${pad(Math.floor(absoluteOffset / 60))}:${pad(absoluteOffset % 60)}`;
-}
-
-function pad(value: number, length = 2): string {
-    return String(value).padStart(length, "0");
 }
 
 function localTimeResult(
