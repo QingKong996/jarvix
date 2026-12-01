@@ -104,6 +104,67 @@ test("opens settings and persists a theme change through IPC", async ({ client }
     expect(config.theme).toBe("dark");
 });
 
+test("keeps browser-style sidebar tabs below the window title bar", async ({ client }) => {
+    const { app, page, runtimeErrors } = client;
+    const titleBar = page.getByTestId("window-title-bar");
+    const sidebar = page.getByRole("complementary", { name: "右侧栏" });
+    const openSidebar = page.getByRole("main").getByTestId("right-sidebar-open");
+    const closeSidebar = sidebar.getByTestId("right-sidebar-close");
+    const tabs = sidebar.getByRole("tablist");
+    const addTab = sidebar.getByTestId("right-sidebar-add-tab");
+
+    await expect(titleBar.getByTestId("right-sidebar-open")).toHaveCount(0);
+    await openSidebar.click();
+    await expect(sidebar).toBeVisible();
+    await expect(titleBar.getByTestId("right-sidebar-close")).toHaveCount(0);
+    await expect(titleBar.getByRole("tablist")).toHaveCount(0);
+
+    await expect.poll(() => titleBar.evaluate((header) => {
+        const overlay = (navigator as Navigator & {
+            windowControlsOverlay?: { visible: boolean; getTitlebarAreaRect(): DOMRect };
+        }).windowControlsOverlay;
+        if (!overlay?.visible) {
+            return false;
+        }
+        const area = overlay.getTitlebarAreaRect();
+        const headerBounds = header.getBoundingClientRect();
+        const borderWidth = Number.parseFloat(getComputedStyle(header).borderBottomWidth);
+        return area.width < window.innerWidth
+            && headerBounds.width === window.innerWidth
+            && borderWidth > 0 && headerBounds.bottom - borderWidth >= area.bottom;
+    })).toBe(true);
+
+    await expect.poll(async () => {
+        const titleBounds = await titleBar.boundingBox();
+        const sidebarBounds = await sidebar.boundingBox();
+        const tabBounds = await tabs.boundingBox();
+        const closeBounds = await closeSidebar.boundingBox();
+        return Boolean(titleBounds && sidebarBounds && tabBounds && closeBounds
+            && tabBounds.y >= titleBounds.y + titleBounds.height
+            && tabBounds.x >= sidebarBounds.x && tabBounds.x - sidebarBounds.x < 20
+            && tabBounds.x + tabBounds.width < closeBounds.x);
+    }).toBe(true);
+
+    const contextTab = tabs.getByTestId("right-sidebar-tab-context");
+    await expect(contextTab).toHaveAttribute("aria-selected", "true");
+    await addTab.click();
+    const newTab = tabs.getByTestId("right-sidebar-tab-new");
+    await expect(newTab).toHaveAttribute("aria-selected", "true");
+    await contextTab.click();
+    await expect(contextTab).toHaveAttribute("aria-selected", "true");
+
+    await app.evaluate(({ BrowserWindow }) => {
+        BrowserWindow.getAllWindows()[0]?.setSize(820, 680);
+    });
+    await expect(page.getByTestId("right-sidebar-overlay")).toBeVisible();
+    await newTab.click();
+    await expect(newTab).toHaveAttribute("aria-selected", "true");
+    await closeSidebar.click();
+    await expect(sidebar).toBeHidden();
+    await expect(openSidebar).toBeFocused();
+    expect(runtimeErrors).toEqual([]);
+});
+
 test("resizes the sidebars down to their minimum widths", async ({ client }) => {
     const { page } = client;
     const leftSidebar = page.getByTestId("session-sidebar");

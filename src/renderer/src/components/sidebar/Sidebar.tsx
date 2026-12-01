@@ -90,11 +90,7 @@ export function Sidebar({
 
     return (
         <aside data-testid="session-sidebar" className="flex h-full min-h-0 flex-col bg-sidebar text-sidebar-foreground">
-            <div className="flex h-14 shrink-0 items-center justify-between px-4">
-                <span className="text-body font-semibold tracking-tight text-foreground">Jarvix</span>
-            </div>
-
-            <div className="flex min-h-0 flex-1 flex-col px-3 pb-3">
+            <div className="flex min-h-0 flex-1 flex-col p-3">
                 <NavigationItem
                     onClick={() => onNewSession()}
                     disabled={busy}
