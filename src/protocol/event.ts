@@ -32,6 +32,7 @@ type JarvixToolEvent =
     data: ToolCallViewData;
     isError: boolean;
     endReason: ToolCallEndReason;
+    durationMs?: number;
   };
 
 export type JarvixEvent = Exclude<LlmStreamEvent, { type: "done" }>

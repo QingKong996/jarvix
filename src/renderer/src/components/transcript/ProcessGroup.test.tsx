@@ -107,6 +107,17 @@ test("does not label process groups by tool outcome", async () => {
     );
 
     expect(await screen.findByText("执行详情")).toBeTruthy();
+    expect(document.querySelector("time")).toBeNull();
     expect(screen.queryByText("失败")).toBeNull();
     expect(screen.queryByText("已完成")).toBeNull();
+});
+
+test("shows a zero-second duration when the measured process took less than a second", () => {
+    render(
+        <I18nextProvider i18n={i18n}>
+            <ProcessGroup entries={completedEntries} defaultOpen={false} durationMs={250} />
+        </I18nextProvider>
+    );
+
+    expect(screen.getByText("0秒").getAttribute("datetime")).toBe("PT0S");
 });

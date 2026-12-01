@@ -66,6 +66,67 @@ test("assigns persisted message IDs without duplicating optimistic transcript en
     ]);
 });
 
+test("keeps recorded process times consistent between stream events and restored history", () => {
+    const toolCall = {
+        type: "toolCall",
+        id: "timed-call",
+        name: "test_tool",
+        arguments: {}
+    } as const;
+    const assistant: LlmAssistantMessage = {
+        ...message,
+        content: [{ type: "thinking", thinking: "Plan" }, toolCall, ...message.content],
+        stopReason: "toolUse",
+        timing: {
+            startedAt: 1000,
+            endedAt: 7000,
+            durationMs: 6000,
+            spans: [
+                { kind: "waiting", startedAt: 1000, durationMs: 1000 },
+                { kind: "thinking", startedAt: 2000, durationMs: 2000 },
+                { kind: "toolArgs", startedAt: 4000, durationMs: 1000 },
+                { kind: "output", startedAt: 5000, durationMs: 2000 }
+            ]
+        }
+    };
+    const toolTiming = { startedAt: 7000, endedAt: 10000, durationMs: 3000 };
+    const data = { ...createGenericToolCallViewData(toolCall.name, {}), status: "completed" } as const;
+    const streamed = transcriptReducer(initialTranscriptState, {
+        type: "events.batch",
+        events: [
+            { type: "start" },
+            { type: "done", message: assistant },
+            {
+                type: "tool.end",
+                toolCallId: toolCall.id,
+                toolName: toolCall.name,
+                data,
+                isError: false,
+                endReason: "exited",
+                durationMs: toolTiming.durationMs
+            }
+        ]
+    });
+    const restored = transcriptReducer(initialTranscriptState, {
+        type: "session.loaded",
+        messages: [assistant, {
+            role: "toolResult",
+            toolCallId: toolCall.id,
+            toolName: toolCall.name,
+            content: "done",
+            details: toToolResultDetails(data),
+            isError: false,
+            timestamp: toolTiming.endedAt,
+            timing: toolTiming
+        }]
+    });
+
+    for (const state of [streamed, restored]) {
+        expect(state.committed[0]?.processingMs).toBe(4000);
+        expect(state.committed[0]?.blocks[1]).toMatchObject({ durationMs: 3000 });
+    }
+});
+
 test("keeps streamed content when a request fails before a complete message", () => {
     const state = transcriptReducer(initialTranscriptState, {
         type: "events.batch",

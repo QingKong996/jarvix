@@ -1,4 +1,5 @@
 import type {
+    LlmAssistantMessage,
     LlmContentBlock,
     LlmMessage,
     LlmSystemMessage,
@@ -69,29 +70,39 @@ export function hydrateSession(messages: LlmMessage[], messageIds?: readonly str
         }
         if (message.role === "assistant") {
             const turnIndex = turns.length;
-            const blocks = message.content.flatMap(toHistoryBlock);
-            turns.push({
-                id,
-                messageId,
-                role: "assistant",
-                text: "",
-                blocks,
-                error: message.errorMessage ?? null,
-                reason: message.stopReason
-            });
-            indexHistoryToolCalls(toolCalls, turnIndex, blocks);
+            const turn = assistantTurn(id, message, messageId);
+            turns.push(turn);
+            indexHistoryToolCalls(toolCalls, turnIndex, turn.blocks);
             continue;
         }
         if (message.role === "system") {
             turns.push(systemTurn(id, message));
             continue;
         }
-        applyHistoryToolResult(turns, toolCalls, message.toolCallId, message.content, message.details, message.isError);
+        applyHistoryToolResult(turns, toolCalls, message);
     }
     return turns;
 }
 
-export function toHistoryBlock(block: LlmContentBlock): CommittedBlock[] {
+export function assistantTurn(id: string, message: LlmAssistantMessage, messageId?: string): CommittedTurn {
+    const processingMs = message.timing
+        ? message.timing.durationMs - message.timing.spans.reduce((duration, span) => (
+            span.kind === "output" ? duration + span.durationMs : duration
+        ), 0)
+        : undefined;
+    return {
+        id,
+        messageId,
+        role: "assistant",
+        text: "",
+        blocks: message.content.flatMap(toHistoryBlock),
+        error: message.errorMessage ?? null,
+        reason: message.stopReason,
+        ...(processingMs === undefined ? {} : { processingMs: Math.max(0, processingMs) })
+    };
+}
+
+function toHistoryBlock(block: LlmContentBlock): CommittedBlock[] {
     switch (block.type) {
         case "text":
             return [{ type: "text", text: block.text }];
@@ -143,10 +154,7 @@ function systemReminderText(content: string): string {
 function applyHistoryToolResult(
     turns: CommittedTurn[],
     toolCalls: ReadonlyMap<string, HistoryToolCallLocation>,
-    toolCallId: string,
-    content: LlmToolResultMessage["content"],
-    details: unknown,
-    isError: boolean
+    { toolCallId, content, details, isError, timing }: LlmToolResultMessage
 ): void {
     const location = toolCalls.get(toolCallId);
     if (!location) {
@@ -163,7 +171,8 @@ function applyHistoryToolResult(
         ...block,
         data,
         isError,
-        endReason: historyToolEndReason(data)
+        endReason: historyToolEndReason(data),
+        ...(timing ? { durationMs: timing.durationMs } : {})
     };
     turns[location.turnIndex] = { ...turn, blocks };
 }
