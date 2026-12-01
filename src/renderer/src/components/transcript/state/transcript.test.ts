@@ -1,8 +1,12 @@
 import { expect, test, vi } from "vitest";
 import type { LlmAssistantMessage } from "../../../../../protocol/llm.ts";
 import {
+    createGenericToolCallViewData,
     MAX_TOOL_OUTPUT_CHARS,
-    OUTPUT_TRUNCATION_NOTICE
+    OUTPUT_TRUNCATION_NOTICE,
+    toToolResultDetails,
+    WEB_SEARCH_TOOL,
+    type WebSearchView
 } from "../../../../../protocol/tool.ts";
 import { initialTranscriptState, transcriptReducer } from "./transcript.ts";
 
@@ -271,6 +275,44 @@ test("hydrates and updates shell tool output", () => {
         data: { output: "hi\n", status: "timed_out" },
         endReason: "background"
     });
+});
+
+test.each(["structured", "legacy", "text-only"])("restores web search cards from %s history", (format) => {
+    const toolCall = {
+        type: "toolCall" as const,
+        id: "search-1",
+        name: WEB_SEARCH_TOOL,
+        arguments: { query: " release notes " }
+    };
+    const search = {
+        query: "release notes",
+        provider: "deepseek" as const,
+        results: [{ title: "Docs", url: "https://example.com/docs", snippet: "New features" }]
+    };
+    const content = JSON.stringify(search);
+    const view: WebSearchView = { kind: "web.search", ...search, output: "", status: "completed" };
+    const details = format === "structured"
+        ? toToolResultDetails(view)
+        : format === "legacy"
+            ? toToolResultDetails({
+                ...createGenericToolCallViewData(toolCall.name, toolCall.arguments, "completed"),
+                output: content
+            })
+            : undefined;
+    const hydrated = transcriptReducer(initialTranscriptState, {
+        type: "session.loaded",
+        messages: [{ ...message, content: [toolCall], stopReason: "toolUse" }, {
+            role: "toolResult",
+            toolCallId: toolCall.id,
+            toolName: toolCall.name,
+            content,
+            details,
+            isError: false,
+            timestamp: 2
+        }]
+    });
+
+    expect(hydrated.committed[0]?.blocks[0]).toMatchObject({ data: view, endReason: "exited" });
 });
 
 test("restores view_image data URLs from persisted image content", () => {

@@ -12,8 +12,10 @@ import {
     createToolCallViewData,
     isToolCallViewData,
     type ToolCallEndReason,
-    type ToolCallViewData
+    type ToolCallViewData,
+    type WebSearchView
 } from "../../../../../protocol/tool.ts";
+import { webSearchResultsSchema } from "../../../../../protocol/web-search.ts";
 import type { CommittedBlock, CommittedTurn } from "./types.ts";
 
 type HistoryToolCallLocation = {
@@ -152,13 +154,7 @@ function applyHistoryToolResult(
     if (!turn || block?.type !== "tool") {
         return;
     }
-    const data: ToolCallViewData = isToolCallViewData(details)
-        ? withToolResultImages(details, content)
-        : {
-            ...block.data,
-            output: toolResultContentText(content),
-            status: isError ? "failed" : "completed"
-        };
+    const data = restoreToolResult(block.data, content, details, isError);
     const blocks = [...turn.blocks];
     blocks[location.blockIndex] = {
         ...block,
@@ -167,6 +163,37 @@ function applyHistoryToolResult(
         endReason: historyToolEndReason(data)
     };
     turns[location.turnIndex] = { ...turn, blocks };
+}
+
+function restoreToolResult(
+    data: ToolCallViewData,
+    content: LlmToolResultMessage["content"],
+    details: unknown,
+    isError: boolean
+): ToolCallViewData {
+    const saved = isToolCallViewData(details) ? details : null;
+    if (data.kind === "web.search" && saved?.kind !== "web.search") {
+        return restoreWebSearchResult({
+            ...data,
+            output: saved?.output || toolResultContentText(content),
+            status: saved?.status ?? (isError ? "failed" : "completed")
+        });
+    }
+    return saved ? withToolResultImages(saved, content) : {
+        ...data,
+        output: toolResultContentText(content),
+        status: isError ? "failed" : "completed"
+    };
+}
+
+function restoreWebSearchResult(data: WebSearchView): WebSearchView {
+    if (data.status !== "completed") return data;
+    try {
+        const parsed = webSearchResultsSchema.safeParse(JSON.parse(data.output));
+        return parsed.success ? { ...data, ...parsed.data, output: "" } : data;
+    } catch {
+        return data;
+    }
 }
 
 function withToolResultImages(

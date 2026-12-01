@@ -3,6 +3,7 @@ import {
     Archive,
     Cpu,
     LoaderCircle,
+    Search,
     Server,
     Settings2,
     SlidersHorizontal,
@@ -21,6 +22,7 @@ import {
 import type { ModelSelection, ProviderConfig } from "../../../../protocol/providers.ts";
 import type { JarvixSessionSummary } from "../../../../protocol/session.ts";
 import type { JarvixSkillSettings } from "../../../../protocol/skill.ts";
+import { webSearchConfigSchema, type WebSearchConfig } from "../../../../protocol/web-search.ts";
 import { DialogFooter } from "../common/DialogFooter.tsx";
 import { NavigationItem } from "../common/NavigationItem.tsx";
 import { Button } from "../ui/button.tsx";
@@ -38,6 +40,7 @@ import { GeneralSettings } from "./GeneralSettings.tsx";
 import { McpSettings } from "./McpSettings.tsx";
 import { ProviderSettings } from "./providers/ProviderSettings.tsx";
 import { SkillsSettings } from "./SkillsSettings.tsx";
+import { WebSearchSettings } from "./WebSearchSettings.tsx";
 
 type SettingsDialogProps = {
     open: boolean;
@@ -48,7 +51,7 @@ type SettingsDialogProps = {
     onUnarchiveSession: (sessionId: string) => Promise<boolean>;
 };
 
-type SettingsSection = "model" | "skills" | "mcp" | "archived" | "general" | "advanced";
+type SettingsSection = "model" | "skills" | "mcp" | "archived" | "general" | "advanced" | "webSearch";
 
 type SettingsSnapshot = {
     providers: ProviderConfig[];
@@ -61,6 +64,7 @@ type SettingsSnapshot = {
     compactionThreshold: string;
     skills: JarvixSkillSettings;
     mcpServers: Record<string, JarvixMcpServerConfig>;
+    webSearch: WebSearchConfig;
 };
 
 const bridge = window.jarvix;
@@ -93,7 +97,8 @@ function configSnapshot(
         compactionThreshold:
             config?.contextCompactionThreshold?.toString() ?? "",
         skills: config?.skills ?? {},
-        mcpServers: config?.mcpServers ?? {}
+        mcpServers: config?.mcpServers ?? {},
+        webSearch: config?.webSearch ?? {}
     };
 }
 
@@ -173,6 +178,11 @@ export function SettingsDialog({
             setError(t("settings.general.compactionThresholdInvalid"));
             return;
         }
+        const webSearch = webSearchConfigSchema.safeParse(draft.webSearch);
+        if (!webSearch.success) {
+            setError(t("settings.webSearch.invalidConfig"));
+            return;
+        }
         setSaving(true);
         setError(null);
         try {
@@ -199,7 +209,8 @@ export function SettingsDialog({
                     ? { decisionModels: draft.decisionModels }
                     : {}),
                 skills: draft.skills,
-                mcpServers: draft.mcpServers
+                mcpServers: draft.mcpServers,
+                webSearch: webSearch.data
             });
             onSaved(next);
             setDraft(configSnapshot(next, draft.language));
@@ -264,6 +275,13 @@ export function SettingsDialog({
                             label={t("settings.sections.advanced")}
                             onClick={() => setSection("advanced")}
                             testId="settings-section-advanced"
+                        />
+                        <SettingsSectionButton
+                            active={section === "webSearch"}
+                            icon={<Search />}
+                            label={t("settings.sections.webSearch")}
+                            onClick={() => setSection("webSearch")}
+                            testId="settings-section-web-search"
                         />
                         <SettingsSectionButton
                             active={section === "skills"}
@@ -345,6 +363,13 @@ export function SettingsDialog({
                                 onChange={(permissionReviewModel) => patchDraft({ permissionReviewModel })}
                             />
                         </div>
+                        {section === "webSearch" ? (
+                            <WebSearchSettings
+                                config={draft.webSearch}
+                                disabled={disabled}
+                                onChange={(webSearch) => patchDraft({ webSearch })}
+                            />
+                        ) : null}
                         <div className={section === "skills" ? undefined : "hidden"}>
                             <SkillsSettings
                                 scope="user"

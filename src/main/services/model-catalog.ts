@@ -4,7 +4,7 @@ import { z } from "zod";
 import { type JarvixLogger, noopLogger } from "../../core/logger.ts";
 import { parseModelsDevCatalog } from "./models-dev.ts";
 import { providerCatalogEntrySchema, type ModelCatalog } from "../../protocol/providers.ts";
-import { readJsonResponse } from "./response-body.ts";
+import { readJsonResponse } from "../../runtime/http/response-body.ts";
 
 const TTL = 24 * 60 * 60 * 1000;
 const CACHE_VERSION = 5;

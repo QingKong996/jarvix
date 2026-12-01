@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { type JarvixLogger, noopLogger } from "../../core/logger.ts";
 import { modelDefinitionSchema, type ModelDefinition } from "../../protocol/providers.ts";
-import { readJsonResponse } from "./response-body.ts";
+import { readJsonResponse } from "../../runtime/http/response-body.ts";
 
 const MAX_MODELS_RESPONSE_BYTES = 8 * 1024 * 1024;
 

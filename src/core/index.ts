@@ -89,7 +89,8 @@ export class Jarvix {
                 contextWindow: () => resolveConfiguredModel(
                     this.config.providers,
                     this.config.selectedModel
-                )?.model.contextWindow ?? null
+                )?.model.contextWindow ?? null,
+                getWebSearchConfig: () => this.config.webSearch
             }
         );
         this.logger.info("Jarvix runtime initialized", {

@@ -1,10 +1,10 @@
 import type { ToolManager } from "./tool-manager.ts";
-import { createDefaultToolList } from "./default-tools.ts";
+import { createDefaultToolList, type DefaultToolsOptions } from "./default-tools.ts";
 import { ShellSessionBudget } from "./shell/shell.ts";
 
 export const DEFAULT_TOOL_MANAGER_ID = "jarvix.default";
 
-export type DefaultToolManagerOptions = {
+export type DefaultToolManagerOptions = Pick<DefaultToolsOptions, "getWebSearchConfig"> & {
     sharedBudget: ShellSessionBudget;
 };
 
@@ -24,7 +24,8 @@ export function createDefaultToolManager(
                 },
                 viewImage: {
                     defaultCwd: () => context.workingDirectories()[0]
-                }
+                },
+                getWebSearchConfig: options.getWebSearchConfig
             });
         }
     };

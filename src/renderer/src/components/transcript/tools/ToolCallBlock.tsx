@@ -7,6 +7,8 @@ import { cn } from "cn";
 import {
     FINISH_GOAL_TOOL,
     UPDATE_GOAL_TOOL,
+    WEB_FETCH_TOOL,
+    WEB_SEARCH_TOOL,
     type ToolCallEndReason,
     type ToolCallViewData
 } from "../../../../../protocol/tool.ts";
@@ -14,6 +16,7 @@ import { ApplyPatchDiff } from "./ApplyPatchDiff.tsx";
 import { ShellToolCall } from "./ShellToolCall.tsx";
 import { LocalTimeToolCall, SleepToolCall } from "./TimeToolCall.tsx";
 import { ViewImageToolCall } from "./ViewImageToolCall.tsx";
+import { WebSearchToolCall } from "./WebSearchToolCall.tsx";
 import { AnimatedCollapsibleContent, Collapsible, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { quickTransition } from "../../../motion.ts";
@@ -29,8 +32,7 @@ export function ToolCallBlock({ toolName, data, endReason }: ToolCallBlockProps)
     const active = endReason === null
         && (data.status === "pending" || data.status === "running");
     const streaming = active;
-    // Image results stay expanded; only the surrounding process group collapses them.
-    const staysExpanded = data.kind === "image.view_image";
+    const staysExpanded = data.kind === "image.view_image" || data.kind === "web.search";
     const [open, setOpen] = useState(active || staysExpanded);
 
     useEffect(() => {
@@ -68,6 +70,8 @@ export function ToolCallBlock({ toolName, data, endReason }: ToolCallBlockProps)
                         <SleepToolCall data={data} />
                     ) : data.kind === "image.view_image" ? (
                         <ViewImageToolCall data={data} />
+                    ) : data.kind === "web.search" ? (
+                        <WebSearchToolCall data={data} active={active} />
                     ) : data.kind === "generic" ? (
                         open ? (
                             <pre className="overflow-x-auto rounded-xl border border-border/80 bg-surface-subtle p-3.5 font-mono text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">
@@ -135,6 +139,12 @@ function toolLabel(toolName: string, data: ToolCallViewData, t: TFunction<"trans
     }
     if (toolName === FINISH_GOAL_TOOL) {
         return t("tools.finishGoal");
+    }
+    if (toolName === WEB_SEARCH_TOOL) {
+        return t("tools.webSearch");
+    }
+    if (toolName === WEB_FETCH_TOOL) {
+        return t("tools.webFetch");
     }
     return `${t("tools.generic")} · ${toolName}`;
 }

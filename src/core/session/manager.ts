@@ -7,6 +7,7 @@ import type {
 } from "../../protocol/session.ts";
 import { sessionContextFrom } from "../../protocol/session.ts";
 import type { PermissionMode } from "../../protocol/permission.ts";
+import type { WebSearchConfig } from "../../protocol/web-search.ts";
 import { type JarvixLogger, noopLogger } from "../logger.ts";
 import {
     noopAgentObserver,
@@ -45,6 +46,7 @@ import type { LlmUserMessage } from "../../protocol/llm.ts";
 export type SessionManagerHooks = {
     emit?: (sessionId: string, event: JarvixEvent) => void;
     contextWindow?: () => number | null;
+    getWebSearchConfig?: () => WebSearchConfig | undefined;
 };
 
 /** Owns the session instances currently loaded by the app. */
@@ -346,7 +348,8 @@ export class SessionManager {
         let instance: Session;
         try {
             tools.registerManager(createDefaultToolManager({
-                sharedBudget: this.shellSessionBudget
+                sharedBudget: this.shellSessionBudget,
+                getWebSearchConfig: this.hooks.getWebSearchConfig
             }));
             for (const manager of this.toolManagers.values()) {
                 tools.registerManager(manager);

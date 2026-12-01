@@ -1,15 +1,33 @@
 const INITIAL_BODY_CAPACITY_BYTES = 64 * 1024;
 
-/** Read a JSON response without allowing a remote body to exceed a fixed byte budget. */
+type ResponseBody = {
+    headers: { get(name: string): string | null };
+    body: ReadableStream<Uint8Array> | null;
+};
+
+export class ResponseBodyLimitError extends Error {}
+
 export async function readJsonResponse(
-    response: Response,
+    response: ResponseBody,
     maxBytes: number,
     label: string
 ): Promise<unknown> {
+    return JSON.parse(new TextDecoder().decode(await readResponseBytes(response, maxBytes, label)));
+}
+
+export async function discardResponseBody(response: ResponseBody): Promise<void> {
+    await response.body?.cancel().catch(() => undefined);
+}
+
+export async function readResponseBytes(
+    response: ResponseBody,
+    maxBytes: number,
+    label: string
+): Promise<Uint8Array> {
     const declaredLength = contentLength(response);
     if (declaredLength !== undefined && declaredLength > maxBytes) {
-        await response.body?.cancel().catch(() => undefined);
-        throw new Error(`${label}: response exceeds ${maxBytes} bytes`);
+        await discardResponseBody(response);
+        throw new ResponseBodyLimitError(`${label}: response exceeds ${maxBytes} bytes`);
     }
     if (!response.body) {
         throw new Error(`${label}: empty response`);
@@ -27,7 +45,7 @@ export async function readJsonResponse(
             totalBytes += chunk.value.byteLength;
             if (totalBytes > maxBytes) {
                 await reader.cancel().catch(() => undefined);
-                throw new Error(`${label}: response exceeds ${maxBytes} bytes`);
+                throw new ResponseBodyLimitError(`${label}: response exceeds ${maxBytes} bytes`);
             }
             if (totalBytes > bytes.length) {
                 let capacity = Math.max(bytes.length, 1);
@@ -41,13 +59,13 @@ export async function readJsonResponse(
             const offset = totalBytes - chunk.value.byteLength;
             bytes.set(chunk.value, offset);
         }
-        return JSON.parse(new TextDecoder().decode(bytes.subarray(0, totalBytes)));
+        return bytes.subarray(0, totalBytes);
     } finally {
         reader.releaseLock();
     }
 }
 
-function contentLength(response: Response): number | undefined {
+function contentLength(response: ResponseBody): number | undefined {
     const value = response.headers.get("content-length");
     if (value === null) {
         return undefined;

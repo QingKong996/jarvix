@@ -362,10 +362,19 @@
         "writeStdin": "Write to shell",
         "applyPatch": "Edit files",
         "viewImage": "View image",
+        "webSearch": "Search the web",
+        "webFetch": "Read web page",
         "localTime": "Local time",
         "sleep": "Wait",
         "updateGoal": "Update goal",
         "finishGoal": "Finish goal",
+        "webSearchDetails": {
+            "searching": "Searching…",
+            "resultList": "Search results",
+            "results_zero": "No results",
+            "results_one": "{{count}} result",
+            "results_other": "{{count}} results"
+        },
         "localTimeDetails": {
             "utcOffset": "UTC offset",
             "unixTimestamp": "Unix timestamp"
@@ -398,10 +407,24 @@
         "sections": {
             "model": "Model",
             "advanced": "Advanced",
+            "webSearch": "Web tools",
             "skills": "Skills",
             "mcp": "MCP",
             "archived": "Archived",
             "general": "General"
+        },
+        "webSearch": {
+            "provider": "Provider",
+            "search": "Search",
+            "fetch": "Fetch",
+            "actions": "Actions",
+            "searchNamed": "{{name}} search",
+            "fetchNamed": "{{name}} fetch",
+            "addProvider": "Add provider",
+            "chooseProvider": "Select a provider",
+            "anonymousApiKeyHint": "Leave blank to use AnySearch anonymously. Anonymous requests are limited by IP and daily quota.",
+            "invalidApiKey": "Enter a valid API key.",
+            "invalidConfig": "Check the API key for each selected provider."
         },
         "archived": {
             "title": "Archived sessions",

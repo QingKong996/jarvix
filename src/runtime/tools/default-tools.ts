@@ -1,3 +1,4 @@
+import type { WebSearchConfig } from "../../protocol/web-search.ts";
 import { ApplyPatchTool, type ApplyPatchToolOptions } from "./apply-patch/apply-patch.ts";
 import { BackgroundTaskManager } from "./shell/background-task-manager.ts";
 import { ShellTool, type ShellToolOptions } from "./shell/shell.ts";
@@ -6,6 +7,8 @@ import {
     ViewImageTool,
     type ViewImageToolOptions
 } from "./view-image/view-image.ts";
+import { WebFetchTool } from "./web/web-fetch.ts";
+import { WebSearchTool } from "./web/web-search.ts";
 import type { Tool } from "./tool-manager.ts";
 import { ToolManagerRegistry } from "./tool-manager-registry.ts";
 import type { ToolExecutor } from "./types.ts";
@@ -14,6 +17,7 @@ export type DefaultToolsOptions = {
     shell?: ShellToolOptions;
     applyPatch?: ApplyPatchToolOptions;
     viewImage?: ViewImageToolOptions;
+    getWebSearchConfig?: () => WebSearchConfig | undefined;
 };
 
 export function createDefaultToolList(options: DefaultToolsOptions = {}): readonly Tool[] {
@@ -22,7 +26,9 @@ export function createDefaultToolList(options: DefaultToolsOptions = {}): readon
         new ApplyPatchTool(options.applyPatch),
         new LocalTimeTool(),
         new SleepTool(),
-        new ViewImageTool(options.viewImage)
+        new ViewImageTool(options.viewImage),
+        new WebSearchTool(options.getWebSearchConfig),
+        new WebFetchTool(options.getWebSearchConfig)
     ];
 }
 
