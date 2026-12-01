@@ -8,6 +8,7 @@ import {
     type JarvixSessionContext,
     type JarvixSessionMeta,
     sessionGoalContentSchema,
+    sessionGoalStatusSchema,
     sessionContextSchema
 } from "../../../protocol/session.ts";
 
@@ -128,8 +129,12 @@ function parseSessionGoal(value: unknown): JarvixGoal | null {
         return null;
     }
     const content = sessionGoalContentSchema.safeParse(value.content);
+    const status = sessionGoalStatusSchema.safeParse(
+        value.status === undefined ? "in_progress" : value.status
+    );
     if (
         !content.success ||
+        !status.success ||
         typeof value.createdAt !== "number" ||
         !Number.isFinite(value.createdAt) ||
         typeof value.updatedAt !== "number" ||
@@ -139,6 +144,7 @@ function parseSessionGoal(value: unknown): JarvixGoal | null {
     }
     return {
         content: content.data,
+        status: status.data,
         createdAt: value.createdAt,
         updatedAt: value.updatedAt
     };

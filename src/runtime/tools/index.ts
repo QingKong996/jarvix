@@ -16,14 +16,10 @@ export {
 } from "./deferred-tools.ts";
 export {
     createGoalToolManager,
-    FINISH_GOAL_TOOL,
     GOAL_TOOL_MANAGER_ID,
     UPDATE_GOAL_TOOL
 } from "./goal/goal-tools.ts";
-export type {
-    GoalFinishResult,
-    GoalToolHost
-} from "./goal/goal-tools.ts";
+export type { GoalToolHost } from "./goal/goal-tools.ts";
 export { BackgroundTaskManager } from "./shell/background-task-manager.ts";
 export { ShellSessionBudget } from "./shell/shell.ts";
 export {

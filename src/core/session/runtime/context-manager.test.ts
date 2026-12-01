@@ -125,22 +125,6 @@ test("prepares requests without assembling context sources", () => {
         .toEqual([user]);
 });
 
-test("only changes the system prompt for goal continuation", () => {
-    const manager = new DefaultContextManager(() => "auto-review");
-    const user = {
-        role: "user" as const,
-        content: "hello",
-        timestamp: 1
-    };
-
-    const request = manager.prepareRequest([user], {
-        requireFinishGoal: true
-    });
-
-    expect(request.systemPrompt).toContain("call finish_goal explicitly");
-    expect(request.messages).toEqual([user]);
-});
-
 test("hides all injected messages from visible history", () => {
     const manager = new DefaultContextManager(() => "auto-review");
     const environment = {

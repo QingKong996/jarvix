@@ -107,9 +107,9 @@
         "goal": {
             "button": "Goal",
             "placeholder": "Describe your goal and define measurable outcomes for best results",
-            "running": "Goal in progress",
+            "in_progress": "Goal in progress",
             "paused": "Goal paused",
-            "pausedStalled": "Goal stalled",
+            "completed": "Goal completed",
             "delete": "Delete goal",
             "pause": "Pause goal",
             "resume": "Resume goal",

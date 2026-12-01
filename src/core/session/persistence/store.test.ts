@@ -606,9 +606,10 @@ test("updates and clears a persisted goal without changing messages", () => {
     const created = createSession({ projectId: PROJECT_ID }, SESSION_NAME, directory);
     appendSessionMessage(created.meta.id, userMessage, directory);
 
-    const goal = updateSessionGoal(created.meta.id, "  Ship feature A  ", directory);
+    const goal = updateSessionGoal(created.meta.id, { content: "  Ship feature A  " }, directory);
     expect(goal).toMatchObject({
         content: "Ship feature A",
+        status: "in_progress",
         createdAt: expect.any(Number),
         updatedAt: expect.any(Number)
     });
@@ -623,7 +624,7 @@ test("updates and clears a persisted goal without changing messages", () => {
     try {
         updated = updateSessionGoal(
             created.meta.id,
-            "Ship feature A with tests",
+            { status: "completed" },
             directory
         );
     } finally {
@@ -631,10 +632,12 @@ test("updates and clears a persisted goal without changing messages", () => {
     }
 
     expect(updated).toMatchObject({
-        content: "Ship feature A with tests",
+        content: goal.content,
+        status: "completed",
         createdAt: goal.createdAt,
         updatedAt: goal.createdAt + 5_000
     });
+    expect(loadSession(created.meta.id, directory)?.meta.goal).toEqual(updated);
 
     const cleared = clearSessionGoal(created.meta.id, directory);
     expect(cleared.goal).toBeUndefined();
@@ -647,15 +650,31 @@ test("updates and clears a persisted goal without changing messages", () => {
 test("rejects an invalid goal update without modifying the stored goal", () => {
     const directory = join(base, "invalid-goal-update");
     const created = createSession({}, SESSION_NAME, directory);
-    const goal = updateSessionGoal(created.meta.id, "Keep this goal", directory);
+    const goal = updateSessionGoal(created.meta.id, { content: "Keep this goal" }, directory);
 
-    expect(() => updateSessionGoal(created.meta.id, "   ", directory)).toThrow();
+    expect(() => updateSessionGoal(created.meta.id, { content: "   " }, directory)).toThrow();
     expect(() => updateSessionGoal(
         created.meta.id,
-        "x".repeat(SESSION_GOAL_MAX_LENGTH + 1),
+        { content: "x".repeat(SESSION_GOAL_MAX_LENGTH + 1) },
         directory
     )).toThrow();
     expect(loadSession(created.meta.id, directory)?.meta.goal).toEqual(goal);
+});
+
+test("reads a legacy goal without a status as in progress", () => {
+    const directory = join(base, "legacy-goal");
+    const created = createSession({}, SESSION_NAME, directory);
+    const goal = { content: "Ship feature A", createdAt: 1, updatedAt: 2 };
+    writeFileSync(
+        sessionFile(created.meta.id, directory),
+        `${JSON.stringify({ ...created.meta, goal })}\n`,
+        "utf8"
+    );
+
+    expect(loadSession(created.meta.id, directory)?.meta.goal).toEqual({
+        ...goal,
+        status: "in_progress"
+    });
 });
 
 test("ignores malformed goal metadata while preserving the session", () => {

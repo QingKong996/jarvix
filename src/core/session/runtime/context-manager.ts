@@ -29,10 +29,6 @@ export type ContextRequest = {
     messages: LlmMessage[];
 };
 
-export type ContextRequestOptions = {
-    requireFinishGoal?: boolean;
-};
-
 export type ContextManagerUsageInput = {
     contextWindow: number;
     history: readonly LlmMessage[];
@@ -53,28 +49,9 @@ export interface ContextManager {
         paths: readonly string[],
         workingDirectories?: readonly string[]
     ): readonly AgentInstructionSource[];
-    prepareRequest(
-        history: readonly LlmMessage[],
-        options?: ContextRequestOptions
-    ): ContextRequest;
+    prepareRequest(history: readonly LlmMessage[]): ContextRequest;
     visibleHistory(messages: readonly LlmMessage[]): LlmMessage[];
     estimateUsage(input: ContextManagerUsageInput): JarvixContextUsage;
-}
-
-const GOAL_CONTINUATION_PROMPT = [
-    "You are continuing an active goal automatically.",
-    "Do not stop after an interim response or claim that the goal is complete.",
-    "Continue working until the result is ready, then call finish_goal explicitly.",
-    "Only finish_goal can end the goal; it starts an independent verification."
-].join("\n");
-
-function systemPromptFor(
-    base: string,
-    options: ContextRequestOptions | undefined
-): string {
-    return options?.requireFinishGoal
-        ? `${base}\n\n${GOAL_CONTINUATION_PROMPT}`
-        : base;
 }
 
 export type ContextManagerFactory = (permission: () => PermissionMode) => ContextManager;
@@ -137,12 +114,9 @@ export class DefaultContextManager implements ContextManager {
         return this.agentInstructions.discover(paths, workingDirectories);
     }
 
-    prepareRequest(
-        history: readonly LlmMessage[],
-        options: ContextRequestOptions = {}
-    ): ContextRequest {
+    prepareRequest(history: readonly LlmMessage[]): ContextRequest {
         return {
-            systemPrompt: systemPromptFor(this.systemPrompt, options),
+            systemPrompt: this.systemPrompt,
             messages: [...history]
         };
     }

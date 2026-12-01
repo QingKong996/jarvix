@@ -53,7 +53,6 @@ export class ViewImageTool implements ToolExecutor, Tool {
     readonly policies: Readonly<Record<string, ToolPolicy>> = {
         [VIEW_IMAGE_TOOL]: {
             category: "image",
-            allowInVerifier: true,
             isSafeCall: () => true
         }
     };

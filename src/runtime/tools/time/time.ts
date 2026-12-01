@@ -60,7 +60,6 @@ export class LocalTimeTool implements ToolExecutor, Tool {
     readonly policies: Readonly<Record<string, ToolPolicy>> = {
         [LOCAL_TIME_TOOL]: {
             category: "meta",
-            allowInVerifier: true,
             isSafeCall: () => true
         }
     };
@@ -103,7 +102,6 @@ export class SleepTool implements ToolExecutor, Tool {
     readonly policies: Readonly<Record<string, ToolPolicy>> = {
         [SLEEP_TOOL]: {
             category: "meta",
-            allowInVerifier: true,
             isSafeCall: () => true
         }
     };

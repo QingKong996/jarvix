@@ -197,7 +197,8 @@ export function usePromptController(options: PromptControllerOptions) {
 
     const send = useCallback(async (question: string): Promise<void> => {
         const normalized = question.trim();
-        if ((!normalized && !goalRef.current) || !bridge || !ready) {
+        const goal = goalRef.current;
+        if ((!normalized && (!goal || goal.status === "completed")) || !bridge || !ready) {
             return;
         }
 

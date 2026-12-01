@@ -80,8 +80,6 @@ export type ToolPolicy = {
     category?: ToolCategory;
     /** Whether auto-review can skip reviewing this call. */
     isSafeCall?(arguments_: Readonly<Record<string, unknown>>): boolean;
-    /** Whether the independent goal verifier is allowed to expose and run this tool. */
-    allowInVerifier?: boolean;
 };
 
 export type ToolExecutor = {

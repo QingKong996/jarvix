@@ -388,11 +388,8 @@ export class SessionManager {
                 }
             );
             tools.registerManager(createGoalToolManager({
-                getGoal: () => instance.meta.goal?.content,
-                updateGoal: (content) => {
-                    instance.setGoal(content);
-                },
-                finishGoal: (signal) => instance.finishGoal(signal)
+                hasGoal: () => instance.meta.goal !== undefined,
+                updateGoal: (update) => instance.updateGoal(update)
             }));
             instance.initializeContext(workingDirectoriesFor(session.meta));
         } catch (error) {

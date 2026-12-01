@@ -110,6 +110,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 }, ref) {
     const { t } = useTranslation();
     const [value, setValue] = useState("");
+    const hasUnfinishedGoal = goal !== null && goal.status !== "completed";
     const [goalEditing, setGoalEditing] = useState(false);
     const [saving, setSaving] = useState(false);
     const [permissionSaving, setPermissionSaving] = useState(false);
@@ -245,7 +246,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             return;
         }
         const resolved = resolvePathMentions(text, pathMentions);
-        if (!resolved.text && !goal) {
+        if (!resolved.text && !hasUnfinishedGoal) {
             return;
         }
         if (!resolved.text && running) {
@@ -314,7 +315,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                                 goal={goal}
                                 running={running}
                                 disabled={inputDisabled}
-                                editDisabled={running}
                                 onDelete={onGoalClear}
                                 onPause={onStop}
                                 onResume={() => onSubmit("")}
@@ -442,7 +442,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                                             disabled={inputDisabled || (
                                                 goalEditing
                                                     ? running || value.trim().length === 0
-                                                    : value.trim().length === 0 && goal === null
+                                                    : value.trim().length === 0 && !hasUnfinishedGoal
                                             )}
                                             data-testid="composer-send"
                                         >
