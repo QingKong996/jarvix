@@ -106,7 +106,7 @@ export function useSessions() {
         updatePermissionState(session?.meta.permission ?? DEFAULT_PERMISSION_MODE);
         updateGoalState(session?.meta.goal ?? null);
         setContextUsage(session?.contextUsage ?? null);
-        activateTranscriptSession(sessionId, session?.messages ?? []);
+        activateTranscriptSession(sessionId, session?.messages ?? [], session?.messageIds);
     }, [
         setActiveSessionIdSynced,
         updateContextState,

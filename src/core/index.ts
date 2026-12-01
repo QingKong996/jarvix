@@ -19,7 +19,8 @@ import type {
     JarvixGoal,
     JarvixSession,
     JarvixSessionContext,
-    JarvixSessionSummary
+    JarvixSessionSummary,
+    SessionMessageSelection
 } from "../protocol/session.ts";
 import {
     defaultSessionName,
@@ -44,6 +45,7 @@ import {
 } from "./project/store.ts";
 import { workingDirectoriesFor } from "./session/directories.ts";
 import { SessionManager } from "./session/manager.ts";
+import { ensureMessageRecordId } from "./session/persistence/records.ts";
 import {
     createDefaultContextManager,
     type ContextManagerFactory
@@ -142,6 +144,10 @@ export class Jarvix {
     loadSession(sessionId: string): JarvixSession | null {
         const session = this.sessions.load(sessionId);
         return session ? this.snapshotSession(session) : null;
+    }
+
+    forkSession(sessionId: string, selection: SessionMessageSelection): JarvixSession {
+        return this.snapshotSession(this.sessions.fork(sessionId, selection, this.config.language));
     }
 
     releaseSession(sessionId: string): boolean {
@@ -443,7 +449,11 @@ export class Jarvix {
     private snapshotSession(session: Session): JarvixSession {
         const snapshot = session.snapshot();
         const contextUsage = this.contextUsageFor(session);
-        return contextUsage ? { ...snapshot, contextUsage } : snapshot;
+        return {
+            ...snapshot,
+            messageIds: snapshot.messages.map(ensureMessageRecordId),
+            ...(contextUsage ? { contextUsage } : {})
+        };
     }
 
     private contextUsageFor(session: Session): JarvixContextUsage | undefined {
@@ -481,7 +491,8 @@ export class Jarvix {
 
     async request(
         question: string,
-        sessionId: string
+        sessionId: string,
+        promptId?: string
     ): Promise<void> {
         const session = this.sessions.require(sessionId);
         await session.request(question, {
@@ -489,7 +500,7 @@ export class Jarvix {
             config: this.config,
             workingDirectories: workingDirectoriesFor(session.meta),
             emit: (event) => this.emit(session.meta.id, event)
-        });
+        }, promptId);
     }
 
     injectPrompt(

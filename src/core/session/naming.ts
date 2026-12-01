@@ -5,7 +5,7 @@ import {
     type LlmAdapter
 } from "../llm/index.ts";
 import type { LlmUsage } from "../../protocol/llm.ts";
-import type { JarvixConfig } from "../../protocol/config.ts";
+import type { JarvixConfig, Language } from "../../protocol/config.ts";
 import { SESSION_NAME_MAX_LENGTH } from "../../protocol/session.ts";
 
 const NAME_SYSTEM_PROMPT = [
@@ -30,6 +30,18 @@ export type SessionNameResult = {
     generationMs?: number;
     receivedTextChars: number;
 };
+
+export function forkSessionName(
+    parentName: string,
+    language?: Language
+): string {
+    const prefix = language === "en" ? "Branch-" : "分支-";
+    const parentPart = shortenSessionName(parentName, SESSION_NAME_MAX_LENGTH - prefix.length);
+    const name = prefix + parentPart;
+    return name === parentName
+        ? prefix + shortenSessionName(parentPart, parentPart.length - 1)
+        : name;
+}
 
 /** Generate a display name from the user's first message. */
 export async function generateSessionName(
@@ -134,12 +146,16 @@ function cleanGeneratedSessionName(value: string): string | null {
         return null;
     }
 
+    return shortenSessionName(title, SESSION_NAME_MAX_LENGTH) || null;
+}
+
+function shortenSessionName(title: string, limit: number): string {
     let shortened = "";
     for (const character of title) {
-        if (shortened.length + character.length > SESSION_NAME_MAX_LENGTH) {
+        if (shortened.length + character.length > limit) {
             break;
         }
         shortened += character;
     }
-    return shortened.trim() || null;
+    return shortened.trimEnd();
 }

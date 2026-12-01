@@ -12,6 +12,7 @@ const { committed } = vi.hoisted(() => ({
     committed: [
         {
             id: "user-1",
+            messageId: "saved-user",
             role: "user",
             text: "User prompt",
             blocks: [],
@@ -55,6 +56,7 @@ const { committed } = vi.hoisted(() => ({
         },
         {
             id: "assistant-2",
+            messageId: "saved-assistant",
             role: "assistant",
             text: "",
             error: null,
@@ -157,6 +159,39 @@ test("copies user and assistant text without including process details", async (
 
     await user.click(buttons[1]!);
     expect(await navigator.clipboard.readText()).toBe("**Final answer**");
+});
+
+test("branches from committed user and assistant text next to each copy button", async () => {
+    const user = userEvent.setup();
+    const onForkMessage = vi.fn(async () => true);
+    render(
+        <I18nextProvider i18n={i18n}>
+            <Transcript sessionId="session-test" onForkMessage={onForkMessage} />
+        </I18nextProvider>
+    );
+
+    const branchButtons = screen.getAllByRole("button", { name: "从此消息创建子会话" });
+    const copyButtons = screen.getAllByRole("button", { name: "复制消息" });
+    expect(branchButtons).toHaveLength(2);
+    expect(branchButtons.map((button) => button.parentElement)).toEqual(copyButtons.map((button) => button.parentElement));
+
+    await user.click(branchButtons[0]!);
+    await screen.findByRole("dialog", { name: "从此消息创建分支？" });
+    expect(onForkMessage).not.toHaveBeenCalled();
+    const cancel = screen.getByRole("button", { name: "取消" });
+    expect(document.activeElement).toBe(cancel);
+    await user.click(cancel);
+    await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(document.activeElement).toBe(branchButtons[0]);
+    });
+    expect(onForkMessage).not.toHaveBeenCalled();
+
+    await user.click(branchButtons[1]!);
+    await user.click(await screen.findByRole("button", { name: "创建分支" }));
+    expect(onForkMessage.mock.calls).toEqual([
+        ["session-test", { messageId: "saved-assistant", blockIndex: 2 }]
+    ]);
 });
 
 test("allows manually collapsing a process group in complete mode", async () => {

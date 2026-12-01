@@ -6,7 +6,8 @@ import type {
     LlmStreamEvent
 } from "../../protocol/llm.ts";
 import { providerConfigSchema } from "../../protocol/providers.ts";
-import { generateSessionName } from "./naming.ts";
+import { SESSION_NAME_MAX_LENGTH, sessionNameSchema } from "../../protocol/session.ts";
+import { forkSessionName, generateSessionName } from "./naming.ts";
 
 const MODEL: LlmModelInfo = {
     provider: "test",
@@ -97,4 +98,20 @@ test("falls back to the completed assistant message when no text was streamed", 
 test("rejects a response that contains no usable title", async () => {
     await expect(generateSessionName(replyLlm(" \n ### \n "), CONFIG, "Name it"))
         .rejects.toThrow("The model returned an empty session name");
+});
+
+test("prefixes branch titles without splitting Unicode in a long parent title", () => {
+    const parentName = "🐦".repeat(SESSION_NAME_MAX_LENGTH / 2);
+    const name = forkSessionName(parentName, "en");
+
+    expect(name).toMatch(/^Branch-🐦+$/u);
+    expect(sessionNameSchema.parse(name)).toBe(name);
+});
+
+test("keeps the truncated branch title distinct from its parent", () => {
+    const parentName = "分支-".repeat(27).slice(0, SESSION_NAME_MAX_LENGTH);
+    const name = forkSessionName(parentName);
+
+    expect(name).not.toBe(parentName);
+    expect(name.startsWith("分支-分支-")).toBe(true);
 });

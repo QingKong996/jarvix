@@ -52,6 +52,7 @@ function isRetainedBeforeRequestStart(event: JarvixEvent): boolean {
 function isRetainedWhileStopped(event: JarvixEvent): boolean {
     return event.type === "tool.end"
         || event.type === "session.renamed"
+        || event.type === "prompt.committed"
         || event.type.startsWith("backgroundTask.")
         || event.type.startsWith("permission.review.")
         || (

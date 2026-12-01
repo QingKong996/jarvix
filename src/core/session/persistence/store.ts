@@ -6,6 +6,7 @@ import {
     permissionModeSchema,
     type PermissionMode
 } from "../../../protocol/permission.ts";
+import { assertStorageId } from "../../storage-id.ts";
 import {
     defaultSessionName,
     type JarvixGoal,
@@ -46,12 +47,12 @@ export {
     readSessionNamingContext
 } from "./reader.ts";
 
-/** Create a new empty session with an optional project or custom working directory. */
 export function createSession(
     context: JarvixSessionContext = {},
     name = "",
     directory = defaultSessionDirectory(),
-    permission: PermissionMode = DEFAULT_PERMISSION_MODE
+    permission: PermissionMode = DEFAULT_PERMISSION_MODE,
+    branch?: { parentSessionId: string; messages: LlmMessage[] }
 ): JarvixSession {
     const normalizedContext = normalizeSessionContext(context);
     const meta: JarvixSessionMeta = {
@@ -62,11 +63,13 @@ export function createSession(
         createdAt: Date.now(),
         status: "active",
         permission: permissionModeSchema.parse(permission),
+        ...(branch ? { parentSessionId: assertStorageId(branch.parentSessionId, "session") } : {}),
         ...normalizedContext
     };
 
-    createSessionFile(sessionFile(meta.id, directory), meta);
-    return { meta, messages: [] };
+    const messages = branch?.messages ?? [];
+    createSessionFile(sessionFile(meta.id, directory), meta, messages);
+    return { meta, messages };
 }
 
 /** Replace a session's project or custom working directory. */

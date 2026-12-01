@@ -45,6 +45,27 @@ test("renders authoritative messages across successive stream lifecycles", () =>
     expect(new Set(state.committed.map((turn) => turn.id)).size).toBe(2);
 });
 
+test("assigns persisted message IDs without duplicating optimistic transcript entries", () => {
+    const started = transcriptReducer(initialTranscriptState, {
+        type: "turn.send",
+        userId: "optimistic-user",
+        assistantId: "optimistic-assistant",
+        text: "hello"
+    });
+    const state = transcriptReducer(started, {
+        type: "events.batch",
+        events: [
+            { type: "prompt.committed", promptId: "optimistic-user", text: "hello", messageId: "saved-user" },
+            { type: "done", message, messageId: "saved-assistant" }
+        ]
+    });
+
+    expect(state.committed.map(({ id, messageId }) => [id, messageId])).toEqual([
+        ["optimistic-user", "saved-user"],
+        ["optimistic-assistant", "saved-assistant"]
+    ]);
+});
+
 test("keeps streamed content when a request fails before a complete message", () => {
     const state = transcriptReducer(initialTranscriptState, {
         type: "events.batch",

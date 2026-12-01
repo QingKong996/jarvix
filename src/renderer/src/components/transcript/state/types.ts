@@ -22,6 +22,7 @@ export type CommittedBlock =
 /** Immutable history entry. Only `done` commits an assistant turn here. */
 export type CommittedTurn = {
     id: string;
+    messageId?: string;
     role: "user" | "assistant" | "system";
     text: string;
     blocks: CommittedBlock[];

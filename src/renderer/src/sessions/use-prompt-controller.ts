@@ -156,9 +156,7 @@ export function usePromptController(options: PromptControllerOptions) {
             }
 
             requestEventGate.resume(sessionId);
-            if (question.trim().length > 0) {
-                beginTurn(sessionId, question);
-            }
+            const promptId = question.trim().length > 0 ? beginTurn(sessionId, question) : undefined;
             hasUserMessagesBySessionRef.current.add(sessionId);
 
             const namingPrompt = question.trim() || goalContent;
@@ -167,7 +165,7 @@ export function usePromptController(options: PromptControllerOptions) {
             }
 
             try {
-                await bridge.request(question, sessionId);
+                await bridge.request(question, sessionId, promptId);
             } catch (error) {
                 failRequest(sessionId, errorMessage(error));
             }

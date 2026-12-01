@@ -15,7 +15,8 @@ import type { JarvixProject } from "../../../protocol/project.ts";
 import type {
     JarvixGoal,
     JarvixSession,
-    JarvixSessionContext
+    JarvixSessionContext,
+    SessionMessageSelection
 } from "../../../protocol/session.ts";
 import { clearBackgroundTasks } from "../background-tasks/store.ts";
 import {
@@ -356,6 +357,42 @@ export function useSessionActions(options: SessionActionsOptions) {
         selectionRevisionRef
     ]);
 
+    const forkSession = useCallback(async (
+        sessionId: string,
+        selection: SessionMessageSelection
+    ): Promise<boolean> => {
+        if (!bridge || !ready || busy || sessionId !== activeSessionIdRef.current) {
+            return false;
+        }
+        const revision = ++selectionRevisionRef.current;
+        setBusy(true);
+        try {
+            const child = await bridge.forkSession(sessionId, selection);
+            if (revision === selectionRevisionRef.current) {
+                activateSession(child);
+                releaseSession(sessionId);
+            } else if (activeSessionIdRef.current !== child.meta.id) {
+                releaseSession(child.meta.id);
+            }
+            await refreshSessions();
+            return true;
+        } catch {
+            return false;
+        } finally {
+            setBusy(false);
+        }
+    }, [
+        activateSession,
+        activeSessionIdRef,
+        bridge,
+        busy,
+        ready,
+        refreshSessions,
+        releaseSession,
+        selectionRevisionRef,
+        setBusy
+    ]);
+
     return {
         createProject,
         startNewSession,
@@ -367,6 +404,7 @@ export function useSessionActions(options: SessionActionsOptions) {
         unarchiveSession,
         deleteSession,
         moveSessionToProject,
-        selectSession
+        selectSession,
+        forkSession
     };
 }

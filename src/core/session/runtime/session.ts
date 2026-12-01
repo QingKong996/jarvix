@@ -38,6 +38,7 @@ import {
     clearSessionGoal,
     updateSessionGoal
 } from "../persistence/store.ts";
+import { ensureMessageRecordId } from "../persistence/records.ts";
 import { skillContentMessage } from "../../skills/skill-catalog.ts";
 import type { JarvixSkill } from "../../../protocol/skill.ts";
 import { agentInstructionPathsForToolCall } from "./agent-instructions.ts";
@@ -196,7 +197,8 @@ export class Session {
 
     async request(
         question: string,
-        runtime: SessionRuntime
+        runtime: SessionRuntime,
+        promptId?: string
     ): Promise<void> {
         if (this.running) {
             this.logger.warn("Rejected request because the session is busy", {
@@ -243,11 +245,20 @@ export class Session {
             this.refreshContext(workingDirectories);
             if (prompt.length > 0) {
                 stage = "persistence";
-                this.append({
+                const message: LlmUserMessage = {
                     role: "user",
                     content: question,
                     timestamp: Date.now()
-                });
+                };
+                this.append(message);
+                if (promptId !== undefined) {
+                    runtime.emit({
+                        type: "prompt.committed",
+                        promptId,
+                        text: question,
+                        messageId: ensureMessageRecordId(message)
+                    });
+                }
             }
 
             stage = "model_resolve";
@@ -586,6 +597,15 @@ export class Session {
         };
     }
 
+    assertCanFork(): void {
+        if (this.meta.status !== "active") {
+            throw new Error(`Session is archived: ${this.meta.id}`);
+        }
+        if (this.running || this.persistence.pendingCount > 0) {
+            throw new Error(`Session is busy: ${this.meta.id}`);
+        }
+    }
+
     providerContext(workingDirectories: readonly string[] = []): JarvixProviderContext {
         this.initializeContext(workingDirectories);
         const request = this.contextManager.prepareRequest(this.history);
@@ -703,9 +723,7 @@ export class Session {
                     assistantTiming.observe(event);
                     if (event.type === "done") {
                         event.message.timing = assistantTiming.finish();
-                    }
-                    runtime.emit(event);
-                    if (event.type === "done") {
+                        runtime.emit({ ...event, messageId: ensureMessageRecordId(event.message) });
                         try {
                             this.append(event.message);
                         } catch (error) {
@@ -713,6 +731,8 @@ export class Session {
                             throw error;
                         }
                         this.toolUseOpen = event.message.stopReason === "toolUse";
+                    } else {
+                        runtime.emit(event);
                     }
                 },
                 onStreamError: (message: LlmAssistantMessage) => {
@@ -1117,7 +1137,8 @@ export class Session {
         runtime.emit({
             type: "prompt.injected",
             promptId: pending.id,
-            text: pending.text
+            text: pending.text,
+            messageId: ensureMessageRecordId(message)
         });
     }
 

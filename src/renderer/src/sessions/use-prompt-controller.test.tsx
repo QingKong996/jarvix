@@ -68,7 +68,7 @@ test("runs requests concurrently when the user switches sessions", async () => {
         void result.current.send("first");
     });
     await waitFor(() => {
-        expect(request).toHaveBeenCalledWith("first", "session-a");
+        expect(request).toHaveBeenCalledWith("first", "session-a", expect.any(String));
     });
 
     activeSessionIdRef.current = "session-b";
@@ -76,7 +76,7 @@ test("runs requests concurrently when the user switches sessions", async () => {
         void result.current.send("second");
     });
     await waitFor(() => {
-        expect(request).toHaveBeenCalledWith("second", "session-b");
+        expect(request).toHaveBeenCalledWith("second", "session-b", expect.any(String));
     });
 
     expect(setSessionRunning).toHaveBeenCalledWith("session-a", true);

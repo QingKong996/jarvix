@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { LlmMessage, LlmUserMessage } from "../../../protocol/llm.ts";
 import { permissionModeOrDefault } from "../../../protocol/permission.ts";
+import { isStorageId } from "../../storage-id.ts";
 import {
     type JarvixGoal,
     type JarvixSessionContext,
@@ -101,6 +102,11 @@ export function parseSessionMeta(value: unknown): JarvixSessionMeta | null {
         value.status === "archived" &&
         archivedAt !== undefined
     );
+    const parentSessionId = typeof value.parentSessionId === "string"
+        && value.parentSessionId !== value.id
+        && isStorageId(value.parentSessionId)
+        ? value.parentSessionId
+        : undefined;
     const goal = parseSessionGoal(value.goal);
     return {
         type: "session",
@@ -111,6 +117,7 @@ export function parseSessionMeta(value: unknown): JarvixSessionMeta | null {
         status: archived ? "archived" : "active",
         permission: permissionModeOrDefault(value.permission),
         ...(archived ? { archivedAt } : {}),
+        ...(parentSessionId ? { parentSessionId } : {}),
         ...(goal ? { goal } : {}),
         ...(parsedContext.success ? parsedContext.data : {})
     };

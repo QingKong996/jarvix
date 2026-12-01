@@ -793,7 +793,10 @@ test("forwards all events and persists only complete done messages in order", as
         llm: streamLlm((async function* (): AsyncIterable<LlmStreamEvent> {
             yield toolCall;
             yield completed;
-            expect(withoutContextUsage(events)).toEqual([toolCall, completed]);
+            expect(withoutContextUsage(events)).toEqual([
+                toolCall,
+                { ...completed, messageId: messageRecordId(completed.message) }
+            ]);
             expect(persist.mock.calls.map(([, message]) => message.role)).toEqual([
                 "system",
                 "user",
@@ -801,7 +804,12 @@ test("forwards all events and persists only complete done messages in order", as
             ]);
             yield nextCompleted;
             yield failed;
-            expect(withoutContextUsage(events)).toEqual([toolCall, completed, nextCompleted, failed]);
+            expect(withoutContextUsage(events)).toEqual([
+                toolCall,
+                { ...completed, messageId: messageRecordId(completed.message) },
+                { ...nextCompleted, messageId: messageRecordId(nextCompleted.message) },
+                failed
+            ]);
             expect(session.snapshot().messages).toEqual([
                 expect.objectContaining({ role: "user" }), completed.message, nextCompleted.message
             ]);
@@ -832,7 +840,7 @@ test("retains a completed message when the iterator subsequently throws", async 
     expect(session.snapshot().messages.at(-1)).toBe(message);
     expect(persist).toHaveBeenLastCalledWith(meta.id, message);
     expect(withoutContextUsage(events)).toEqual([
-        { type: "done", message },
+        { type: "done", message, messageId: messageRecordId(message) },
         { type: "request.error", error: "stream failed" }
     ]);
 });
@@ -1321,8 +1329,8 @@ test("injects prompts after the active LLM request and before the next round", a
         "assistant"
     ]);
     expect(events.filter((event) => event.type === "prompt.injected")).toEqual([
-        { type: "prompt.injected", promptId: "prompt-1", text: "follow up one" },
-        { type: "prompt.injected", promptId: "prompt-2", text: "follow up two" }
+        { type: "prompt.injected", promptId: "prompt-1", text: "follow up one", messageId: expect.any(String) },
+        { type: "prompt.injected", promptId: "prompt-2", text: "follow up two", messageId: expect.any(String) }
     ]);
 });
 

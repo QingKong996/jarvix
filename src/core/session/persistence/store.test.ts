@@ -4,6 +4,7 @@ import {
     mkdirSync,
     mkdtempSync,
     readFileSync,
+    readdirSync,
     rmSync,
     utimesSync,
     writeFileSync
@@ -148,6 +149,24 @@ test("createSession rejects headers larger than the read limit without creating 
         directory
     )).toThrow(/safe size limit/);
     expect(existsSync(directory)).toBe(false);
+});
+
+test("does not publish a branch when writing its history fails", () => {
+    const directory = join(base, "failed-branch");
+    const parent = createSession({}, SESSION_NAME, directory);
+    const invalidMessage: LlmUserMessage = {
+        ...userMessage,
+        get content(): string {
+            throw new Error("Cannot serialize branch message");
+        }
+    };
+
+    expect(() => createSession({}, "Child", directory, DEFAULT_PERMISSION_MODE, {
+        parentSessionId: parent.meta.id,
+        messages: [{ ...userMessage }, invalidMessage]
+    })).toThrow("Cannot serialize branch message");
+
+    expect(readdirSync(directory)).toEqual([`${parent.meta.id}.jsonl`]);
 });
 
 test("appendSessionMessage then loadSession round-trips messages and meta", () => {

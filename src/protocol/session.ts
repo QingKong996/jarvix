@@ -58,6 +58,13 @@ export function sessionContextFrom(context: JarvixSessionContext): JarvixSession
     return sessionContextSchema.parse(context);
 }
 
+export const sessionMessageSelectionSchema = z.object({
+    messageId: z.string().min(1).max(256),
+    blockIndex: z.int().nonnegative().optional()
+});
+
+export type SessionMessageSelection = z.infer<typeof sessionMessageSelectionSchema>;
+
 /** Session header, stored as the first line of a session file. */
 export type JarvixSessionMeta = JarvixSessionContext & {
     type: "session";
@@ -70,12 +77,14 @@ export type JarvixSessionMeta = JarvixSessionContext & {
     archivedAt?: number;
     permission: PermissionMode;
     goal?: JarvixGoal;
+    parentSessionId?: string;
 };
 
 /** A session loaded into memory. */
 export type JarvixSession = {
     meta: JarvixSessionMeta;
     messages: LlmMessage[];
+    messageIds?: string[];
     contextUsage?: JarvixContextUsage;
 };
 
@@ -88,4 +97,5 @@ export type JarvixSessionSummary = JarvixSessionContext & {
     status: JarvixSessionStatus;
     archivedAt?: number;
     goal?: JarvixGoal;
+    parentSessionId?: string;
 };

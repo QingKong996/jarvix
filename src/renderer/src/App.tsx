@@ -84,6 +84,7 @@ export function App() {
         deleteSession,
         moveSessionToProject,
         selectSession,
+        forkSession,
         send,
         stop,
         submitGoal,
@@ -321,6 +322,8 @@ export function App() {
                                 <Transcript
                                     sessionId={activeSessionId}
                                     concise={config?.conciseTranscript === true}
+                                    forkDisabled={busy || !ready || running}
+                                    onForkMessage={forkSession}
                                 />
                                 <Composer
                                     ref={composerRef}
