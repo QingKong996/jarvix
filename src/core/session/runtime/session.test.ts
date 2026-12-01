@@ -1655,7 +1655,7 @@ test("resets the round limit after injecting a prompt", async () => {
     expect(session.snapshot().messages.at(-1)).toMatchObject({ role: "assistant" });
 });
 
-test("stops accepting stream events after an abort", async () => {
+test("persists only the received assistant content when interrupted", async () => {
     let release!: () => void;
     let requestSignal: AbortSignal | undefined;
     const events: JarvixEvent[] = [];
@@ -1672,6 +1672,7 @@ test("stops accepting stream events after an abort", async () => {
                 await new Promise<void>((resolvePromise) => {
                     release = resolvePromise;
                 });
+                yield { type: "text.delta", index: 1, delta: " late text" };
                 yield { type: "done", message: assistantMessage() };
             })();
         }
@@ -1700,11 +1701,22 @@ test("stops accepting stream events after an abort", async () => {
         "thinking.start",
         "thinking.delta",
         "text.start",
-        "text.delta"
+        "text.delta",
+        "done"
     ]);
     expect(events.some((event) => event.type === "request.error")).toBe(false);
     expect(events.some((event) => event.type === "prompt.injected")).toBe(false);
-    expect(session.snapshot().messages.map((message) => message.role)).toEqual(["user"]);
+    const interrupted = session.snapshot().messages.at(-1)!;
+    expect(interrupted).toMatchObject({
+        role: "assistant",
+        stopReason: "aborted",
+        content: [{ type: "thinking", thinking: "plan" }, { type: "text", text: "partial" }]
+    });
+    expect(persist).toHaveBeenCalledWith(meta.id, interrupted);
+    expect(events.find((event) => event.type === "done")).toMatchObject({
+        message: interrupted,
+        messageId: expect.any(String)
+    });
 });
 
 test("accepts an in-flight tool result but does not start another round after abort", async () => {

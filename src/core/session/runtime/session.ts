@@ -16,7 +16,7 @@ import type {
     JarvixSession,
     JarvixSessionMeta
 } from "../../../protocol/session.ts";
-import { resolveReasoningLevel } from "../../../protocol/providers.ts";
+import { resolveReasoningLevel, type ProviderProtocol } from "../../../protocol/providers.ts";
 import { resolveLlmTarget, type LlmRequest } from "../../llm/index.ts";
 import { type JarvixLogger, noopLogger } from "../../logger.ts";
 import {
@@ -38,6 +38,7 @@ import { ensureMessageRecordId } from "../persistence/records.ts";
 import { skillContentMessage } from "../../skills/skill-catalog.ts";
 import type { JarvixSkill } from "../../../protocol/skill.ts";
 import { agentInstructionPathsForToolCall } from "./agent-instructions.ts";
+import { AssistantDraft } from "./assistant-draft.ts";
 import { AssistantTimingCollector } from "./assistant-timing.ts";
 import { compactHistoryIfNeeded } from "./context-compaction.ts";
 import {
@@ -100,6 +101,7 @@ type TurnContext = {
     contextWindow: number;
     requestStartedAt: number;
     request: Omit<LlmRequest, "messages" | "signal" | "tools">;
+    api: ProviderProtocol | undefined;
     run: RunRecorder;
 };
 
@@ -246,7 +248,7 @@ export class Session {
             }
 
             stage = "model_resolve";
-            const { selection, definition, model, apiKey } = resolveLlmTarget(
+            const { selection, definition, model, apiKey, protocol } = resolveLlmTarget(
                 runtime.llm,
                 runtime.config
             );
@@ -284,6 +286,7 @@ export class Session {
                 signal,
                 contextWindow: definition.contextWindow,
                 requestStartedAt: run.startedAt,
+                api: protocol,
                 request: {
                     model,
                     systemPrompt: this.contextManager.systemPrompt,
@@ -602,6 +605,8 @@ export class Session {
         const turnId = `${run.runId}:t${turnIndex}`;
         const streamStartedAt = performance.now();
         const assistantTiming = new AssistantTimingCollector(Date.now());
+        const assistantDraft = new AssistantDraft();
+        let receivedDone = false;
         this.syncToolState();
         const toolState = this.toolState;
         const requestContext = this.contextManager.prepareRequest(this.history);
@@ -647,6 +652,7 @@ export class Session {
                 onEvent: (event) => {
                     assistantTiming.observe(event);
                     if (event.type === "done") {
+                        receivedDone = true;
                         event.message.timing = assistantTiming.finish();
                         runtime.emit({ ...event, messageId: ensureMessageRecordId(event.message) });
                         try {
@@ -657,6 +663,7 @@ export class Session {
                         }
                         this.toolUseOpen = event.message.stopReason === "toolUse";
                     } else {
+                        assistantDraft.observe(event);
                         runtime.emit(event);
                     }
                 },
@@ -673,6 +680,9 @@ export class Session {
             });
         } finally {
             this.streamOpen = false;
+            if (signal.aborted && !receivedDone) {
+                this.saveInterruptedAssistant(turn, turnId, assistantDraft, assistantTiming);
+            }
             this.emitContextUsage(turn);
         }
 
@@ -755,6 +765,38 @@ export class Session {
         return status !== initialGoalStatus && (status === "paused" || status === "completed")
             ? "complete"
             : "continue";
+    }
+
+    private saveInterruptedAssistant(
+        { runtime, request, api, run }: TurnContext,
+        turnId: string,
+        draft: AssistantDraft,
+        collector: AssistantTimingCollector
+    ): void {
+        const content = draft.content();
+        if (content.length === 0) {
+            return;
+        }
+        const timing = collector.finish();
+        const message: LlmAssistantMessage = {
+            role: "assistant",
+            content,
+            provider: request.model.provider,
+            model: request.model.id,
+            api: api ?? "",
+            usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0, cost: 0 },
+            stopReason: "aborted",
+            timestamp: timing.startedAt,
+            timing
+        };
+        try {
+            this.append(message);
+        } catch (error) {
+            run.failure ??= failureFor("persistence", error);
+            this.logger.error("Failed to save interrupted assistant message", error, { sessionId: this.meta.id, turnId });
+            return;
+        }
+        runtime.emit({ type: "done", message, messageId: ensureMessageRecordId(message) });
     }
 
     private async compactContextIfNeeded(turn: TurnContext): Promise<void> {

@@ -9,7 +9,8 @@ import type {
 import {
     resolveConfiguredModel,
     type ModelDefinition,
-    type ModelSelection
+    type ModelSelection,
+    type ProviderProtocol
 } from "../../protocol/providers.ts";
 
 export type ResolvedLlmTarget = {
@@ -17,6 +18,7 @@ export type ResolvedLlmTarget = {
     definition: ModelDefinition;
     model: LlmModelInfo;
     apiKey: string | undefined;
+    protocol: ProviderProtocol | undefined;
 };
 
 /** Resolves the configured provider/model pair and looks up the adapter model info. */
@@ -44,7 +46,8 @@ export function resolveLlmTarget(
         selection,
         definition,
         model,
-        apiKey: provider?.apiKey
+        apiKey: provider?.apiKey,
+        protocol: provider?.protocol
     };
 }
 

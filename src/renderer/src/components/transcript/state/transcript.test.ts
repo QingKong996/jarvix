@@ -175,7 +175,7 @@ test("shows request errors after the live response has already completed", () =>
     expect(duplicate.committed).toEqual(failed.committed);
 });
 
-test("keeps streamed thinking and text when the turn is stopped", () => {
+test("keeps streamed thinking and text when stopped and attaches the persisted message without duplicating it", () => {
     const started = transcriptReducer(initialTranscriptState, {
         type: "turn.send",
         userId: "user-1",
@@ -202,6 +202,26 @@ test("keeps streamed thinking and text when the turn is stopped", () => {
         ],
         error: null,
         reason: "aborted"
+    });
+
+    const reconciled = transcriptReducer(stopped, {
+        type: "events.batch",
+        events: [{
+            type: "done",
+            messageId: "saved-interrupted-reply",
+            message: {
+                ...message,
+                stopReason: "aborted",
+                content: [{ type: "thinking", thinking: "plan" }, { type: "text", text: "partial response" }]
+            }
+        }]
+    });
+
+    expect(reconciled.committed).toHaveLength(2);
+    expect(reconciled.committed.at(-1)).toMatchObject({
+        id: "assistant-1",
+        messageId: "saved-interrupted-reply",
+        blocks: [{ type: "thinking", thinking: "plan" }, { type: "text", text: "partial response" }]
     });
 });
 

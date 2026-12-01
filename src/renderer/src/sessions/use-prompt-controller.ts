@@ -25,6 +25,7 @@ import type { RequestEventGate } from "../request-event-gate.ts";
 type ActiveRequest = {
     completion: Promise<void>;
     resolveCompletion: () => void;
+    stopping: boolean;
 };
 
 export type PromptControllerOptions = {
@@ -71,7 +72,7 @@ export function usePromptController(options: PromptControllerOptions) {
         const completion = new Promise<void>((resolve) => {
             resolveCompletion = resolve;
         });
-        const request: ActiveRequest = { completion, resolveCompletion };
+        const request: ActiveRequest = { completion, resolveCompletion, stopping: false };
         requestsRef.current.set(sessionId, request);
         setSessionRunning(sessionId, true);
         return request;
@@ -115,19 +116,21 @@ export function usePromptController(options: PromptControllerOptions) {
     ]);
 
     const stopActiveRequest = useCallback(async (sessionId: string): Promise<void> => {
-        if (!bridge || !requestsRef.current.has(sessionId)) {
+        const request = requestsRef.current.get(sessionId);
+        if (!bridge || !request || request.stopping) {
             return;
         }
-        stopTurn(sessionId);
+        request.stopping = true;
         requestEventGate.pause(sessionId);
-        setSessionRunning(sessionId, false);
         try {
             await bridge.stopRequest(sessionId);
         } catch {
-            requestEventGate.cancelPause(sessionId);
-            setSessionRunning(sessionId, true);
+            if (requestsRef.current.get(sessionId) === request) {
+                request.stopping = false;
+                requestEventGate.cancelPause(sessionId);
+            }
         }
-    }, [bridge, requestEventGate, setSessionRunning]);
+    }, [bridge, requestEventGate]);
 
     const runPrompt = useCallback(async (
         question: string,
@@ -173,6 +176,9 @@ export function usePromptController(options: PromptControllerOptions) {
             failRequest(sessionId, errorMessage(error));
         } finally {
             if (sessionId) {
+                if (request?.stopping) {
+                    stopTurn(sessionId);
+                }
                 finishRequest(sessionId);
                 if (request) {
                     endRequest(sessionId, request);

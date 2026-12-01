@@ -26,6 +26,27 @@ test("drops ordinary events after a stop but keeps tool results", () => {
     expect(gate.filter("session-1", events)).toEqual([events[1]]);
 });
 
+test("keeps a persisted assistant completion while stopping", () => {
+    const gate = new RequestEventGate();
+    gate.pause("session-1");
+    const completion: JarvixEvent = {
+        type: "done",
+        messageId: "saved-interrupted-reply",
+        message: {
+            role: "assistant",
+            content: [{ type: "text", text: "partial" }],
+            provider: "test",
+            model: "test",
+            api: "test",
+            usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0, cost: 0 },
+            stopReason: "aborted",
+            timestamp: 1
+        }
+    };
+
+    expect(gate.filter("session-1", [events[0]!, completion])).toEqual([completion]);
+});
+
 test("keeps background task activity and completion notices after a stop", () => {
     const gate = new RequestEventGate();
     gate.pause("session-1");
