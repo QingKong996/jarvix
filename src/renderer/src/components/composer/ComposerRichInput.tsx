@@ -2,8 +2,6 @@ import {
     forwardRef,
     useEffect,
     useImperativeHandle,
-    useMemo,
-    useRef,
     useState,
     type KeyboardEvent
 } from "react";
@@ -26,8 +24,7 @@ import {
     serializeDocument,
     textOffsetAt
 } from "./composer-rich-text.ts";
-import { PathMention } from "./PathMentionNode.tsx";
-import { SkillMention } from "./SkillMentionNode.tsx";
+import { PathMention, SkillMention } from "./MentionNodes.tsx";
 
 export type EditorSelection = {
     start: number;
@@ -78,6 +75,17 @@ const extensions = [
     SkillMention
 ];
 
+const editorProps = {
+    attributes: {
+        class: "composer-prosemirror min-h-10 max-h-48 overflow-y-auto whitespace-pre-wrap break-words px-0.5 py-1 text-sm leading-relaxed outline-none",
+        role: "textbox",
+        "aria-multiline": "true",
+        "aria-autocomplete": "list",
+        "aria-haspopup": "listbox",
+        "data-testid": "composer-input"
+    }
+};
+
 export const ComposerRichInput = forwardRef<
     ComposerRichInputHandle,
     ComposerRichInputProps
@@ -94,44 +102,20 @@ export const ComposerRichInput = forwardRef<
     onBlur,
     onKeyDown
 }, ref) {
-    const callbacks = useRef({
-        onChange,
-        onSelectionChange,
+    const [empty, setEmpty] = useState(true);
+    const editor = useEditor({
+        extensions,
+        content: "",
+        editorProps,
+        onUpdate: ({ editor: current }) => {
+            const snapshot = editorSnapshot(current);
+            setEmpty(snapshot.value.length === 0);
+            onChange(snapshot);
+        },
+        onSelectionUpdate: ({ editor: current }) => onSelectionChange(selectionSnapshot(current)),
         onFocus,
         onBlur
     });
-    callbacks.current = {
-        onChange,
-        onSelectionChange,
-        onFocus,
-        onBlur
-    };
-    const [empty, setEmpty] = useState(true);
-    const editorOptions = useMemo(() => ({
-        extensions,
-        content: "",
-        editorProps: {
-            attributes: {
-                class: "composer-prosemirror min-h-10 max-h-48 overflow-y-auto whitespace-pre-wrap break-words px-0.5 py-1 text-sm leading-relaxed outline-none",
-                role: "textbox",
-                "aria-multiline": "true",
-                "aria-autocomplete": "list",
-                "aria-haspopup": "listbox",
-                "data-testid": "composer-input"
-            }
-        },
-        onUpdate: ({ editor: current }: { editor: Editor }) => {
-            const snapshot = editorSnapshot(current);
-            setEmpty(snapshot.value.length === 0);
-            callbacks.current.onChange(snapshot);
-        },
-        onSelectionUpdate: ({ editor: current }: { editor: Editor }) => {
-            callbacks.current.onSelectionChange(selectionSnapshot(current));
-        },
-        onFocus: () => callbacks.current.onFocus(),
-        onBlur: () => callbacks.current.onBlur()
-    }), []);
-    const editor = useEditor(editorOptions);
 
     useEffect(() => {
         if (!editor) {
@@ -161,34 +145,23 @@ export const ComposerRichInput = forwardRef<
             editor?.commands.focus();
         },
         replaceRange(start, end, text) {
-            if (!editor) {
-                return;
+            if (editor) {
+                replaceTextRange(editor, start, end, text);
             }
-            replaceTextRange(editor, start, end, text);
         },
         replaceRangeWithSkillMention(start, end, mention) {
-            if (!editor) {
-                return false;
-            }
-            return replaceRangeWithSkillMention(editor, start, end, mention);
+            return editor !== null && replaceRangeWithSkillMention(editor, start, end, mention);
         },
         insertMention(mention) {
-            if (!editor) {
-                return false;
-            }
-            return insertSelectedPathMention(editor, mention);
+            return editor !== null && insertSelectedPathMention(editor, mention);
         },
         insertPathMentions(mentions) {
-            if (!editor) {
-                return false;
-            }
-            return insertPathMentionsAtSelection(editor, mentions);
+            return editor !== null && insertPathMentionsAtSelection(editor, mentions);
         },
         setPlainText(text) {
-            if (!editor) {
-                return;
+            if (editor) {
+                setPlainText(editor, text);
             }
-            setPlainText(editor, text);
         }
     }), [editor]);
 

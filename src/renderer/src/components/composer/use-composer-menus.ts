@@ -95,7 +95,8 @@ export function useComposerMenus({
     const commandMenuKey = slashTrigger
         ? `${slashTrigger.tokenStart}:${slashTrigger.tokenEnd}:${slashTrigger.query}`
         : "";
-    const commandMenuOpen = inputFocused && !inputDisabled && matchingCommands.length > 0;
+    const inputReady = inputFocused && !inputDisabled;
+    const commandMenuOpen = inputReady && matchingCommands.length > 0;
     const activeCommandIndex = !commandMenuOpen
         ? -1
         : commandNavigation.menuKey === commandMenuKey
@@ -112,71 +113,41 @@ export function useComposerMenus({
         ? pathCompletions.result
         : null;
     const matchingPaths = pathCompletionResult?.entries ?? [];
-    const pathCompletionPending = inputFocused
-        && !inputDisabled
-        && pathTrigger !== null
-        && pathCompletions.menuKey !== pathMenuKey;
-    const pathMenuOpen = inputFocused
-        && !inputDisabled
-        && pathTrigger !== null
-        && pathCompletionResult !== null
-        && matchingPaths.length > 0;
-    const activePathIndex = !pathMenuOpen
-        ? -1
-        : pathNavigation.menuKey === pathMenuKey
-            ? pathNavigation.path
-                ? Math.max(
-                    0,
-                    matchingPaths.findIndex(
-                        (path) => path.path === pathNavigation.path
-                    )
-                )
-                : Math.min(pathNavigation.index, matchingPaths.length - 1)
-            : 0;
+    const pathCompletionPending = inputReady && pathTrigger !== null && pathCompletionResult === null;
+    const pathMenuOpen = inputReady && pathTrigger !== null && matchingPaths.length > 0;
+    let activePathIndex = pathMenuOpen ? 0 : -1;
+    if (pathMenuOpen && pathNavigation.menuKey === pathMenuKey) {
+        activePathIndex = pathNavigation.path
+            ? Math.max(0, matchingPaths.findIndex((path) => path.path === pathNavigation.path))
+            : Math.min(pathNavigation.index, matchingPaths.length - 1);
+    }
     const activePath = matchingPaths[activePathIndex];
 
     useEffect(() => {
-        if (!pathTrigger || !inputFocused || inputDisabled) {
+        if (!pathMenuKey || !inputReady) {
             setPathCompletions((current) => current.menuKey === ""
                 ? current
                 : EMPTY_COMPLETIONS);
             return;
         }
         let cancelled = false;
-        const menuKey = pathMenuKey;
+        const publish = (result: JarvixPathCompletionResult): void => {
+            if (!cancelled) {
+                setPathCompletions({ menuKey: pathMenuKey, result });
+            }
+        };
         const timer = window.setTimeout(() => {
-            void onPathComplete(pathQuery, sessionContext)
-                .then((result) => {
-                    if (!cancelled) {
-                        setPathCompletions({ menuKey, result });
-                    }
-                })
-                .catch(() => {
-                    if (!cancelled) {
-                        setPathCompletions({
-                            menuKey,
-                            result: { entries: [] }
-                        });
-                    }
-                });
+            void onPathComplete(pathQuery, sessionContext).then(publish, () => publish({ entries: [] }));
         }, 80);
         return () => {
             cancelled = true;
             window.clearTimeout(timer);
         };
-    }, [
-        inputDisabled,
-        inputFocused,
-        onPathComplete,
-        pathMenuKey,
-        pathQuery,
-        sessionContext
-    ]);
+    }, [inputReady, onPathComplete, pathMenuKey, pathQuery, sessionContext]);
 
     function resetMenus(): void {
-        setCommandNavigation({ menuKey: "", index: 0 });
-        setPathNavigation({ menuKey: "", index: 0 });
-        setPathCompletions(EMPTY_COMPLETIONS);
+        clearCommandMenu();
+        clearPathMenu();
     }
 
     function clearPathMenu(): void {
@@ -193,14 +164,7 @@ export function useComposerMenus({
     }
 
     function moveCommandSelection(delta: number): void {
-        if (!commandMenuOpen) {
-            return;
-        }
-        setActiveCommandIndex(cycleCommandIndex(
-            activeCommandIndex,
-            delta,
-            matchingCommands.length
-        ));
+        setActiveCommandIndex(cycleCommandIndex(activeCommandIndex, delta, matchingCommands.length));
     }
 
     function setActivePathIndex(index: number): void {
@@ -208,14 +172,7 @@ export function useComposerMenus({
     }
 
     function movePathSelection(delta: number): void {
-        if (!pathMenuOpen) {
-            return;
-        }
-        setActivePathIndex(cycleCommandIndex(
-            activePathIndex,
-            delta,
-            matchingPaths.length
-        ));
+        setActivePathIndex(cycleCommandIndex(activePathIndex, delta, matchingPaths.length));
     }
 
     function selectPath(completion: JarvixPathCompletion): void {
@@ -285,41 +242,38 @@ export function useComposerMenus({
                 ""
             );
             onEnterGoalEditing();
-            clearCommandMenu();
-            return;
-        }
-
-        if (command.skill) {
+        } else if (command.skill) {
             richInputRef.current?.replaceRangeWithSkillMention(
                 slashTrigger.tokenStart,
                 slashTrigger.tokenEnd,
                 skillMentionFor(command.skill)
             );
-            clearCommandMenu();
-            return;
+        } else {
+            richInputRef.current?.replaceRange(slashTrigger.tokenStart, slashTrigger.tokenEnd, `/${command.id} `);
         }
-
-        richInputRef.current?.replaceRange(
-            slashTrigger.tokenStart,
-            slashTrigger.tokenEnd,
-            `/${command.id} `
-        );
         clearCommandMenu();
     }
 
     function handleKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
-        if (event.nativeEvent.isComposing) {
+        if (event.nativeEvent.isComposing || event.ctrlKey || event.metaKey || event.altKey) {
             return;
         }
 
-        const unmodified = !event.ctrlKey && !event.metaKey && !event.altKey;
-        if (pathCompletionPending && event.key === "Enter" && !event.shiftKey && unmodified) {
+        if (event.key === "Enter" && !event.shiftKey) {
             event.preventDefault();
             event.stopPropagation();
+            if (pathCompletionPending) return;
+            if (pathMenuOpen) {
+                if (activePath) selectPath(activePath);
+            } else if (activeCommand) {
+                selectCommand(activeCommand);
+            } else {
+                event.currentTarget.closest("form")?.requestSubmit();
+            }
             return;
         }
 
-        if (pathMenuOpen && unmodified) {
+        if (pathMenuOpen) {
             const action = pathCompletionKeyAction(event.key, event.shiftKey);
             if (action === "previous" || action === "next") {
                 event.preventDefault();
@@ -333,44 +287,13 @@ export function useComposerMenus({
                 completePathText(activePath);
                 return;
             }
-            if (action === "confirm") {
-                event.preventDefault();
-                event.stopPropagation();
-                if (activePath) {
-                    selectPath(activePath);
-                }
-                return;
-            }
         }
 
-        if (commandMenuOpen && unmodified) {
-            if (event.key === "Tab") {
-                event.preventDefault();
-                event.stopPropagation();
-                moveCommandSelection(event.shiftKey ? -1 : 1);
-                return;
-            }
-            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                event.preventDefault();
-                event.stopPropagation();
-                moveCommandSelection(event.key === "ArrowDown" ? 1 : -1);
-                return;
-            }
-            if (event.key === "Enter" && !event.shiftKey && activeCommand) {
-                event.preventDefault();
-                event.stopPropagation();
-                selectCommand(activeCommand);
-                return;
-            }
+        if (commandMenuOpen && (event.key === "Tab" || event.key === "ArrowDown" || event.key === "ArrowUp")) {
+            event.preventDefault();
+            event.stopPropagation();
+            moveCommandSelection(event.key === "ArrowUp" || (event.key === "Tab" && event.shiftKey) ? -1 : 1);
         }
-
-        if (event.key !== "Enter" || event.shiftKey || !unmodified) {
-            return;
-        }
-
-        event.preventDefault();
-        event.stopPropagation();
-        event.currentTarget.closest("form")?.requestSubmit();
     }
 
     return {

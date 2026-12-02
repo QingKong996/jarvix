@@ -3,7 +3,7 @@ import Document from "@tiptap/extension-document";
 import Paragraph from "@tiptap/extension-paragraph";
 import Text from "@tiptap/extension-text";
 import { expect, test } from "vitest";
-import { SkillMention } from "./SkillMentionNode.tsx";
+import { SkillMention } from "./MentionNodes.tsx";
 import { replaceRangeWithSkillMention } from "./composer-skill-insertion.ts";
 import { serializeDocument } from "./composer-rich-text.ts";
 

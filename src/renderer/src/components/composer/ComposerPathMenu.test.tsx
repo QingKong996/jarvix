@@ -95,6 +95,26 @@ test("highlights a relative query inside an absolute path", () => {
     expect(html).toMatch(/C:\\workspace\\<mark[^>]*>ProgrammingProjects\\Blog<\/mark>/gu);
 });
 
+test("highlights the rightmost full match when a query ends in a separator", () => {
+    const html = renderToStaticMarkup(
+        <ComposerPathMenu
+            paths={[{
+                path: "C:\\workspace\\src\\lib\\src\\lib\\src\\library\\file.ts",
+                relativePath: "./src/lib/src/lib/src/library/file.ts",
+                name: "file.ts",
+                kind: "file"
+            }]}
+            query="src/lib/"
+            activeIndex={0}
+            label="Files and directories"
+            onActiveIndexChange={vi.fn()}
+            onSelect={vi.fn()}
+        />
+    );
+
+    expect(html).toMatch(/\.\/src\/lib\/<mark[^>]*>src\/lib\/<\/mark>src\/library\/file\.ts/u);
+});
+
 test("requires an absolute query to prefix the absolute path", () => {
     const html = renderToStaticMarkup(
         <ComposerPathMenu
