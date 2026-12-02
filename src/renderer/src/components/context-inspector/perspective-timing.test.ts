@@ -72,3 +72,57 @@ test("builds proportional perspective timing from assistant and tool messages", 
         { kind: "tool", durationMs: 600, share: 1 / 2 }
     ]);
 });
+
+test("limits timing to the selected number of assistant requests", () => {
+    const messages: LlmMessage[] = [
+        assistantMessage(1_000),
+        assistantMessage(2_000),
+        {
+            role: "toolResult",
+            toolCallId: "call-2",
+            toolName: "exec_command",
+            content: "ok",
+            isError: false,
+            timestamp: 2_600,
+            timing: {
+                startedAt: 2_400,
+                endedAt: 2_600,
+                durationMs: 200
+            }
+        }
+    ];
+
+    const timing = perspectiveTimingFor(messages, 1);
+
+    expect(timing.startedAt).toBe(2_000);
+    expect(timing.endedAt).toBe(2_600);
+    expect(timing.totalMs).toBe(800);
+});
+
+function assistantMessage(startedAt: number): LlmMessage {
+    return {
+        role: "assistant",
+        content: [{ type: "text", text: "done" }],
+        provider: "test",
+        model: "test",
+        api: "test",
+        usage: {
+            inputTokens: 0,
+            outputTokens: 0,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            totalTokens: 0,
+            cost: 0
+        },
+        stopReason: "stop",
+        timestamp: startedAt,
+        timing: {
+            startedAt,
+            endedAt: startedAt + 600,
+            durationMs: 600,
+            spans: [
+                { kind: "output", startedAt, durationMs: 600 }
+            ]
+        }
+    };
+}

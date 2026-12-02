@@ -1,6 +1,9 @@
-import type { JarvixCacheUsagePoint } from "../../../../protocol/provider-context.ts";
+import {
+    OBSERVATION_RANGE_LIMITS,
+    type JarvixCacheUsagePoint
+} from "../../../../protocol/provider-context.ts";
 
-const MAX_CACHE_POINTS = 120;
+const MAX_CACHE_POINTS = OBSERVATION_RANGE_LIMITS.all;
 const MIN_ANOMALY_POINTS = 4;
 const MIN_ANOMALY_DEVIATION = 0.15;
 const MAD_NORMALIZATION = 1.4826;

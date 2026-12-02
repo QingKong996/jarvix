@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
 import { Clock3 } from "lucide-react";
+import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { useTranslation } from "react-i18next";
 import { Cell, Pie, PieChart } from "recharts";
 import type {
@@ -134,26 +135,58 @@ export function PerspectiveTimingPanel({ timing }: { timing: PerspectiveTiming }
                             })}
                             className="flex h-2.5 overflow-hidden rounded-full bg-surface-subtle"
                         >
-                            {timing.spans.map((span, index) => {
-                                const label = t(
-                                    `rightSidebar.context.timing.kinds.${span.kind}`
-                                );
-                                return (
-                                    <span
-                                        key={`${span.kind}-${span.startedAt}-${index}`}
-                                        title={[
-                                            label,
-                                            span.label,
-                                            formatDuration(span.durationMs, locale)
-                                        ].filter(Boolean).join(" · ")}
-                                        className="timing-grow timing-background h-full basis-0"
-                                        style={{
-                                            "--timing-grow": span.durationMs,
-                                            "--timing-color": TIMING_COLORS[span.kind]
-                                        } as CSSProperties}
-                                    />
-                                );
-                            })}
+                            <TooltipPrimitive.Provider delayDuration={150}>
+                                {timing.spans.map((span, index) => {
+                                    const label = t(
+                                        `rightSidebar.context.timing.kinds.${span.kind}`
+                                    );
+                                    return (
+                                        <TooltipPrimitive.Root
+                                            key={`${span.kind}-${span.startedAt}-${index}`}
+                                        >
+                                            <TooltipPrimitive.Trigger asChild>
+                                                <span
+                                                    className="timing-grow timing-background h-full basis-0"
+                                                    style={{
+                                                        "--timing-grow": span.durationMs,
+                                                        "--timing-color": TIMING_COLORS[span.kind]
+                                                    } as CSSProperties}
+                                                />
+                                            </TooltipPrimitive.Trigger>
+                                            <TooltipPrimitive.Portal>
+                                                <TooltipPrimitive.Content
+                                                    side="top"
+                                                    sideOffset={6}
+                                                    collisionPadding={8}
+                                                    className="z-50 min-w-36 rounded-lg border border-border-strong bg-popover px-2.5 py-2 text-tiny shadow-lg"
+                                                >
+                                                    <p className="font-medium text-foreground">
+                                                        {label}
+                                                    </p>
+                                                    {span.label ? (
+                                                        <p className="mt-0.5 truncate text-muted-foreground">
+                                                            {span.label}
+                                                        </p>
+                                                    ) : null}
+                                                    <div className="mt-1 flex items-baseline justify-between gap-3 tabular-nums">
+                                                        <span className="text-muted-foreground">
+                                                            {t(
+                                                                "rightSidebar.context.timing.duration"
+                                                            )}
+                                                        </span>
+                                                        <span className="font-medium text-foreground">
+                                                            {formatDuration(
+                                                                span.durationMs,
+                                                                locale
+                                                            )}
+                                                        </span>
+                                                    </div>
+                                                </TooltipPrimitive.Content>
+                                            </TooltipPrimitive.Portal>
+                                        </TooltipPrimitive.Root>
+                                    );
+                                })}
+                            </TooltipPrimitive.Provider>
                         </div>
                         <div className="mt-1 flex justify-between text-micro tabular-nums text-muted-foreground">
                             <span>0</span>

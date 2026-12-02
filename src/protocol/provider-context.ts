@@ -1,5 +1,13 @@
 import type { LlmMessage } from "./llm.ts";
 
+export const OBSERVATION_RANGES = ["recent100", "all"] as const;
+export type JarvixObservationRange = (typeof OBSERVATION_RANGES)[number];
+
+export const OBSERVATION_RANGE_LIMITS: Record<JarvixObservationRange, number> = {
+    recent100: 100,
+    all: 1_000
+};
+
 export type JarvixContextUsagePoint = {
     step: number;
     atMs: number;

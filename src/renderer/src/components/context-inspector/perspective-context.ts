@@ -1,10 +1,11 @@
 import type { JarvixContextUsage } from "../../../../protocol/context-usage.ts";
-import type {
-    JarvixContextBreakdown,
-    JarvixContextUsagePoint
+import {
+    OBSERVATION_RANGE_LIMITS,
+    type JarvixContextBreakdown,
+    type JarvixContextUsagePoint
 } from "../../../../protocol/provider-context.ts";
 
-const MAX_TREND_POINTS = 120;
+const MAX_TREND_POINTS = OBSERVATION_RANGE_LIMITS.all;
 
 export const PERSPECTIVE_CONTEXT_KINDS = [
     "systemPrompt",

@@ -2,11 +2,12 @@ import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { type JarvixLogger, noopLogger } from "../../core/logger.ts";
 import type { JarvixConfig } from "../../protocol/config.ts";
-import type {
-    JarvixCacheUsagePoint,
-    JarvixContextUsagePoint,
-    JarvixSessionPerformance,
-    JarvixSessionPerformancePoint
+import {
+    OBSERVATION_RANGE_LIMITS,
+    type JarvixCacheUsagePoint,
+    type JarvixContextUsagePoint,
+    type JarvixSessionPerformance,
+    type JarvixSessionPerformancePoint
 } from "../../protocol/provider-context.ts";
 import type { ModelCost } from "../../protocol/providers.ts";
 import type {
@@ -206,7 +207,7 @@ export class UsageStatsService {
 
     contextHistory(
         sessionId: string,
-        limit = 60
+        limit = OBSERVATION_RANGE_LIMITS.all
     ): JarvixContextUsagePoint[] {
         if (!existsSync(this.databasePath)) {
             return [];
@@ -218,7 +219,7 @@ export class UsageStatsService {
             database.exec("PRAGMA busy_timeout = 1000");
             const rows = database.prepare(CONTEXT_USAGE_ROWS_SQL).all(
                 sessionId,
-                Math.max(1, Math.min(200, Math.round(limit)))
+                historyLimit(limit)
             ) as unknown as ContextUsageRow[];
             return rows.reverse().flatMap(contextUsagePoint);
         } catch (error) {
@@ -234,7 +235,7 @@ export class UsageStatsService {
 
     cacheHistory(
         sessionId: string,
-        limit = 60
+        limit = OBSERVATION_RANGE_LIMITS.all
     ): JarvixCacheUsagePoint[] {
         if (!existsSync(this.databasePath)) {
             return [];
@@ -246,7 +247,7 @@ export class UsageStatsService {
             database.exec("PRAGMA busy_timeout = 1000");
             const rows = database.prepare(CACHE_USAGE_ROWS_SQL).all(
                 sessionId,
-                Math.max(1, Math.min(200, Math.round(limit)))
+                historyLimit(limit)
             ) as unknown as CacheUsageRow[];
             return rows.reverse().flatMap(cacheUsagePoint);
         } catch (error) {
@@ -260,7 +261,10 @@ export class UsageStatsService {
         }
     }
 
-    sessionPerformance(sessionId: string, limit = 60): JarvixSessionPerformance | undefined {
+    sessionPerformance(
+        sessionId: string,
+        limit = OBSERVATION_RANGE_LIMITS.all
+    ): JarvixSessionPerformance | undefined {
         if (!existsSync(this.databasePath)) {
             return undefined;
         }
@@ -271,7 +275,7 @@ export class UsageStatsService {
             database.exec("PRAGMA busy_timeout = 1000");
             const rows = database.prepare(SESSION_PERFORMANCE_ROWS_SQL).all(
                 sessionId,
-                Math.max(1, Math.min(200, Math.round(limit)))
+                historyLimit(limit)
             ) as unknown as SessionPerformanceRow[];
             return rows.length > 0 ? summarizeSessionPerformance(rows.reverse()) : undefined;
         } catch (error) {
@@ -284,6 +288,13 @@ export class UsageStatsService {
             database?.close();
         }
     }
+}
+
+function historyLimit(limit: number): number {
+    return Math.max(1, Math.min(
+        OBSERVATION_RANGE_LIMITS.all,
+        Math.round(limit)
+    ));
 }
 
 function summarizeSessionPerformance(rows: readonly SessionPerformanceRow[]): JarvixSessionPerformance {
