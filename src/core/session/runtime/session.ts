@@ -6,6 +6,7 @@ import type {
     LlmToolCallBlock,
     LlmUserMessage
 } from "../../../protocol/llm.ts";
+import type { RequestInterruption } from "../../../protocol/agent-team.ts";
 import type { JarvixContextUsage } from "../../../protocol/context-usage.ts";
 import type { JarvixEvent } from "../../../protocol/event.ts";
 import type { JarvixProviderContext } from "../../../protocol/provider-context.ts";
@@ -34,7 +35,7 @@ import {
     clearSessionGoal,
     updateSessionGoal
 } from "../persistence/store.ts";
-import { ensureMessageRecordId } from "../persistence/records.ts";
+import { assignMessageRecordId, ensureMessageRecordId, messageRecordId } from "../persistence/records.ts";
 import { skillContentMessage } from "../../skills/skill-catalog.ts";
 import type { JarvixSkill } from "../../../protocol/skill.ts";
 import { agentInstructionPathsForToolCall } from "./agent-instructions.ts";
@@ -82,7 +83,7 @@ import {
     syncRunToolState,
     type RunToolState
 } from "./tool-state.ts";
-import type { SessionRuntime } from "./types.ts";
+import type { SessionRequestOptions, SessionRequestResult, SessionRuntime } from "./types.ts";
 
 export const MAX_TOOL_ROUNDS = 32;
 const SHUTDOWN_TIMEOUT_MS = 10_000;
@@ -127,6 +128,7 @@ export class Session {
     private activeRun: RunRecorder | null = null;
     private toolState: RunToolState | null = null;
     private contextInitialized = false;
+    private contextChanged = false;
     private readonly contextSnapshots = new ContextSnapshotTracker();
     private goalContextMessage: LlmSystemMessage | null = null;
 
@@ -179,11 +181,16 @@ export class Session {
         });
     }
 
-    async request(
+    async request(question: string, runtime: SessionRuntime, promptId?: string): Promise<void> {
+        await this.runRequest(question, runtime, promptId);
+    }
+
+    async runRequest(
         question: string,
         runtime: SessionRuntime,
-        promptId?: string
-    ): Promise<void> {
+        promptId?: string,
+        options: SessionRequestOptions = {}
+    ): Promise<SessionRequestResult> {
         if (this.running) {
             this.logger.warn("Rejected request because the session is busy", {
                 sessionId: this.meta.id
@@ -191,7 +198,7 @@ export class Session {
             throw new Error(`Session is busy: ${this.meta.id}`);
         }
         const prompt = question.trim();
-        if (prompt.length === 0 && (!this.meta.goal || this.meta.goal.status === "completed")) {
+        if (!options.automatic && prompt.length === 0 && (!this.meta.goal || this.meta.goal.status === "completed")) {
             throw new Error("A request requires a prompt or an unfinished goal");
         }
         const selectedModel = runtime.config.selectedModel;
@@ -226,7 +233,8 @@ export class Session {
             const workingDirectories = runtime.workingDirectories ?? [];
             this.initializeContext(workingDirectories);
             this.refreshContext(workingDirectories);
-            if (prompt.length === 0 && this.meta.goal?.status === "paused") {
+            this.contextChanged = false;
+            if (!options.automatic && prompt.length === 0 && this.meta.goal?.status === "paused") {
                 this.updateGoal({ status: "in_progress" });
             }
             if (prompt.length > 0) {
@@ -236,7 +244,11 @@ export class Session {
                     content: question,
                     timestamp: Date.now()
                 };
-                this.append(message);
+                if (options.promptRecordId) {
+                    this.appendOnce(message, options.promptRecordId);
+                } else {
+                    this.append(message);
+                }
                 if (promptId !== undefined) {
                     runtime.emit({
                         type: "prompt.committed",
@@ -245,6 +257,9 @@ export class Session {
                         messageId: ensureMessageRecordId(message)
                     });
                 }
+            }
+            if (options.recovery) {
+                this.recordInterruption(options.recovery.noticeId, options.recovery.interruption, true);
             }
 
             stage = "model_resolve";
@@ -296,6 +311,8 @@ export class Session {
                 },
                 run
             };
+            stage = "persistence";
+            this.flushMailbox(runtime);
             stage = "compaction";
             await this.compactContextIfNeeded(turn);
             this.emitContextUsage(turn);
@@ -313,6 +330,16 @@ export class Session {
 
                 stage = "compaction";
                 await this.compactContextIfNeeded(turn);
+                if (signal.aborted) {
+                    outcome = "aborted";
+                    break;
+                }
+                if (this.contextChanged) {
+                    this.refreshContext(runtime.workingDirectories);
+                    this.contextChanged = false;
+                }
+                stage = "persistence";
+                this.flushMailbox(runtime);
                 stage = "llm_stream";
                 const decision = await this.takeTurn(turn);
                 if (signal.aborted) {
@@ -324,7 +351,8 @@ export class Session {
                     break;
                 }
                 stage = "persistence";
-                if (this.flushPendingTurnMessages(runtime)) {
+                const hasPrompt = this.flushPendingTurnMessages(runtime);
+                if (hasPrompt || runtime.mailbox?.pending().length) {
                     round = 0;
                     continue;
                 }
@@ -341,19 +369,19 @@ export class Session {
         } catch (error) {
             if (signal.aborted) {
                 outcome = "aborted";
-                return;
+            } else {
+                outcome = run.maxRoundsHit ? "max_rounds" : "failed";
+                run.failure ??= failureFor(stage, error);
+                const reason = errorMessage(error) ?? String(error);
+                this.logger.error("Session request failed", error, {
+                    sessionId: this.meta.id,
+                    runId: run.runId,
+                    stage,
+                    durationMs: elapsedMs(run.startedAt)
+                });
+                runtime.emit({ type: "request.error", error: reason });
+                throw error;
             }
-            outcome = run.maxRoundsHit ? "max_rounds" : "failed";
-            run.failure ??= failureFor(stage, error);
-            const reason = errorMessage(error) ?? String(error);
-            this.logger.error("Session request failed", error, {
-                sessionId: this.meta.id,
-                runId: run.runId,
-                stage,
-                durationMs: elapsedMs(run.startedAt)
-            });
-            runtime.emit({ type: "request.error", error: reason });
-            throw error;
         } finally {
             try {
                 this.toolUseOpen = false;
@@ -384,6 +412,33 @@ export class Session {
                     outcome
                 });
             }
+        }
+        return { outcome, reason: run.failure?.message };
+    }
+
+    get hasPendingPrompt(): boolean {
+        return this.pendingMessages.hasPrompts;
+    }
+
+    recordInterruption(id: string, interruption: RequestInterruption, resuming = false): void {
+        const description = interruption.source === "user"
+            ? "The user interrupted the previous request."
+            : "The previous request was interrupted by the system.";
+        const lines = [description];
+        if (interruption.reason) {
+            lines.push(`Reason: ${interruption.reason}`);
+        }
+        if (resuming) {
+            lines.push("Resume from the stored conversation and check the outcome of any action interrupted before its result was recorded.");
+        }
+        const message: LlmSystemMessage = {
+            role: "system",
+            content: lines.join("\n"),
+            timestamp: Date.now(),
+            notice: { kind: "request.interrupted", ...interruption }
+        };
+        if (this.appendOnce(message, id)) {
+            this.emitEvent({ type: "system.message", message, messageId: id });
         }
     }
 
@@ -455,17 +510,26 @@ export class Session {
         return true;
     }
 
+    queueStartingPrompt(question: string, promptId: string): void {
+        this.pendingMessages.addPrompt(promptId, question.trim());
+    }
+
     applyPermission(permission: PermissionMode): void {
         const previous = this.meta.permission;
         this.meta.permission = permission;
         if (previous === permission) {
             return;
         }
+        this.contextChanged = true;
         this.logger.info("Session permission changed", {
             sessionId: this.meta.id,
             previous,
             permission
         });
+    }
+
+    markContextChanged(): void {
+        this.contextChanged = true;
     }
 
     registerToolManager(manager: ToolManager): void {
@@ -704,6 +768,14 @@ export class Session {
             };
             return "failed";
         }
+        if (completed.stopReason === "aborted" || completed.stopReason === "error") {
+            run.failure ??= {
+                stage: "llm_stream",
+                code: completed.stopReason === "aborted" ? "llm_interrupted" : "llm_turn_failed",
+                message: completed.errorMessage || (completed.stopReason === "aborted" ? "" : "Model returned an error")
+            };
+            return "failed";
+        }
 
         const toolCalls = completed.stopReason === "toolUse"
             ? completed.content.filter(
@@ -837,9 +909,18 @@ export class Session {
     private contextSources(
         workingDirectories: readonly string[]
     ): readonly ContextSnapshotSource[] {
+        const parentId = this.meta.agentParentId;
         return [
             ...(this.contextManager.contextSources?.(workingDirectories) ?? []),
-            mcpToolSnapshotSource(this.mcpSnapshotTools())
+            mcpToolSnapshotSource(this.mcpSnapshotTools()),
+            ...(parentId ? [{
+                key: CONTEXT_SNAPSHOT_KEYS.agentTeam,
+                fingerprint: parentId,
+                initial: {
+                    declaration: `You are a subagent of the main agent (${parentId}).`,
+                    content: "Follow your assignment from the mailbox. Use send_message to report results to the main agent and change_status to report task progress. Send the result before reporting task completion."
+                }
+            }] : [])
         ];
     }
 
@@ -1083,6 +1164,26 @@ export class Session {
         });
     }
 
+    private flushMailbox(runtime: SessionRuntime): void {
+        const mailbox = runtime.mailbox;
+        if (!mailbox) {
+            return;
+        }
+        for (const mail of mailbox.pending()) {
+            const message: LlmUserMessage = {
+                role: "user",
+                context: "agent-mail",
+                content: `Mailbox message from ${JSON.stringify(mail.from.name)} (${mail.from.id}):\n${mail.content}`,
+                timestamp: mail.sentAt
+            };
+            const inserted = this.appendOnce(message, mail.id);
+            mailbox.acknowledge(mail.id);
+            if (inserted) {
+                runtime.emit({ type: "agent.mail", message, messageId: mail.id });
+            }
+        }
+    }
+
     private insertPrompt(pending: PendingPrompt, runtime: SessionRuntime): void {
         this.refreshContext(runtime.workingDirectories ?? []);
         const message: LlmUserMessage = {
@@ -1173,6 +1274,16 @@ export class Session {
     private append(message: LlmMessage): void {
         this.history.push(message);
         this.persistence.enqueue(message);
+    }
+
+    private appendOnce(message: LlmMessage, id: string): boolean {
+        this.persistence.flush();
+        if (this.history.some((entry) => messageRecordId(entry) === id)) {
+            return false;
+        }
+        assignMessageRecordId(message, id);
+        this.append(message);
+        return true;
     }
 }
 

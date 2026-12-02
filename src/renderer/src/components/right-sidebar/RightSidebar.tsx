@@ -1,4 +1,4 @@
-import { useEffect, useId } from "react";
+import { lazy, Suspense, useEffect, useId } from "react";
 import { PanelRightClose } from "lucide-react";
 import { motion } from "motion/react";
 import { useTranslation } from "react-i18next";
@@ -18,6 +18,8 @@ import type { RightSidebarTabs } from "./use-right-sidebar-tabs.ts";
 import { UsagePanel } from "./UsagePanel.tsx";
 import { WebPanel } from "./WebPanel.tsx";
 import { panelTransition, quickTransition } from "../../motion.ts";
+
+const AgentTeamPanel = lazy(() => import("./AgentTeamPanel.tsx").then(({ AgentTeamPanel }) => ({ default: AgentTeamPanel })));
 
 type RightSidebarProps = {
     variant: "panel" | "overlay";
@@ -131,6 +133,10 @@ export function RightSidebar({
                                     sessions={sessions}
                                     onConfigChange={onConfigChange}
                                 />
+                            ) : activeTab.panel === "agents" ? (
+                                <Suspense fallback={null}>
+                                    <AgentTeamPanel key={sessionId} sessionId={sessionId} />
+                                </Suspense>
                             ) : (
                                 <PermissionReviewPanel sessionId={sessionId} />
                             )}

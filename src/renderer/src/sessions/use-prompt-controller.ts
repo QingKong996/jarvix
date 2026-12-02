@@ -13,20 +13,11 @@ import type {
     JarvixSessionContext
 } from "../../../protocol/session.ts";
 import {
-    beginTurn,
     discardInjectedPrompt,
     failRequest,
-    finishRequest,
-    injectUserPrompt,
-    stopTurn
+    injectUserPrompt
 } from "../components/transcript/state/transcript-store.ts";
 import type { RequestEventGate } from "../request-event-gate.ts";
-
-type ActiveRequest = {
-    completion: Promise<void>;
-    resolveCompletion: () => void;
-    stopping: boolean;
-};
 
 export type PromptControllerOptions = {
     bridge: JarvixBridge | undefined;
@@ -43,7 +34,7 @@ export type PromptControllerOptions = {
     requestEventGate: RequestEventGate;
     activateSession: (session: JarvixSession | null) => void;
     refreshSessions: () => Promise<void>;
-    setSessionRunning: (sessionId: string, running: boolean) => void;
+    runningSessionIdsRef: RefObject<ReadonlySet<string>>;
 };
 
 export function usePromptController(options: PromptControllerOptions) {
@@ -62,32 +53,10 @@ export function usePromptController(options: PromptControllerOptions) {
         requestEventGate,
         activateSession,
         refreshSessions,
-        setSessionRunning
+        runningSessionIdsRef
     } = options;
-    const requestsRef = useRef(new Map<string, ActiveRequest>());
     const creatingSessionRef = useRef(false);
-
-    const beginRequest = useCallback((sessionId: string): ActiveRequest => {
-        let resolveCompletion = (): void => undefined;
-        const completion = new Promise<void>((resolve) => {
-            resolveCompletion = resolve;
-        });
-        const request: ActiveRequest = { completion, resolveCompletion, stopping: false };
-        requestsRef.current.set(sessionId, request);
-        setSessionRunning(sessionId, true);
-        return request;
-    }, [setSessionRunning]);
-
-    const endRequest = useCallback((
-        sessionId: string,
-        request: ActiveRequest
-    ): void => {
-        if (requestsRef.current.get(sessionId) === request) {
-            requestsRef.current.delete(sessionId);
-        }
-        setSessionRunning(sessionId, false);
-        request.resolveCompletion();
-    }, [setSessionRunning]);
+    const stoppingRef = useRef(new Set<string>());
 
     const ensureSession = useCallback(async (
         initialSessionId: string | null,
@@ -116,21 +85,19 @@ export function usePromptController(options: PromptControllerOptions) {
     ]);
 
     const stopActiveRequest = useCallback(async (sessionId: string): Promise<void> => {
-        const request = requestsRef.current.get(sessionId);
-        if (!bridge || !request || request.stopping) {
+        if (!bridge || !runningSessionIdsRef.current.has(sessionId) || stoppingRef.current.has(sessionId)) {
             return;
         }
-        request.stopping = true;
+        stoppingRef.current.add(sessionId);
         requestEventGate.pause(sessionId);
         try {
             await bridge.stopRequest(sessionId);
         } catch {
-            if (requestsRef.current.get(sessionId) === request) {
-                request.stopping = false;
-                requestEventGate.cancelPause(sessionId);
-            }
+            requestEventGate.cancelPause(sessionId);
+        } finally {
+            stoppingRef.current.delete(sessionId);
         }
-    }, [bridge, requestEventGate]);
+    }, [bridge, requestEventGate, runningSessionIdsRef]);
 
     const runPrompt = useCallback(async (
         question: string,
@@ -142,13 +109,12 @@ export function usePromptController(options: PromptControllerOptions) {
         }
 
         let sessionId = initialSessionId;
-        let request: ActiveRequest | null = null;
+        let promptId: string | undefined;
         const selectionRevision = selectionRevisionRef.current;
         try {
             const shouldAutoName = !sessionId ||
                 !hasUserMessagesBySessionRef.current.has(sessionId);
             sessionId = await ensureSession(sessionId, selectionRevision);
-            request = beginRequest(sessionId);
 
             if (goalContent !== undefined) {
                 const nextGoal = await bridge.setGoal(sessionId, goalContent);
@@ -158,8 +124,7 @@ export function usePromptController(options: PromptControllerOptions) {
                 }
             }
 
-            requestEventGate.resume(sessionId);
-            const promptId = question.trim().length > 0 ? beginTurn(sessionId, question) : undefined;
+            promptId = question.trim().length > 0 ? injectUserPrompt(sessionId, question) : undefined;
             hasUserMessagesBySessionRef.current.add(sessionId);
 
             const namingPrompt = question.trim() || goalContent;
@@ -167,36 +132,23 @@ export function usePromptController(options: PromptControllerOptions) {
                 void bridge.autoNameSession(sessionId, namingPrompt).catch(() => undefined);
             }
 
-            try {
-                await bridge.request(question, sessionId, promptId);
-            } catch (error) {
-                failRequest(sessionId, errorMessage(error));
-            }
+            await bridge.request(question, sessionId, promptId);
         } catch (error) {
+            if (sessionId && promptId) {
+                discardInjectedPrompt(sessionId, promptId);
+            }
             failRequest(sessionId, errorMessage(error));
         } finally {
-            if (sessionId) {
-                if (request?.stopping) {
-                    stopTurn(sessionId);
-                }
-                finishRequest(sessionId);
-                if (request) {
-                    endRequest(sessionId, request);
-                }
-            }
             creatingSessionRef.current = false;
             await refreshSessions();
         }
     }, [
         activeSessionIdRef,
-        beginRequest,
         bridge,
-        endRequest,
         ensureSession,
         goalRef,
         hasUserMessagesBySessionRef,
         refreshSessions,
-        requestEventGate,
         selectionRevisionRef,
         setGoal
     ]);
@@ -209,40 +161,15 @@ export function usePromptController(options: PromptControllerOptions) {
         }
 
         const sessionId = activeSessionIdRef.current;
-        if (sessionId) {
-            const request = requestsRef.current.get(sessionId);
-            if (request) {
-                if (!normalized) {
-                    return;
-                }
-                const promptId = injectUserPrompt(sessionId, normalized);
-                try {
-                    if (await bridge.injectPrompt(normalized, sessionId, promptId)) {
-                        return;
-                    }
-                } catch (error) {
-                    discardInjectedPrompt(sessionId, promptId);
-                    failRequest(sessionId, errorMessage(error));
-                    return;
-                }
-                discardInjectedPrompt(sessionId, promptId);
-                await request.completion.catch(() => undefined);
-                if (
-                    requestsRef.current.has(sessionId) ||
-                    activeSessionIdRef.current !== sessionId
-                ) {
-                    return;
-                }
-                await runPrompt(normalized, sessionId);
-                return;
-            }
+        if (sessionId && !normalized && runningSessionIdsRef.current.has(sessionId)) {
+            return;
         }
         if (busy || (!sessionId && creatingSessionRef.current)) {
             return;
         }
 
         await runPrompt(normalized, sessionId);
-    }, [activeSessionIdRef, bridge, busy, goalRef, ready, runPrompt]);
+    }, [activeSessionIdRef, bridge, busy, goalRef, ready, runningSessionIdsRef, runPrompt]);
 
     const submitGoal = useCallback(async (content: string): Promise<void> => {
         const normalized = content.trim();
@@ -251,13 +178,13 @@ export function usePromptController(options: PromptControllerOptions) {
         }
         const sessionId = activeSessionIdRef.current;
         if (
-            (sessionId && requestsRef.current.has(sessionId)) ||
+            (sessionId && runningSessionIdsRef.current.has(sessionId)) ||
             (!sessionId && creatingSessionRef.current)
         ) {
             return;
         }
         await runPrompt("", sessionId, normalized);
-    }, [activeSessionIdRef, bridge, busy, ready, runPrompt]);
+    }, [activeSessionIdRef, bridge, busy, ready, runningSessionIdsRef, runPrompt]);
 
     const loadSkill = useCallback(async (name: string): Promise<void> => {
         if (!bridge || !ready) {
@@ -267,7 +194,7 @@ export function usePromptController(options: PromptControllerOptions) {
         const selectionRevision = selectionRevisionRef.current;
         if (
             busy ||
-            (activeSessionId && requestsRef.current.has(activeSessionId)) ||
+            (activeSessionId && runningSessionIdsRef.current.has(activeSessionId)) ||
             (!activeSessionId && creatingSessionRef.current)
         ) {
             throw new Error("Wait for the active request to finish");
@@ -281,7 +208,7 @@ export function usePromptController(options: PromptControllerOptions) {
             creatingSessionRef.current = false;
             setBusy(false);
         }
-    }, [activeSessionIdRef, bridge, busy, ensureSession, ready, selectionRevisionRef, setBusy]);
+    }, [activeSessionIdRef, bridge, busy, ensureSession, ready, runningSessionIdsRef, selectionRevisionRef, setBusy]);
 
     const stop = useCallback(async (): Promise<void> => {
         const sessionId = activeSessionIdRef.current;

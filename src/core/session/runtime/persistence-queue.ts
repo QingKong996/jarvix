@@ -42,7 +42,7 @@ export class SessionPersistenceQueue {
         this.flush();
     }
 
-    private flush(): void {
+    flush(): void {
         while (this.pending.length > 0) {
             this.persist(this.pending[0]!);
             this.pending.shift();

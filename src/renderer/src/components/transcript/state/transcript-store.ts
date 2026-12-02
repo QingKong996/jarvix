@@ -4,6 +4,7 @@ import { initialTranscriptState, transcriptReducer, type TranscriptAction } from
 import type { CommittedTurn, LiveTurn, TranscriptState } from "./types.ts";
 
 const states = new Map<string | null, TranscriptState>();
+const hydrated = new Set<string>();
 let activeSessionId: string | null = null;
 let sequence = 0;
 
@@ -79,24 +80,41 @@ export function ingest(sessionId: string, events: JarvixEvent[]): void {
     apply(sessionId, { type: "events.batch", events });
 }
 
-/** Select a session and restore its transcript only when no live state exists. */
+/** Reconcile the persisted transcript with any events received before selection. */
 export function activateTranscriptSession(
     sessionId: string | null,
     messages: LlmMessage[],
     messageIds?: readonly string[]
 ): void {
     activeSessionId = sessionId;
-    if (sessionId !== null && states.has(sessionId)) {
+    if (sessionId && hydrated.has(sessionId)) {
         return;
     }
-    states.set(sessionId, transcriptReducer(initialTranscriptState, {
+    const loaded = transcriptReducer(initialTranscriptState, {
         type: "session.loaded",
         messages,
         messageIds
-    }));
+    });
+    if (sessionId !== null) {
+        hydrated.add(sessionId);
+        const live = states.get(sessionId);
+        if (live) {
+            const persisted = new Set(loaded.committed.map((turn) => turn.messageId));
+            states.set(sessionId, {
+                ...live,
+                committed: [
+                    ...loaded.committed,
+                    ...live.committed.filter((turn) => !turn.messageId || !persisted.has(turn.messageId))
+                ]
+            });
+            return;
+        }
+    }
+    states.set(sessionId, loaded);
 }
 
 export function clearTranscriptSession(sessionId: string): void {
+    hydrated.delete(sessionId);
     if (states.delete(sessionId) && sessionId === activeSessionId) {
         notify(committedListeners);
         notify(liveListeners);
@@ -107,12 +125,7 @@ export function clearTranscriptSession(sessionId: string): void {
 export function beginTurn(sessionId: string, text: string): string {
     sequence += 1;
     const userId = `user-${sequence}`;
-    apply(sessionId, {
-        type: "turn.send",
-        userId,
-        assistantId: `assistant-${sequence}`,
-        text
-    });
+    apply(sessionId, { type: "turn.send", userId, assistantId: `assistant-${sequence}`, text });
     return userId;
 }
 

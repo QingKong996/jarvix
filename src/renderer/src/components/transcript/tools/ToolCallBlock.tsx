@@ -4,6 +4,7 @@ import { motion } from "motion/react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
+import { createAgentToolView, isAgentToolName } from "../../../../../protocol/agent-tool.ts";
 import {
     UPDATE_GOAL_TOOL,
     WEB_FETCH_TOOL,
@@ -12,6 +13,7 @@ import {
     type ToolCallViewData
 } from "../../../../../protocol/tool.ts";
 import { ApplyPatchDiff } from "./ApplyPatchDiff.tsx";
+import { AgentToolCall } from "./AgentToolCall.tsx";
 import { ShellToolCall } from "./ShellToolCall.tsx";
 import { LocalTimeToolCall, SleepToolCall } from "./TimeToolCall.tsx";
 import { ViewImageToolCall } from "./ViewImageToolCall.tsx";
@@ -26,12 +28,21 @@ type ToolCallBlockProps = {
     endReason: ToolCallEndReason | null;
 };
 
-export function ToolCallBlock({ toolName, data, endReason }: ToolCallBlockProps) {
-    const { t } = useTranslation();
+export function ToolCallBlock({ toolName, data: view, endReason }: ToolCallBlockProps) {
+    const data = view.kind === "generic" && isAgentToolName(toolName)
+        ? createAgentToolView(toolName, view.arguments, view.status, view.output)
+        : view;
     const active = endReason === null
         && (data.status === "pending" || data.status === "running");
+    return data.kind === "agent.team" && data.name === "wait"
+        ? <AgentToolCall data={data} endReason={endReason} active={active} />
+        : <ExpandableToolCall toolName={toolName} data={data} endReason={endReason} active={active} />;
+}
+
+function ExpandableToolCall({ toolName, data, endReason, active }: ToolCallBlockProps & { active: boolean }) {
+    const { t } = useTranslation();
     const streaming = active;
-    const staysExpanded = data.kind === "image.view_image" || data.kind === "web.search";
+    const staysExpanded = data.kind === "image.view_image" || data.kind === "web.search" || data.kind === "agent.team";
     const [open, setOpen] = useState(active || staysExpanded);
 
     useEffect(() => {
@@ -71,6 +82,8 @@ export function ToolCallBlock({ toolName, data, endReason }: ToolCallBlockProps)
                         <ViewImageToolCall data={data} />
                     ) : data.kind === "web.search" ? (
                         <WebSearchToolCall data={data} active={active} />
+                    ) : data.kind === "agent.team" ? (
+                        open ? <AgentToolCall data={data} endReason={endReason} active={active} /> : null
                     ) : data.kind === "generic" ? (
                         open ? (
                             <pre className="overflow-x-auto rounded-xl border border-border/80 bg-surface-subtle p-3.5 font-mono text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">
@@ -115,6 +128,9 @@ function ToolOutput({ text, streaming }: { text: string; streaming: boolean }) {
 }
 
 function toolLabel(toolName: string, data: ToolCallViewData, t: TFunction<"translation">): string {
+    if (data.kind === "agent.team") {
+        return t(`tools.agentTeam.actions.${data.name}`);
+    }
     if (data.kind === "shell.exec_command") {
         return t("tools.execCommand");
     }

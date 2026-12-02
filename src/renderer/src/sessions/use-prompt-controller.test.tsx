@@ -39,7 +39,7 @@ test("runs requests concurrently when the user switches sessions", async () => {
         injectPrompt: vi.fn(),
         stopRequest: vi.fn()
     } as unknown as JarvixBridge;
-    const setSessionRunning = vi.fn();
+    const runningSessionIdsRef = { current: new Set<string>() };
     const activeSessionIdRef = { current: "session-a" as string | null };
     const goalRef = { current: null as JarvixGoal | null };
     const hasUserMessagesBySessionRef = {
@@ -66,7 +66,7 @@ test("runs requests concurrently when the user switches sessions", async () => {
         requestEventGate,
         activateSession: vi.fn(),
         refreshSessions: vi.fn(async () => undefined),
-        setSessionRunning
+        runningSessionIdsRef
     }));
 
     act(() => {
@@ -84,28 +84,22 @@ test("runs requests concurrently when the user switches sessions", async () => {
         expect(request).toHaveBeenCalledWith("second", "session-b", expect.any(String));
     });
 
-    expect(setSessionRunning).toHaveBeenCalledWith("session-a", true);
-    expect(setSessionRunning).toHaveBeenCalledWith("session-b", true);
-
     await act(async () => {
         pending.get("session-a")?.();
         pending.get("session-b")?.();
     });
 
-    await waitFor(() => {
-        expect(setSessionRunning).toHaveBeenCalledWith("session-a", false);
-        expect(setSessionRunning).toHaveBeenCalledWith("session-b", false);
-    });
+    expect(request).toHaveBeenCalledTimes(2);
 });
 
-test("keeps the request running until a stopped reply can be committed for branching", async () => {
+test("can stop a request started by the backend and preserve its interrupted reply", async () => {
     activateTranscriptSession("session-a", []);
     let complete = (): void => undefined;
     const bridge = {
         request: vi.fn(() => new Promise<void>((resolve) => { complete = resolve; })),
         stopRequest: vi.fn(async () => undefined)
     } as unknown as JarvixBridge;
-    const setSessionRunning = vi.fn();
+    const runningSessionIdsRef = { current: new Set(["session-a"]) };
     const requestEventGate = new RequestEventGate();
     const { result } = renderHook(() => usePromptController({
         bridge,
@@ -122,7 +116,7 @@ test("keeps the request running until a stopped reply can be committed for branc
         requestEventGate,
         activateSession: vi.fn(),
         refreshSessions: vi.fn(async () => undefined),
-        setSessionRunning
+        runningSessionIdsRef
     }));
 
     const sending = result.current.send("question");
@@ -130,7 +124,7 @@ test("keeps the request running until a stopped reply can be committed for branc
     ingest("session-a", [{ type: "text.delta", index: 0, delta: "partial" }]);
     await result.current.stop();
     expect(bridge.stopRequest).toHaveBeenCalledWith("session-a");
-    expect(setSessionRunning.mock.calls).toEqual([["session-a", true]]);
+    expect(runningSessionIdsRef.current.has("session-a")).toBe(true);
 
     ingest("session-a", requestEventGate.filter("session-a", [{
         type: "done",
@@ -150,5 +144,4 @@ test("keeps the request running until a stopped reply can be committed for branc
     await sending;
 
     expect(getCommitted().at(-1)).toMatchObject({ messageId: "saved-interrupted-reply", reason: "aborted" });
-    expect(setSessionRunning.mock.calls).toEqual([["session-a", true], ["session-a", false]]);
 });

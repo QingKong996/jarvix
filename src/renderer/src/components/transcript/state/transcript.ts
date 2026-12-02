@@ -139,6 +139,10 @@ function applyEvent(state: TranscriptState, event: JarvixEvent): TranscriptState
         case "session.renamed":
         case "goal.updated":
         case "context.usage":
+        case "request.started":
+        case "request.finished":
+        case "agent.team.changed":
+        case "agent.session.changed":
         case "permission.review.start":
         case "permission.review.end":
             return state;
@@ -168,15 +172,23 @@ function applyEvent(state: TranscriptState, event: JarvixEvent): TranscriptState
                 ...(event.durationMs === undefined ? {} : { durationMs: event.durationMs })
             }));
         case "system.message":
-            return appendSystemMessage(state, event.message);
+        case "agent.mail":
+            return appendSystemMessage(state, event.message, event.messageId);
     }
 }
 
-function appendSystemMessage(state: TranscriptState, message: LlmSystemMessage): TranscriptState {
+function appendSystemMessage(
+    state: TranscriptState,
+    message: Pick<LlmSystemMessage, "timestamp" | "content">,
+    messageId?: string
+): TranscriptState {
+    if (messageId && state.committed.some((turn) => turn.messageId === messageId)) {
+        return state;
+    }
     const id = `system-${message.timestamp}-${state.committed.length}`;
     return {
         ...state,
-        committed: [...state.committed, systemTurn(id, message)]
+        committed: [...state.committed, systemTurn(id, message, messageId)]
     };
 }
 
@@ -241,7 +253,7 @@ function commitMessage(
 ): TranscriptState {
     const live = state.live;
     if (!live) {
-        if (!messageId) {
+        if (!messageId || state.committed.some((turn) => turn.messageId === messageId)) {
             return state;
         }
         if (state.stoppedTurnId) {
@@ -250,9 +262,6 @@ function commitMessage(
                 ? assistantTurn(turnId, message, messageId)
                 : turn);
             return { ...state, committed, stoppedTurnId: undefined };
-        }
-        if (message.stopReason !== "aborted" || state.committed.some((turn) => turn.messageId === messageId)) {
-            return state;
         }
     }
     return {

@@ -119,12 +119,14 @@ export class McpTool implements Tool {
         [LIST_MCP_RESOURCE_TEMPLATES_TOOL]: { category: "other", isSafeCall: () => true },
         [READ_MCP_RESOURCE_TOOL]: { category: "other", isSafeCall: () => true }
     };
-    private readonly loaded = new Set<string>();
-    private readonly loadedOrder: string[] = [];
+    private readonly loaded: Set<string>;
+    private readonly onDispose?: () => void;
     private readonly host: McpToolHost;
 
-    constructor(host: McpToolHost) {
+    constructor(host: McpToolHost, loaded = new Set<string>(), onDispose?: () => void) {
         this.host = host;
+        this.loaded = loaded;
+        this.onDispose = onDispose;
         this.definitions = [
             ...MCP_RESOURCE_TOOL_DEFINITIONS,
             ...host.tools.map((tool) => tool.definition)
@@ -134,7 +136,7 @@ export class McpTool implements Tool {
     getRegisteredTools(): readonly LlmToolDefinition[] {
         return [
             ...MCP_RESOURCE_TOOL_DEFINITIONS,
-            ...this.loadedOrder.flatMap((name) => {
+            ...[...this.loaded].flatMap((name) => {
                 const tool = this.host.findTool(name);
                 return tool ? [tool.definition] : [];
             })
@@ -169,8 +171,11 @@ export class McpTool implements Tool {
             return "already-loaded";
         }
         this.loaded.add(name);
-        this.loadedOrder.push(name);
         return "loaded";
+    }
+
+    dispose(): void {
+        this.onDispose?.();
     }
 
     async execute(

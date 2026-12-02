@@ -151,6 +151,7 @@ function startDesktop(): void {
             logger: mainLogger("core"),
             observer,
             skillCatalog,
+            agentTeamPath: join(paths.directory, "agent-teams.json"),
             toolManagers: mcpManagerRegistered
                 ? [createMcpToolManager(mcpRuntime)]
                 : undefined
@@ -211,6 +212,9 @@ function startDesktop(): void {
             updateConfig
         });
         windows.ensureOpen();
+        void jarvix.recoverAgentTeams().catch((error: unknown) => {
+            log.error("Could not recover agent teams", error);
+        });
 
         app.on("activate", () => {
             log.info("Application activate event received");

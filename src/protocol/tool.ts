@@ -1,4 +1,6 @@
 import type { LlmJsonObject } from "./llm.ts";
+import type { AgentIdentity } from "./agent-team.ts";
+import { createAgentToolView, isAgentToolName, isAgentToolView, type AgentToolView } from "./agent-tool.ts";
 import { webSearchResultsSchema, type WebSearchResults } from "./web-search.ts";
 
 export const APPLY_PATCH_TOOL = "apply_patch";
@@ -124,10 +126,12 @@ export type ToolCallViewData =
     | TimeToolCallViewData
     | ViewImageView
     | WebSearchView
+    | AgentToolView
     | GenericToolView;
 
 export type ToolCallOutputDelta =
     | ShellToolCallOutputDelta
+    | { kind: "agent.team"; output: string; targets: AgentIdentity[] }
     | { kind: "generic"; output: string };
 
 export type ToolEndEvent = {
@@ -244,7 +248,9 @@ export function createToolCallViewData(
                 status
             };
         default:
-            return createGenericToolCallViewData(name, arguments_, status);
+            return isAgentToolName(name)
+                ? createAgentToolView(name, arguments_, status)
+                : createGenericToolCallViewData(name, arguments_, status);
     }
 }
 
@@ -254,6 +260,9 @@ export function appendToolOutput(
 ): ToolCallViewData {
     if (data.kind !== delta.kind) {
         return data;
+    }
+    if (data.kind === "agent.team" && delta.kind === "agent.team") {
+        return { ...data, targets: delta.targets };
     }
     return {
         ...data,
@@ -275,6 +284,8 @@ export function isToolCallViewData(value: unknown): value is ToolCallViewData {
     switch (value.kind) {
         case "generic":
             return typeof value.name === "string" && isRecord(value.arguments);
+        case "agent.team":
+            return isAgentToolView(value);
         case "shell.exec_command":
             return typeof value.command === "string";
         case "shell.write_stdin":

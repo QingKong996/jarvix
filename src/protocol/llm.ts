@@ -1,4 +1,5 @@
 import type { ReasoningLevel } from "./providers.ts";
+import type { RequestInterruption } from "./agent-team.ts";
 
 /** Provider-neutral reasoning intensity. Adapters map it to the backend's own levels. */
 export type LlmReasoningLevel = ReasoningLevel;
@@ -116,7 +117,7 @@ export type LlmUserMessage = {
     content: string;
     timestamp: number;
     /** Internal marker for user-role context such as reminders or compacted history. */
-    context?: "system-reminder" | "compact";
+    context?: "system-reminder" | "compact" | "agent-mail";
 };
 
 /**
@@ -157,7 +158,7 @@ export type LlmSystemNotice = {
     exitCode: number | null;
     errorMessage: string | null;
     unreadCharacters: number;
-};
+} | ({ kind: "request.interrupted" } & RequestInterruption);
 
 export type LlmSystemMessage = {
     role: "system";

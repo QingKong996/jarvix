@@ -49,9 +49,7 @@ export function useSessions() {
     const [contextUsage, setContextUsage] = useState<JarvixContextUsage | null>(null);
     const [providerContextRevision, setProviderContextRevision] = useState(0);
     const [busy, setBusy] = useState(false);
-    const [runningSessionIds, setRunningSessionIds] = useState<ReadonlySet<string>>(
-        () => new Set()
-    );
+    const [runningSessionIds, runningSessionIdsRef, setRunningSessionIds] = useSyncedState<ReadonlySet<string>>(new Set());
     const [ready, setReady] = useState(false);
     const [requestEventGate] = useState(() => new RequestEventGate());
     const hasUserMessagesBySessionRef = useRef(new Set<string>());
@@ -76,26 +74,25 @@ export function useSessions() {
         sessionId: string,
         running: boolean
     ): void => {
-        setRunningSessionIds((current) => {
-            if (current.has(sessionId) === running) {
-                return current;
-            }
-            const next = new Set(current);
-            if (running) {
-                next.add(sessionId);
-            } else {
-                next.delete(sessionId);
-            }
-            return next;
-        });
-    }, []);
+        const current = runningSessionIdsRef.current;
+        if (current.has(sessionId) === running) {
+            return;
+        }
+        const next = new Set(current);
+        if (running) {
+            next.add(sessionId);
+        } else {
+            next.delete(sessionId);
+        }
+        setRunningSessionIds(next);
+    }, [runningSessionIdsRef, setRunningSessionIds]);
 
     const activateSession = useCallback((session: JarvixSession | null): void => {
         const sessionId = session?.meta.id ?? null;
         const hasUserMessages = session?.messages.some(
             (message) => (
                 message.role === "user" &&
-                message.context !== "compact"
+                message.context === undefined
             )
         ) ?? false;
         if (sessionId && hasUserMessages) {
@@ -195,7 +192,8 @@ export function useSessions() {
         setArchivedSessions,
         setContextUsage,
         setProviderContextRevision,
-        setReady
+        setReady,
+        setSessionRunning
     });
 
     const { send, stop, submitGoal, clearGoal, loadSkill } = usePromptController({
@@ -213,7 +211,7 @@ export function useSessions() {
         requestEventGate,
         activateSession,
         refreshSessions,
-        setSessionRunning
+        runningSessionIdsRef
     });
 
     const running = activeSessionId !== null && runningSessionIds.has(activeSessionId);

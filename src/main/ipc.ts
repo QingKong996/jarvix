@@ -144,7 +144,8 @@ export function registerIpc(dependencies: IpcDependencies): void {
         return jarvix.request(
             request.question,
             requireSessionId(request.sessionId),
-            parseWith(promptIdSchema.optional(), request.promptId, "Invalid prompt id")
+            parseWith(promptIdSchema.optional(), request.promptId, "Invalid prompt id"),
+            true
         );
     });
 
@@ -305,17 +306,13 @@ export function registerIpc(dependencies: IpcDependencies): void {
         return jarvix.autoNameSession(requireSessionId(sessionId), firstPrompt);
     });
 
-    handle(IPC_CHANNELS.sessionArchive, (sessionId: unknown) => {
-        jarvix.archiveSession(requireSessionId(sessionId));
-    });
+    handle(IPC_CHANNELS.sessionArchive, (sessionId: unknown) => jarvix.archiveSession(requireSessionId(sessionId)));
 
     handle(IPC_CHANNELS.sessionUnarchive, (sessionId: unknown) => {
         jarvix.unarchiveSession(requireSessionId(sessionId));
     });
 
-    handle(IPC_CHANNELS.sessionDelete, (sessionId: unknown) => {
-        jarvix.deleteSession(requireSessionId(sessionId));
-    });
+    handle(IPC_CHANNELS.sessionDelete, (sessionId: unknown) => jarvix.deleteSession(requireSessionId(sessionId)));
 
     handle(IPC_CHANNELS.sessionGoalSet, (payload: unknown) => {
         const request = requirePayload(payload, "Invalid goal payload");
@@ -331,6 +328,12 @@ export function registerIpc(dependencies: IpcDependencies): void {
 
     handle(IPC_CHANNELS.sessionOpen, (sessionId: unknown) => (
         jarvix.loadSession(requireSessionId(sessionId))
+    ));
+
+    handle(IPC_CHANNELS.agentTeam, (sessionId) => jarvix.getAgentTeam(requireSessionId(sessionId)));
+
+    handle(IPC_CHANNELS.agentSession, (sessionId, agentId) => (
+        jarvix.openAgentSession(requireSessionId(sessionId), requireSessionId(agentId))
     ));
 
     handle(IPC_CHANNELS.sessionRelease, (sessionId: unknown) => (

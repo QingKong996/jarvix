@@ -328,6 +328,7 @@ function readSessionSummary(
         ...(meta.archivedAt !== undefined ? { archivedAt: meta.archivedAt } : {}),
         ...(meta.goal ? { goal: meta.goal } : {}),
         ...(meta.parentSessionId ? { parentSessionId: meta.parentSessionId } : {}),
+        ...(meta.agentParentId ? { agentParentId: meta.agentParentId } : {}),
         ...(meta.projectId ? { projectId: meta.projectId } : {}),
         ...(meta.workingDirectory ? { workingDirectory: meta.workingDirectory } : {})
     };

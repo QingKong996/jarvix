@@ -4,6 +4,7 @@ import type {
     JarvixConfig
 } from "./config.ts";
 import type { JarvixEvent } from "./event.ts";
+import type { AgentTeam } from "./agent-team.ts";
 import type { JarvixPathCompletionResult } from "./path-completion.ts";
 import type { PermissionMode } from "./permission.ts";
 import type { JarvixProject } from "./project.ts";
@@ -59,6 +60,8 @@ export const IPC_CHANNELS = {
     sessionOpen: "jarvix:session:open",
     sessionRelease: "jarvix:session:release",
     sessionProviderContext: "jarvix:session:provider-context",
+    agentTeam: "jarvix:agent-team",
+    agentSession: "jarvix:agent-team:session",
     sessionsList: "jarvix:sessions:list",
     sessionsListArchived: "jarvix:sessions:list-archived",
     sessionsReorder: "jarvix:sessions:reorder"
@@ -70,7 +73,7 @@ export type JarvixEventBatch = {
 };
 
 export type JarvixBridge = {
-    request(question: string, sessionId: string, promptId?: string): Promise<void>;
+    request(question: string, sessionId: string, promptId?: string): Promise<void | "injected">;
     injectPrompt(
         question: string,
         sessionId: string,
@@ -121,6 +124,8 @@ export type JarvixBridge = {
     setGoal(sessionId: string, content: string): Promise<JarvixGoal>;
     clearGoal(sessionId: string): Promise<void>;
     openSession(sessionId: string): Promise<JarvixSession | null>;
+    getAgentTeam(sessionId: string): Promise<AgentTeam | null>;
+    openAgentSession(sessionId: string, agentId: string): Promise<JarvixSession | null>;
     releaseSession(sessionId: string): Promise<boolean>;
     getProviderContext(
         sessionId: string,

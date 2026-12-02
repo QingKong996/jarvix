@@ -11,6 +11,8 @@ import {
     rmSync,
     writeFileSync
 } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, parse, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +21,8 @@ import type { JarvixBridge } from "../../src/protocol/ipc.ts";
 
 const repoRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const branchFixtureSessionId = "message-action-parent";
+const teamRootId = "agent-team-root";
+const teamMemberId = "agent-team-member";
 
 type Client = {
     app: ElectronApplication;
@@ -27,10 +31,11 @@ type Client = {
     restart(): Promise<Page>;
 };
 
-const test = base.extend<{ client: Client; withBranchFixture: boolean }>({
+const test = base.extend<{ client: Client; withBranchFixture: boolean; withTeamFixture: boolean }>({
     withBranchFixture: [false, { option: true }],
-    client: async ({ withBranchFixture }, use) => {
-        const profile = createProfile(withBranchFixture);
+    withTeamFixture: [false, { option: true }],
+    client: async ({ withBranchFixture, withTeamFixture }, use) => {
+        const profile = createProfile(withBranchFixture, withTeamFixture);
         const launch = () => electron.launch({
             args: [
                 repoRoot,
@@ -118,6 +123,181 @@ test("opens settings and persists a theme change through IPC", async ({ client }
         }
     ).jarvix.getConfig());
     expect(config.theme).toBe("dark");
+});
+
+test.describe("Agent Team", () => {
+    test.use({ withTeamFixture: true });
+
+    test("monitors a persistent team in the right sidebar", async ({ client }) => {
+        const { app, page, runtimeErrors } = client;
+        const spawn = page.locator('[data-slot="agent-tool"][data-tool="spawn"]');
+        await expect(spawn.getByText("Review Worker")).toBeVisible();
+        await expect(spawn.getByText("Please review the proposed changes.")).toBeVisible();
+        await expect(spawn).not.toContainText(teamMemberId);
+        const mail = page.locator('[data-slot="agent-tool"][data-tool="send_message"]');
+        await expect(mail.getByText("发给 Review Worker")).toBeVisible();
+        await expect(mail).not.toContainText(teamMemberId);
+        await page.getByRole("main").getByTestId("right-sidebar-open").click();
+        await page.getByTestId("right-sidebar-add-tab").click();
+        await page.getByTestId("right-sidebar-new-tab-agents").click();
+        const panel = page.getByTestId("agent-team-panel");
+        await expect(panel.locator(".react-flow__node").getByText("Review Worker")).toBeVisible();
+        const edges = panel.locator(".react-flow__edge-path");
+        await expect(edges).toHaveCount(5);
+        const clippedMembers = () => panel.locator(".react-flow").evaluate((graph) => {
+            const viewport = graph.getBoundingClientRect();
+            return Array.from(graph.querySelectorAll<HTMLElement>(".react-flow__node")).filter((node) => {
+                const card = node.getBoundingClientRect();
+                return card.left < viewport.left - 1 || card.right > viewport.right + 1 ||
+                    card.top < viewport.top - 1 || card.bottom > viewport.bottom + 1;
+            }).map((node) => node.dataset.id);
+        });
+        await expect.poll(clippedMembers).toEqual([]);
+        const route = await panel.evaluate((element, rootId) => {
+            const cards = Array.from(element.querySelectorAll<HTMLElement>(".react-flow__node"));
+            const root = cards.find((card) => card.dataset.id === rootId)!.getBoundingClientRect();
+            const children = new Map(cards.filter((card) => card.dataset.id !== rootId)
+                .map((card) => [card.dataset.id, card.getBoundingClientRect()]));
+            const near = (actual: number, expected: number) => Math.abs(actual - expected) < 1.5;
+            const centerY = (rect: DOMRect) => (rect.top + rect.bottom) / 2;
+            const connections: { startY: number; endY: number }[] = [];
+
+            for (const path of Array.from(element.querySelectorAll<SVGPathElement>(".react-flow__edge-path"))) {
+                const data = path.getAttribute("d") ?? "";
+                if (!/^M[\s,+\-\d.eE]+C[\s,+\-\d.eE]+$/.test(data)) {
+                    return `Unexpected path ${data}`;
+                }
+                const matrix = path.getScreenCTM()!;
+                const length = path.getTotalLength();
+                const start = path.getPointAtLength(0).matrixTransform(matrix);
+                const end = path.getPointAtLength(length).matrixTransform(matrix);
+                const child = children.get(path.closest(".react-flow__edge")?.getAttribute("data-id") ?? undefined);
+                if (!near(start.x, root.right) || start.y <= root.top || start.y >= root.bottom ||
+                    !child || !near(end.x, child.left) || !near(end.y, centerY(child))) {
+                    return "Path ends are detached from a card";
+                }
+                connections.push({ startY: start.y, endY: end.y });
+            }
+            connections.sort((left, right) => left.endY - right.endY);
+            return connections.every(({ startY }, index) => index === 0 || startY - connections[index - 1]!.startY > 1);
+        }, teamRootId);
+        expect(route).toBe(true);
+        await panel.locator(".react-flow__node").getByText("Review Worker").click();
+        await expect(panel.getByText("Review is complete.")).toBeVisible();
+        await expect(edges).toHaveCount(5);
+        await expect.poll(clippedMembers).toEqual([]);
+        const status = panel.locator('[data-slot="agent-tool"][data-tool="change_status"]');
+        await expect(status.getByText("已完成")).toBeVisible();
+        await expect(status.getByText("No findings")).toBeVisible();
+        const beforeResize = await panel.locator(".react-flow").boundingBox();
+        await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(1100, 540));
+        await expect.poll(async () => (await panel.locator(".react-flow").boundingBox())?.height ?? 0)
+            .toBeLessThan(beforeResize!.height);
+        await expect(edges).toHaveCount(5);
+        await expect.poll(clippedMembers).toEqual([]);
+        await panel.getByRole("tab", { name: "共享白板" }).click();
+        await expect(panel.getByText("Current review findings")).toBeVisible();
+        await panel.getByRole("tab", { name: "邮箱" }).click();
+        await expect(panel.getByText("Please review the proposed changes.")).toBeVisible();
+        await expect(panel.getByText("已交付")).toBeVisible();
+        await expect(page.getByTestId("session-sidebar").getByText("Review Worker")).toHaveCount(0);
+        expect(runtimeErrors).toEqual([]);
+    });
+
+    test("keeps a subagent and its edge visible while the model is running", async ({ client }) => {
+        const { page, runtimeErrors } = client;
+        let completeAgent!: () => void;
+        const releaseAgent = new Promise<void>((resolve) => { completeAgent = resolve; });
+        let continueAgent!: () => void;
+        const nextAgentTurn = new Promise<void>((resolve) => { continueAgent = resolve; });
+        const server = createServer(async (request, response) => {
+            let body = "";
+            for await (const chunk of request) {
+                body += chunk;
+            }
+            const { tools } = JSON.parse(body) as { tools?: { function: { name: string } }[] };
+            const root = tools?.some((tool) => tool.function.name === "spawn");
+            const id = root ? "root-reply" : "agent-reply";
+            const write = (delta: object, finishReason: string | null): void => {
+                const chunk = { id, model: "team-fixture", choices: [{ index: 0, delta, finish_reason: finishReason }] };
+                response.write(`data: ${JSON.stringify(chunk)}\n\n`);
+            };
+            response.writeHead(200, { "Content-Type": "text/event-stream" });
+            if (root && !body.includes("runtime-spawn")) {
+                write({ role: "assistant", tool_calls: [{ index: 0, id: "runtime-spawn", type: "function", function: {
+                    name: "spawn", arguments: JSON.stringify({ name: "Live Reviewer", task: "Review the changes." })
+                } }] }, null);
+                write({}, "tool_calls");
+            } else if (!root && !body.includes("runtime-status")) {
+                await nextAgentTurn;
+                write({ role: "assistant", tool_calls: [{ index: 0, id: "runtime-status", type: "function", function: {
+                    name: "change_status", arguments: JSON.stringify({ status: "in_progress", note: "Reviewing the patch." })
+                } }] }, null);
+                write({}, "tool_calls");
+            } else {
+                write({ role: "assistant", content: root ? "Delegated" : "Reviewing" }, null);
+                if (!root) {
+                    await releaseAgent;
+                }
+                write({}, "stop");
+            }
+            response.end("data: [DONE]\n\n");
+        });
+        await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+        const { port } = server.address() as AddressInfo;
+        try {
+            await page.getByRole("main").getByTestId("right-sidebar-open").click();
+            await page.getByTestId("right-sidebar-add-tab").click();
+            await page.getByTestId("right-sidebar-new-tab-agents").click();
+            const panel = page.getByTestId("agent-team-panel");
+            await expect(panel.locator(".react-flow__edge-path")).toHaveCount(5);
+            await page.evaluate(async ({ port, rootId }) => {
+                const { jarvix } = window as unknown as { jarvix: JarvixBridge };
+                const config = await jarvix.getConfig();
+                await jarvix.setConfig({
+                    ...config,
+                    providers: [{ id: "custom:team-fixture", name: "Team Fixture", protocol: "openai-completions",
+                        baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: "fixture", env: [], models: [{
+                            id: "team-fixture", name: "Team Fixture", reasoning: false, toolCall: true, input: ["text"],
+                            contextWindow: 100_000, maxTokens: 1_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+                        }]
+                    }],
+                    selectedModel: { provider: "custom:team-fixture", id: "team-fixture" }
+                });
+                await jarvix.request("Delegate a review.", rootId);
+            }, { port, rootId: teamRootId });
+            const member = panel.locator(".react-flow__node").filter({ hasText: "Live Reviewer" });
+            await expect(member.getByText("运行中")).toBeVisible();
+            await expect(member).toBeInViewport();
+            const memberId = await member.getAttribute("data-id");
+            const edge = panel.locator(`.react-flow__edge[data-id="${memberId}"] .react-flow__edge-path`);
+            await expect(edge).toHaveCount(1);
+            await member.getByRole("button", { name: "Live Reviewer" }).click();
+            await member.evaluate((node) => {
+                const panel = node.closest('[data-testid="agent-team-panel"]')!;
+                const watch = new MutationObserver(() => {
+                    if (!node.isConnected || getComputedStyle(node).visibility === "hidden") {
+                        panel.setAttribute("data-test-disappeared", "true");
+                        watch.disconnect();
+                    }
+                });
+                watch.observe(panel, { attributes: true, attributeFilter: ["style"], childList: true, subtree: true });
+            });
+            continueAgent();
+            await expect(panel.locator('[data-slot="agent-tool"][data-tool="change_status"]').getByText("Reviewing the patch.")).toBeVisible();
+            await expect(member.getByText("运行中")).toBeVisible();
+            await expect(panel).not.toHaveAttribute("data-test-disappeared", "true");
+            completeAgent();
+            await expect(member.getByText("空闲")).toBeVisible();
+            await expect(edge).toHaveCount(1);
+            expect(runtimeErrors).toEqual([]);
+        } finally {
+            continueAgent();
+            completeAgent();
+            server.closeAllConnections();
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
+    });
 });
 
 test("keeps browser-style sidebar tabs below the window title bar", async ({ client }) => {
@@ -294,7 +474,7 @@ test.describe("session branches", () => {
     });
 });
 
-function createProfile(withBranchFixture: boolean): {
+function createProfile(withBranchFixture: boolean, withTeamFixture: boolean): {
     home: string;
     environment: Record<string, string>;
 } {
@@ -307,6 +487,9 @@ function createProfile(withBranchFixture: boolean): {
     mkdirSync(configDirectory, { recursive: true });
     if (withBranchFixture) {
         writeBranchFixture(configDirectory);
+    }
+    if (withTeamFixture) {
+        writeTeamFixture(configDirectory);
     }
     writeFileSync(
         join(configDirectory, "config.json"),
@@ -370,6 +553,73 @@ function writeBranchFixture(configDirectory: string): void {
         `${records.map((record) => JSON.stringify(record)).join("\n")}\n`,
         "utf8"
     );
+}
+
+function writeTeamFixture(configDirectory: string): void {
+    const directory = join(configDirectory, "sessions");
+    mkdirSync(directory, { recursive: true });
+    const root = { id: teamRootId, name: "Team Root" };
+    const member = { id: teamMemberId, name: "Review Worker" };
+    const teammates = ["Planner", "Researcher", "Builder", "Verifier"].map((name) => ({
+        id: `agent-team-${name.toLowerCase()}`,
+        name
+    }));
+    const members = [teammates[0]!, teammates[1]!, member, ...teammates.slice(2)];
+    const timestamp = Date.now();
+    const header = { type: "session", version: SESSION_FORMAT_VERSION, status: "active", createdAt: timestamp, permission: "auto-review" };
+    for (const teammate of teammates) {
+        writeFileSync(join(directory, `${teammate.id}.jsonl`),
+            `${JSON.stringify({ ...header, ...teammate, agentParentId: root.id })}\n`, "utf8");
+    }
+    const record = (id: string, message: Record<string, unknown>) => JSON.stringify({ type: "message", id, message });
+    const toolTurn = (name: string, args: Record<string, unknown>) => record(`${name}-turn`, {
+        role: "assistant", timestamp, provider: "test", model: "test", api: "openai-completions",
+        content: [{ type: "toolCall", id: name, name, arguments: args }],
+        usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0, cost: 0 },
+        stopReason: "toolUse"
+    });
+    const toolResult = { role: "toolResult", timestamp, isError: false };
+    const assignment = "Please review the proposed changes.";
+    const spawnArgs = { name: member.name, task: assignment };
+    const spawnOutput = JSON.stringify(member);
+    writeFileSync(join(directory, `${root.id}.jsonl`), [
+        JSON.stringify({ ...header, ...root }),
+        toolTurn("spawn", spawnArgs),
+        record("spawn-result", {
+            ...toolResult, toolCallId: "spawn", toolName: "spawn", content: spawnOutput,
+            details: { kind: "generic", name: "spawn", arguments: spawnArgs, status: "completed", output: spawnOutput }
+        }),
+        toolTurn("send_message", { agentId: member.id, message: "Send back the review." }),
+        record("send-result", {
+            ...toolResult, toolCallId: "send_message", toolName: "send_message",
+            content: JSON.stringify({ messageId: "review-follow-up" })
+        }),
+        ""
+    ].join("\n"), "utf8");
+    const status = { status: "completed", note: "No findings" };
+    writeFileSync(join(directory, `${member.id}.jsonl`), [
+        JSON.stringify({ ...header, ...member, agentParentId: root.id }),
+        record("review-result", { role: "system", content: "Review is complete.", timestamp }),
+        toolTurn("change_status", status),
+        record("status-result", {
+            ...toolResult, toolCallId: "change_status", toolName: "change_status", content: JSON.stringify(status),
+            details: { kind: "agent.team", name: "change_status", arguments: status, status: "completed", output: "", result: status }
+        }),
+        ""
+    ].join("\n"), "utf8");
+    writeFileSync(join(configDirectory, "agent-teams.json"), JSON.stringify({
+        version: 1,
+        teams: [{
+            rootId: root.id,
+            archived: false,
+            members: members.map((agent) => ({ ...agent, taskStatus: "completed" })),
+            sharedboard: { content: "Current review findings", revision: 1, updatedAt: timestamp, updatedBy: member },
+            mailbox: [{ id: "review-assignment", from: root, to: member, content: assignment, sentAt: timestamp, deliveredAt: timestamp }]
+        }],
+        detachedMail: [],
+        pausedRoots: [],
+        requests: []
+    }), "utf8");
 }
 
 function definedEnvironment(): Record<string, string> {

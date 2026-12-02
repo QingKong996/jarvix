@@ -96,6 +96,8 @@ const bridge: JarvixBridge = {
     ),
     clearGoal: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.sessionGoalClear, sessionId),
     openSession: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.sessionOpen, sessionId),
+    getAgentTeam: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.agentTeam, sessionId),
+    openAgentSession: (sessionId, agentId) => ipcRenderer.invoke(IPC_CHANNELS.agentSession, sessionId, agentId),
     releaseSession: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.sessionRelease, sessionId),
     getProviderContext: (
         sessionId,
