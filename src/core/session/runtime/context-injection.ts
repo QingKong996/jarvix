@@ -9,6 +9,7 @@ export const CONTEXT_SNAPSHOT_KEYS = {
     skills: "skills",
     environment: "environment",
     agents: "agents",
+    agentTeam: "agentTeam",
     mcp: "mcp"
 } as const;
 

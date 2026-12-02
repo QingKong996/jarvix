@@ -1,4 +1,4 @@
-import type { LlmStreamEvent, LlmSystemMessage } from "./llm.ts";
+import type { LlmStreamEvent, LlmSystemMessage, LlmUserMessage } from "./llm.ts";
 import type {
     ToolCallEndReason,
     ToolCallOutputDelta,
@@ -62,6 +62,23 @@ export type JarvixEvent = Exclude<LlmStreamEvent, { type: "done" }>
   | {
     type: "system.message";
     message: LlmSystemMessage;
+    messageId?: string;
+  } | {
+    type: "agent.mail";
+    message: LlmUserMessage;
+    messageId: string;
+  } | {
+    type: "agent.team.changed";
+  } | {
+    type: "agent.session.changed";
+    agentId: string;
+  } | {
+    type: "request.started";
+    requestId: string;
+  } | {
+    type: "request.finished";
+    requestId: string;
+    aborted: boolean;
   }
   | {
     type: "log";

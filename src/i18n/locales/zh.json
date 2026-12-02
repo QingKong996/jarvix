@@ -183,7 +183,34 @@
             "background": "后台任务",
             "usage": "用量统计",
             "reviews": "审核",
-            "web": "网页"
+            "web": "网页",
+            "agents": "代理团队"
+        },
+        "agentTeam": {
+            "overview": "成员",
+            "sharedboard": "共享白板",
+            "mailbox": "邮箱",
+            "empty": "暂无代理团队",
+            "error": "无法加载代理团队",
+            "loading": "正在加载代理团队…",
+            "emptyBoard": "白板为空",
+            "emptyMailbox": "暂无消息",
+            "allAgents": "所有成员",
+            "revision": "版本 {{revision}}",
+            "queued": "待交付",
+            "delivered": "已交付",
+            "activity": {
+                "idle": "空闲",
+                "running": "运行中",
+                "interrupted": "已中断",
+                "failed": "运行失败"
+            },
+            "task": {
+                "in_progress": "进行中",
+                "blocked": "受阻",
+                "completed": "已完成",
+                "failed": "任务失败"
+            }
         },
         "web": {
             "back": "后退",
@@ -395,6 +422,38 @@
         "sleep": "等待",
         "updateGoal": "更新目标",
         "finishGoal": "结束目标",
+        "agentTeam": {
+            "actions": {
+                "spawn": "启动子代理",
+                "kill": "终止子代理",
+                "list_subagents": "查看子代理",
+                "list_agents": "查看团队成员",
+                "send_message": "发送代理消息",
+                "update_sharedboard": "更新共享白板",
+                "fetch_sharedboard": "读取共享白板",
+                "wait": "等待子代理",
+                "change_status": "更新任务状态"
+            },
+            "archived": "子代理已归档",
+            "recipient": "发给 {{name}}",
+            "unknownAgent": "未知代理",
+            "agentCount_zero": "暂无成员",
+            "agentCount_other": "{{count}} 位成员",
+            "baseRevision": "基于版本 {{revision}}",
+            "conflict": "版本冲突 · 当前版本 {{revision}}",
+            "updatedBy": "由 {{name}} 更新",
+            "waitFor": "等待 {{agents}}",
+            "timeout": "超时上限 {{seconds}} 秒",
+            "failed": "工具调用失败",
+            "waitResult": {
+                "message": "收到 {{name}} 的消息",
+                "status": "{{name}} · {{status}}",
+                "killed": "{{name}} 已终止",
+                "timeout": "等待超时",
+                "cancelled": "等待中断",
+                "user_prompt": "收到新的用户消息"
+            }
+        },
         "webSearchDetails": {
             "searching": "搜索中…",
             "resultList": "搜索结果",

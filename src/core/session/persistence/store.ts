@@ -53,7 +53,7 @@ export function createSession(
     name = "",
     directory = defaultSessionDirectory(),
     permission: PermissionMode = DEFAULT_PERMISSION_MODE,
-    branch?: { parentSessionId: string; messages: LlmMessage[] }
+    origin?: { parentSessionId: string; messages: LlmMessage[] } | { agentParentId: string }
 ): JarvixSession {
     const normalizedContext = normalizeSessionContext(context);
     const now = Date.now();
@@ -66,11 +66,15 @@ export function createSession(
         sortOrder: now,
         status: "active",
         permission: permissionModeSchema.parse(permission),
-        ...(branch ? { parentSessionId: assertStorageId(branch.parentSessionId, "session") } : {}),
         ...normalizedContext
     };
 
-    const messages = branch?.messages ?? [];
+    if (origin && "agentParentId" in origin) {
+        meta.agentParentId = assertStorageId(origin.agentParentId, "session");
+    } else if (origin) {
+        meta.parentSessionId = assertStorageId(origin.parentSessionId, "session");
+    }
+    const messages = origin && "messages" in origin ? origin.messages : [];
     createSessionFile(sessionFile(meta.id, directory), meta, messages);
     return { meta, messages };
 }

@@ -50,7 +50,7 @@ export function writeSessionMeta(file: string, meta: JarvixSessionMeta): void {
     });
 }
 
-function writeAtomically(target: string, write: (descriptor: number) => void): void {
+export function writeAtomically(target: string, write: (descriptor: number) => void): void {
     const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
     mkdirSync(dirname(target), { recursive: true });
     try {

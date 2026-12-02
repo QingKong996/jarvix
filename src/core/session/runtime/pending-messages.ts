@@ -27,6 +27,10 @@ export class PendingMessageQueue {
         return this.messages.length;
     }
 
+    get hasPrompts(): boolean {
+        return this.messages.some((message) => message.type === "prompt");
+    }
+
     addPrompt(id: string, text: string): void {
         this.messages.push({ type: "prompt", id, text });
     }

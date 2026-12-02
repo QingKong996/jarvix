@@ -47,11 +47,13 @@ import {
     updateSessionStatus
 } from "./persistence/store.ts";
 import type { LlmUserMessage } from "../../protocol/llm.ts";
+import { AGENT_TEAM_TOOL_MANAGER_ID } from "../agent-team/tools.ts";
 
 export type SessionManagerHooks = {
     emit?: (sessionId: string, event: JarvixEvent) => void;
     contextWindow?: () => number | null;
     getWebSearchConfig?: () => WebSearchConfig | undefined;
+    sessionTools?: (meta: JarvixSession["meta"]) => ToolManager | undefined;
 };
 
 /** Owns the session instances currently loaded by the app. */
@@ -94,6 +96,25 @@ export class SessionManager {
             hasWorkingDirectory: session.meta.workingDirectory !== undefined
         });
         return session;
+    }
+
+    createAgent(parent: Session, name: string): Session {
+        if (parent.meta.agentParentId || parent.meta.status !== "active") {
+            throw new Error("Only an active main session can spawn a subagent.");
+        }
+        const stored = createSession(
+            sessionContextFrom(parent.meta),
+            name,
+            undefined,
+            parent.meta.permission,
+            { agentParentId: parent.meta.id }
+        );
+        try {
+            return this.track(stored);
+        } catch (error) {
+            deleteSession(stored.meta.id);
+            throw error;
+        }
     }
 
     fork(parentSessionId: string, selection: SessionMessageSelection, language?: Language): Session {
@@ -163,8 +184,7 @@ export class SessionManager {
                 prompt: prompt || loaded.snapshot().messages.find(
                     (message): message is LlmUserMessage => (
                         message.role === "user" &&
-                        message.context !== "system-reminder" &&
-                        message.context !== "compact"
+                        message.context === undefined
                     )
                 )?.content
             };
@@ -182,6 +202,16 @@ export class SessionManager {
 
     getLoaded(id: string): Session | undefined {
         return this.sessions.get(id);
+    }
+
+    syncAgentContext(agent: Session, parent: Session): void {
+        const context = sessionContextFrom(parent.meta);
+        if (agent.meta.projectId !== context.projectId || agent.meta.workingDirectory !== context.workingDirectory) {
+            this.updateContext(agent.meta.id, context);
+        }
+        if (agent.meta.permission !== parent.meta.permission) {
+            this.updatePermission(agent.meta.id, parent.meta.permission);
+        }
     }
 
     releaseIfIdle(id: string): boolean {
@@ -362,6 +392,20 @@ export class SessionManager {
         });
     }
 
+    async shutdownSession(id: string): Promise<void> {
+        const session = this.sessions.get(id);
+        if (!session) {
+            return;
+        }
+        try {
+            await session.shutdown();
+        } finally {
+            if (this.sessions.get(id) === session) {
+                this.sessions.delete(id);
+            }
+        }
+    }
+
     dispose(): void {
         for (const session of this.sessions.values()) {
             session.dispose();
@@ -373,6 +417,7 @@ export class SessionManager {
     private track(session: JarvixSession): Session {
         const tools = new ToolManagerRegistry({
             sessionId: session.meta.id,
+            agentParentId: session.meta.agentParentId,
             permission: () => session.meta.permission,
             workingDirectories: () => workingDirectoriesFor(session.meta)
         });
@@ -384,6 +429,10 @@ export class SessionManager {
             }));
             for (const manager of this.toolManagers.values()) {
                 tools.registerManager(manager);
+            }
+            const sessionTools = this.hooks.sessionTools?.(session.meta);
+            if (sessionTools) {
+                tools.registerManager(sessionTools);
             }
             instance = new Session(
                 session.meta,
@@ -422,7 +471,8 @@ export class SessionManager {
     private assertToolManagerAvailable(managerId: string): void {
         if (
             managerId === DEFAULT_TOOL_MANAGER_ID ||
-            managerId === GOAL_TOOL_MANAGER_ID
+            managerId === GOAL_TOOL_MANAGER_ID ||
+            managerId === AGENT_TEAM_TOOL_MANAGER_ID
         ) {
             throw new Error(`Tool manager id is reserved: ${managerId}`);
         }
@@ -435,5 +485,6 @@ export class SessionManager {
         delete session.meta.projectId;
         delete session.meta.workingDirectory;
         Object.assign(session.meta, context);
+        session.markContextChanged();
     }
 }

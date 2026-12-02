@@ -40,10 +40,18 @@ export function applyUpdate(
         throw new Error(`Failed to read file to update ${path}: ${errorMessage(error)}`);
     }
 
-    const sourceFile = parseSourceFile(originalContents);
+    return applyUpdateToText(originalContents, path, chunks);
+}
+
+export function applyUpdateToText(
+    contents: string,
+    target: string,
+    chunks: readonly UpdateFileChunk[]
+): string {
+    const sourceFile = parseSourceFile(contents);
     const replacements = computeReplacements(
         sourceFile.lines.map((line) => line.text),
-        path,
+        target,
         chunks
     );
     applyReplacements(sourceFile, replacements);

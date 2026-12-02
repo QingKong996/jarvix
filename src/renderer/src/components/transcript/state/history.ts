@@ -17,6 +17,8 @@ import {
     type WebSearchView
 } from "../../../../../protocol/tool.ts";
 import { webSearchResultsSchema } from "../../../../../protocol/web-search.ts";
+import type { AgentIdentity } from "../../../../../protocol/agent-team.ts";
+import { agentToolTargetIds, createAgentToolView, type AgentToolView } from "../../../../../protocol/agent-tool.ts";
 import type { CommittedBlock, CommittedTurn } from "./types.ts";
 
 type HistoryToolCallLocation = {
@@ -35,6 +37,10 @@ export function hydrateSession(messages: LlmMessage[], messageIds?: readonly str
             continue;
         }
         if (message.role === "user") {
+            if (message.context === "agent-mail") {
+                turns.push(systemTurn(id, message, messageId));
+                continue;
+            }
             if (message.context === "system-reminder") {
                 turns.push({
                     id,
@@ -76,12 +82,53 @@ export function hydrateSession(messages: LlmMessage[], messageIds?: readonly str
             continue;
         }
         if (message.role === "system") {
-            turns.push(systemTurn(id, message));
+            turns.push(systemTurn(id, message, messageId));
             continue;
         }
         applyHistoryToolResult(turns, toolCalls, message);
     }
+    restoreAgentToolTargets(turns);
     return turns;
+}
+
+function restoreAgentToolTargets(turns: CommittedTurn[]): void {
+    const identities = new Map<string, AgentIdentity>();
+    const calls: { turn: CommittedTurn; index: number; data: AgentToolView }[] = [];
+    const remember = (agent: AgentIdentity): void => {
+        if (agent.name.trim()) {
+            identities.set(agent.id, { id: agent.id, name: agent.name });
+        }
+    };
+
+    for (const turn of turns) {
+        for (const [index, block] of turn.blocks.entries()) {
+            if (block.type !== "tool" || block.data.kind !== "agent.team") {
+                continue;
+            }
+            const { data } = block;
+            calls.push({ turn, index, data });
+            data.targets?.forEach(remember);
+            if (data.name === "spawn" && data.result) {
+                remember(data.result);
+            } else if (data.name === "list_agents" || data.name === "list_subagents") {
+                data.result?.forEach(remember);
+            } else if (data.name === "fetch_sharedboard" && data.result?.updatedBy) {
+                remember(data.result.updatedBy);
+            }
+        }
+    }
+
+    for (const { turn, index, data } of calls) {
+        const missing = agentToolTargetIds(data).flatMap((id) => {
+            const agent = identities.get(id);
+            return agent && !data.targets?.some((target) => target.id === id && target.name.trim()) ? [agent] : [];
+        });
+        const block = turn.blocks[index];
+        if (missing.length && block?.type === "tool") {
+            const targets = [...(data.targets?.filter((target) => target.name.trim()) ?? []), ...missing];
+            turn.blocks[index] = { ...block, data: { ...data, targets } };
+        }
+    }
 }
 
 export function assistantTurn(id: string, message: LlmAssistantMessage, messageId?: string): CommittedTurn {
@@ -120,9 +167,10 @@ function toHistoryBlock(block: LlmContentBlock): CommittedBlock[] {
     }
 }
 
-export function systemTurn(id: string, message: LlmSystemMessage): CommittedTurn {
+export function systemTurn(id: string, message: Pick<LlmSystemMessage, "content">, messageId?: string): CommittedTurn {
     return {
         id,
+        messageId,
         role: "system",
         text: message.content,
         blocks: [],
@@ -184,6 +232,24 @@ function restoreToolResult(
     isError: boolean
 ): ToolCallViewData {
     const saved = isToolCallViewData(details) ? details : null;
+    if (data.kind === "agent.team") {
+        if (saved?.kind === "agent.team" && saved.name === data.name) {
+            return saved;
+        }
+        const restored = createAgentToolView(
+            data.name,
+            data.arguments,
+            saved?.status ?? (isError ? "failed" : "completed"),
+            saved?.output || toolResultContentText(content)
+        );
+        if (restored.name === "wait" && restored.result?.outcome === "timeout") {
+            return { ...restored, status: "timed_out" };
+        }
+        if (restored.name === "wait" && restored.result?.outcome === "cancelled") {
+            return { ...restored, status: "failed" };
+        }
+        return restored;
+    }
     if (data.kind === "web.search" && saved?.kind !== "web.search") {
         return restoreWebSearchResult({
             ...data,
@@ -233,6 +299,9 @@ function withToolResultImages(
 }
 
 function historyToolEndReason(data: ToolCallViewData): ToolCallEndReason {
+    if (data.kind === "agent.team") {
+        return data.name === "wait" && data.result?.outcome === "cancelled" ? "terminated" : "exited";
+    }
     return data.status === "running" || data.status === "timed_out"
         ? "terminated"
         : "exited";

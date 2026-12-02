@@ -185,7 +185,34 @@
             "background": "Background tasks",
             "usage": "Usage",
             "reviews": "Reviews",
-            "web": "Browser"
+            "web": "Browser",
+            "agents": "Agent Team"
+        },
+        "agentTeam": {
+            "overview": "Agents",
+            "sharedboard": "Sharedboard",
+            "mailbox": "Mailbox",
+            "empty": "No agent team",
+            "error": "Could not load agent team",
+            "loading": "Loading agent team…",
+            "emptyBoard": "Sharedboard is empty",
+            "emptyMailbox": "No messages",
+            "allAgents": "All agents",
+            "revision": "Revision {{revision}}",
+            "queued": "Queued",
+            "delivered": "Delivered",
+            "activity": {
+                "idle": "Idle",
+                "running": "Running",
+                "interrupted": "Interrupted",
+                "failed": "Run failed"
+            },
+            "task": {
+                "in_progress": "In progress",
+                "blocked": "Blocked",
+                "completed": "Completed",
+                "failed": "Task failed"
+            }
         },
         "web": {
             "back": "Back",
@@ -398,6 +425,39 @@
         "sleep": "Wait",
         "updateGoal": "Update goal",
         "finishGoal": "Finish goal",
+        "agentTeam": {
+            "actions": {
+                "spawn": "Spawn subagent",
+                "kill": "Stop subagent",
+                "list_subagents": "List subagents",
+                "list_agents": "List agents",
+                "send_message": "Send agent message",
+                "update_sharedboard": "Update sharedboard",
+                "fetch_sharedboard": "Read sharedboard",
+                "wait": "Wait for subagents",
+                "change_status": "Update task status"
+            },
+            "archived": "Subagent archived",
+            "recipient": "To {{name}}",
+            "unknownAgent": "Unknown agent",
+            "agentCount_zero": "No agents",
+            "agentCount_one": "{{count}} agent",
+            "agentCount_other": "{{count}} agents",
+            "baseRevision": "Base revision {{revision}}",
+            "conflict": "Version conflict · current revision {{revision}}",
+            "updatedBy": "Updated by {{name}}",
+            "waitFor": "Wait for {{agents}}",
+            "timeout": "Timeout {{seconds}} s",
+            "failed": "Tool call failed",
+            "waitResult": {
+                "message": "Message received from {{name}}",
+                "status": "{{name}} · {{status}}",
+                "killed": "{{name}} was stopped",
+                "timeout": "Timed out",
+                "cancelled": "Wait interrupted",
+                "user_prompt": "New user message received"
+            }
+        },
         "webSearchDetails": {
             "searching": "Searching…",
             "resultList": "Search results",

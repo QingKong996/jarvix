@@ -68,7 +68,7 @@ function createStreamBatcher(
                 return;
             }
 
-            if (event.type === "tool.output") {
+            if (event.type === "tool.output" && event.data.kind !== "agent.team") {
                 const last = pending[pending.length - 1];
                 if (
                     last?.type === "tool.output" &&

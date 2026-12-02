@@ -14,6 +14,7 @@ import type {
 
 export type ToolManagerContext = {
     readonly sessionId: string;
+    readonly agentParentId?: string;
     permission(): PermissionMode;
     workingDirectories(): readonly string[];
 };

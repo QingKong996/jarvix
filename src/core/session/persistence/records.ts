@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
+import { requestInterruptionSchema } from "../../../protocol/agent-team.ts";
 import type { LlmMessage, LlmUserMessage } from "../../../protocol/llm.ts";
 import { permissionModeOrDefault } from "../../../protocol/permission.ts";
 import { isStorageId } from "../../storage-id.ts";
@@ -108,6 +109,11 @@ export function parseSessionMeta(value: unknown): JarvixSessionMeta | null {
         && isStorageId(value.parentSessionId)
         ? value.parentSessionId
         : undefined;
+    const agentParentId = typeof value.agentParentId === "string"
+        && value.agentParentId !== value.id
+        && isStorageId(value.agentParentId)
+        ? value.agentParentId
+        : undefined;
     const sortOrder = typeof value.sortOrder === "number" && Number.isFinite(value.sortOrder)
         ? value.sortOrder
         : undefined;
@@ -123,6 +129,7 @@ export function parseSessionMeta(value: unknown): JarvixSessionMeta | null {
         permission: permissionModeOrDefault(value.permission),
         ...(archived ? { archivedAt } : {}),
         ...(parentSessionId ? { parentSessionId } : {}),
+        ...(agentParentId ? { agentParentId } : {}),
         ...(goal ? { goal } : {}),
         ...(parsedContext.success ? parsedContext.data : {})
     };
@@ -200,6 +207,7 @@ function isLlmMessage(value: unknown): value is LlmMessage {
             (
                 value.context === undefined ||
                 value.context === "system-reminder" ||
+                value.context === "agent-mail" ||
                 value.context === "compact"
             )
         );
@@ -244,11 +252,13 @@ function isLlmMessage(value: unknown): value is LlmMessage {
             value.notice === undefined ||
             (
                 isRecord(value.notice) &&
-                value.notice.kind === "background.task_exit" &&
-                typeof value.notice.sessionId === "string" &&
-                (value.notice.exitCode === null || typeof value.notice.exitCode === "number") &&
-                (value.notice.errorMessage === null || typeof value.notice.errorMessage === "string") &&
-                typeof value.notice.unreadCharacters === "number"
+                (value.notice.kind === "request.interrupted"
+                    ? requestInterruptionSchema.safeParse(value.notice).success
+                    : value.notice.kind === "background.task_exit" &&
+                      typeof value.notice.sessionId === "string" &&
+                      (value.notice.exitCode === null || typeof value.notice.exitCode === "number") &&
+                      (value.notice.errorMessage === null || typeof value.notice.errorMessage === "string") &&
+                      typeof value.notice.unreadCharacters === "number")
             )
         );
     }

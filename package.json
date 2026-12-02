@@ -82,6 +82,7 @@
     "@tiptap/react": "^3.35.0",
     "@types/js-yaml": "^4.0.9",
     "@typesafe-ai/sdk": "^0.7.0",
+    "@xyflow/react": "^13.0.3",
     "electron-log": "^5.4.4",
     "html-to-text": "^10.0.1",
     "ipaddr.js": "^2.5.0",

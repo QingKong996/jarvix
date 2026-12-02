@@ -90,6 +90,7 @@ export type JarvixSessionMeta = JarvixSessionContext & {
     permission: PermissionMode;
     goal?: JarvixGoal;
     parentSessionId?: string;
+    agentParentId?: string;
 };
 
 /** A session loaded into memory. */
@@ -98,6 +99,7 @@ export type JarvixSession = {
     messages: LlmMessage[];
     messageIds?: string[];
     contextUsage?: JarvixContextUsage;
+    requestId?: string;
 };
 
 /** Lightweight session data for the sidebar; messages stay on disk. */
@@ -111,4 +113,6 @@ export type JarvixSessionSummary = JarvixSessionContext & {
     archivedAt?: number;
     goal?: JarvixGoal;
     parentSessionId?: string;
+    agentParentId?: string;
+    requestId?: string;
 };
