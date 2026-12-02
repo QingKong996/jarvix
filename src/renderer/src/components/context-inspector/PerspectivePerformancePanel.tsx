@@ -65,7 +65,6 @@ export function PerspectivePerformancePanel({
         <section
             aria-label={t("rightSidebar.context.performance.title")}
             data-testid="perspective-performance"
-            title={t("rightSidebar.context.performance.scope")}
             className="shrink-0 border-b border-border bg-sidebar/45 px-3 py-2.5"
         >
             <div className="flex items-center gap-1.5 text-foreground">
@@ -124,7 +123,7 @@ function PerformanceTrend({ metric, label, history, format }: PerformanceTrendPr
     const hasData = history.some((point) => point[metric] !== null);
 
     return (
-        <figure aria-label={title} className="min-w-0 rounded-lg border border-border bg-background px-2 pt-1.5">
+        <figure aria-label={title} className="min-w-0">
             <figcaption className="text-tiny font-medium text-muted-foreground">{title}</figcaption>
             {hasData ? (
                 <div className="h-20 w-full">
@@ -179,7 +178,13 @@ function PerformanceTrend({ metric, label, history, format }: PerformanceTrendPr
                                 type={metric === "successRate" ? "stepAfter" : "linear"}
                                 stroke={color}
                                 strokeWidth={1.6}
-                                dot={{ r: history.length > 20 ? 1.25 : 2, fill: color, strokeWidth: 0 }}
+                                dot={history.length > 60
+                                    ? false
+                                    : {
+                                        r: history.length > 20 ? 1.25 : 2,
+                                        fill: color,
+                                        strokeWidth: 0
+                                    }}
                                 activeDot={{ r: 3, strokeWidth: 0 }}
                                 connectNulls={false}
                                 isAnimationActive={false}

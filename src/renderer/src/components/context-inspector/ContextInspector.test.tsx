@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+    cleanup,
+    render,
+    screen,
+    waitFor,
+    within
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { i18n } from "../../../../i18n/index.ts";
@@ -36,7 +43,8 @@ test("refreshes request performance along with the current session context", asy
                     { step: 4, atMs: 4_000, tokensPerSecond: null, successRate: 0.75, ttftMs: null }
                 ]
             }
-        });
+        })
+        .mockResolvedValue({ systemPrompt: "", messages: [] });
     vi.stubGlobal("jarvix", { getProviderContext });
 
     const inspector = (revision: number) => (
@@ -66,5 +74,44 @@ test("refreshes request performance along with the current session context", asy
     expect(performance.getByRole("figure", { name: "首字延迟趋势" })).toBeTruthy();
     expect(performance.queryByText("暂无趋势数据")).toBeNull();
     expect(getProviderContext).toHaveBeenCalledTimes(2);
-    expect(getProviderContext).toHaveBeenLastCalledWith("session");
+    expect(getProviderContext).toHaveBeenLastCalledWith(
+        "session",
+        "recent100",
+        100
+    );
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "全部" }));
+
+    await waitFor(() => {
+        expect(getProviderContext).toHaveBeenLastCalledWith(
+            "session",
+            "all",
+            1_000
+        );
+    });
+
+    await user.click(screen.getByRole("button", { name: "自定义" }));
+    await waitFor(() => {
+        expect(getProviderContext).toHaveBeenLastCalledWith(
+            "session",
+            "custom",
+            100
+        );
+    });
+
+    const customLimit = screen.getByRole("textbox", {
+        name: "自定义观测条数"
+    });
+    await user.clear(customLimit);
+    await user.type(customLimit, "250");
+    await user.tab();
+
+    await waitFor(() => {
+        expect(getProviderContext).toHaveBeenLastCalledWith(
+            "session",
+            "custom",
+            250
+        );
+    });
 });

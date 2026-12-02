@@ -299,6 +299,16 @@
             "failedTitle": "无法读取上下文",
             "failedDescription": "请确认已配置可用模型，或稍后重试。",
             "emptyMessage": "空消息",
+            "observationRange": {
+                "label": "观测范围",
+                "options": {
+                    "recent100": "近 100 条",
+                    "all": "全部",
+                    "custom": "自定义"
+                },
+                "customLimit": "自定义观测条数",
+                "unit": "条"
+            },
             "usage": {
                 "title": "上下文占用",
                 "tokens": "Token",
@@ -329,7 +339,6 @@
             },
             "performance": {
                 "title": "请求性能",
-                "scope": "当前会话最近 60 次模型请求（不含取消）",
                 "tps": "TPS",
                 "successRate": "成功率",
                 "firstToken": "首字延迟",
@@ -343,6 +352,7 @@
             "timing": {
                 "title": "时间观测",
                 "total": "活跃",
+                "duration": "耗时",
                 "timeline": "活动时间线",
                 "timelineAria": "活动时间线，共 {{duration}}",
                 "empty": "暂无计时数据",

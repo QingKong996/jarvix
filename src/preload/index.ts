@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { IpcRendererEvent } from "electron";
 import type { JarvixBridge, JarvixEventBatch } from "../protocol/ipc.ts";
 import { IPC_CHANNELS } from "../protocol/ipc.ts";
+import { OBSERVATION_RANGE_LIMITS } from "../protocol/provider-context.ts";
 
 const bridge: JarvixBridge = {
     request: (question, sessionId, promptId) => ipcRenderer.invoke(
@@ -96,9 +97,13 @@ const bridge: JarvixBridge = {
     clearGoal: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.sessionGoalClear, sessionId),
     openSession: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.sessionOpen, sessionId),
     releaseSession: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.sessionRelease, sessionId),
-    getProviderContext: (sessionId) => ipcRenderer.invoke(
+    getProviderContext: (
+        sessionId,
+        range = "recent100",
+        limit = OBSERVATION_RANGE_LIMITS.custom
+    ) => ipcRenderer.invoke(
         IPC_CHANNELS.sessionProviderContext,
-        sessionId
+        { sessionId, range, limit }
     ),
     listSessions: () => ipcRenderer.invoke(IPC_CHANNELS.sessionsList),
     listArchivedSessions: () => ipcRenderer.invoke(IPC_CHANNELS.sessionsListArchived),

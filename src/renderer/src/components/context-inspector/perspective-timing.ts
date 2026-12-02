@@ -33,11 +33,12 @@ export type PerspectiveTiming = {
 };
 
 export function perspectiveTimingFor(
-    messages: readonly LlmMessage[]
+    messages: readonly LlmMessage[],
+    requestLimit = Number.POSITIVE_INFINITY
 ): PerspectiveTiming {
     const spans: PerspectiveTimingSpan[] = [];
 
-    for (const message of messages) {
+    for (const message of messagesWithinRequestLimit(messages, requestLimit)) {
         if (message.role === "assistant" && message.timing) {
             for (const span of message.timing.spans) {
                 appendSpan(spans, {
@@ -88,6 +89,30 @@ export function perspectiveTimingFor(
         startedAt,
         endedAt
     };
+}
+
+function messagesWithinRequestLimit(
+    messages: readonly LlmMessage[],
+    limit: number
+): readonly LlmMessage[] {
+    if (!Number.isFinite(limit)) {
+        return messages;
+    }
+    const bounded = Math.max(0, Math.floor(limit));
+    if (bounded === 0) {
+        return [];
+    }
+    let assistantCount = 0;
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+        if (messages[index]?.role !== "assistant") {
+            continue;
+        }
+        assistantCount += 1;
+        if (assistantCount === bounded) {
+            return messages.slice(index);
+        }
+    }
+    return messages;
 }
 
 function appendSpan(

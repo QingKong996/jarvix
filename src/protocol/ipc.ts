@@ -7,7 +7,10 @@ import type { JarvixEvent } from "./event.ts";
 import type { JarvixPathCompletionResult } from "./path-completion.ts";
 import type { PermissionMode } from "./permission.ts";
 import type { JarvixProject } from "./project.ts";
-import type { JarvixProviderContext } from "./provider-context.ts";
+import type {
+    JarvixObservationRange,
+    JarvixProviderContext
+} from "./provider-context.ts";
 import type { ModelCatalog, ModelDefinition, ProviderModelSyncRequest } from "./providers.ts";
 import type {
     JarvixGoal,
@@ -119,7 +122,11 @@ export type JarvixBridge = {
     clearGoal(sessionId: string): Promise<void>;
     openSession(sessionId: string): Promise<JarvixSession | null>;
     releaseSession(sessionId: string): Promise<boolean>;
-    getProviderContext(sessionId: string): Promise<JarvixProviderContext>;
+    getProviderContext(
+        sessionId: string,
+        range?: JarvixObservationRange,
+        limit?: number
+    ): Promise<JarvixProviderContext>;
     listSessions(): Promise<JarvixSessionSummary[]>;
     listArchivedSessions(): Promise<JarvixSessionSummary[]>;
     reorderSessions(sessionIds: string[]): Promise<void>;

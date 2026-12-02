@@ -301,6 +301,16 @@
             "failedTitle": "Could not read context",
             "failedDescription": "Check that a model is configured, then try again.",
             "emptyMessage": "Empty message",
+            "observationRange": {
+                "label": "Observation range",
+                "options": {
+                    "recent100": "Latest 100",
+                    "all": "All",
+                    "custom": "Custom"
+                },
+                "customLimit": "Custom observation limit",
+                "unit": "items"
+            },
             "usage": {
                 "title": "Context usage",
                 "tokens": "Tokens",
@@ -332,7 +342,6 @@
             },
             "performance": {
                 "title": "Request performance",
-                "scope": "Last 60 model requests in this session, excluding cancellations",
                 "tps": "TPS",
                 "successRate": "Success rate",
                 "firstToken": "First-token latency",
@@ -346,6 +355,7 @@
             "timing": {
                 "title": "Time observation",
                 "total": "Active",
+                "duration": "Duration",
                 "timeline": "Activity timeline",
                 "timelineAria": "Activity timeline, {{duration}} total",
                 "empty": "No timing data yet",

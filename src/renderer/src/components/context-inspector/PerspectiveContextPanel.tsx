@@ -1,5 +1,6 @@
 import { useMemo, type CSSProperties } from "react";
 import { Gauge } from "lucide-react";
+import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { useTranslation } from "react-i18next";
 import {
     Area,
@@ -103,51 +104,103 @@ export function PerspectiveContextPanel({
                     <span className="text-muted-foreground"> / {limit}</span>
                 </span>
             </div>
-            <div
-                role="progressbar"
-                aria-label={t("rightSidebar.context.usage.occupancyAria", {
-                    percent: percentage,
-                    used,
-                    limit
-                })}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={ratio === null
-                    ? 0
-                    : Math.min(100, Math.round(ratio * 100))}
-                className="mt-1.5 h-2 overflow-hidden rounded-full bg-surface-subtle"
-            >
-                {parts.length > 0 ? (
-                    <span className="flex h-full">
-                        {parts.map((part) => (
-                            <span
-                                key={part.kind}
-                                className="context-width context-background h-full"
-                                style={{
-                                    "--context-width": hasUsage
-                                        ? `${Math.min(
-                                            100,
-                                            part.tokens / usage.contextWindow * 100
-                                        )}%`
-                                        : `${part.share * 100}%`,
-                                    "--context-color": CONTEXT_COLORS[part.kind]
-                                } as CSSProperties}
-                            />
-                        ))}
-                    </span>
-                ) : (
-                    <span
-                        className={`context-width block h-full rounded-full transition-width ${
-                            ratio === null ? "" : usageBarTone(ratio)
-                        }`}
-                        style={{
-                            "--context-width": ratio === null
-                                ? "0%"
-                                : `${Math.min(100, ratio * 100)}%`
-                        } as CSSProperties}
-                    />
-                )}
-            </div>
+            <TooltipPrimitive.Provider delayDuration={150}>
+                <TooltipPrimitive.Root>
+                    <TooltipPrimitive.Trigger asChild>
+                        <div
+                            role="progressbar"
+                            tabIndex={0}
+                            aria-label={t("rightSidebar.context.usage.occupancyAria", {
+                                percent: percentage,
+                                used,
+                                limit
+                            })}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-valuenow={ratio === null
+                                ? 0
+                                : Math.min(100, Math.round(ratio * 100))}
+                            className="mt-1.5 h-2 overflow-hidden rounded-full bg-surface-subtle outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+                        >
+                            {parts.length > 0 ? (
+                                <span className="flex h-full">
+                                    {parts.map((part) => (
+                                        <span
+                                            key={part.kind}
+                                            className="context-width context-background h-full"
+                                            style={{
+                                                "--context-width": hasUsage
+                                                    ? `${Math.min(
+                                                        100,
+                                                        part.tokens / usage.contextWindow * 100
+                                                    )}%`
+                                                    : `${part.share * 100}%`,
+                                                "--context-color": CONTEXT_COLORS[part.kind]
+                                            } as CSSProperties}
+                                        />
+                                    ))}
+                                </span>
+                            ) : (
+                                <span
+                                    className={`context-width block h-full rounded-full transition-width ${
+                                        ratio === null ? "" : usageBarTone(ratio)
+                                    }`}
+                                    style={{
+                                        "--context-width": ratio === null
+                                            ? "0%"
+                                            : `${Math.min(100, ratio * 100)}%`
+                                    } as CSSProperties}
+                                />
+                            )}
+                        </div>
+                    </TooltipPrimitive.Trigger>
+                    <TooltipPrimitive.Portal>
+                        <TooltipPrimitive.Content
+                            side="top"
+                            sideOffset={6}
+                            collisionPadding={8}
+                            className="z-50 min-w-48 rounded-lg border border-border-strong bg-popover px-2.5 py-2 text-tiny shadow-lg"
+                        >
+                            <div className="flex items-baseline justify-between gap-3 tabular-nums">
+                                <span className="text-muted-foreground">
+                                    {t("rightSidebar.context.usage.tokens")}
+                                </span>
+                                <span className="font-medium text-foreground">
+                                    {used} / {limit}
+                                </span>
+                            </div>
+                            {parts.length > 0 ? (
+                                <div className="mt-1.5 space-y-1">
+                                    {parts.map((part) => (
+                                        <div
+                                            key={part.kind}
+                                            className="flex items-center gap-1.5 tabular-nums"
+                                        >
+                                            <span
+                                                className="context-background size-1.5 shrink-0 rounded-full"
+                                                style={{
+                                                    "--context-color": CONTEXT_COLORS[part.kind]
+                                                } as CSSProperties}
+                                            />
+                                            <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                                                {t(
+                                                    `rightSidebar.context.breakdown.kinds.${part.kind}`
+                                                )}
+                                            </span>
+                                            <span className="shrink-0 text-foreground">
+                                                {formatInteger(part.tokens, locale)}
+                                            </span>
+                                            <span className="w-8 shrink-0 text-right text-muted-foreground">
+                                                {formatPercent(part.share, locale)}
+                                            </span>
+                                        </div>
+                                    ))}
+                                </div>
+                            ) : null}
+                        </TooltipPrimitive.Content>
+                    </TooltipPrimitive.Portal>
+                </TooltipPrimitive.Root>
+            </TooltipPrimitive.Provider>
 
             {parts.length > 0 ? (
                 <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1">
