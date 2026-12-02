@@ -56,20 +56,47 @@ function renderDialog(
     );
 }
 
-test("requires a name and at least one working directory", async () => {
+test("fills the project name from the first selected directory", async () => {
     const user = userEvent.setup();
-    pickWorkingDirectories.mockResolvedValue(["C:\\work\\jarvix"]);
+    pickWorkingDirectories.mockResolvedValue([
+        "C:\\work\\jarvix",
+        "C:\\work\\another"
+    ]);
     renderDialog(vi.fn(async () => null));
 
     const createButton = screen.getByTestId("project-create") as HTMLButtonElement;
     expect(createButton.disabled).toBe(true);
 
-    await user.type(screen.getByTestId("project-name"), "Jarvix");
-    expect(createButton.disabled).toBe(true);
-
     await user.click(screen.getByTestId("project-add-directories"));
     await screen.findByText("C:\\work\\jarvix");
+
+    expect((screen.getByTestId("project-name") as HTMLInputElement).value)
+        .toBe("jarvix");
     expect(createButton.disabled).toBe(false);
+});
+
+test("uses the first directory name when the project name is cleared", async () => {
+    const user = userEvent.setup();
+    const onCreate = vi.fn(async () => ({
+        type: "project" as const,
+        version: 1,
+        id: "project-1",
+        name: "jarvix",
+        workingDirectories: ["C:\\work\\jarvix"],
+        createdAt: 1_000
+    }));
+    pickWorkingDirectories.mockResolvedValue(["C:\\work\\jarvix"]);
+    renderDialog(onCreate);
+
+    await user.click(screen.getByTestId("project-add-directories"));
+    const nameInput = screen.getByTestId("project-name") as HTMLInputElement;
+    await user.clear(nameInput);
+    await user.click(screen.getByTestId("project-create"));
+
+    await waitFor(() => {
+        expect(onCreate).toHaveBeenCalledWith("jarvix", ["C:\\work\\jarvix"]);
+        expect(nameInput.value).toBe("jarvix");
+    });
 });
 
 test("trims the project name and submits selected directories", async () => {

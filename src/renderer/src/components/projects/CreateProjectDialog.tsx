@@ -14,6 +14,7 @@ import {
     DialogTitle
 } from "../ui/dialog.tsx";
 import { Input } from "../ui/input.tsx";
+import { projectNameFromPath } from "./project-name.ts";
 
 type CreateProjectDialogProps = {
     open: boolean;
@@ -44,7 +45,14 @@ export function CreateProjectDialog({ open, onOpenChange, onCreate }: CreateProj
         }
         try {
             const selected = await bridge.pickWorkingDirectories();
-            setWorkingDirectories((current) => [...new Set([...current, ...selected])]);
+            if (selected.length === 0) {
+                return;
+            }
+            const next = [...new Set([...workingDirectories, ...selected])];
+            setWorkingDirectories(next);
+            setName((current) => (
+                current.trim() || projectNameFromPath(next[0] ?? "")
+            ));
             setError("");
         } catch {
             setError(t("projects.chooseDirectoryFailed"));
@@ -53,14 +61,21 @@ export function CreateProjectDialog({ open, onOpenChange, onCreate }: CreateProj
 
     async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
         event.preventDefault();
-        if (saving || name.trim().length === 0 || workingDirectories.length === 0) {
+        if (saving || workingDirectories.length === 0) {
+            return;
+        }
+        const resolvedName = name.trim() || projectNameFromPath(workingDirectories[0] ?? "");
+        if (!resolvedName) {
             return;
         }
 
         setSaving(true);
         setError("");
+        if (!name.trim()) {
+            setName(resolvedName);
+        }
         try {
-            const project = await onCreate(name.trim(), workingDirectories);
+            const project = await onCreate(resolvedName, workingDirectories);
             if (project) {
                 onOpenChange(false);
             } else {
@@ -150,7 +165,7 @@ export function CreateProjectDialog({ open, onOpenChange, onCreate }: CreateProj
                         </DialogClose>
                         <Button
                             type="submit"
-                            disabled={saving || name.trim().length === 0 || workingDirectories.length === 0}
+                            disabled={saving || workingDirectories.length === 0}
                             data-testid="project-create"
                         >
                             <Plus />
