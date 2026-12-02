@@ -28,26 +28,17 @@ export function createProject(
     directory = defaultProjectDirectory()
 ): JarvixProject {
     const input = createProjectInputSchema.parse({ name, workingDirectories });
+    const now = Date.now();
     const project = jarvixProjectSchema.parse({
         type: "project",
         version: PROJECT_FORMAT_VERSION,
         id: randomUUID(),
         name: input.name,
         workingDirectories: normalizeWorkingDirectories(input.workingDirectories),
-        createdAt: Date.now()
+        createdAt: now,
+        sortOrder: now
     });
-    const contents = serializeProject(project);
-    if (Buffer.byteLength(contents, "utf8") > MAX_PROJECT_FILE_BYTES) {
-        throw new Error(
-            `Project file exceeds the safe size limit of ${MAX_PROJECT_FILE_BYTES} bytes`
-        );
-    }
-
-    mkdirSync(directory, { recursive: true });
-    writeFileSync(projectFile(project.id, directory), contents, {
-        encoding: "utf8",
-        mode: PROJECT_FILE_MODE
-    });
+    writeProject(project, directory);
     return project;
 }
 
@@ -97,7 +88,35 @@ export function listProjects(directory = defaultProjectDirectory()): JarvixProje
         }
     }
 
-    return projects.sort((left, right) => right.createdAt - left.createdAt);
+    return projects.sort(compareProjects);
+}
+
+/** Persist a complete project order, newest or manually placed first. */
+export function reorderProjects(
+    projectIds: readonly string[],
+    directory = defaultProjectDirectory()
+): void {
+    const ids = projectIds.map((id) => assertStorageId(id, "project"));
+    if (new Set(ids).size !== ids.length) {
+        throw new Error("Project order contains duplicate ids");
+    }
+
+    const projects = listProjects(directory);
+    const projectsById = new Map(projects.map((project) => [project.id, project]));
+    if (
+        ids.length !== projects.length ||
+        projects.some((project) => !ids.includes(project.id))
+    ) {
+        throw new Error("Project order must include every project exactly once");
+    }
+
+    const base = Date.now();
+    ids.forEach((id, index) => {
+        writeProject({
+            ...projectsById.get(id)!,
+            sortOrder: base - index
+        }, directory);
+    });
 }
 
 function defaultProjectDirectory(): string {
@@ -114,6 +133,29 @@ function normalizeWorkingDirectories(workingDirectories: readonly string[]): str
 
 function serializeProject(project: JarvixProject): string {
     return `${JSON.stringify(project)}\n`;
+}
+
+function writeProject(project: JarvixProject, directory: string): void {
+    const contents = serializeProject(project);
+    if (Buffer.byteLength(contents, "utf8") > MAX_PROJECT_FILE_BYTES) {
+        throw new Error(
+            `Project file exceeds the safe size limit of ${MAX_PROJECT_FILE_BYTES} bytes`
+        );
+    }
+
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(projectFile(project.id, directory), contents, {
+        encoding: "utf8",
+        mode: PROJECT_FILE_MODE
+    });
+}
+
+function compareProjects(left: JarvixProject, right: JarvixProject): number {
+    return (
+        (right.sortOrder ?? right.createdAt) - (left.sortOrder ?? left.createdAt) ||
+        right.createdAt - left.createdAt ||
+        left.id.localeCompare(right.id)
+    );
 }
 
 function parseProject(value: unknown): JarvixProject | null {

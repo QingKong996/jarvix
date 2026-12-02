@@ -76,6 +76,8 @@ export function App() {
         unarchiveSession,
         deleteSession,
         moveSessionToProject,
+        reorderProjects,
+        reorderSessions,
         selectSession,
         forkSession,
         send,
@@ -272,6 +274,8 @@ export function App() {
                                 onNewProject={openCreateProject}
                                 onNewSession={startNewSession}
                                 onMoveSession={moveSessionToProject}
+                                onReorderProjects={reorderProjects}
+                                onReorderSessions={reorderSessions}
                                 onRenameSession={renameSession}
                                 onAutoNameSession={autoNameSession}
                                 onArchiveSession={archiveSession}

@@ -55,6 +55,10 @@ const bridge: JarvixBridge = {
         IPC_CHANNELS.projectCreate,
         { name, workingDirectories }
     ),
+    reorderProjects: (projectIds) => ipcRenderer.invoke(
+        IPC_CHANNELS.projectReorder,
+        projectIds
+    ),
     listProjects: () => ipcRenderer.invoke(IPC_CHANNELS.projectsList),
     pickWorkingDirectories: () => ipcRenderer.invoke(IPC_CHANNELS.pickWorkingDirectories),
     pickWorkingDirectory: () => ipcRenderer.invoke(IPC_CHANNELS.pickWorkingDirectory),
@@ -97,7 +101,11 @@ const bridge: JarvixBridge = {
         sessionId
     ),
     listSessions: () => ipcRenderer.invoke(IPC_CHANNELS.sessionsList),
-    listArchivedSessions: () => ipcRenderer.invoke(IPC_CHANNELS.sessionsListArchived)
+    listArchivedSessions: () => ipcRenderer.invoke(IPC_CHANNELS.sessionsListArchived),
+    reorderSessions: (sessionIds) => ipcRenderer.invoke(
+        IPC_CHANNELS.sessionsReorder,
+        sessionIds
+    )
 };
 
 contextBridge.exposeInMainWorld("jarvix", bridge);

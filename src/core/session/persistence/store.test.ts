@@ -32,6 +32,7 @@ import {
     listArchivedSessionSummaries,
     listSessionSummaries,
     loadSession,
+    reorderSessions,
     sessionFile,
     updateSessionContext,
     updateSessionGoal,
@@ -516,6 +517,7 @@ test("listSessionSummaries reads names from headers without loading messages", (
         "id",
         "name",
         "projectId",
+        "sortOrder",
         "status",
         "updatedAt"
     ]);
@@ -743,10 +745,11 @@ test("deleteSession permanently removes the session file", () => {
     expect(() => deleteSession(session.meta.id, directory)).toThrow("Session not found");
 });
 
-test("listSessionSummaries sorts by the last message timestamp", () => {
+test("listSessionSummaries follows persisted order instead of message updates", () => {
     const directory = join(base, "message-sort");
     const older = createSession({ projectId: PROJECT_ID }, "Older activity", directory);
     const newer = createSession({ projectId: PROJECT_ID }, "Newer activity", directory);
+    reorderSessions([older.meta.id, newer.meta.id], directory);
     appendSessionMessage(older.meta.id, {
         ...userMessage,
         timestamp: 1_700_000_100_000
@@ -756,14 +759,39 @@ test("listSessionSummaries sorts by the last message timestamp", () => {
         timestamp: 1_700_000_200_000
     }, directory);
 
-    const past = new Date(Date.now() - 120_000);
-    const future = new Date(Date.now() + 120_000);
-    utimesSync(sessionFile(older.meta.id, directory), future, future);
-    utimesSync(sessionFile(newer.meta.id, directory), past, past);
-
     const summaries = listSessionSummaries(directory);
-    expect(summaries.map((summary) => summary.id)).toEqual([newer.meta.id, older.meta.id]);
-    expect(summaries.map((summary) => summary.updatedAt)).toEqual([1_700_000_200_000, 1_700_000_100_000]);
+    expect(summaries.map((summary) => summary.id)).toEqual([older.meta.id, newer.meta.id]);
+    expect(summaries.map((summary) => summary.updatedAt)).toEqual([1_700_000_100_000, 1_700_000_200_000]);
+
+    reorderSessions([newer.meta.id, older.meta.id], directory);
+    expect(listSessionSummaries(directory).map((summary) => summary.id))
+        .toEqual([newer.meta.id, older.meta.id]);
+});
+
+test("new sessions sort by creation order and stay put after message updates", () => {
+    const directory = join(base, "creation-sort");
+    const clock = vi.spyOn(Date, "now")
+        .mockReturnValueOnce(1_000)
+        .mockReturnValueOnce(2_000);
+    let first!: ReturnType<typeof createSession>;
+    let second!: ReturnType<typeof createSession>;
+    try {
+        first = createSession({ projectId: PROJECT_ID }, "First", directory);
+        second = createSession({ projectId: PROJECT_ID }, "Second", directory);
+    } finally {
+        clock.mockRestore();
+    }
+
+    expect(listSessionSummaries(directory).map((summary) => summary.id))
+        .toEqual([second.meta.id, first.meta.id]);
+
+    appendSessionMessage(first.meta.id, {
+        ...userMessage,
+        timestamp: 9_000
+    }, directory);
+
+    expect(listSessionSummaries(directory).map((summary) => summary.id))
+        .toEqual([second.meta.id, first.meta.id]);
 });
 
 test("listSessionSummaries finds a last message larger than the tail chunk", () => {

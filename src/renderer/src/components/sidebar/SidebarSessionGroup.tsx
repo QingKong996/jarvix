@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useDroppable } from "@dnd-kit/core";
+import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { ChevronRight, Folder, Inbox, Plus, Settings2 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useTranslation } from "react-i18next";
@@ -17,6 +17,8 @@ type SidebarSessionGroupProps = {
     activeSessionId: string | null;
     runningSessionIds: ReadonlySet<string>;
     busy: boolean;
+    projectDragging: boolean;
+    projectDropGap?: "before" | "after";
     onSelectSession(sessionId: string): void;
     onNewSession(projectId?: string | null): void;
     onRenameSession(session: JarvixSessionSummary): void;
@@ -31,6 +33,8 @@ export function SidebarSessionGroup({
     activeSessionId,
     runningSessionIds,
     busy,
+    projectDragging,
+    projectDropGap,
     onSelectSession,
     onNewSession,
     onRenameSession,
@@ -44,7 +48,17 @@ export function SidebarSessionGroup({
     const projectId = group.project?.id ?? null;
     const { setNodeRef, isOver } = useDroppable({
         id: dropTargetId(projectId),
-        data: { projectId }
+        data: { type: "group", projectId }
+    });
+    const {
+        attributes: projectAttributes,
+        listeners: projectListeners,
+        setNodeRef: setProjectNodeRef,
+        isDragging
+    } = useDraggable({
+        id: `project-drag:${projectId ?? "temporary"}`,
+        data: group.project ? { type: "project", project: group.project } : {},
+        disabled: !group.project || busy
     });
     const label = group.project?.name ?? t("projects.temporary");
     const GroupIcon = group.project ? Folder : Inbox;
@@ -54,17 +68,34 @@ export function SidebarSessionGroup({
             <section
                 ref={setNodeRef}
                 data-project-group={projectId ?? "temporary"}
+                data-project-draggable={group.project ? "true" : undefined}
                 className={cn(
                     "relative rounded-xl transition-colors",
-                    isOver && "z-10 bg-accent/60 ring-1 ring-foreground/25"
+                    isOver && !projectDragging && "z-10 bg-accent/60 ring-1 ring-foreground/25",
+                    isDragging && "opacity-35"
                 )}
             >
+                {projectDropGap ? (
+                    <span
+                        aria-hidden="true"
+                        className={cn(
+                            "pointer-events-none absolute right-2 left-2 z-20 h-0.5 rounded-full bg-foreground/45",
+                            projectDropGap === "before" ? "top-0" : "bottom-0"
+                        )}
+                    />
+                ) : null}
                 <div className="flex items-center gap-0.5">
                     <CollapsibleTrigger asChild>
                         <button
+                            ref={group.project ? setProjectNodeRef : undefined}
                             type="button"
-                            className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-left text-sm font-medium text-foreground outline-none transition-colors hover:bg-accent/70 focus-visible:ring-2 focus-visible:ring-ring/25"
+                            className={cn(
+                                "flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-left text-sm font-medium text-foreground outline-none transition-colors hover:bg-accent/70 focus-visible:ring-2 focus-visible:ring-ring/25",
+                                group.project && "cursor-grab active:cursor-grabbing"
+                            )}
                             title={label}
+                            {...(group.project ? projectAttributes : {})}
+                            {...(group.project ? projectListeners : {})}
                         >
                             <motion.span
                                 aria-hidden="true"

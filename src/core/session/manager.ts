@@ -38,6 +38,7 @@ import {
     listArchivedSessionSummaries,
     listSessionSummaries,
     loadSession,
+    reorderSessions as reorderStoredSessions,
     readSessionNamingContext,
     updateSessionContext,
     updateSessionName,
@@ -133,6 +134,17 @@ export class SessionManager {
 
     listArchivedSummaries(): JarvixSessionSummary[] {
         return listArchivedSessionSummaries();
+    }
+
+    reorder(ids: readonly string[]): void {
+        const metas = reorderStoredSessions(ids);
+        for (const meta of metas) {
+            const session = this.sessions.get(meta.id);
+            if (session) {
+                session.meta.sortOrder = meta.sortOrder;
+            }
+        }
+        this.logger.info("Sessions reordered", { sessionCount: ids.length });
     }
 
     listLoaded(): readonly Session[] {

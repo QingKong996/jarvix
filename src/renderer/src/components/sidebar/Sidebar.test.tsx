@@ -76,6 +76,8 @@ function renderSidebar(
                 onNewProject={vi.fn()}
                 onNewSession={vi.fn()}
                 onMoveSession={vi.fn()}
+                onReorderProjects={vi.fn()}
+                onReorderSessions={vi.fn()}
                 onRenameSession={vi.fn(async () => true)}
                 onAutoNameSession={vi.fn(async () => true)}
                 onArchiveSession={vi.fn(async () => true)}

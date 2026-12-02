@@ -59,6 +59,8 @@ const workingDirectoriesSchema = z.array(z.string())
     .transform((values) => [...new Set(values)])
     .refine((values) => values.every((item) => isAbsolute(item)))
     .default([]);
+const projectOrderSchema = z.array(z.string().min(1)).max(1_000);
+const sessionOrderSchema = z.array(z.string().min(1)).max(10_000);
 
 function elapsedMs(startedAt: number): number {
     return Math.round((performance.now() - startedAt) * 10) / 10;
@@ -210,6 +212,13 @@ export function registerIpc(dependencies: IpcDependencies): void {
         return jarvix.createProject(project.name, project.workingDirectories);
     });
 
+    handle(IPC_CHANNELS.projectReorder, (projectIds: unknown) => {
+        jarvix.reorderProjects(
+            parseWith(projectOrderSchema, projectIds, "Invalid project order")
+                .map((id) => assertStorageId(id, "project"))
+        );
+    });
+
     handle(IPC_CHANNELS.projectsList, () => jarvix.listProjects());
 
     handle(IPC_CHANNELS.pickWorkingDirectories, async () => {
@@ -331,4 +340,11 @@ export function registerIpc(dependencies: IpcDependencies): void {
     handle(IPC_CHANNELS.sessionsList, () => jarvix.listSessions());
 
     handle(IPC_CHANNELS.sessionsListArchived, () => jarvix.listArchivedSessions());
+
+    handle(IPC_CHANNELS.sessionsReorder, (sessionIds: unknown) => {
+        jarvix.reorderSessions(
+            parseWith(sessionOrderSchema, sessionIds, "Invalid session order")
+                .map((id) => assertStorageId(id, "session"))
+        );
+    });
 }
