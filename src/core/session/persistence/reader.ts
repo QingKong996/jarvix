@@ -8,7 +8,6 @@ import {
     type Stats
 } from "node:fs";
 import { join } from "node:path";
-import { StringDecoder } from "node:string_decoder";
 import type { LlmMessage } from "../../../protocol/llm.ts";
 import type {
     JarvixSession,
@@ -49,49 +48,43 @@ export function loadSession(
     directory = defaultSessionDirectory()
 ): JarvixSession | null {
     const file = sessionFile(id, directory);
-    let descriptor: number;
+    let meta = readSessionSidecarMeta(file);
+    const messages: LlmMessage[] = [];
+    let messageOrdinal = 0;
     try {
-        descriptor = openSync(file, "r");
+        for (const record of readRecords(file)) {
+            if (!meta) {
+                meta = parseSessionMeta(record);
+            } else if (isSessionMessage(record)) {
+                assignMessageRecordId(record.message, record.id ?? `legacy:${messageOrdinal}`);
+                messageOrdinal += 1;
+                messages.push(record.message);
+            } else if (isSessionCompactRecord(record)) {
+                applyCompaction(messages, record);
+            }
+        }
     } catch {
         return null;
     }
+    return meta?.id === id ? { meta, messages } : null;
+}
 
-    const state: { meta: JarvixSessionMeta | null } = {
-        meta: readSessionSidecarMeta(file)
-    };
-    const messages: LlmMessage[] = [];
-    let messageOrdinal = 0;
+function* readRecords(
+    file: string,
+    byteLimit = Infinity,
+    chunkSize = SESSION_LOAD_CHUNK_SIZE
+): Generator<unknown> {
+    const descriptor = openSync(file, "r");
     const pending: Buffer[] = [];
-    const consume = (line: Buffer): void => {
-        const record = parseRecord(line.toString("utf8"));
-        if (record === undefined) {
-            return;
-        }
-        if (!state.meta) {
-            state.meta = parseSessionMeta(record);
-            return;
-        }
-        if (isSessionMessage(record)) {
-            assignMessageRecordId(
-                record.message,
-                record.id ?? `legacy:${messageOrdinal}`
-            );
-            messageOrdinal += 1;
-            messages.push(record.message);
-            return;
-        }
-        if (isSessionCompactRecord(record)) {
-            applyCompaction(messages, record);
-        }
-    };
-
     try {
-        const buffer = Buffer.allocUnsafe(SESSION_LOAD_CHUNK_SIZE);
-        while (true) {
-            const bytesRead = readSync(descriptor, buffer, 0, buffer.length, null);
+        const buffer = Buffer.allocUnsafe(chunkSize);
+        let bytesRemaining = byteLimit;
+        while (bytesRemaining > 0) {
+            const bytesRead = readSync(descriptor, buffer, 0, Math.min(buffer.length, bytesRemaining), null);
             if (bytesRead === 0) {
                 break;
             }
+            bytesRemaining -= bytesRead;
             const chunk = buffer.subarray(0, bytesRead);
             let start = 0;
             while (start < bytesRead) {
@@ -100,26 +93,19 @@ export function loadSession(
                     pending.push(Buffer.from(chunk.subarray(start)));
                     break;
                 }
-                if (pending.length === 0) {
-                    consume(chunk.subarray(start, newline));
-                } else {
-                    pending.push(chunk.subarray(start, newline));
-                    consume(Buffer.concat(pending));
-                    pending.length = 0;
-                }
+                const part = chunk.subarray(start, newline);
+                const line = pending.length === 0 ? part : Buffer.concat([...pending, part]);
+                pending.length = 0;
+                yield parseRecord(line.toString("utf8"));
                 start = newline + 1;
             }
         }
-        if (pending.length > 0) {
-            consume(Buffer.concat(pending));
+        if (pending.length > 0 && (bytesRemaining > 0 || fstatSync(descriptor).size <= byteLimit)) {
+            yield parseRecord(Buffer.concat(pending).toString("utf8"));
         }
-    } catch {
-        return null;
     } finally {
         closeSync(descriptor);
     }
-
-    return state.meta?.id === id ? { meta: state.meta, messages } : null;
 }
 
 function applyCompaction(
@@ -249,52 +235,14 @@ function readSessionSidecarMeta(file: string): JarvixSessionMeta | null {
 }
 
 function readFirstRecord(file: string): unknown {
-    let descriptor: number;
     try {
-        descriptor = openSync(file, "r");
-    } catch {
-        return null;
-    }
-
-    try {
-        const buffer = Buffer.allocUnsafe(SESSION_HEADER_CHUNK_SIZE);
-        const decoder = new StringDecoder("utf8");
-        let header = "";
-        let headerBytes = 0;
-        while (true) {
-            const remaining = SESSION_HEADER_MAX_BYTES - headerBytes;
-            if (remaining === 0) {
-                if (fstatSync(descriptor).size <= headerBytes) {
-                    header += decoder.end();
-                    break;
-                }
-                return null;
-            }
-            const bytes = readSync(
-                descriptor,
-                buffer,
-                0,
-                Math.min(buffer.length, remaining),
-                null
-            );
-            if (bytes === 0) {
-                header += decoder.end();
-                break;
-            }
-            headerBytes += bytes;
-            header += decoder.write(buffer.subarray(0, bytes));
-            const newline = header.indexOf("\n");
-            if (newline !== -1) {
-                header = header.slice(0, newline);
-                break;
-            }
+        for (const record of readRecords(file, SESSION_HEADER_MAX_BYTES, SESSION_HEADER_CHUNK_SIZE)) {
+            return record;
         }
-        return parseRecord(header);
     } catch {
         return null;
-    } finally {
-        closeSync(descriptor);
     }
+    return null;
 }
 
 function readSessionSummary(
@@ -360,149 +308,63 @@ function statsIfExists(file: string): Stats | undefined {
 }
 
 function readLastMessageTimestamp(file: string): number | null {
-    let descriptor: number;
+    let descriptor: number | undefined;
+    const pending: Buffer[] = [];
     try {
         descriptor = openSync(file, "r");
-    } catch {
-        return null;
-    }
-
-    try {
-        const size = fstatSync(descriptor).size;
-        const chunks: Array<{ start: number; buffer: Buffer }> = [];
-        let loadedStart = size;
-        let lineEnd = size;
-        while (true) {
-            let separator = findPreviousNewline(chunks, lineEnd);
-            while (separator === null && loadedStart > 0) {
-                const length = Math.min(SESSION_TAIL_CHUNK_SIZE, loadedStart);
-                loadedStart -= length;
-                const chunk = Buffer.allocUnsafe(length);
-                readSync(descriptor, chunk, 0, length, loadedStart);
-                chunks.unshift({ start: loadedStart, buffer: chunk });
-                separator = findPreviousNewline([chunks[0]!], lineEnd);
-            }
-
-            const lineStart = separator === null ? 0 : separator + 1;
-            if (lineEnd > lineStart) {
-                const record = parseRecord(
-                    bufferRange(chunks, lineStart, lineEnd).toString("utf8")
-                );
-                if (isSessionMessage(record)) {
-                    return record.message.timestamp;
-                }
-                if (isSessionCompactRecord(record)) {
-                    return record.message.timestamp;
-                }
-            }
-            if (separator === null) {
+        let offset = fstatSync(descriptor).size;
+        while (offset > 0) {
+            const length = Math.min(SESSION_TAIL_CHUNK_SIZE, offset);
+            offset -= length;
+            const chunk = Buffer.allocUnsafe(length);
+            if (readSync(descriptor, chunk, 0, length, offset) !== length) {
                 return null;
             }
-            lineEnd = separator;
+            let end = length;
+            while (end > 0) {
+                const newline = chunk.lastIndexOf(0x0a, end - 1);
+                pending.push(chunk.subarray(newline + 1, end));
+                if (newline === -1 && offset > 0) {
+                    break;
+                }
+                const record = parseRecord(joinTailLine(pending).toString("utf8"));
+                pending.length = 0;
+                if (isSessionMessage(record) || isSessionCompactRecord(record)) {
+                    return record.message.timestamp;
+                }
+                end = newline;
+            }
         }
+        return null;
     } catch {
         return null;
     } finally {
-        closeSync(descriptor);
+        if (descriptor !== undefined) {
+            closeSync(descriptor);
+        }
     }
+}
+
+function joinTailLine(parts: readonly Buffer[]): Buffer {
+    if (parts.length === 1) return parts[0]!;
+    const line = Buffer.allocUnsafe(parts.reduce((size, part) => size + part.length, 0));
+    let offset = line.length;
+    for (const part of parts) {
+        offset -= part.length;
+        part.copy(line, offset);
+    }
+    return line;
 }
 
 function readFirstUserPrompt(file: string): string | null {
-    let descriptor: number;
     try {
-        descriptor = openSync(file, "r");
-    } catch {
-        return null;
-    }
-
-    const pending: Buffer[] = [];
-    const consume = (line: Buffer): string | null => {
-        const record = parseRecord(line.toString("utf8"));
-        if (!isSessionMessage(record) || record.message.role !== "user") {
-            return null;
-        }
-        return record.message.context === undefined
-            ? record.message.content
-            : null;
-    };
-
-    try {
-        const buffer = Buffer.allocUnsafe(SESSION_LOAD_CHUNK_SIZE);
-        while (true) {
-            const bytesRead = readSync(descriptor, buffer, 0, buffer.length, null);
-            if (bytesRead === 0) {
-                break;
-            }
-            const chunk = buffer.subarray(0, bytesRead);
-            let start = 0;
-            while (start < bytesRead) {
-                const newline = chunk.indexOf(0x0a, start);
-                if (newline === -1) {
-                    pending.push(Buffer.from(chunk.subarray(start)));
-                    break;
-                }
-                let prompt: string | null;
-                if (pending.length === 0) {
-                    prompt = consume(chunk.subarray(start, newline));
-                } else {
-                    pending.push(chunk.subarray(start, newline));
-                    prompt = consume(Buffer.concat(pending));
-                    pending.length = 0;
-                }
-                if (prompt !== null) {
-                    return prompt;
-                }
-                start = newline + 1;
+        for (const record of readRecords(file)) {
+            if (isSessionMessage(record) && record.message.role === "user" && record.message.context === undefined) {
+                return record.message.content;
             }
         }
-        return pending.length > 0 ? consume(Buffer.concat(pending)) : null;
     } catch {
         return null;
-    } finally {
-        closeSync(descriptor);
-    }
-}
-
-function findPreviousNewline(
-    chunks: ReadonlyArray<{ start: number; buffer: Buffer }>,
-    before: number
-): number | null {
-    for (let index = chunks.length - 1; index >= 0; index -= 1) {
-        const chunk = chunks[index]!;
-        const end = Math.min(chunk.start + chunk.buffer.length, before);
-        if (end <= chunk.start) {
-            continue;
-        }
-        const newline = chunk.buffer.lastIndexOf(0x0a, end - chunk.start - 1);
-        if (newline >= 0) {
-            return chunk.start + newline;
-        }
     }
     return null;
-}
-
-function bufferRange(
-    chunks: ReadonlyArray<{ start: number; buffer: Buffer }>,
-    start: number,
-    end: number
-): Buffer {
-    const result = Buffer.allocUnsafe(end - start);
-    let offset = 0;
-    for (const chunk of chunks) {
-        const chunkEnd = chunk.start + chunk.buffer.length;
-        const overlapStart = Math.max(start, chunk.start);
-        const overlapEnd = Math.min(end, chunkEnd);
-        if (overlapStart >= overlapEnd) {
-            continue;
-        }
-        const length = overlapEnd - overlapStart;
-        chunk.buffer.copy(
-            result,
-            offset,
-            overlapStart - chunk.start,
-            overlapEnd - chunk.start
-        );
-        offset += length;
-    }
-    return result;
 }

@@ -1,5 +1,5 @@
-import { Eye, EyeOff, Minus, Plus, RefreshCw } from "lucide-react";
-import type { FormEvent } from "react";
+import { Minus, Plus, RefreshCw } from "lucide-react";
+import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import {
     PROVIDER_PROTOCOLS,
@@ -10,6 +10,7 @@ import { FormField } from "../../common/FormField.tsx";
 import { Button } from "../../ui/button.tsx";
 import { Input } from "../../ui/input.tsx";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../ui/select.tsx";
+import { ApiKeyInput } from "../ApiKeyInput.tsx";
 
 type ProviderConfigFormProps = {
     formId: string;
@@ -19,9 +20,7 @@ type ProviderConfigFormProps = {
     modelPanelOpen: boolean;
     editingModelId?: string;
     query: string;
-    revealed: boolean;
     onQueryChange(value: string): void;
-    onRevealChange(revealed: boolean): void;
     onUpdate(patch: Partial<ProviderConfig>): void;
     onAddModel(): void;
     onSyncModels(): void;
@@ -38,9 +37,7 @@ export function ProviderConfigForm({
     modelPanelOpen,
     editingModelId,
     query,
-    revealed,
     onQueryChange,
-    onRevealChange,
     onUpdate,
     onAddModel,
     onSyncModels,
@@ -49,6 +46,7 @@ export function ProviderConfigForm({
     onSubmit
 }: ProviderConfigFormProps) {
     const { t } = useTranslation();
+    const [revealed, setRevealed] = useState(false);
     const search = query.trim().toLowerCase();
     const visibleModels = draft.models.filter((model) => `${model.name} ${model.id}`.toLowerCase().includes(search));
     const fieldsDisabled = disabled || modelPanelOpen || syncingModels;
@@ -105,29 +103,15 @@ export function ProviderConfigForm({
             </FormField>
 
             <FormField label={t("settings.providers.apiKey")}>
-                <div className="relative">
-                    <Input
-                        type={revealed ? "text" : "password"}
-                        autoComplete="off"
-                        value={draft.apiKey ?? ""}
-                        aria-label={t("settings.providers.apiKey")}
-                        placeholder={draft.env.join(" / ")}
-                        disabled={fieldsDisabled}
-                        onChange={(event) => onUpdate({ apiKey: event.target.value })}
-                        className="pr-10"
-                    />
-                    <Button
-                        type="button"
-                        variant="muted"
-                        size="icon-xs"
-                        disabled={fieldsDisabled}
-                        aria-label={t(revealed ? "settings.providers.hideKey" : "settings.providers.revealKey")}
-                        onClick={() => onRevealChange(!revealed)}
-                        className="absolute top-1/2 right-1.5 -translate-y-1/2"
-                    >
-                        {revealed ? <EyeOff /> : <Eye />}
-                    </Button>
-                </div>
+                <ApiKeyInput
+                    revealed={revealed}
+                    onRevealChange={setRevealed}
+                    value={draft.apiKey ?? ""}
+                    aria-label={t("settings.providers.apiKey")}
+                    placeholder={draft.env.join(" / ")}
+                    disabled={fieldsDisabled}
+                    onChange={(event) => onUpdate({ apiKey: event.target.value })}
+                />
             </FormField>
 
             <fieldset className="flex min-w-0 flex-col gap-3 border-t border-border pt-4">

@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { createStore, useStore } from "zustand";
 import type { JarvixEvent } from "../../../protocol/event.ts";
 
 export type SessionMapStore<T> = {
@@ -13,56 +13,34 @@ export function createSessionMapStore<T>(
     reduce: (current: readonly T[], events: readonly JarvixEvent[]) => readonly T[]
 ): SessionMapStore<T> {
     const empty: readonly T[] = [];
-    const listeners = new Set<() => void>();
-    let bySession = new Map<string, readonly T[]>();
-
-    const notify = (): void => {
-        for (const listener of listeners) {
-            listener();
-        }
-    };
-
-    const subscribe = (listener: () => void): (() => void) => {
-        listeners.add(listener);
-        return () => {
-            listeners.delete(listener);
-        };
-    };
-
-    const get = (sessionId: string | null): readonly T[] => (
-        sessionId ? bySession.get(sessionId) ?? empty : empty
+    const store = createStore(() => new Map<string, readonly T[]>());
+    const selectSession = (sessionId: string | null) => (sessions: ReadonlyMap<string, readonly T[]>) => (
+        sessionId ? sessions.get(sessionId) ?? empty : empty
     );
 
     return {
         ingest(sessionId, events) {
-            const current = bySession.get(sessionId) ?? empty;
+            const sessions = store.getState();
+            const current = sessions.get(sessionId) ?? empty;
             const next = reduce(current, events);
-            if (next === current) {
-                return;
-            }
-            bySession = new Map(bySession);
-            if (next.length === 0) {
-                bySession.delete(sessionId);
-            } else {
-                bySession.set(sessionId, next);
-            }
-            notify();
+            if (next === current) return;
+            const updated = new Map(sessions);
+            if (next.length === 0) updated.delete(sessionId);
+            else updated.set(sessionId, next);
+            store.setState(updated, true);
         },
         clear(sessionId) {
-            if (!bySession.has(sessionId)) {
-                return;
-            }
-            bySession = new Map(bySession);
-            bySession.delete(sessionId);
-            notify();
+            const sessions = store.getState();
+            if (!sessions.has(sessionId)) return;
+            const updated = new Map(sessions);
+            updated.delete(sessionId);
+            store.setState(updated, true);
         },
-        get,
+        get(sessionId) {
+            return selectSession(sessionId)(store.getState());
+        },
         use(sessionId) {
-            return useSyncExternalStore(
-                subscribe,
-                () => get(sessionId),
-                () => empty
-            );
+            return useStore(store, selectSession(sessionId));
         }
     };
 }

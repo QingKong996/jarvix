@@ -1,19 +1,11 @@
-import { useId, useState, type FormEvent } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
     MCP_SERVER_TRANSPORTS,
     type JarvixMcpServerConfig,
     type McpServerTransport
 } from "../../../../protocol/config.ts";
-import { DialogFooter } from "../common/DialogFooter.tsx";
 import { FormField } from "../common/FormField.tsx";
-import { Button } from "../ui/button.tsx";
-import {
-    Dialog,
-    DialogContent,
-    DialogHeader,
-    DialogTitle
-} from "../ui/dialog.tsx";
 import { Input } from "../ui/input.tsx";
 import {
     Select,
@@ -24,6 +16,7 @@ import {
 } from "../ui/select.tsx";
 import { Switch } from "../ui/switch.tsx";
 import { Textarea } from "../ui/textarea.tsx";
+import { SettingsFormDialog } from "./SettingsFormDialog.tsx";
 
 type McpServerDialogProps = {
     name?: string;
@@ -46,7 +39,6 @@ export function McpServerDialog({
     onSave
 }: McpServerDialogProps) {
     const { t } = useTranslation();
-    const formId = useId();
     const [name, setName] = useState(initialName ?? "");
     const [transport, setTransport] = useState<McpServerTransport>(
         config?.transport ?? (config?.command ? "stdio" : "http")
@@ -60,8 +52,7 @@ export function McpServerDialog({
     const [headers, setHeaders] = useState(formatPairs(config?.headers));
     const [error, setError] = useState("");
 
-    function handleSubmit(event: FormEvent<HTMLFormElement>): void {
-        event.preventDefault();
+    function handleSubmit(): void {
         const nextName = name.trim();
         if (nextName.length === 0) {
             setError(t("settings.mcp.nameRequired"));
@@ -130,187 +121,156 @@ export function McpServerDialog({
     }
 
     return (
-        <Dialog open onOpenChange={(open) => {
-            if (!open) {
-                onClose();
-            }
-        }}>
-            <DialogContent
-                aria-describedby={undefined}
-                className="gap-0 overflow-hidden p-0 sm:max-w-xl"
-            >
-                <DialogHeader className="flex h-14 justify-center border-b border-border px-6">
-                    <DialogTitle>
-                        {t(initialName === undefined
-                            ? "settings.mcp.addTitle"
-                            : "settings.mcp.editTitle")}
-                    </DialogTitle>
-                </DialogHeader>
+        <SettingsFormDialog
+            title={t(initialName === undefined ? "settings.mcp.addTitle" : "settings.mcp.editTitle")}
+            onClose={onClose}
+            onSubmit={handleSubmit}
+            error={error}
+        >
+            <FormField label={t("settings.mcp.name")}>
+                <Input
+                    autoFocus
+                    required
+                    value={name}
+                    placeholder={t("settings.mcp.namePlaceholder")}
+                    onChange={(event) => {
+                        setName(event.target.value);
+                        setError("");
+                    }}
+                />
+            </FormField>
 
-                <form
-                    id={formId}
-                    noValidate
-                    onSubmit={handleSubmit}
-                    className="flex max-h-[clamp(20rem,68dvh,36rem)] flex-col gap-4 overflow-y-auto p-6 text-sm"
+            <div className="flex items-center justify-between gap-4">
+                <span className="font-medium text-foreground">
+                    {t("settings.mcp.transport")}
+                </span>
+                <Select
+                    value={transport}
+                    onValueChange={(value) => {
+                        if (isTransport(value)) {
+                            setTransport(value);
+                            setError("");
+                        }
+                    }}
                 >
-                    <FormField label={t("settings.mcp.name")}>
+                    <SelectTrigger
+                        aria-label={t("settings.mcp.transport")}
+                        className="w-52"
+                    >
+                        <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                        {MCP_SERVER_TRANSPORTS.map((item) => (
+                            <SelectItem key={item} value={item}>
+                                {t(`settings.mcp.transports.${item}`)}
+                            </SelectItem>
+                        ))}
+                    </SelectContent>
+                </Select>
+            </div>
+
+            <div className="flex items-center justify-between gap-4">
+                <div>
+                    <p className="font-medium text-foreground">
+                        {t("settings.mcp.enabled")}
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                        {t("settings.mcp.enabledDescription")}
+                    </p>
+                </div>
+                <Switch
+                    checked={enabled}
+                    aria-label={t("settings.mcp.enabled")}
+                    onCheckedChange={setEnabled}
+                />
+            </div>
+
+            {transport === "stdio" ? (
+                <>
+                    <FormField label={t("settings.mcp.command")}>
                         <Input
-                            autoFocus
                             required
-                            value={name}
-                            placeholder={t("settings.mcp.namePlaceholder")}
+                            value={command}
+                            placeholder={t("settings.mcp.commandPlaceholder")}
                             onChange={(event) => {
-                                setName(event.target.value);
+                                setCommand(event.target.value);
                                 setError("");
                             }}
                         />
                     </FormField>
-
-                    <div className="flex items-center justify-between gap-4">
-                        <span className="font-medium text-foreground">
-                            {t("settings.mcp.transport")}
-                        </span>
-                        <Select
-                            value={transport}
-                            onValueChange={(value) => {
-                                if (isTransport(value)) {
-                                    setTransport(value);
-                                    setError("");
-                                }
+                    <FormField label={t("settings.mcp.args")}>
+                        <Textarea
+                            value={args}
+                            spellCheck={false}
+                            placeholder={t("settings.mcp.argsPlaceholder")}
+                            className="min-h-24 font-mono text-xs"
+                            onChange={(event) => {
+                                setArgs(event.target.value);
+                                setError("");
                             }}
-                        >
-                            <SelectTrigger
-                                aria-label={t("settings.mcp.transport")}
-                                className="w-52"
-                            >
-                                <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                                {MCP_SERVER_TRANSPORTS.map((item) => (
-                                    <SelectItem key={item} value={item}>
-                                        {t(`settings.mcp.transports.${item}`)}
-                                    </SelectItem>
-                                ))}
-                            </SelectContent>
-                        </Select>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-4">
-                        <div>
-                            <p className="font-medium text-foreground">
-                                {t("settings.mcp.enabled")}
-                            </p>
-                            <p className="mt-1 text-xs text-muted-foreground">
-                                {t("settings.mcp.enabledDescription")}
-                            </p>
-                        </div>
-                        <Switch
-                            checked={enabled}
-                            aria-label={t("settings.mcp.enabled")}
-                            onCheckedChange={setEnabled}
                         />
-                    </div>
-
-                    {transport === "stdio" ? (
-                        <>
-                            <FormField label={t("settings.mcp.command")}>
-                                <Input
-                                    required
-                                    value={command}
-                                    placeholder={t("settings.mcp.commandPlaceholder")}
-                                    onChange={(event) => {
-                                        setCommand(event.target.value);
-                                        setError("");
-                                    }}
-                                />
-                            </FormField>
-                            <FormField label={t("settings.mcp.args")}>
-                                <Textarea
-                                    value={args}
-                                    spellCheck={false}
-                                    placeholder={t("settings.mcp.argsPlaceholder")}
-                                    className="min-h-24 font-mono text-xs"
-                                    onChange={(event) => {
-                                        setArgs(event.target.value);
-                                        setError("");
-                                    }}
-                                />
-                                <span className="text-xs font-normal text-muted-foreground">
-                                    {t("settings.mcp.argsDescription")}
-                                </span>
-                            </FormField>
-                            <FormField label={t("settings.mcp.cwd")}>
-                                <Input
-                                    value={cwd}
-                                    placeholder={t("settings.mcp.optional")}
-                                    onChange={(event) => {
-                                        setCwd(event.target.value);
-                                        setError("");
-                                    }}
-                                />
-                            </FormField>
-                            <FormField label={t("settings.mcp.env")}>
-                                <Textarea
-                                    value={env}
-                                    spellCheck={false}
-                                    placeholder={t("settings.mcp.envPlaceholder")}
-                                    className="min-h-20 font-mono text-xs"
-                                    onChange={(event) => {
-                                        setEnv(event.target.value);
-                                        setError("");
-                                    }}
-                                />
-                                <span className="text-xs font-normal text-muted-foreground">
-                                    {t("settings.mcp.envDescription")}
-                                </span>
-                            </FormField>
-                        </>
-                    ) : (
-                        <>
-                            <FormField label={t("settings.mcp.url")}>
-                                <Input
-                                    required
-                                    type="url"
-                                    value={url}
-                                    placeholder={t("settings.mcp.urlPlaceholder")}
-                                    onChange={(event) => {
-                                        setUrl(event.target.value);
-                                        setError("");
-                                    }}
-                                />
-                            </FormField>
-                            <FormField label={t("settings.mcp.headers")}>
-                                <Textarea
-                                    value={headers}
-                                    spellCheck={false}
-                                    placeholder={t("settings.mcp.headersPlaceholder")}
-                                    className="min-h-20 font-mono text-xs"
-                                    onChange={(event) => {
-                                        setHeaders(event.target.value);
-                                        setError("");
-                                    }}
-                                />
-                                <span className="text-xs font-normal text-muted-foreground">
-                                    {t("settings.mcp.headersDescription")}
-                                </span>
-                            </FormField>
-                        </>
-                    )}
-                </form>
-
-                <DialogFooter
-                    error={error}
-                    className="gap-2.5 border-t border-border bg-sidebar/50 px-6 py-3.5"
-                >
-                    <Button type="button" variant="outline" onClick={onClose}>
-                        {t("settings.cancel")}
-                    </Button>
-                    <Button type="submit" form={formId}>
-                        {t("settings.save")}
-                    </Button>
-                </DialogFooter>
-            </DialogContent>
-        </Dialog>
+                        <span className="text-xs font-normal text-muted-foreground">
+                            {t("settings.mcp.argsDescription")}
+                        </span>
+                    </FormField>
+                    <FormField label={t("settings.mcp.cwd")}>
+                        <Input
+                            value={cwd}
+                            placeholder={t("settings.mcp.optional")}
+                            onChange={(event) => {
+                                setCwd(event.target.value);
+                                setError("");
+                            }}
+                        />
+                    </FormField>
+                    <FormField label={t("settings.mcp.env")}>
+                        <Textarea
+                            value={env}
+                            spellCheck={false}
+                            placeholder={t("settings.mcp.envPlaceholder")}
+                            className="min-h-20 font-mono text-xs"
+                            onChange={(event) => {
+                                setEnv(event.target.value);
+                                setError("");
+                            }}
+                        />
+                        <span className="text-xs font-normal text-muted-foreground">
+                            {t("settings.mcp.envDescription")}
+                        </span>
+                    </FormField>
+                </>
+            ) : (
+                <>
+                    <FormField label={t("settings.mcp.url")}>
+                        <Input
+                            required
+                            type="url"
+                            value={url}
+                            placeholder={t("settings.mcp.urlPlaceholder")}
+                            onChange={(event) => {
+                                setUrl(event.target.value);
+                                setError("");
+                            }}
+                        />
+                    </FormField>
+                    <FormField label={t("settings.mcp.headers")}>
+                        <Textarea
+                            value={headers}
+                            spellCheck={false}
+                            placeholder={t("settings.mcp.headersPlaceholder")}
+                            className="min-h-20 font-mono text-xs"
+                            onChange={(event) => {
+                                setHeaders(event.target.value);
+                                setError("");
+                            }}
+                        />
+                        <span className="text-xs font-normal text-muted-foreground">
+                            {t("settings.mcp.headersDescription")}
+                        </span>
+                    </FormField>
+                </>
+            )}
+        </SettingsFormDialog>
     );
 }
 

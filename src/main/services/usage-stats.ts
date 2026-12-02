@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { type JarvixLogger, noopLogger } from "../../core/logger.ts";
 import type { JarvixConfig } from "../../protocol/config.ts";
 import {
@@ -173,18 +173,12 @@ export class UsageStatsService {
     stats(query: UsageAuditQuery): UsageStats {
         const now = this.now();
         const requestedWindow = usageWindow(query, now);
-        if (!existsSync(this.databasePath)) {
-            return emptyStats(query.period, requestedWindow);
-        }
-
-        let database: DatabaseSync | undefined;
         try {
-            database = new DatabaseSync(this.databasePath, { readOnly: true });
-            database.exec("PRAGMA busy_timeout = 1000");
-            const rows = database.prepare(USAGE_ROWS_SQL).all(
+            const rows = this.readRows<UsageRow>(USAGE_ROWS_SQL, "Usage statistics", [
                 requestedWindow.fromMs,
                 requestedWindow.toMs
-            ) as unknown as UsageRow[];
+            ]);
+            if (!rows) return emptyStats(query.period, requestedWindow);
             const window = query.period === "all"
                 ? allPeriodWindow(rows, now)
                 : requestedWindow;
@@ -200,8 +194,6 @@ export class UsageStatsService {
                 reason: error instanceof Error ? error.message : String(error)
             });
             return emptyStats(query.period, requestedWindow);
-        } finally {
-            database?.close();
         }
     }
 
@@ -209,81 +201,50 @@ export class UsageStatsService {
         sessionId: string,
         limit = OBSERVATION_RANGE_LIMITS.all
     ): JarvixContextUsagePoint[] {
-        if (!existsSync(this.databasePath)) {
-            return [];
-        }
-
-        let database: DatabaseSync | undefined;
-        try {
-            database = new DatabaseSync(this.databasePath, { readOnly: true });
-            database.exec("PRAGMA busy_timeout = 1000");
-            const rows = database.prepare(CONTEXT_USAGE_ROWS_SQL).all(
-                sessionId,
-                historyLimit(limit)
-            ) as unknown as ContextUsageRow[];
-            return rows.reverse().flatMap(contextUsagePoint);
-        } catch (error) {
-            this.logger.warn("Context usage history query failed", {
-                sessionId,
-                reason: error instanceof Error ? error.message : String(error)
-            });
-            return [];
-        } finally {
-            database?.close();
-        }
+        const rows = this.readRows<ContextUsageRow>(CONTEXT_USAGE_ROWS_SQL, "Context usage history", [
+            sessionId, historyLimit(limit)
+        ], sessionId);
+        return rows?.reverse().flatMap(contextUsagePoint) ?? [];
     }
 
     cacheHistory(
         sessionId: string,
         limit = OBSERVATION_RANGE_LIMITS.all
     ): JarvixCacheUsagePoint[] {
-        if (!existsSync(this.databasePath)) {
-            return [];
-        }
-
-        let database: DatabaseSync | undefined;
-        try {
-            database = new DatabaseSync(this.databasePath, { readOnly: true });
-            database.exec("PRAGMA busy_timeout = 1000");
-            const rows = database.prepare(CACHE_USAGE_ROWS_SQL).all(
-                sessionId,
-                historyLimit(limit)
-            ) as unknown as CacheUsageRow[];
-            return rows.reverse().flatMap(cacheUsagePoint);
-        } catch (error) {
-            this.logger.warn("Cache usage history query failed", {
-                sessionId,
-                reason: error instanceof Error ? error.message : String(error)
-            });
-            return [];
-        } finally {
-            database?.close();
-        }
+        const rows = this.readRows<CacheUsageRow>(CACHE_USAGE_ROWS_SQL, "Cache usage history", [
+            sessionId, historyLimit(limit)
+        ], sessionId);
+        return rows?.reverse().flatMap(cacheUsagePoint) ?? [];
     }
 
     sessionPerformance(
         sessionId: string,
         limit = OBSERVATION_RANGE_LIMITS.all
     ): JarvixSessionPerformance | undefined {
-        if (!existsSync(this.databasePath)) {
-            return undefined;
-        }
+        const rows = this.readRows<SessionPerformanceRow>(SESSION_PERFORMANCE_ROWS_SQL, "Session performance", [
+            sessionId, historyLimit(limit)
+        ], sessionId);
+        return rows?.length ? summarizeSessionPerformance(rows.reverse()) : undefined;
+    }
 
+    private readRows<Row>(
+        sql: string,
+        label: string,
+        parameters: readonly SQLInputValue[],
+        sessionId?: string
+    ): Row[] | undefined {
+        if (!existsSync(this.databasePath)) return;
         let database: DatabaseSync | undefined;
         try {
             database = new DatabaseSync(this.databasePath, { readOnly: true });
             database.exec("PRAGMA busy_timeout = 1000");
-            const rows = database.prepare(SESSION_PERFORMANCE_ROWS_SQL).all(
-                sessionId,
-                historyLimit(limit)
-            ) as unknown as SessionPerformanceRow[];
-            return rows.length > 0 ? summarizeSessionPerformance(rows.reverse()) : undefined;
+            return database.prepare(sql).all(...parameters) as unknown as Row[];
         } catch (error) {
-            this.logger.warn("Session performance query failed", {
-                sessionId,
+            this.logger.warn(`${label} query failed`, {
+                ...(sessionId ? { sessionId } : {}),
                 reason: error instanceof Error ? error.message : String(error)
             });
-            return undefined;
+            return;
         } finally {
             database?.close();
         }

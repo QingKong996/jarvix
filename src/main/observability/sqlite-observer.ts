@@ -22,257 +22,6 @@ import { AGENT_DATABASE_VERSION, migrateAgentDatabase } from "./schema.ts";
 const ERROR_MESSAGE_MAX_LENGTH = 500;
 
 const SQL = {
-    insertRun: `
-        INSERT INTO runs (
-            run_id, app_instance_id, session_id, run_type, provider, model,
-            permission, started_at_ms, last_heartbeat_ms, outcome, prompt_chars,
-            prompt_hash, history_messages_at_start, context_window,
-            context_tokens_start, max_rounds, app_version, build_id,
-            reasoning_level, system_prompt_hash, toolset_hash, tool_count
-        ) VALUES (
-            :run_id, :app_instance_id, :session_id, :run_type, :provider, :model,
-            :permission, :started_at_ms, :last_heartbeat_ms, 'running',
-            :prompt_chars, :prompt_hash, :history_messages_at_start,
-            :context_window, :context_tokens_start, :max_rounds, :app_version,
-            :build_id, :reasoning_level, :system_prompt_hash, :toolset_hash,
-            :tool_count
-        )
-        ON CONFLICT(run_id) DO UPDATE SET
-            provider = COALESCE(excluded.provider, runs.provider),
-            model = COALESCE(excluded.model, runs.model),
-            permission = COALESCE(excluded.permission, runs.permission),
-            prompt_chars = COALESCE(excluded.prompt_chars, runs.prompt_chars),
-            prompt_hash = COALESCE(excluded.prompt_hash, runs.prompt_hash),
-            history_messages_at_start = COALESCE(
-                excluded.history_messages_at_start,
-                runs.history_messages_at_start
-            ),
-            context_window = COALESCE(excluded.context_window, runs.context_window),
-            context_tokens_start = COALESCE(
-                excluded.context_tokens_start,
-                runs.context_tokens_start
-            ),
-            max_rounds = COALESCE(excluded.max_rounds, runs.max_rounds),
-            app_version = COALESCE(excluded.app_version, runs.app_version),
-            build_id = COALESCE(excluded.build_id, runs.build_id),
-            reasoning_level = COALESCE(
-                excluded.reasoning_level,
-                runs.reasoning_level
-            ),
-            system_prompt_hash = COALESCE(
-                excluded.system_prompt_hash,
-                runs.system_prompt_hash
-            ),
-            toolset_hash = COALESCE(excluded.toolset_hash, runs.toolset_hash),
-            tool_count = COALESCE(excluded.tool_count, runs.tool_count),
-            last_heartbeat_ms = MAX(
-                runs.last_heartbeat_ms,
-                excluded.last_heartbeat_ms
-            )
-    `,
-    updateRun: `
-        UPDATE runs SET
-            ended_at_ms = :ended_at_ms,
-            last_heartbeat_ms = :last_heartbeat_ms,
-            duration_ms = :duration_ms,
-            active_duration_ms = :active_duration_ms,
-            outcome = :outcome,
-            provider = COALESCE(:provider, provider),
-            model = COALESCE(:model, model),
-            error_stage = COALESCE(:error_stage, error_stage),
-            error_code = COALESCE(:error_code, error_code),
-            error_message = COALESCE(:error_message, error_message),
-            context_tokens_end = COALESCE(:context_tokens_end, context_tokens_end),
-            context_utilization_end = COALESCE(
-                :context_utilization_end,
-                context_utilization_end
-            ),
-            llm_turns = :llm_turns,
-            tool_calls = :tool_calls,
-            agent_steps = :agent_steps,
-            max_rounds_hit = :max_rounds_hit,
-            injected_prompts = :injected_prompts,
-            tool_errors = :tool_errors,
-            repeat_tool_calls = :repeat_tool_calls,
-            permission_requests = :permission_requests,
-            permission_wait_ms = :permission_wait_ms,
-            compactions = :compactions,
-            compaction_duration_ms = :compaction_duration_ms,
-            compaction_input_tokens = COALESCE(
-                :compaction_input_tokens,
-                compaction_input_tokens
-            ),
-            compaction_output_tokens = COALESCE(
-                :compaction_output_tokens,
-                compaction_output_tokens
-            ),
-            llm_duration_ms = :llm_duration_ms,
-            tool_duration_ms = :tool_duration_ms,
-            tool_execution_ms = :tool_execution_ms,
-            unaccounted_ms = COALESCE(:unaccounted_ms, unaccounted_ms),
-            ttft_ms = COALESCE(:ttft_ms, ttft_ms),
-            input_tokens = COALESCE(:input_tokens, input_tokens),
-            output_tokens = COALESCE(:output_tokens, output_tokens),
-            cache_read_tokens = COALESCE(:cache_read_tokens, cache_read_tokens),
-            cache_write_tokens = COALESCE(:cache_write_tokens, cache_write_tokens),
-            reasoning_tokens = COALESCE(:reasoning_tokens, reasoning_tokens),
-            cost_usd = COALESCE(:cost_usd, cost_usd),
-            tokens_per_second = COALESCE(:tokens_per_second, tokens_per_second),
-            wall_tokens_per_second = COALESCE(
-                :wall_tokens_per_second,
-                wall_tokens_per_second
-            ),
-            final_stop_reason = COALESCE(:final_stop_reason, final_stop_reason),
-            tool_sequence_json = COALESCE(:tool_sequence_json, tool_sequence_json),
-            submit_to_first_token_ms = COALESCE(
-                :submit_to_first_token_ms,
-                submit_to_first_token_ms
-            ),
-            llm_http_attempts = :llm_http_attempts,
-            llm_retries = :llm_retries,
-            rate_limit_responses = :rate_limit_responses,
-            retry_after_ms = :retry_after_ms,
-            provider_http_status = COALESCE(
-                :provider_http_status,
-                provider_http_status
-            )
-        WHERE run_id = :run_id
-    `,
-    insertTurn: `
-        INSERT INTO turns (
-            turn_id, app_instance_id, session_id, run_id, turn_index, turn_kind,
-            provider, model, started_at_ms, outcome, message_count,
-            context_tokens_before
-        ) VALUES (
-            :turn_id, :app_instance_id, :session_id, :run_id, :turn_index,
-            :turn_kind, :provider, :model, :started_at_ms, 'running',
-            :message_count, :context_tokens_before
-        )
-        ON CONFLICT(turn_id) DO UPDATE SET
-            turn_index = COALESCE(excluded.turn_index, turns.turn_index),
-            provider = COALESCE(excluded.provider, turns.provider),
-            model = COALESCE(excluded.model, turns.model),
-            message_count = COALESCE(excluded.message_count, turns.message_count),
-            context_tokens_before = COALESCE(
-                excluded.context_tokens_before,
-                turns.context_tokens_before
-            )
-    `,
-    updateTurn: `
-        UPDATE turns SET
-            ended_at_ms = :ended_at_ms,
-            duration_ms = :duration_ms,
-            outcome = :outcome,
-            ttft_ms = COALESCE(:ttft_ms, ttft_ms),
-            first_token_kind = COALESCE(:first_token_kind, first_token_kind),
-            generation_ms = COALESCE(:generation_ms, generation_ms),
-            input_tokens = COALESCE(:input_tokens, input_tokens),
-            output_tokens = COALESCE(:output_tokens, output_tokens),
-            cache_read_tokens = COALESCE(:cache_read_tokens, cache_read_tokens),
-            cache_write_tokens = COALESCE(:cache_write_tokens, cache_write_tokens),
-            reasoning_tokens = COALESCE(:reasoning_tokens, reasoning_tokens),
-            cost_usd = COALESCE(:cost_usd, cost_usd),
-            tokens_per_second = COALESCE(:tokens_per_second, tokens_per_second),
-            wall_tokens_per_second = COALESCE(
-                :wall_tokens_per_second,
-                wall_tokens_per_second
-            ),
-            stop_reason = COALESCE(:stop_reason, stop_reason),
-            response_id = COALESCE(:response_id, response_id),
-            response_model = COALESCE(:response_model, response_model),
-            tool_calls = :tool_calls,
-            context_tokens_after = COALESCE(
-                :context_tokens_after,
-                context_tokens_after
-            ),
-            received_text_chars = COALESCE(
-                :received_text_chars,
-                received_text_chars
-            ),
-            received_thinking_chars = COALESCE(
-                :received_thinking_chars,
-                received_thinking_chars
-            ),
-            llm_http_attempts = :llm_http_attempts,
-            llm_retries = :llm_retries,
-            rate_limit_responses = :rate_limit_responses,
-            retry_after_ms = :retry_after_ms,
-            provider_http_status = COALESCE(
-                :provider_http_status,
-                provider_http_status
-            ),
-            error_code = COALESCE(:error_code, error_code),
-            error_message = COALESCE(:error_message, error_message)
-        WHERE turn_id = :turn_id
-    `,
-    insertLlmAttempt: `
-        INSERT INTO llm_attempts (
-            attempt_id, app_instance_id, session_id, run_id, turn_id,
-            attempt_index, started_at_ms, outcome
-        ) VALUES (
-            :attempt_id, :app_instance_id, :session_id, :run_id, :turn_id,
-            :attempt_index, :started_at_ms, 'running'
-        )
-        ON CONFLICT(attempt_id) DO UPDATE SET
-            attempt_index = excluded.attempt_index,
-            started_at_ms = MIN(
-                llm_attempts.started_at_ms,
-                excluded.started_at_ms
-            )
-    `,
-    updateLlmAttempt: `
-        UPDATE llm_attempts SET
-            ended_at_ms = :ended_at_ms,
-            duration_ms = :duration_ms,
-            outcome = :outcome,
-            http_status = COALESCE(:http_status, http_status),
-            retry_after_ms = COALESCE(:retry_after_ms, retry_after_ms),
-            error_code = COALESCE(:error_code, error_code)
-        WHERE attempt_id = :attempt_id
-    `,
-    insertTool: `
-        INSERT INTO tools (
-            tool_span_id, app_instance_id, session_id, run_id, turn_id,
-            turn_index, step_index, tool_call_id, tool_name, tool_category,
-            started_at_ms, outcome, args_bytes, args_hash, detail_json
-        ) VALUES (
-            :tool_span_id, :app_instance_id, :session_id, :run_id, :turn_id,
-            :turn_index, :step_index, :tool_call_id, :tool_name, :tool_category,
-            :started_at_ms, 'running', :args_bytes, :args_hash, :detail_json
-        )
-        ON CONFLICT(tool_span_id) DO UPDATE SET
-            turn_id = COALESCE(excluded.turn_id, tools.turn_id),
-            turn_index = COALESCE(excluded.turn_index, tools.turn_index),
-            step_index = excluded.step_index,
-            tool_call_id = COALESCE(excluded.tool_call_id, tools.tool_call_id),
-            tool_name = excluded.tool_name,
-            tool_category = excluded.tool_category,
-            args_bytes = COALESCE(excluded.args_bytes, tools.args_bytes),
-            args_hash = COALESCE(excluded.args_hash, tools.args_hash),
-            detail_json = COALESCE(excluded.detail_json, tools.detail_json)
-    `,
-    updateTool: `
-        UPDATE tools SET
-            ended_at_ms = :ended_at_ms,
-            duration_ms = :duration_ms,
-            outcome = :outcome,
-            permission_requests = :permission_requests,
-            permission_wait_ms = :permission_wait_ms,
-            execution_ms = :execution_ms,
-            is_error = :is_error,
-            end_reason = COALESCE(:end_reason, end_reason),
-            error_code = COALESCE(:error_code, error_code),
-            error_message = COALESCE(:error_message, error_message),
-            output_chars = COALESCE(:output_chars, output_chars),
-            output_bytes = COALESCE(:output_bytes, output_bytes),
-            truncated = :truncated,
-            image_count = :image_count,
-            exit_code = COALESCE(:exit_code, exit_code),
-            repeat_index = :repeat_index,
-            repeat_group_size = :repeat_group_size,
-            detail_json = COALESCE(:detail_json, detail_json)
-        WHERE tool_span_id = :tool_span_id
-    `,
     updateHeartbeat: `
         UPDATE runs
         SET last_heartbeat_ms = MAX(last_heartbeat_ms, :ts_ms)
@@ -342,6 +91,8 @@ const SQL = {
 } as const;
 
 type SqlParameter = string | number | bigint | null | Uint8Array;
+type SpanTable = "runs" | "turns" | "llm_attempts" | "tools";
+type Columns = Record<string, SqlParameter>;
 
 type RunningRunRow = {
     run_id: string;
@@ -411,16 +162,17 @@ export class SqliteAgentObserver implements AgentObserver {
     }
 
     runStarted(run: AgentRunStarted): void {
-        this.write("run.started", SQL.insertRun, {
+        this.startSpan("run.started", "runs", "run_id", {
             run_id: run.runId,
             app_instance_id: this.appInstanceId,
             session_id: run.sessionId,
             run_type: run.runType,
+            started_at_ms: Math.round(run.startedAtMs),
+            last_heartbeat_ms: Math.round(run.lastHeartbeatMs ?? run.startedAtMs)
+        }, {
             provider: nullable(run.provider),
             model: nullable(run.model),
             permission: nullable(run.permission),
-            started_at_ms: Math.round(run.startedAtMs),
-            last_heartbeat_ms: Math.round(run.lastHeartbeatMs ?? run.startedAtMs),
             prompt_chars: nullableInteger(run.promptChars),
             prompt_hash: nullable(run.promptHash),
             history_messages_at_start: nullableInteger(run.historyMessagesAtStart),
@@ -433,27 +185,16 @@ export class SqliteAgentObserver implements AgentObserver {
             system_prompt_hash: nullable(run.systemPromptHash),
             toolset_hash: nullable(run.toolsetHash),
             tool_count: nullableInteger(run.toolCount)
-        });
+        }, ["last_heartbeat_ms = MAX(last_heartbeat_ms, excluded.last_heartbeat_ms)"]);
     }
 
     runFinished(runId: string, run: AgentRunFinished): void {
         const permissionWaitMs = run.permissionWaitMs ?? 0;
-        this.write("run.finished", SQL.updateRun, {
-            run_id: runId,
-            ended_at_ms: Math.round(run.endedAtMs),
+        this.finishSpan("run.finished", "runs", "run_id", runId, run, {
             last_heartbeat_ms: Math.round(run.lastHeartbeatMs ?? run.endedAtMs),
-            duration_ms: Math.round(run.durationMs),
             active_duration_ms: run.activeDurationMs !== undefined
                 ? Math.round(run.activeDurationMs)
                 : Math.round(Math.max(0, run.durationMs - permissionWaitMs)),
-            outcome: run.outcome,
-            provider: nullable(run.provider),
-            model: nullable(run.model),
-            error_stage: nullable(run.errorStage),
-            error_code: nullable(run.errorCode),
-            error_message: sanitizeError(run.errorMessage),
-            context_tokens_end: nullableInteger(run.contextTokensEnd),
-            context_utilization_end: nullableNumber(run.contextUtilizationEnd),
             llm_turns: run.llmTurns,
             tool_calls: run.toolCalls,
             agent_steps: run.agentSteps,
@@ -465,76 +206,62 @@ export class SqliteAgentObserver implements AgentObserver {
             permission_wait_ms: Math.round(permissionWaitMs),
             compactions: run.compactions ?? 0,
             compaction_duration_ms: Math.round(run.compactionDurationMs ?? 0),
-            compaction_input_tokens: nullableInteger(run.compactionInputTokens),
-            compaction_output_tokens: nullableInteger(run.compactionOutputTokens),
             llm_duration_ms: Math.round(run.llmDurationMs ?? 0),
             tool_duration_ms: Math.round(run.toolDurationMs ?? 0),
             tool_execution_ms: Math.round(run.toolExecutionMs ?? 0),
+            ...providerCounters(run)
+        }, {
+            provider: nullable(run.provider),
+            model: nullable(run.model),
+            error_stage: nullable(run.errorStage),
+            error_code: nullable(run.errorCode),
+            error_message: sanitizeError(run.errorMessage),
+            context_tokens_end: nullableInteger(run.contextTokensEnd),
+            context_utilization_end: nullableNumber(run.contextUtilizationEnd),
+            compaction_input_tokens: nullableInteger(run.compactionInputTokens),
+            compaction_output_tokens: nullableInteger(run.compactionOutputTokens),
             unaccounted_ms: nullableInteger(run.unaccountedMs),
             ttft_ms: nullableInteger(run.ttftMs),
-            input_tokens: nullableInteger(run.inputTokens),
-            output_tokens: nullableInteger(run.outputTokens),
-            cache_read_tokens: nullableInteger(run.cacheReadTokens),
-            cache_write_tokens: nullableInteger(run.cacheWriteTokens),
-            reasoning_tokens: nullableInteger(run.reasoningTokens),
-            cost_usd: nullableNumber(run.costUsd),
-            tokens_per_second: nullableNumber(run.tokensPerSecond),
-            wall_tokens_per_second: nullableNumber(run.wallTokensPerSecond),
+            ...usageColumns(run),
             final_stop_reason: nullable(run.finalStopReason),
             tool_sequence_json: jsonText(run.toolSequenceJson),
             submit_to_first_token_ms: nullableInteger(run.submitToFirstTokenMs),
-            llm_http_attempts: Math.round(run.llmHttpAttempts ?? 0),
-            llm_retries: Math.round(run.llmRetries ?? 0),
-            rate_limit_responses: Math.round(run.rateLimitResponses ?? 0),
-            retry_after_ms: Math.round(run.retryAfterMs ?? 0),
             provider_http_status: nullableInteger(run.providerHttpStatus)
         });
     }
 
     turnStarted(turn: AgentTurnStarted): void {
-        this.write("turn.started", SQL.insertTurn, {
+        this.startSpan("turn.started", "turns", "turn_id", {
             turn_id: turn.turnId,
             app_instance_id: this.appInstanceId,
             session_id: turn.sessionId,
             run_id: turn.runId,
-            turn_index: nullableInteger(turn.turnIndex),
             turn_kind: turn.turnKind,
+            started_at_ms: Math.round(turn.startedAtMs)
+        }, {
+            turn_index: nullableInteger(turn.turnIndex),
             provider: nullable(turn.provider),
             model: nullable(turn.model),
-            started_at_ms: Math.round(turn.startedAtMs),
             message_count: nullableInteger(turn.messageCount),
             context_tokens_before: nullableInteger(turn.contextTokensBefore)
         });
     }
 
     turnFinished(turnId: string, turn: AgentTurnFinished): void {
-        this.write("turn.finished", SQL.updateTurn, {
-            turn_id: turnId,
-            ended_at_ms: Math.round(turn.endedAtMs),
-            duration_ms: Math.round(turn.durationMs),
-            outcome: turn.outcome,
+        this.finishSpan("turn.finished", "turns", "turn_id", turnId, turn, {
+            tool_calls: turn.toolCalls ?? 0,
+            ...providerCounters(turn)
+        }, {
             ttft_ms: nullableInteger(turn.ttftMs),
             first_token_kind: nullable(turn.firstTokenKind),
             generation_ms: nullableInteger(turn.generationMs),
-            input_tokens: nullableInteger(turn.inputTokens),
-            output_tokens: nullableInteger(turn.outputTokens),
-            cache_read_tokens: nullableInteger(turn.cacheReadTokens),
-            cache_write_tokens: nullableInteger(turn.cacheWriteTokens),
-            reasoning_tokens: nullableInteger(turn.reasoningTokens),
-            cost_usd: nullableNumber(turn.costUsd),
-            tokens_per_second: nullableNumber(turn.tokensPerSecond),
-            wall_tokens_per_second: nullableNumber(turn.wallTokensPerSecond),
+            ...usageColumns(turn),
             stop_reason: nullable(turn.stopReason),
             response_id: nullable(turn.responseId),
             response_model: nullable(turn.responseModel),
-            tool_calls: turn.toolCalls ?? 0,
             context_tokens_after: nullableInteger(turn.contextTokensAfter),
             received_text_chars: nullableInteger(turn.receivedTextChars),
             received_thinking_chars: nullableInteger(turn.receivedThinkingChars),
-            llm_http_attempts: Math.round(turn.llmHttpAttempts ?? 0),
-            llm_retries: Math.round(turn.llmRetries ?? 0),
-            rate_limit_responses: Math.round(turn.rateLimitResponses ?? 0),
-            retry_after_ms: Math.round(turn.retryAfterMs ?? 0),
             provider_http_status: nullableInteger(turn.providerHttpStatus),
             error_code: nullable(turn.errorCode),
             error_message: sanitizeError(turn.errorMessage)
@@ -542,7 +269,7 @@ export class SqliteAgentObserver implements AgentObserver {
     }
 
     llmAttemptStarted(attempt: AgentLlmAttemptStarted): void {
-        this.write("llm.attempt.started", SQL.insertLlmAttempt, {
+        this.startSpan("llm.attempt.started", "llm_attempts", "attempt_id", {
             attempt_id: attempt.attemptId,
             app_instance_id: this.appInstanceId,
             session_id: attempt.sessionId,
@@ -550,18 +277,17 @@ export class SqliteAgentObserver implements AgentObserver {
             turn_id: attempt.turnId,
             attempt_index: Math.round(attempt.attemptIndex),
             started_at_ms: Math.round(attempt.startedAtMs)
-        });
+        }, {}, [
+            "attempt_index = excluded.attempt_index",
+            "started_at_ms = MIN(started_at_ms, excluded.started_at_ms)"
+        ]);
     }
 
     llmAttemptFinished(
         attemptId: string,
         attempt: AgentLlmAttemptFinished
     ): void {
-        this.write("llm.attempt.finished", SQL.updateLlmAttempt, {
-            attempt_id: attemptId,
-            ended_at_ms: Math.round(attempt.endedAtMs),
-            duration_ms: Math.round(attempt.durationMs),
-            outcome: attempt.outcome,
+        this.finishSpan("llm.attempt.finished", "llm_attempts", "attempt_id", attemptId, attempt, {}, {
             http_status: nullableInteger(attempt.httpStatus),
             retry_after_ms: nullableInteger(attempt.retryAfterMs),
             error_code: nullable(attempt.errorCode)
@@ -569,47 +295,49 @@ export class SqliteAgentObserver implements AgentObserver {
     }
 
     toolStarted(tool: AgentToolStarted): void {
-        this.write("tool.started", SQL.insertTool, {
+        this.startSpan("tool.started", "tools", "tool_span_id", {
             tool_span_id: tool.toolSpanId,
             app_instance_id: this.appInstanceId,
             session_id: tool.sessionId,
             run_id: tool.runId,
-            turn_id: nullable(tool.turnId),
-            turn_index: nullableInteger(tool.turnIndex),
             step_index: Math.round(tool.stepIndex),
-            tool_call_id: nullable(tool.toolCallId),
             tool_name: tool.toolName,
             tool_category: tool.toolCategory,
-            started_at_ms: Math.round(tool.startedAtMs),
+            started_at_ms: Math.round(tool.startedAtMs)
+        }, {
+            turn_id: nullable(tool.turnId),
+            turn_index: nullableInteger(tool.turnIndex),
+            tool_call_id: nullable(tool.toolCallId),
             args_bytes: nullableInteger(tool.argsBytes),
             args_hash: nullable(tool.argsHash),
             detail_json: jsonDetail(tool.detail)
-        });
+        }, [
+            "step_index = excluded.step_index",
+            "tool_name = excluded.tool_name",
+            "tool_category = excluded.tool_category"
+        ]);
     }
 
     toolFinished(toolSpanId: string, tool: AgentToolFinished): void {
         const permissionWaitMs = tool.permissionWaitMs ?? 0;
-        this.write("tool.finished", SQL.updateTool, {
-            tool_span_id: toolSpanId,
-            ended_at_ms: Math.round(tool.endedAtMs),
-            duration_ms: Math.round(tool.durationMs),
-            outcome: tool.outcome,
+        this.finishSpan("tool.finished", "tools", "tool_span_id", toolSpanId, tool, {
             permission_requests: tool.permissionRequests ?? 0,
             permission_wait_ms: Math.round(permissionWaitMs),
             execution_ms: tool.executionMs !== undefined
                 ? Math.round(tool.executionMs)
                 : Math.round(Math.max(0, tool.durationMs - permissionWaitMs)),
             is_error: toInteger(tool.isError),
+            truncated: toInteger(tool.truncated),
+            image_count: Math.round(tool.imageCount ?? 0),
+            repeat_index: Math.round(tool.repeatIndex ?? 0),
+            repeat_group_size: Math.round(tool.repeatGroupSize ?? 1)
+        }, {
             end_reason: nullable(tool.endReason),
             error_code: nullable(tool.errorCode),
             error_message: sanitizeError(tool.errorMessage),
             output_chars: nullableInteger(tool.outputChars),
             output_bytes: nullableInteger(tool.outputBytes),
-            truncated: toInteger(tool.truncated),
-            image_count: Math.round(tool.imageCount ?? 0),
             exit_code: nullableInteger(tool.exitCode ?? undefined),
-            repeat_index: Math.round(tool.repeatIndex ?? 0),
-            repeat_group_size: Math.round(tool.repeatGroupSize ?? 1),
             detail_json: jsonDetail(tool.detail)
         });
     }
@@ -656,6 +384,51 @@ export class SqliteAgentObserver implements AgentObserver {
             writeErrors: this.writeErrors,
             droppedWrites: this.droppedWrites
         };
+    }
+
+    private startSpan(
+        event: string,
+        table: SpanTable,
+        idColumn: string,
+        fields: Columns,
+        merge: Columns,
+        extraUpdates: readonly string[] = []
+    ): void {
+        const values = { ...fields, ...merge, outcome: "running" };
+        this.write(event, () => {
+            const columns = Object.keys(values);
+            const updates = [
+                ...Object.keys(merge).map((column) => `${column} = COALESCE(excluded.${column}, ${column})`),
+                ...extraUpdates
+            ];
+            return `INSERT INTO ${table} (${columns.join(", ")})
+                VALUES (${columns.map((column) => `:${column}`).join(", ")})
+                ON CONFLICT(${idColumn}) DO UPDATE SET ${updates.join(", ")}`;
+        }, values);
+    }
+
+    private finishSpan(
+        event: string,
+        table: SpanTable,
+        idColumn: string,
+        id: string,
+        span: { endedAtMs: number; durationMs: number; outcome: string },
+        fields: Columns,
+        merge: Columns
+    ): void {
+        const updates = {
+            ended_at_ms: Math.round(span.endedAtMs),
+            duration_ms: Math.round(span.durationMs),
+            outcome: span.outcome,
+            ...fields
+        };
+        this.write(event, () => {
+            const assignments = [
+                ...Object.keys(updates).map((column) => `${column} = :${column}`),
+                ...Object.keys(merge).map((column) => `${column} = COALESCE(:${column}, ${column})`)
+            ];
+            return `UPDATE ${table} SET ${assignments.join(", ")} WHERE ${idColumn} = :${idColumn}`;
+        }, { ...updates, ...merge, [idColumn]: id });
     }
 
     private writeMeta(appVersion: string): void {
@@ -725,26 +498,32 @@ export class SqliteAgentObserver implements AgentObserver {
 
     private write(
         event: string,
-        sql: string,
-        parameters: Record<string, unknown>
+        sql: string | (() => string),
+        parameters: Columns
     ): void {
         if (this.closed) {
             this.recordFailure(event, new Error("Observability database is closed"));
             return;
         }
         try {
-            this.statement(sql).run(toSqlParameters(parameters));
+            const statement = typeof sql === "string" ? this.statement(sql) : this.prepareStatement(event, sql);
+            statement.run(parameters);
         } catch (error) {
             this.recordFailure(event, error);
         }
     }
 
     private statement(sql: string): StatementSync {
-        let statement = this.statements.get(sql);
+        return this.prepareStatement(sql, () => sql);
+    }
+
+    // Statement names and identifiers are local constants. SQLite binds the values separately.
+    private prepareStatement(key: string, sql: () => string): StatementSync {
+        let statement = this.statements.get(key);
         if (!statement) {
-            statement = this.database.prepare(sql);
+            statement = this.database.prepare(sql());
             statement.setAllowBareNamedParameters(true);
-            this.statements.set(sql, statement);
+            this.statements.set(key, statement);
         }
         return statement;
     }
@@ -792,30 +571,6 @@ export function createSqliteAgentObserver(
     }
 }
 
-function toSqlParameters(
-    parameters: Record<string, unknown>
-): Record<string, SqlParameter> {
-    const result: Record<string, SqlParameter> = {};
-    for (const [key, value] of Object.entries(parameters)) {
-        if (value === undefined) {
-            result[key] = null;
-        } else if (typeof value === "boolean") {
-            result[key] = value ? 1 : 0;
-        } else if (
-            value === null ||
-            typeof value === "string" ||
-            typeof value === "number" ||
-            typeof value === "bigint" ||
-            value instanceof Uint8Array
-        ) {
-            result[key] = value;
-        } else {
-            result[key] = JSON.stringify(value);
-        }
-    }
-    return result;
-}
-
 function nullable<T>(value: T | undefined): T | null {
     return value ?? null;
 }
@@ -833,6 +588,28 @@ function nullableInteger(value: number | undefined): number | null {
 
 function toInteger(value: boolean | undefined): number {
     return value === true ? 1 : 0;
+}
+
+function usageColumns(usage: AgentRunFinished | AgentTurnFinished): Columns {
+    return {
+        input_tokens: nullableInteger(usage.inputTokens),
+        output_tokens: nullableInteger(usage.outputTokens),
+        cache_read_tokens: nullableInteger(usage.cacheReadTokens),
+        cache_write_tokens: nullableInteger(usage.cacheWriteTokens),
+        reasoning_tokens: nullableInteger(usage.reasoningTokens),
+        cost_usd: nullableNumber(usage.costUsd),
+        tokens_per_second: nullableNumber(usage.tokensPerSecond),
+        wall_tokens_per_second: nullableNumber(usage.wallTokensPerSecond)
+    };
+}
+
+function providerCounters(metrics: AgentRunFinished | AgentTurnFinished): Columns {
+    return {
+        llm_http_attempts: Math.round(metrics.llmHttpAttempts ?? 0),
+        llm_retries: Math.round(metrics.llmRetries ?? 0),
+        rate_limit_responses: Math.round(metrics.rateLimitResponses ?? 0),
+        retry_after_ms: Math.round(metrics.retryAfterMs ?? 0)
+    };
 }
 
 function jsonDetail(value: Record<string, unknown> | undefined): string | null {

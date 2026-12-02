@@ -3,6 +3,7 @@ import { FileUp, PanelRightOpen } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useTranslation } from "react-i18next";
 import { useGroupRef } from "react-resizable-panels";
+import { useStore } from "zustand";
 import {
     Composer,
     type ComposerHandle
@@ -19,8 +20,11 @@ import { Transcript } from "./components/transcript/Transcript.tsx";
 import { Button } from "./components/ui/button.tsx";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "./components/ui/resizable.tsx";
 import { WindowTitleBar } from "./components/WindowTitleBar.tsx";
+import { createPromptActions } from "./sessions/prompt-actions.ts";
+import { createSessionActions } from "./sessions/session-actions.ts";
+import { connectSessionEvents } from "./sessions/session-events.ts";
+import { createSessionStore } from "./sessions/session-store.ts";
 import { LEFT_SIDEBAR_PANEL_ID, MAIN_LAYOUT_ID, useMainPanelLayout } from "./use-main-panel-layout.ts";
-import { useSessions } from "./use-sessions.ts";
 import type { JarvixConfig } from "../../protocol/config.ts";
 import type { JarvixPathCompletionResult } from "../../protocol/path-completion.ts";
 import type { JarvixProject } from "../../protocol/project.ts";
@@ -29,6 +33,13 @@ import type { JarvixSkill } from "../../protocol/skill.ts";
 import { quickTransition } from "./motion.ts";
 
 const bridge = window.jarvix;
+const sessionStore = createSessionStore(bridge);
+const {
+    createProject, startNewSession, updateSessionContext, updateSessionPermission,
+    renameSession, autoNameSession, archiveSession, unarchiveSession, deleteSession,
+    moveSessionToProject, reorderProjects, reorderSessions, selectSession, forkSession
+} = createSessionActions(sessionStore);
+const { send, stop, submitGoal, clearGoal, loadSkill } = createPromptActions(sessionStore);
 
 export function App() {
     const { t } = useTranslation();
@@ -63,29 +74,12 @@ export function App() {
         providerContextRevision,
         activeSessionId,
         busy,
-        running,
         runningSessionIds,
-        ready,
-        createProject,
-        startNewSession,
-        updateSessionContext,
-        updateSessionPermission,
-        renameSession,
-        autoNameSession,
-        archiveSession,
-        unarchiveSession,
-        deleteSession,
-        moveSessionToProject,
-        reorderProjects,
-        reorderSessions,
-        selectSession,
-        forkSession,
-        send,
-        stop,
-        submitGoal,
-        clearGoal,
-        loadSkill
-    } = useSessions();
+        ready
+    } = useStore(sessionStore.state);
+    const running = activeSessionId !== null && runningSessionIds.has(activeSessionId);
+
+    useEffect(() => connectSessionEvents(sessionStore), []);
 
     useEffect(() => {
         if (!bridge) {
