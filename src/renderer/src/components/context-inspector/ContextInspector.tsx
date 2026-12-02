@@ -187,18 +187,21 @@ export function ContextInspector({
                     ))}
                 </div>
                 {observationRange === "custom" ? (
-                    <label className="inline-flex h-7 items-center gap-1 rounded-lg bg-surface-subtle px-2 text-tiny text-muted-foreground">
+                    <label className="inline-flex h-7 items-center gap-1 rounded-lg bg-surface-subtle px-2 text-tiny text-muted-foreground outline-none focus-within:ring-2 focus-within:ring-ring/30">
                         <input
-                            type="number"
-                            min={1}
-                            max={OBSERVATION_RANGE_LIMITS.all}
+                            type="text"
                             inputMode="numeric"
+                            pattern="[0-9]*"
                             aria-label={t(
                                 "rightSidebar.context.observationRange.customLimit"
                             )}
                             value={customLimitInput}
                             onChange={(event) => {
-                                setCustomLimitInput(event.target.value);
+                                setCustomLimitInput(
+                                    event.target.value
+                                        .replace(/\D/g, "")
+                                        .slice(0, 4)
+                                );
                             }}
                             onBlur={commitCustomLimit}
                             onKeyDown={(event) => {
@@ -209,7 +212,7 @@ export function ContextInspector({
                                 commitCustomLimit();
                                 event.currentTarget.blur();
                             }}
-                            className="h-6 w-12 bg-transparent text-right tabular-nums text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+                            className="h-6 w-9 appearance-none bg-transparent text-right tabular-nums text-foreground outline-none"
                         />
                         <span>
                             {t("rightSidebar.context.observationRange.unit")}

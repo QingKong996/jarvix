@@ -100,7 +100,7 @@ test("refreshes request performance along with the current session context", asy
         );
     });
 
-    const customLimit = screen.getByRole("spinbutton", {
+    const customLimit = screen.getByRole("textbox", {
         name: "自定义观测条数"
     });
     await user.clear(customLimit);
