@@ -20,12 +20,20 @@ export type CommittedBlock =
         durationMs?: number;
     };
 
+export type CommittedMail = {
+    fromName: string;
+    fromId?: string;
+    content: string;
+    timestamp?: number;
+};
+
 /** Immutable history entry. Only `done` commits an assistant turn here. */
 export type CommittedTurn = {
     id: string;
     messageId?: string;
-    role: "user" | "assistant" | "system";
+    role: "user" | "assistant" | "system" | "mail";
     text: string;
+    mail?: CommittedMail;
     blocks: CommittedBlock[];
     error: string | null;
     reason: string | null;
