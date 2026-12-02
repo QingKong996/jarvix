@@ -1,3 +1,4 @@
+import { create } from "zustand";
 import type { LlmMessage } from "../../../../../protocol/llm.ts";
 import type { JarvixEvent } from "../../../../../protocol/event.ts";
 import { initialTranscriptState, transcriptReducer, type TranscriptAction } from "./transcript.ts";
@@ -8,71 +9,31 @@ const hydrated = new Set<string>();
 let activeSessionId: string | null = null;
 let sequence = 0;
 
-const committedListeners = new Set<() => void>();
-const liveListeners = new Set<() => void>();
-const injectedListeners = new Set<() => void>();
+export const useTranscript = create<TranscriptState>(() => initialTranscriptState);
 
-function notify(listeners: Set<() => void>): void {
-    for (const listener of listeners) {
-        listener();
+function setTranscript(sessionId: string | null, state: TranscriptState): void {
+    states.set(sessionId, state);
+    if (sessionId === activeSessionId) {
+        useTranscript.setState((current) => (
+            current.committed === state.committed && current.live === state.live && current.injected === state.injected
+                ? current
+                : state
+        ), true);
     }
 }
 
 function apply(sessionId: string | null, action: TranscriptAction): void {
     const current = states.get(sessionId) ?? initialTranscriptState;
     const next = transcriptReducer(current, action);
-    if (next === current) {
-        return;
-    }
-    const committedChanged = next.committed !== current.committed;
-    const liveChanged = next.live !== current.live;
-    const injectedChanged = next.injected !== current.injected;
-    states.set(sessionId, next);
-    if (sessionId !== activeSessionId) {
-        return;
-    }
-    if (committedChanged) {
-        notify(committedListeners);
-    }
-    if (liveChanged) {
-        notify(liveListeners);
-    }
-    if (injectedChanged) {
-        notify(injectedListeners);
-    }
-}
-
-export function subscribeCommitted(listener: () => void): () => void {
-    committedListeners.add(listener);
-    return () => {
-        committedListeners.delete(listener);
-    };
-}
-
-export function subscribeLive(listener: () => void): () => void {
-    liveListeners.add(listener);
-    return () => {
-        liveListeners.delete(listener);
-    };
-}
-
-export function subscribeInjected(listener: () => void): () => void {
-    injectedListeners.add(listener);
-    return () => {
-        injectedListeners.delete(listener);
-    };
+    if (next !== current) setTranscript(sessionId, next);
 }
 
 export function getCommitted(): CommittedTurn[] {
-    return states.get(activeSessionId)?.committed ?? initialTranscriptState.committed;
+    return useTranscript.getState().committed;
 }
 
 export function getLive(): LiveTurn | null {
-    return states.get(activeSessionId)?.live ?? initialTranscriptState.live;
-}
-
-export function getInjected(): CommittedTurn[] {
-    return states.get(activeSessionId)?.injected ?? initialTranscriptState.injected;
+    return useTranscript.getState().live;
 }
 
 /** Single entry for every batch relayed from the main process. */
@@ -88,6 +49,7 @@ export function activateTranscriptSession(
 ): void {
     activeSessionId = sessionId;
     if (sessionId && hydrated.has(sessionId)) {
+        useTranscript.setState(states.get(sessionId) ?? initialTranscriptState, true);
         return;
     }
     const loaded = transcriptReducer(initialTranscriptState, {
@@ -100,7 +62,7 @@ export function activateTranscriptSession(
         const live = states.get(sessionId);
         if (live) {
             const persisted = new Set(loaded.committed.map((turn) => turn.messageId));
-            states.set(sessionId, {
+            setTranscript(sessionId, {
                 ...live,
                 committed: [
                     ...loaded.committed,
@@ -110,15 +72,13 @@ export function activateTranscriptSession(
             return;
         }
     }
-    states.set(sessionId, loaded);
+    setTranscript(sessionId, loaded);
 }
 
 export function clearTranscriptSession(sessionId: string): void {
     hydrated.delete(sessionId);
     if (states.delete(sessionId) && sessionId === activeSessionId) {
-        notify(committedListeners);
-        notify(liveListeners);
-        notify(injectedListeners);
+        useTranscript.setState(initialTranscriptState, true);
     }
 }
 

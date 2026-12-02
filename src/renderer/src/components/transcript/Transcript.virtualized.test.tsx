@@ -18,10 +18,8 @@ const { committed } = vi.hoisted(() => ({
     ]
 }));
 
-vi.mock("./state/transcript-hooks.ts", () => ({
-    useCommitted: () => committed,
-    useLive: () => null,
-    useInjected: () => []
+vi.mock("./state/transcript-store.ts", () => ({
+    useTranscript: () => ({ committed, live: null, injected: [] })
 }));
 
 const originalResizeObserver = globalThis.ResizeObserver;

@@ -10,7 +10,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
 import type { SessionMessageSelection } from "../../../../protocol/session.ts";
-import { useCommitted, useInjected, useLive } from "./state/transcript-hooks.ts";
+import { useTranscript } from "./state/transcript-store.ts";
 import type { CommittedTurn, LiveTurn } from "./state/types.ts";
 import { CHAT_COLUMN, CONTENT_GUTTER } from "../../layout.ts";
 import { ForkSessionDialog } from "../sessions/ForkSessionDialog.tsx";
@@ -448,9 +448,7 @@ export const Transcript = memo(function Transcript({
     const [scrollElement, setScrollElement] = useState<HTMLElement | null>(null);
     const [forkTarget, setForkTarget] = useState<ForkTarget | null>(null);
     const forkTriggerRef = useRef<HTMLButtonElement | null>(null);
-    const committed = useCommitted();
-    const live = useLive();
-    const injected = useInjected();
+    const { committed, live, injected } = useTranscript();
     const items = useMemo(() => buildTranscriptItems({
         committed,
         live,

@@ -50,7 +50,6 @@ export function ProviderConfigDialog({ provider, selectedModel, disabled, onClos
     const [modelEditorVersion, setModelEditorVersion] = useState(0);
     const [modelPanelOpen, setModelPanelOpen] = useState(false);
     const [query, setQuery] = useState("");
-    const [revealed, setRevealed] = useState(false);
     const [syncingModels, setSyncingModels] = useState(false);
     const [error, setError] = useState("");
     const contentRef = useRef<HTMLDivElement>(null);
@@ -243,9 +242,7 @@ export function ProviderConfigDialog({ provider, selectedModel, disabled, onClos
                             modelPanelOpen={modelPanelOpen}
                             editingModelId={editingModel?.originalId}
                             query={query}
-                            revealed={revealed}
                             onQueryChange={setQuery}
-                            onRevealChange={setRevealed}
                             onUpdate={update}
                             onAddModel={addModel}
                             onSyncModels={() => void syncModels()}

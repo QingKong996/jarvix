@@ -1,7 +1,7 @@
 import type { Jarvix } from "../core/index.ts";
 import { appendBoundedOutput } from "../protocol/tool.ts";
 import type { JarvixEvent } from "../protocol/event.ts";
-import { IPC_CHANNELS, type JarvixEventBatch } from "../protocol/ipc.ts";
+import { IPC_EVENT_CHANNEL, type JarvixEventBatch } from "../protocol/ipc.ts";
 import type { MainWindowController } from "./window.ts";
 
 const FLUSH_INTERVAL_MS = 32;
@@ -121,7 +121,7 @@ export function attachEventBridge(
         if (!batcher) {
             batcher = createStreamBatcher((events) => {
                 const batch: JarvixEventBatch = { sessionId, events };
-                windows.send(IPC_CHANNELS.event, batch);
+                windows.send(IPC_EVENT_CHANNEL, batch);
             }, () => {
                 if (batchers.get(sessionId) === batcher) {
                     batchers.delete(sessionId);

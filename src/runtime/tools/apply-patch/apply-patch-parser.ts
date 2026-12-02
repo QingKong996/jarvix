@@ -55,254 +55,124 @@ const CHANGE_CONTEXT_MARKER = "@@ ";
 const EMPTY_CHANGE_CONTEXT_MARKER = "@@";
 const ENVIRONMENT_ID_MARKER = "*** Environment ID:";
 
-type ParserMode = "not_started" | "started" | "add" | "delete" | "update" | "ended";
+type UpdateHunk = Extract<ApplyPatchHunk, { kind: "update" }>;
 
 /** Parse the OpenAI apply_patch text format without touching the filesystem. */
 export function parseApplyPatch(patch: string): ParsedApplyPatch {
     const lines = patchLines(patch);
     const hunks: ApplyPatchHunk[] = [];
     let environmentId: string | null = null;
-    let mode: ParserMode = "not_started";
-    let activeUpdateLine = 0;
-    let lineNumber = 0;
+    let updateHeaderLine = 0;
+    let ended = false;
 
-    const currentUpdate = (): Extract<ApplyPatchHunk, { kind: "update" }> | null => {
-        const hunk = hunks.at(-1);
-        return hunk?.kind === "update" ? hunk : null;
-    };
+    for (const [index, line] of lines.entries()) {
+        if (index === 0) continue;
+        const lineNumber = index + 1;
+        if (ended) {
+            if (line.trim()) throw new ApplyPatchParseError("The last line of the patch must be '*** End Patch'");
+            continue;
+        }
 
-    const ensureUpdateIsNotEmpty = (currentMode: ParserMode, line: string): void => {
-        if (currentMode !== "update") {
-            return;
-        }
-        const hunk = currentUpdate();
-        if (!hunk) {
-            return;
-        }
-        if (hunk.chunks.length === 0) {
-            throw new ApplyPatchParseError(
-                `Update file hunk for path '${hunk.path}' is empty`,
-                activeUpdateLine
-            );
-        }
-        const lastChunk = hunk.chunks.at(-1);
-        if (lastChunk && lastChunk.oldLines.length === 0 && lastChunk.newLines.length === 0) {
-            throw new ApplyPatchParseError(
-                line === END_PATCH_MARKER
-                    ? "Update hunk does not contain any lines"
-                    : `Unexpected line found in update hunk: '${line}'. Every line should start with ' ' (context line), '+' (added line), or '-' (removed line)`,
-                lineNumber
-            );
-        }
-    };
-
-    const handleHeader = (currentMode: ParserMode, line: string): ParserMode | null => {
-        if (currentMode === "started" && line.startsWith(ENVIRONMENT_ID_MARKER)) {
+        const active = hunks.at(-1);
+        const header = active?.kind === "update" ? line.trimEnd() : line.trim();
+        if (!active && header.startsWith(ENVIRONMENT_ID_MARKER)) {
             if (environmentId !== null) {
-                throw new ApplyPatchParseError(
-                    "apply_patch environment_id cannot be specified more than once"
-                );
+                throw new ApplyPatchParseError("apply_patch environment_id cannot be specified more than once");
             }
-            const value = line.slice(ENVIRONMENT_ID_MARKER.length).trim();
-            if (value.length === 0) {
-                throw new ApplyPatchParseError("apply_patch environment_id cannot be empty");
+            environmentId = header.slice(ENVIRONMENT_ID_MARKER.length).trim();
+            if (!environmentId) throw new ApplyPatchParseError("apply_patch environment_id cannot be empty");
+            continue;
+        }
+
+        const next = parseHunkHeader(header);
+        if (next || header === END_PATCH_MARKER) {
+            if (active?.kind === "update") {
+                const chunk = active.chunks.at(-1);
+                if (!chunk) {
+                    throw new ApplyPatchParseError(`Update file hunk for path '${active.path}' is empty`, updateHeaderLine);
+                }
+                if (!hasLines(chunk)) {
+                    if (!next) throw new ApplyPatchParseError("Update hunk does not contain any lines", lineNumber);
+                    unexpectedUpdateLine(header, lineNumber);
+                }
             }
-            environmentId = value;
-            return currentMode;
-        }
-        if (line === END_PATCH_MARKER) {
-            ensureUpdateIsNotEmpty(currentMode, line);
-            return "ended";
-        }
-        if (line.startsWith(ADD_FILE_MARKER)) {
-            ensureUpdateIsNotEmpty(currentMode, line);
-            hunks.push({
-                kind: "add",
-                path: line.slice(ADD_FILE_MARKER.length),
-                contents: ""
-            });
-            return "add";
-        }
-        if (line.startsWith(DELETE_FILE_MARKER)) {
-            ensureUpdateIsNotEmpty(currentMode, line);
-            hunks.push({
-                kind: "delete",
-                path: line.slice(DELETE_FILE_MARKER.length)
-            });
-            return "delete";
-        }
-        if (line.startsWith(UPDATE_FILE_MARKER)) {
-            ensureUpdateIsNotEmpty(currentMode, line);
-            hunks.push({
-                kind: "update",
-                path: line.slice(UPDATE_FILE_MARKER.length),
-                movePath: null,
-                chunks: []
-            });
-            activeUpdateLine = lineNumber;
-            return "update";
-        }
-        return null;
-    };
-
-    for (const line of lines) {
-        lineNumber += 1;
-        const trimmed = line.trim();
-
-        switch (mode) {
-            case "not_started":
-                if (trimmed !== BEGIN_PATCH_MARKER) {
-                    throw new ApplyPatchParseError(
-                        "The first line of the patch must be '*** Begin Patch'"
-                    );
-                }
-                mode = "started";
-                break;
-            case "started":
-                mode = handleHeader(mode, trimmed) ?? invalidHunkHeader(line, lineNumber);
-                break;
-            case "add": {
-                const nextMode = handleHeader(mode, trimmed);
-                if (nextMode !== null) {
-                    mode = nextMode;
-                    break;
-                }
-                const hunk = hunks.at(-1);
-                if (hunk?.kind !== "add") {
-                    invalidHunkHeader(line, lineNumber);
-                }
-                if (!line.startsWith("+")) {
-                    invalidHunkHeader(line, lineNumber);
-                }
-                hunk.contents += `${line.slice(1)}\n`;
-                break;
+            if (next) {
+                hunks.push(next);
+                updateHeaderLine = lineNumber;
+            } else {
+                ended = true;
             }
-            case "delete":
-                mode = handleHeader(mode, trimmed) ?? invalidHunkHeader(line, lineNumber);
-                break;
-            case "update": {
-                const updateLine = line.trimEnd();
-                const nextMode = handleHeader(mode, updateLine);
-                if (nextMode !== null) {
-                    mode = nextMode;
-                    break;
-                }
-                const hunk = currentUpdate();
-                if (!hunk) {
-                    throw new ApplyPatchParseError(
-                        `Expected update hunk to start with a @@ context marker, got: '${line}'`,
-                        lineNumber
-                    );
-                }
-
-                const lastChunk = hunk.chunks.at(-1);
-                if (lastChunk?.isEndOfFile) {
-                    if (updateLine.length === 0) {
-                        break;
-                    }
-                    if (
-                        updateLine !== EMPTY_CHANGE_CONTEXT_MARKER
-                        && !updateLine.startsWith(CHANGE_CONTEXT_MARKER)
-                    ) {
-                        throw new ApplyPatchParseError(
-                            `Expected update hunk to start with a @@ context marker, got: '${line}'`,
-                            lineNumber
-                        );
-                    }
-                }
-
-                if (
-                    hunk.chunks.length === 0
-                    && hunk.movePath === null
-                    && updateLine.startsWith(MOVE_TO_MARKER)
-                ) {
-                    hunk.movePath = updateLine.slice(MOVE_TO_MARKER.length);
-                    break;
-                }
-
-                if (
-                    (updateLine === EMPTY_CHANGE_CONTEXT_MARKER
-                        || updateLine.startsWith(CHANGE_CONTEXT_MARKER))
-                    && lastChunk
-                    && lastChunk.oldLines.length === 0
-                    && lastChunk.newLines.length === 0
-                ) {
-                    throw new ApplyPatchParseError(
-                        `Unexpected line found in update hunk: '${line}'. Every line should start with ' ' (context line), '+' (added line), or '-' (removed line)`,
-                        lineNumber
-                    );
-                }
-
-                if (updateLine === EMPTY_CHANGE_CONTEXT_MARKER) {
-                    hunk.chunks.push(newUpdateChunk(null));
-                    break;
-                }
-                if (updateLine.startsWith(CHANGE_CONTEXT_MARKER)) {
-                    hunk.chunks.push(
-                        newUpdateChunk(updateLine.slice(CHANGE_CONTEXT_MARKER.length))
-                    );
-                    break;
-                }
-                if (updateLine === EOF_MARKER) {
-                    if (!lastChunk || (lastChunk.oldLines.length === 0 && lastChunk.newLines.length === 0)) {
-                        throw new ApplyPatchParseError(
-                            "Update hunk does not contain any lines",
-                            lineNumber
-                        );
-                    }
-                    lastChunk.isEndOfFile = true;
-                    break;
-                }
-                if (line.length === 0) {
-                    const chunk = updateChunkFor(hunk);
-                    chunk.contextLineIndices.push([chunk.oldLines.length, chunk.newLines.length]);
-                    chunk.oldLines.push("");
-                    chunk.newLines.push("");
-                    break;
-                }
-                if (line.startsWith(" ")) {
-                    const chunk = updateChunkFor(hunk);
-                    chunk.contextLineIndices.push([chunk.oldLines.length, chunk.newLines.length]);
-                    chunk.oldLines.push(line.slice(1));
-                    chunk.newLines.push(line.slice(1));
-                    break;
-                }
-                if (line.startsWith("+")) {
-                    updateChunkFor(hunk).newLines.push(line.slice(1));
-                    break;
-                }
-                if (line.startsWith("-")) {
-                    updateChunkFor(hunk).oldLines.push(line.slice(1));
-                    break;
-                }
-                if (lastChunk && (lastChunk.oldLines.length > 0 || lastChunk.newLines.length > 0)) {
-                    throw new ApplyPatchParseError(
-                        `Expected update hunk to start with a @@ context marker, got: '${line}'`,
-                        lineNumber
-                    );
-                }
-                throw new ApplyPatchParseError(
-                    `Unexpected line found in update hunk: '${line}'. Every line should start with ' ' (context line), '+' (added line), or '-' (removed line)`,
-                    lineNumber
-                );
-            }
-            case "ended":
-                if (trimmed.length > 0) {
-                    throw new ApplyPatchParseError(
-                        "The last line of the patch must be '*** End Patch'"
-                    );
-                }
-                break;
+        } else if (active?.kind === "update") {
+            appendUpdateLine(active, line, header, lineNumber);
+        } else if (active?.kind === "add" && line.startsWith("+")) {
+            active.contents += `${line.slice(1)}\n`;
+        } else {
+            invalidHunkHeader(line, lineNumber);
         }
     }
 
-    if (mode !== "ended") {
-        throw new ApplyPatchParseError(
-            "The last line of the patch must be '*** End Patch'"
-        );
-    }
-
+    if (!ended) throw new ApplyPatchParseError("The last line of the patch must be '*** End Patch'");
     return { hunks, environmentId };
+}
+
+function parseHunkHeader(line: string): ApplyPatchHunk | undefined {
+    if (line.startsWith(ADD_FILE_MARKER)) {
+        return { kind: "add", path: line.slice(ADD_FILE_MARKER.length), contents: "" };
+    }
+    if (line.startsWith(DELETE_FILE_MARKER)) {
+        return { kind: "delete", path: line.slice(DELETE_FILE_MARKER.length) };
+    }
+    if (line.startsWith(UPDATE_FILE_MARKER)) {
+        return { kind: "update", path: line.slice(UPDATE_FILE_MARKER.length), movePath: null, chunks: [] };
+    }
+}
+
+function appendUpdateLine(hunk: UpdateHunk, line: string, marker: string, lineNumber: number): void {
+    const last = hunk.chunks.at(-1);
+    const startsChunk = marker === EMPTY_CHANGE_CONTEXT_MARKER || marker.startsWith(CHANGE_CONTEXT_MARKER);
+    if (last?.isEndOfFile) {
+        if (!marker) return;
+        if (!startsChunk) expectedChangeContext(line, lineNumber);
+    }
+    if (!last && hunk.movePath === null && marker.startsWith(MOVE_TO_MARKER)) {
+        hunk.movePath = marker.slice(MOVE_TO_MARKER.length);
+    } else if (startsChunk) {
+        if (last && !hasLines(last)) unexpectedUpdateLine(line, lineNumber);
+        const context = marker.slice(CHANGE_CONTEXT_MARKER.length) || null;
+        hunk.chunks.push(newUpdateChunk(context));
+    } else if (marker === EOF_MARKER) {
+        if (!last || !hasLines(last)) {
+            throw new ApplyPatchParseError("Update hunk does not contain any lines", lineNumber);
+        }
+        last.isEndOfFile = true;
+    } else {
+        const prefix = line[0] ?? " ";
+        if (prefix !== " " && prefix !== "+" && prefix !== "-") {
+            if (last && hasLines(last)) expectedChangeContext(line, lineNumber);
+            unexpectedUpdateLine(line, lineNumber);
+        }
+        const chunk = last ?? newUpdateChunk(null);
+        if (!last) hunk.chunks.push(chunk);
+        if (prefix === " ") chunk.contextLineIndices.push([chunk.oldLines.length, chunk.newLines.length]);
+        const content = line.slice(1);
+        if (prefix !== "+") chunk.oldLines.push(content);
+        if (prefix !== "-") chunk.newLines.push(content);
+    }
+}
+
+function hasLines(chunk: UpdateFileChunk): boolean {
+    return chunk.oldLines.length > 0 || chunk.newLines.length > 0;
+}
+
+function expectedChangeContext(line: string, lineNumber: number): never {
+    throw new ApplyPatchParseError(`Expected update hunk to start with a @@ context marker, got: '${line}'`, lineNumber);
+}
+
+function unexpectedUpdateLine(line: string, lineNumber: number): never {
+    throw new ApplyPatchParseError(
+        `Unexpected line found in update hunk: '${line}'. Every line should start with ' ' (context line), '+' (added line), or '-' (removed line)`,
+        lineNumber
+    );
 }
 
 function invalidHunkHeader(line: string, lineNumber: number): never {
@@ -322,50 +192,18 @@ function newUpdateChunk(changeContext: string | null): UpdateFileChunk {
     };
 }
 
-function updateChunkFor(
-    hunk: Extract<ApplyPatchHunk, { kind: "update" }>
-): UpdateFileChunk {
-    const chunk = hunk.chunks.at(-1);
-    if (chunk) {
-        return chunk;
-    }
-    const created = newUpdateChunk(null);
-    hunk.chunks.push(created);
-    return created;
-}
-
 function patchLines(patch: string): string[] {
-    const lines = splitLines(patch.trim());
-    const first = lines[0]?.trim();
-    const last = lines.at(-1)?.trim();
-
-    if (first === BEGIN_PATCH_MARKER && last === END_PATCH_MARKER) {
-        return lines;
-    }
-    if (isHeredocWrapper(lines)) {
-        const inner = lines.slice(1, -1);
-        const innerFirst = inner[0]?.trim();
-        const innerLast = inner.at(-1)?.trim();
-        if (innerFirst === BEGIN_PATCH_MARKER && innerLast === END_PATCH_MARKER) {
-            return inner;
-        }
-        if (innerFirst !== BEGIN_PATCH_MARKER) {
-            throw new ApplyPatchParseError(
-                "The first line of the patch must be '*** Begin Patch'"
-            );
-        }
-        throw new ApplyPatchParseError(
-            "The last line of the patch must be '*** End Patch'"
-        );
-    }
-    if (first !== BEGIN_PATCH_MARKER) {
+    const input = patch.trim().split("\n").map((line) => line.replace(/\r$/, ""));
+    const lines = isHeredocWrapper(input) ? input.slice(1, -1) : input;
+    if (lines[0]?.trim() !== BEGIN_PATCH_MARKER) {
         throw new ApplyPatchParseError(
             "The first line of the patch must be '*** Begin Patch'"
         );
     }
-    throw new ApplyPatchParseError(
-        "The last line of the patch must be '*** End Patch'"
-    );
+    if (lines.at(-1)?.trim() !== END_PATCH_MARKER) {
+        throw new ApplyPatchParseError("The last line of the patch must be '*** End Patch'");
+    }
+    return lines;
 }
 
 function isHeredocWrapper(lines: string[]): boolean {
@@ -375,8 +213,4 @@ function isHeredocWrapper(lines: string[]): boolean {
         && (first === "<<EOF" || first === "<<'EOF'" || first === "<<\"EOF\"")
         && last !== undefined
         && last.endsWith("EOF");
-}
-
-function splitLines(value: string): string[] {
-    return value.split("\n").map((line) => line.endsWith("\r") ? line.slice(0, -1) : line);
 }

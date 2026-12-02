@@ -24,9 +24,7 @@ function render(syncingModels: boolean): string {
                 syncingModels={syncingModels}
                 modelPanelOpen={false}
                 query=""
-                revealed={false}
                 onQueryChange={() => undefined}
-                onRevealChange={() => undefined}
                 onUpdate={() => undefined}
                 onAddModel={() => undefined}
                 onSyncModels={() => undefined}

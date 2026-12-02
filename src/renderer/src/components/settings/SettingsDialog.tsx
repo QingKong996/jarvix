@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
     Archive,
     Cpu,
@@ -52,7 +52,17 @@ type SettingsDialogProps = {
     onUnarchiveSession: (sessionId: string) => Promise<boolean>;
 };
 
-type SettingsSection = "model" | "skills" | "mcp" | "archived" | "general" | "advanced" | "webSearch";
+const SECTIONS = [
+    { id: "general", icon: Settings2 },
+    { id: "advanced", icon: SlidersHorizontal },
+    { id: "model", icon: Cpu },
+    { id: "webSearch", icon: Search },
+    { id: "skills", icon: Sparkles },
+    { id: "mcp", icon: Server },
+    { id: "archived", icon: Archive }
+] as const;
+
+type SettingsSection = (typeof SECTIONS)[number]["id"];
 
 type SettingsSnapshot = {
     providers: ProviderConfig[];
@@ -256,55 +266,18 @@ export function SettingsDialog({
                         aria-label={t("settings.title")}
                         className="flex w-48 shrink-0 flex-col gap-1 border-r border-border bg-sidebar p-3"
                     >
-                        <SettingsSectionButton
-                            active={section === "general"}
-                            icon={<Settings2 />}
-                            label={t("settings.sections.general")}
-                            onClick={() => setSection("general")}
-                            testId="settings-section-general"
-                        />
-                        <SettingsSectionButton
-                            active={section === "advanced"}
-                            icon={<SlidersHorizontal />}
-                            label={t("settings.sections.advanced")}
-                            onClick={() => setSection("advanced")}
-                            testId="settings-section-advanced"
-                        />
-                        <SettingsSectionButton
-                            active={section === "model"}
-                            icon={<Cpu />}
-                            label={t("settings.sections.model")}
-                            onClick={() => setSection("model")}
-                            testId="settings-section-model"
-                        />
-                        <SettingsSectionButton
-                            active={section === "webSearch"}
-                            icon={<Search />}
-                            label={t("settings.sections.webSearch")}
-                            onClick={() => setSection("webSearch")}
-                            testId="settings-section-web-search"
-                        />
-                        <SettingsSectionButton
-                            active={section === "skills"}
-                            icon={<Sparkles />}
-                            label={t("settings.sections.skills")}
-                            onClick={() => setSection("skills")}
-                            testId="settings-section-skills"
-                        />
-                        <SettingsSectionButton
-                            active={section === "mcp"}
-                            icon={<Server />}
-                            label={t("settings.sections.mcp")}
-                            onClick={() => setSection("mcp")}
-                            testId="settings-section-mcp"
-                        />
-                        <SettingsSectionButton
-                            active={section === "archived"}
-                            icon={<Archive />}
-                            label={t("settings.sections.archived")}
-                            onClick={() => setSection("archived")}
-                            testId="settings-section-archived"
-                        />
+                        {SECTIONS.map(({ id, icon: Icon }) => (
+                            <NavigationItem
+                                key={id}
+                                active={section === id}
+                                aria-current={section === id ? "page" : undefined}
+                                onClick={() => setSection(id)}
+                                icon={<Icon />}
+                                data-testid={`settings-section-${id === "webSearch" ? "web-search" : id}`}
+                            >
+                                {t(`settings.sections.${id}`)}
+                            </NavigationItem>
+                        ))}
                     </nav>
 
                     <div className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-card p-6">
@@ -461,27 +434,5 @@ export function SettingsDialog({
                 </DialogContent>
             </Dialog>
         </Dialog>
-    );
-}
-
-type SettingsSectionButtonProps = {
-    active: boolean;
-    icon: ReactNode;
-    label: string;
-    onClick: () => void;
-    testId: string;
-};
-
-function SettingsSectionButton({ active, icon, label, onClick, testId }: SettingsSectionButtonProps) {
-    return (
-        <NavigationItem
-            active={active}
-            aria-current={active ? "page" : undefined}
-            onClick={onClick}
-            icon={icon}
-            data-testid={testId}
-        >
-            {label}
-        </NavigationItem>
     );
 }

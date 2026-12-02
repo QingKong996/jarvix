@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { ChevronRight, Folder, Inbox, Plus, Settings2 } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, useIsPresent } from "motion/react";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
 import type { JarvixProject } from "../../../../protocol/project.ts";
@@ -44,11 +44,13 @@ export function SidebarSessionGroup({
     onOpenProjectDetails
 }: SidebarSessionGroupProps) {
     const { t } = useTranslation();
+    const present = useIsPresent();
     const [open, setOpen] = useState(true);
     const projectId = group.project?.id ?? null;
     const { setNodeRef, isOver } = useDroppable({
         id: dropTargetId(projectId),
-        data: { type: "group", projectId }
+        data: { type: "group", projectId },
+        disabled: !present
     });
     const {
         attributes: projectAttributes,
@@ -67,6 +69,7 @@ export function SidebarSessionGroup({
         <Collapsible open={open} onOpenChange={setOpen} asChild>
             <section
                 ref={setNodeRef}
+                inert={!present}
                 data-project-group={projectId ?? "temporary"}
                 data-project-draggable={group.project ? "true" : undefined}
                 className={cn(
@@ -157,6 +160,8 @@ export function SidebarSessionGroup({
                                     >
                                         <SidebarSessionItem
                                             session={session}
+                                            dragId={`session:${group.key}:${session.id}`}
+                                            groupPresent={present}
                                             active={session.id === activeSessionId}
                                             running={runningSessionIds.has(session.id)}
                                             busy={busy}
