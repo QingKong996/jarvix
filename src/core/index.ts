@@ -41,7 +41,8 @@ import type { ToolManager } from "../runtime/tools/tool-manager.ts";
 import {
     createProject as createStoredProject,
     listProjects as listStoredProjects,
-    loadProject
+    loadProject,
+    reorderProjects as reorderStoredProjects
 } from "./project/store.ts";
 import { workingDirectoriesFor } from "./session/directories.ts";
 import { SessionManager } from "./session/manager.ts";
@@ -126,6 +127,11 @@ export class Jarvix {
         return listStoredProjects();
     }
 
+    reorderProjects(projectIds: readonly string[]): void {
+        reorderStoredProjects(projectIds);
+        this.logger.info("Projects reordered", { projectCount: projectIds.length });
+    }
+
     createSession(
         context: JarvixSessionContext = {},
         name?: string,
@@ -160,6 +166,10 @@ export class Jarvix {
 
     listArchivedSessions(): JarvixSessionSummary[] {
         return this.sessions.listArchivedSummaries();
+    }
+
+    reorderSessions(sessionIds: readonly string[]): void {
+        this.sessions.reorder(sessionIds);
     }
 
     archiveSession(sessionId: string): void {

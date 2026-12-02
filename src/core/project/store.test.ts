@@ -15,7 +15,8 @@ import {
     createProject,
     listProjects,
     loadProject,
-    projectFile
+    projectFile,
+    reorderProjects
 } from "./store.ts";
 
 const base = mkdtempSync(join(tmpdir(), "jarvix-project-"));
@@ -75,6 +76,18 @@ test("lists only valid project files", () => {
     expect(listProjects(directory).map((project) => project.id).sort()).toEqual([first.id, second.id].sort());
     expect(loadProject("oversized", directory)).toBeNull();
     expect(listProjects(join(base, "missing"))).toEqual([]);
+});
+
+test("persists a manual project order", () => {
+    const directory = join(base, "reorder");
+    const first = createProject("First", [join(base, "first")], directory);
+    const second = createProject("Second", [join(base, "second")], directory);
+
+    reorderProjects([first.id, second.id], directory);
+
+    expect(listProjects(directory).map((project) => project.id))
+        .toEqual([first.id, second.id]);
+    expect(loadProject(first.id, directory)?.createdAt).toBe(first.createdAt);
 });
 
 test("loadProject rejects a header id that does not match the file id", () => {

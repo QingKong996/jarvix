@@ -13,7 +13,7 @@ import {
 } from "../../../protocol/session.ts";
 
 export const SESSION_HEADER_MAX_BYTES = 1024 * 1024;
-export const SESSION_FORMAT_VERSION = 5;
+export const SESSION_FORMAT_VERSION = 6;
 
 export type SessionMessageRecord = {
     type: "message";
@@ -108,6 +108,9 @@ export function parseSessionMeta(value: unknown): JarvixSessionMeta | null {
         && isStorageId(value.parentSessionId)
         ? value.parentSessionId
         : undefined;
+    const sortOrder = typeof value.sortOrder === "number" && Number.isFinite(value.sortOrder)
+        ? value.sortOrder
+        : undefined;
     const goal = parseSessionGoal(value.goal);
     return {
         type: "session",
@@ -115,6 +118,7 @@ export function parseSessionMeta(value: unknown): JarvixSessionMeta | null {
         id: value.id,
         name,
         createdAt: value.createdAt,
+        ...(sortOrder !== undefined ? { sortOrder } : {}),
         status: archived ? "archived" : "active",
         permission: permissionModeOrDefault(value.permission),
         ...(archived ? { archivedAt } : {}),

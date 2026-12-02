@@ -38,6 +38,7 @@ export const IPC_CHANNELS = {
     decisionModelTest: "jarvix:decision-model:test",
     usageStats: "jarvix:usage:stats",
     projectCreate: "jarvix:project:create",
+    projectReorder: "jarvix:project:reorder",
     projectsList: "jarvix:projects:list",
     pickWorkingDirectories: "jarvix:working-directories:pick",
     pickWorkingDirectory: "jarvix:working-directory:pick",
@@ -56,7 +57,8 @@ export const IPC_CHANNELS = {
     sessionRelease: "jarvix:session:release",
     sessionProviderContext: "jarvix:session:provider-context",
     sessionsList: "jarvix:sessions:list",
-    sessionsListArchived: "jarvix:sessions:list-archived"
+    sessionsListArchived: "jarvix:sessions:list-archived",
+    sessionsReorder: "jarvix:sessions:reorder"
 } as const;
 
 export type JarvixEventBatch = {
@@ -94,6 +96,7 @@ export type JarvixBridge = {
     ): Promise<JarvixSkill[]>;
     loadSkill(sessionId: string, name: string): Promise<string>;
     createProject(name: string, workingDirectories: string[]): Promise<JarvixProject>;
+    reorderProjects(projectIds: string[]): Promise<void>;
     listProjects(): Promise<JarvixProject[]>;
     pickWorkingDirectories(): Promise<string[]>;
     pickWorkingDirectory(): Promise<string | null>;
@@ -119,4 +122,5 @@ export type JarvixBridge = {
     getProviderContext(sessionId: string): Promise<JarvixProviderContext>;
     listSessions(): Promise<JarvixSessionSummary[]>;
     listArchivedSessions(): Promise<JarvixSessionSummary[]>;
+    reorderSessions(sessionIds: string[]): Promise<void>;
 };

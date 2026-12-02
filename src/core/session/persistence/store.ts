@@ -56,12 +56,14 @@ export function createSession(
     branch?: { parentSessionId: string; messages: LlmMessage[] }
 ): JarvixSession {
     const normalizedContext = normalizeSessionContext(context);
+    const now = Date.now();
     const meta: JarvixSessionMeta = {
         type: "session",
         version: SESSION_FORMAT_VERSION,
         id: randomUUID(),
         name: name.trim() || defaultSessionName(),
-        createdAt: Date.now(),
+        createdAt: now,
+        sortOrder: now,
         status: "active",
         permission: permissionModeSchema.parse(permission),
         ...(branch ? { parentSessionId: assertStorageId(branch.parentSessionId, "session") } : {}),
@@ -170,6 +172,34 @@ export function updateSessionStatus(
             delete meta.archivedAt;
         }
     });
+}
+
+/** Persist a complete active session order for the sidebar. */
+export function reorderSessions(
+    sessionIds: readonly string[],
+    directory = defaultSessionDirectory()
+): JarvixSessionMeta[] {
+    const ids = sessionIds.map((id) => assertStorageId(id, "session"));
+    if (new Set(ids).size !== ids.length) {
+        throw new Error("Session order contains duplicate ids");
+    }
+
+    const base = Date.now();
+    const updates = ids.map((id, index) => {
+        const file = sessionFile(id, directory);
+        return {
+            file,
+            meta: {
+                ...requireSessionMeta(file, id),
+                version: SESSION_FORMAT_VERSION,
+                sortOrder: base - index
+            }
+        };
+    });
+    for (const update of updates) {
+        writeSessionMeta(update.file, update.meta);
+    }
+    return updates.map((update) => update.meta);
 }
 
 /** Permanently remove a session file and all of its messages. */

@@ -151,7 +151,7 @@ function applyCompaction(
     messages.splice(start, record.messageIds.length, record.message);
 }
 
-/** List session summaries newest first by their last message timestamp. */
+/** List session summaries by creation order or manual sidebar order. */
 export function listSessionSummaries(
     directory = defaultSessionDirectory()
 ): JarvixSessionSummary[] {
@@ -203,11 +203,11 @@ export function listSessionSummaries(
             cache.delete(file);
         }
     }
-    return summaries.sort(
-        (left, right) =>
-            right.updatedAt - left.updatedAt ||
-            right.createdAt - left.createdAt
-    );
+    return summaries.sort((left, right) => (
+        (right.sortOrder ?? right.createdAt) - (left.sortOrder ?? left.createdAt) ||
+        right.createdAt - left.createdAt ||
+        left.id.localeCompare(right.id)
+    ));
 }
 
 /** List archived session summaries newest archive first. */
@@ -320,6 +320,7 @@ function readSessionSummary(
         id: meta.id,
         name: meta.name,
         createdAt: meta.createdAt,
+        ...(meta.sortOrder !== undefined ? { sortOrder: meta.sortOrder } : {}),
         updatedAt: meta.parentSessionId
             ? Math.max(meta.createdAt, lastMessageAt)
             : lastMessageAt,

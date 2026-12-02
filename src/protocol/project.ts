@@ -14,7 +14,8 @@ export const jarvixProjectSchema = z.object({
     id: z.string().trim().min(1),
     name: projectName,
     workingDirectories: z.array(workingDirectory).min(1, "Project must have at least one working directory"),
-    createdAt: z.number().nonnegative()
+    createdAt: z.number().nonnegative(),
+    sortOrder: z.number().finite().optional()
 });
 
 export type JarvixProject = z.infer<typeof jarvixProjectSchema>;

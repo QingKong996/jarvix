@@ -115,7 +115,8 @@ export function useSessionActions(options: SessionActionsOptions) {
 
     const moveSessionToProject = useCallback(async (
         sessionId: string,
-        projectId: string | null
+        projectId: string | null,
+        orderedSessionIds: string[]
     ): Promise<void> => {
         if (!bridge || !ready || busy) {
             return;
@@ -127,6 +128,7 @@ export function useSessionActions(options: SessionActionsOptions) {
             if (activeSessionIdRef.current === sessionId) {
                 updateContextState(updated);
             }
+            await bridge.reorderSessions(orderedSessionIds);
             await refreshSessions();
         } catch {
             return;
@@ -142,6 +144,42 @@ export function useSessionActions(options: SessionActionsOptions) {
         setBusy,
         updateContextState
     ]);
+
+    const reorderProjects = useCallback(async (
+        projectIds: string[]
+    ): Promise<boolean> => {
+        if (!bridge || !ready || busy) {
+            return false;
+        }
+        setBusy(true);
+        try {
+            await bridge.reorderProjects(projectIds);
+            await refreshProjects();
+            return true;
+        } catch {
+            return false;
+        } finally {
+            setBusy(false);
+        }
+    }, [bridge, busy, ready, refreshProjects, setBusy]);
+
+    const reorderSessions = useCallback(async (
+        sessionIds: string[]
+    ): Promise<boolean> => {
+        if (!bridge || !ready || busy) {
+            return false;
+        }
+        setBusy(true);
+        try {
+            await bridge.reorderSessions(sessionIds);
+            await refreshSessions();
+            return true;
+        } catch {
+            return false;
+        } finally {
+            setBusy(false);
+        }
+    }, [bridge, busy, ready, refreshSessions, setBusy]);
 
     const updateSessionContext = useCallback(async (
         context: JarvixSessionContext
@@ -395,6 +433,8 @@ export function useSessionActions(options: SessionActionsOptions) {
 
     return {
         createProject,
+        reorderProjects,
+        reorderSessions,
         startNewSession,
         updateSessionContext,
         updateSessionPermission,

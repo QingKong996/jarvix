@@ -84,6 +84,7 @@ export type JarvixSessionMeta = JarvixSessionContext & {
     /** Non-empty display name. */
     name: string;
     createdAt: number;
+    sortOrder?: number;
     status: JarvixSessionStatus;
     archivedAt?: number;
     permission: PermissionMode;
@@ -104,6 +105,7 @@ export type JarvixSessionSummary = JarvixSessionContext & {
     id: string;
     name: string;
     createdAt: number;
+    sortOrder?: number;
     updatedAt: number;
     status: JarvixSessionStatus;
     archivedAt?: number;

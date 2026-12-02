@@ -1,4 +1,5 @@
-import { useDraggable } from "@dnd-kit/core";
+import { useCallback } from "react";
+import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { Archive, LoaderCircle, Pencil, Sparkles, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
@@ -35,11 +36,24 @@ export function SidebarSessionItem({
     onRequestDelete
 }: SidebarSessionItemProps) {
     const { t } = useTranslation();
-    const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
+    const { attributes, listeners, setNodeRef: setDraggableNodeRef, isDragging } = useDraggable({
         id: session.id,
-        data: { session },
+        data: { type: "session", session },
         disabled: busy || running
     });
+    const { setNodeRef: setDroppableNodeRef, isOver } = useDroppable({
+        id: `session-drop:${session.id}`,
+        data: {
+            type: "session-drop",
+            sessionId: session.id,
+            projectId: session.projectId ?? null
+        },
+        disabled: busy
+    });
+    const setNodeRef = useCallback((node: HTMLElement | null): void => {
+        setDraggableNodeRef(node);
+        setDroppableNodeRef(node);
+    }, [setDraggableNodeRef, setDroppableNodeRef]);
     const actionsDisabled = busy || running;
 
     return (
@@ -57,6 +71,7 @@ export function SidebarSessionItem({
                         active
                             ? "font-medium text-accent-foreground"
                             : "text-muted-foreground hover:bg-accent/70 hover:text-foreground",
+                        isOver && "bg-accent/50 text-foreground",
                         isDragging && "opacity-35"
                     )}
                 >
