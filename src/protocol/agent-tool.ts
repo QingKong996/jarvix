@@ -21,8 +21,9 @@ const resultSchemas = {
     list_subagents: z.array(agentSchema),
     list_agents: z.array(agentSchema),
     send_message: z.object({ messageId: z.string() }),
-    update_sharedboard: z.object({ outcome: z.enum(["updated", "conflict"]), revision }),
     fetch_sharedboard: sharedboardSchema,
+    append_sharedboard: z.object({ revision }),
+    update_sharedboard: z.object({ outcome: z.enum(["updated", "conflict"]), revision }),
     wait: waitResultSchema,
     change_status: z.object({ status: agentTaskStatusSchema, note: z.string().optional() })
 };

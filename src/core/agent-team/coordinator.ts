@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
-import type {
-    AgentActivity,
-    AgentIdentity,
-    AgentMailboxMessage,
-    AgentTaskStatus,
-    AgentTeam,
-    AgentWaitResult,
-    RequestInterruption,
-    Sharedboard
+import {
+    SHAREDBOARD_MAX_LENGTH,
+    type AgentActivity,
+    type AgentIdentity,
+    type AgentMailboxMessage,
+    type AgentTaskStatus,
+    type AgentTeam,
+    type AgentWaitResult,
+    type RequestInterruption,
+    type Sharedboard
 } from "../../protocol/agent-team.ts";
 import type { JarvixConfig } from "../../protocol/config.ts";
 import type { JarvixEvent } from "../../protocol/event.ts";
@@ -38,7 +39,6 @@ type AgentTeamHost = {
 };
 
 const SHARED_BOARD_TARGET = "sharedboard";
-const MAX_BOARD_LENGTH = 128_000;
 const EXPLICIT_STOP = { source: "user" } as const;
 const SESSION_ARCHIVED = { source: "user", reason: "The main session was archived." } as const;
 const APP_CLOSED = { source: "system", reason: "The application closed." } as const;
@@ -286,8 +286,16 @@ export class AgentTeamCoordinator {
         return this.requireTeam(callerId).team.sharedboard;
     }
 
-    updateSharedboard(callerId: string, baseRevision: number, patch: string):
-        | { outcome: "updated" | "conflict"; revision: number } {
+    appendSharedboard(callerId: string, content: string): { revision: number } {
+        const { team, sender } = this.requireTeam(callerId);
+        const current = team.sharedboard.content;
+        const separator = !current || /\r?\n\r?\n$/.test(current)
+            ? ""
+            : current.endsWith("\n") ? "\n" : "\n\n";
+        return { revision: this.writeSharedboard(team, sender, `${current}${separator}${content}`) };
+    }
+
+    updateSharedboard(callerId: string, baseRevision: number, patch: string): { outcome: "updated" | "conflict"; revision: number } {
         const { team, sender } = this.requireTeam(callerId);
         const current = team.sharedboard;
         if (current.revision !== baseRevision) {
@@ -299,18 +307,7 @@ export class AgentTeamCoordinator {
             throw new Error("Provide exactly one Update File hunk for sharedboard.");
         }
         const content = applyUpdateToText(current.content, SHARED_BOARD_TARGET, edit.chunks);
-        if (content.length > MAX_BOARD_LENGTH) {
-            throw new Error(`Sharedboard exceeds ${MAX_BOARD_LENGTH} characters.`);
-        }
-        if (content === current.content) {
-            return { outcome: "updated", revision: current.revision };
-        }
-        const revision = current.revision + 1;
-        this.store.update((state) => {
-            storedTeam(state, team.rootId)!.sharedboard = { content, revision, updatedBy: sender, updatedAt: Date.now() };
-        });
-        this.changed(team.rootId);
-        return { outcome: "updated", revision };
+        return { outcome: "updated", revision: this.writeSharedboard(team, sender, content) };
     }
 
     wait(rootId: string, agentIds: readonly string[], timeoutMs: number, statuses: readonly AgentTaskStatus[] | undefined,
@@ -669,6 +666,21 @@ export class AgentTeamCoordinator {
             throw new Error("There is no active agent team for this session.");
         }
         return { team, sender: { id: callerId, name: caller.meta.name } };
+    }
+
+    private writeSharedboard(team: StoredTeam, sender: AgentIdentity, content: string): number {
+        if (content.length > SHAREDBOARD_MAX_LENGTH) {
+            throw new Error(`Sharedboard exceeds ${SHAREDBOARD_MAX_LENGTH} characters.`);
+        }
+        if (content === team.sharedboard.content) {
+            return team.sharedboard.revision;
+        }
+        const revision = team.sharedboard.revision + 1;
+        this.store.update((state) => {
+            storedTeam(state, team.rootId)!.sharedboard = { content, revision, updatedBy: sender, updatedAt: Date.now() };
+        });
+        this.changed(team.rootId);
+        return revision;
     }
 
     private changed(rootId: string): void {

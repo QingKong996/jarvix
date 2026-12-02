@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AGENT_TASK_STATUSES, agentTaskStatusSchema } from "../../protocol/agent-team.ts";
+import { AGENT_TASK_STATUSES, SHAREDBOARD_MAX_LENGTH, agentTaskStatusSchema } from "../../protocol/agent-team.ts";
 import { agentToolTargetIds, createAgentToolView, DEFAULT_AGENT_WAIT_STATUSES, type AgentToolName } from "../../protocol/agent-tool.ts";
 import type { LlmJsonValue, LlmToolCallBlock, LlmToolDefinition } from "../../protocol/llm.ts";
 import { sessionNameSchema } from "../../protocol/session.ts";
@@ -80,15 +80,22 @@ const tools = {
         "Send a private mailbox message to a teammate by agent ID. An idle recipient starts a request unless paused. A running recipient receives it before the next model turn.",
         ({ agentId, message }, { sessionId }, team) => team.send(sessionId, agentId, message)
     ),
-    update_sharedboard: teamTool(
-        z.strictObject({ baseRevision: z.int().nonnegative(), patch: z.string().min(1).max(256_000) }),
-        "Apply an apply_patch text patch to the team's sharedboard. Use one '*** Update File: sharedboard' hunk. The initial board is empty, so an @@ block with only + lines can initialize it. Pass the revision from fetch_sharedboard and fetch again after a conflict.",
-        ({ baseRevision, patch }, { sessionId }, team) => team.updateSharedboard(sessionId, baseRevision, patch)
-    ),
     fetch_sharedboard: teamTool(
         empty,
         "Read the team's current sharedboard text and revision.",
         (_input, { sessionId }, team) => team.fetchSharedboard(sessionId)
+    ),
+    append_sharedboard: teamTool(
+        z.strictObject({
+            content: z.string().max(SHAREDBOARD_MAX_LENGTH).regex(/\S/, "Content must contain non-whitespace text.")
+        }),
+        "Append a text or Markdown block to the current sharedboard. Use this for new notes, findings, and decisions. Blocks are separated by a blank line. Returns the new revision.",
+        ({ content }, { sessionId }, team) => team.appendSharedboard(sessionId, content)
+    ),
+    update_sharedboard: teamTool(
+        z.strictObject({ baseRevision: z.int().nonnegative(), patch: z.string().min(1).max(256_000) }),
+        "Edit existing sharedboard text using the apply_patch format with one '*** Update File: sharedboard' hunk. Pass the revision from fetch_sharedboard. After a conflict, fetch again and rebuild the patch. Use append_sharedboard to add new notes.",
+        ({ baseRevision, patch }, { sessionId }, team) => team.updateSharedboard(sessionId, baseRevision, patch)
     ),
     wait: teamTool(
         z.strictObject({
@@ -108,7 +115,7 @@ const tools = {
     )
 };
 
-const COMMON_TOOLS = ["send_message", "update_sharedboard", "fetch_sharedboard"] as const;
+const COMMON_TOOLS = ["send_message", "fetch_sharedboard", "append_sharedboard", "update_sharedboard"] as const;
 const ROOT_TOOLS: readonly AgentToolName[] = ["spawn", "kill", "list_subagents", ...COMMON_TOOLS, "wait"];
 const CHILD_TOOLS: readonly AgentToolName[] = ["list_agents", ...COMMON_TOOLS, "change_status"];
 

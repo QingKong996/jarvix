@@ -431,8 +431,9 @@
                 "list_subagents": "查看子代理",
                 "list_agents": "查看团队成员",
                 "send_message": "发送代理消息",
-                "update_sharedboard": "更新共享白板",
                 "fetch_sharedboard": "读取共享白板",
+                "append_sharedboard": "追加到共享白板",
+                "update_sharedboard": "应用白板补丁",
                 "wait": "等待子代理",
                 "change_status": "更新任务状态"
             },
