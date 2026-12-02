@@ -63,8 +63,8 @@ afterEach(() => {
 
 function renderSidebar(
     overrides: Partial<Parameters<typeof Sidebar>[0]> = {}
-): ReturnType<typeof render> {
-    return render(
+) {
+    const view = (props: Partial<Parameters<typeof Sidebar>[0]>) => (
         <I18nextProvider i18n={i18n}>
             <Sidebar
                 projects={[project]}
@@ -85,9 +85,12 @@ function renderSidebar(
                 onOpenProjectDetails={vi.fn()}
                 onOpenSettings={vi.fn()}
                 {...overrides}
+                {...props}
             />
         </I18nextProvider>
     );
+    const result = render(view({}));
+    return { ...result, updateSidebar: (props: Partial<Parameters<typeof Sidebar>[0]>) => result.rerender(view(props)) };
 }
 
 test("renders project and temporary sessions with the active session marked", () => {
@@ -99,6 +102,34 @@ test("renders project and temporary sessions with the active session marked", ()
     expect(activeSession.getAttribute("aria-current")).toBe("page");
     expect(screen.getByRole("button", { name: "Quick question" }).getAttribute("aria-current"))
         .toBeNull();
+});
+
+test("keeps one active row while a session moves between groups", () => {
+    const { updateSidebar } = renderSidebar({ activeSessionId: temporarySession.id });
+    const previous = screen.getByRole("button", { name: temporarySession.name });
+    expect(previous.getAttribute("aria-current")).toBe("page");
+
+    updateSidebar({ sessions: [projectSession, { ...temporarySession, projectId: project.id }] });
+
+    const activeRows = screen.getByTestId("session-sidebar").querySelectorAll('[aria-current="page"]');
+    expect(activeRows).toHaveLength(1);
+    expect(activeRows[0]?.closest("[data-project-group]")?.getAttribute("data-project-group")).toBe(project.id);
+    expect(previous.getAttribute("aria-current")).toBeNull();
+});
+
+test("clears the previous row selection when its group still contains other sessions", () => {
+    const other = { ...temporarySession, id: "session-3", name: "Another question" };
+    const { updateSidebar } = renderSidebar({
+        activeSessionId: temporarySession.id,
+        sessions: [projectSession, temporarySession, other]
+    });
+
+    updateSidebar({ sessions: [projectSession, { ...temporarySession, projectId: project.id }, other] });
+
+    const sidebar = screen.getByTestId("session-sidebar");
+    expect(sidebar.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
+    expect(sidebar.querySelectorAll(`[data-session-id="${temporarySession.id}"]`)).toHaveLength(1);
+    expect(screen.getByRole("button", { name: other.name })).toBeTruthy();
 });
 
 test("routes sidebar actions and session selection", async () => {

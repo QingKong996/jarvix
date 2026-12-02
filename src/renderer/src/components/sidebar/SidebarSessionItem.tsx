@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { Archive, LoaderCircle, Pencil, Sparkles, Trash2 } from "lucide-react";
+import { useIsPresent } from "motion/react";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
 import type { JarvixSessionSummary } from "../../../../protocol/session.ts";
@@ -14,6 +15,8 @@ import {
 
 type SidebarSessionItemProps = {
     session: JarvixSessionSummary;
+    dragId: string;
+    groupPresent: boolean;
     active: boolean;
     running: boolean;
     busy: boolean;
@@ -26,7 +29,9 @@ type SidebarSessionItemProps = {
 
 export function SidebarSessionItem({
     session,
-    active,
+    dragId,
+    groupPresent,
+    active: selected,
     running,
     busy,
     onSelect,
@@ -36,32 +41,36 @@ export function SidebarSessionItem({
     onRequestDelete
 }: SidebarSessionItemProps) {
     const { t } = useTranslation();
+    const rowPresent = useIsPresent();
+    const present = groupPresent && rowPresent;
+    const active = present && selected;
+    const actionsDisabled = busy || running || !present;
     const { attributes, listeners, setNodeRef: setDraggableNodeRef, isDragging } = useDraggable({
-        id: session.id,
+        id: dragId,
         data: { type: "session", session },
-        disabled: busy || running
+        disabled: actionsDisabled
     });
     const { setNodeRef: setDroppableNodeRef, isOver } = useDroppable({
-        id: `session-drop:${session.id}`,
+        id: `drop:${dragId}`,
         data: {
             type: "session-drop",
             sessionId: session.id,
             projectId: session.projectId ?? null
         },
-        disabled: busy
+        disabled: busy || !present
     });
     const setNodeRef = useCallback((node: HTMLElement | null): void => {
         setDraggableNodeRef(node);
         setDroppableNodeRef(node);
     }, [setDraggableNodeRef, setDroppableNodeRef]);
-    const actionsDisabled = busy || running;
 
     return (
         <ContextMenu>
             <ContextMenuTrigger asChild disabled={actionsDisabled}>
                 <div
                     ref={setNodeRef}
-                    data-session-id={session.id}
+                    inert={!present}
+                    data-session-id={present ? session.id : undefined}
                     data-session-status={session.status}
                     data-session-running={running ? "true" : undefined}
                     data-session-project={session.projectId ?? "temporary"}
