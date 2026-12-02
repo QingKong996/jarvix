@@ -10,9 +10,11 @@ import {
     type DragStartEvent
 } from "@dnd-kit/core";
 import { FolderPlus, Plus, Settings } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { useTranslation } from "react-i18next";
 import type { JarvixProject } from "../../../../protocol/project.ts";
 import type { JarvixSessionSummary } from "../../../../protocol/session.ts";
+import { quickTransition } from "../../motion.ts";
 import { NavigationItem } from "../common/NavigationItem.tsx";
 import { DeleteSessionDialog } from "../sessions/DeleteSessionDialog.tsx";
 import { RenameSessionDialog } from "../sessions/RenameSessionDialog.tsx";
@@ -132,26 +134,37 @@ export function Sidebar({
                     >
                         {groups.length === 0 ? (
                             <p className="px-3 py-2 text-xs text-muted-foreground">{t("projects.empty")}</p>
-                        ) : groups.map((group) => (
-                            <SidebarSessionGroup
-                                key={group.key}
-                                group={group}
-                                activeSessionId={activeSessionId}
-                                runningSessionIds={runningSessionIds}
-                                busy={busy}
-                                onSelectSession={onSelectSession}
-                                onNewSession={onNewSession}
-                                onRenameSession={setRenameTarget}
-                                onAutoNameSession={(sessionId) => {
-                                    void onAutoNameSession(sessionId);
-                                }}
-                                onArchiveSession={(sessionId) => {
-                                    void onArchiveSession(sessionId);
-                                }}
-                                onRequestDeleteSession={setDeleteTarget}
-                                onOpenProjectDetails={onOpenProjectDetails}
-                            />
-                        ))}
+                        ) : (
+                            <AnimatePresence initial={false}>
+                                {groups.map((group) => (
+                                    <motion.div
+                                        key={group.key}
+                                        layout="position"
+                                        exit={{ opacity: 0, height: 0 }}
+                                        transition={quickTransition}
+                                        className="shrink-0 overflow-hidden"
+                                    >
+                                        <SidebarSessionGroup
+                                            group={group}
+                                            activeSessionId={activeSessionId}
+                                            runningSessionIds={runningSessionIds}
+                                            busy={busy}
+                                            onSelectSession={onSelectSession}
+                                            onNewSession={onNewSession}
+                                            onRenameSession={setRenameTarget}
+                                            onAutoNameSession={(sessionId) => {
+                                                void onAutoNameSession(sessionId);
+                                            }}
+                                            onArchiveSession={(sessionId) => {
+                                                void onArchiveSession(sessionId);
+                                            }}
+                                            onRequestDeleteSession={setDeleteTarget}
+                                            onOpenProjectDetails={onOpenProjectDetails}
+                                        />
+                                    </motion.div>
+                                ))}
+                            </AnimatePresence>
+                        )}
                     </nav>
 
                     <DragOverlay dropAnimation={null}>

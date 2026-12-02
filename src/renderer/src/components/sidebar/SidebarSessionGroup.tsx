@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useDroppable } from "@dnd-kit/core";
 import { ChevronRight, Folder, Inbox, Plus, Settings2 } from "lucide-react";
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
 import type { JarvixProject } from "../../../../protocol/project.ts";
@@ -113,27 +113,31 @@ export function SidebarSessionGroup({
                         className="overflow-hidden"
                     >
                         <div className="flex flex-col gap-0.5 py-0.5">
-                            {group.sessions.map((session) => (
-                                <motion.div
-                                    key={session.id}
-                                    layout="position"
-                                    initial={{ opacity: 0, y: -4 }}
-                                    animate={{ opacity: 1, y: 0 }}
-                                    transition={quickTransition}
-                                >
-                                    <SidebarSessionItem
-                                        session={session}
-                                        active={session.id === activeSessionId}
-                                        running={runningSessionIds.has(session.id)}
-                                        busy={busy}
-                                        onSelect={onSelectSession}
-                                        onRename={onRenameSession}
-                                        onAutoName={onAutoNameSession}
-                                        onArchive={onArchiveSession}
-                                        onRequestDelete={onRequestDeleteSession}
-                                    />
-                                </motion.div>
-                            ))}
+                            <AnimatePresence initial={false}>
+                                {group.sessions.map((session) => (
+                                    <motion.div
+                                        key={session.id}
+                                        layout="position"
+                                        initial={{ opacity: 0, y: -4 }}
+                                        animate={{ opacity: 1, y: 0 }}
+                                        exit={{ opacity: 0, height: 0, y: -4 }}
+                                        transition={quickTransition}
+                                        className="overflow-hidden"
+                                    >
+                                        <SidebarSessionItem
+                                            session={session}
+                                            active={session.id === activeSessionId}
+                                            running={runningSessionIds.has(session.id)}
+                                            busy={busy}
+                                            onSelect={onSelectSession}
+                                            onRename={onRenameSession}
+                                            onAutoName={onAutoNameSession}
+                                            onArchive={onArchiveSession}
+                                            onRequestDelete={onRequestDeleteSession}
+                                        />
+                                    </motion.div>
+                                ))}
+                            </AnimatePresence>
                         </div>
                     </motion.div>
                 </CollapsibleContent>
