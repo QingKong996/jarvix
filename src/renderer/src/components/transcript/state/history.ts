@@ -19,6 +19,7 @@ import {
 import { webSearchResultsSchema } from "../../../../../protocol/web-search.ts";
 import type { AgentIdentity } from "../../../../../protocol/agent-team.ts";
 import { agentToolTargetIds, createAgentToolView, type AgentToolView } from "../../../../../protocol/agent-tool.ts";
+import { mailTurn } from "./agent-mail.ts";
 import type { CommittedBlock, CommittedTurn } from "./types.ts";
 
 type HistoryToolCallLocation = {
@@ -38,7 +39,7 @@ export function hydrateSession(messages: LlmMessage[], messageIds?: readonly str
         }
         if (message.role === "user") {
             if (message.context === "agent-mail") {
-                turns.push(systemTurn(id, message, messageId));
+                turns.push(mailTurn(id, message, messageId));
                 continue;
             }
             if (message.context === "system-reminder") {
@@ -101,6 +102,9 @@ function restoreAgentToolTargets(turns: CommittedTurn[]): void {
     };
 
     for (const turn of turns) {
+        if (turn.role === "mail" && turn.mail?.fromId && turn.mail.fromName) {
+            remember({ id: turn.mail.fromId, name: turn.mail.fromName });
+        }
         for (const [index, block] of turn.blocks.entries()) {
             if (block.type !== "tool" || block.data.kind !== "agent.team") {
                 continue;

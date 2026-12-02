@@ -14,6 +14,7 @@ import { useCommitted, useInjected, useLive } from "./state/transcript-hooks.ts"
 import type { CommittedTurn, LiveTurn } from "./state/types.ts";
 import { CHAT_COLUMN, CONTENT_GUTTER } from "../../layout.ts";
 import { ForkSessionDialog } from "../sessions/ForkSessionDialog.tsx";
+import { AgentMailMessage } from "./AgentMailMessage.tsx";
 import { CopyMessageButton } from "./CopyMessageButton.tsx";
 import { ForkMessageButton } from "./ForkMessageButton.tsx";
 import { Markdown } from "./Markdown.tsx";
@@ -51,6 +52,12 @@ type TranscriptItem =
         key: string;
         text: string;
         selection?: SessionMessageSelection;
+    } | {
+        kind: "mail";
+        key: string;
+        fromName: string;
+        content: string;
+        timestamp?: number;
     } | {
         kind: "text";
         key: string;
@@ -109,6 +116,17 @@ function buildTranscriptItems({
     for (const turn of committed) {
         if (turn.role === "user") {
             pushUser(turn);
+            continue;
+        }
+        if (turn.role === "mail") {
+            flushProcess();
+            items.push({
+                kind: "mail",
+                key: `mail:${turn.id}`,
+                fromName: turn.mail?.fromName ?? "",
+                content: turn.mail?.content ?? turn.text,
+                timestamp: turn.mail?.timestamp
+            });
             continue;
         }
         if (turn.role === "system") {
@@ -259,6 +277,15 @@ function TranscriptItemView({
                     <TranscriptMessageActions text={item.text} selection={item.selection} fork={fork} />
                 </div>
             );
+        case "mail":
+            return (
+                <AgentMailMessage
+                    direction="received"
+                    peerName={item.fromName || t("tools.agentTeam.unknownAgent")}
+                    content={item.content}
+                    timestamp={item.timestamp}
+                />
+            );
         case "text":
             return (
                 <div className="flex flex-col gap-1">
@@ -296,6 +323,8 @@ function estimateTranscriptItemSize(
             return concise ? 28 : 160;
         case "user":
             return 64 + MESSAGE_ACTION_HEIGHT_PX;
+        case "mail":
+            return 96;
         case "text":
             return 200 + MESSAGE_ACTION_HEIGHT_PX;
         case "error":

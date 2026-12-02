@@ -137,6 +137,10 @@ test.describe("Agent Team", () => {
         const mail = page.locator('[data-slot="agent-tool"][data-tool="send_message"]');
         await expect(mail.getByText("发给 Review Worker")).toBeVisible();
         await expect(mail).not.toContainText(teamMemberId);
+        const mainMail = page.locator('main [data-slot="agent-mail-message"]');
+        await expect(mainMail.getByText("来自 Review Worker")).toBeVisible();
+        await expect(mainMail.getByText("Review report: no issues found.")).toBeVisible();
+        await expect(mainMail).not.toContainText(teamMemberId);
         await page.getByRole("main").getByTestId("right-sidebar-open").click();
         await page.getByTestId("right-sidebar-add-tab").click();
         await page.getByTestId("right-sidebar-new-tab-agents").click();
@@ -183,6 +187,7 @@ test.describe("Agent Team", () => {
         }, teamRootId);
         expect(route).toBe(true);
         await panel.locator(".react-flow__node").getByText("Review Worker").click();
+        await expect(panel.locator('[data-slot="agent-mail-message"]').getByText("Please review the proposed changes.")).toBeVisible();
         await expect(panel.getByText("Review is complete.")).toBeVisible();
         await expect(edges).toHaveCount(5);
         await expect.poll(clippedMembers).toEqual([]);
@@ -197,9 +202,6 @@ test.describe("Agent Team", () => {
         await expect.poll(clippedMembers).toEqual([]);
         await panel.getByRole("tab", { name: "共享白板" }).click();
         await expect(panel.getByText("Current review findings")).toBeVisible();
-        await panel.getByRole("tab", { name: "邮箱" }).click();
-        await expect(panel.getByText("Please review the proposed changes.")).toBeVisible();
-        await expect(panel.getByText("已交付")).toBeVisible();
         await expect(page.getByTestId("session-sidebar").getByText("Review Worker")).toHaveCount(0);
         expect(runtimeErrors).toEqual([]);
     });
@@ -594,11 +596,23 @@ function writeTeamFixture(configDirectory: string): void {
             ...toolResult, toolCallId: "send_message", toolName: "send_message",
             content: JSON.stringify({ messageId: "review-follow-up" })
         }),
+        record("root-mail", {
+            role: "user",
+            context: "agent-mail",
+            content: `Mailbox message from ${JSON.stringify(member.name)} (${member.id}):\nReview report: no issues found.`,
+            timestamp
+        }),
         ""
     ].join("\n"), "utf8");
     const status = { status: "completed", note: "No findings" };
     writeFileSync(join(directory, `${member.id}.jsonl`), [
         JSON.stringify({ ...header, ...member, agentParentId: root.id }),
+        record("review-assignment", {
+            role: "user",
+            context: "agent-mail",
+            content: `Mailbox message from ${JSON.stringify(root.name)} (${root.id}):\n${assignment}`,
+            timestamp
+        }),
         record("review-result", { role: "system", content: "Review is complete.", timestamp }),
         toolTurn("change_status", status),
         record("status-result", {

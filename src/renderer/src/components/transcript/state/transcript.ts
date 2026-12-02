@@ -1,10 +1,12 @@
 import type {
     LlmAssistantMessage,
     LlmMessage,
-    LlmSystemMessage
+    LlmSystemMessage,
+    LlmUserMessage
 } from "../../../../../protocol/llm.ts";
 import type { JarvixEvent } from "../../../../../protocol/event.ts";
 import { appendToolOutput } from "../../../../../protocol/tool.ts";
+import { mailTurn } from "./agent-mail.ts";
 import { assistantTurn, hydrateSession, systemTurn } from "./history.ts";
 import { updateToolBlock } from "./tool-blocks.ts";
 import type {
@@ -172,8 +174,9 @@ function applyEvent(state: TranscriptState, event: JarvixEvent): TranscriptState
                 ...(event.durationMs === undefined ? {} : { durationMs: event.durationMs })
             }));
         case "system.message":
-        case "agent.mail":
             return appendSystemMessage(state, event.message, event.messageId);
+        case "agent.mail":
+            return appendMailMessage(state, event.message, event.messageId);
     }
 }
 
@@ -189,6 +192,21 @@ function appendSystemMessage(
     return {
         ...state,
         committed: [...state.committed, systemTurn(id, message, messageId)]
+    };
+}
+
+function appendMailMessage(
+    state: TranscriptState,
+    message: Pick<LlmUserMessage, "timestamp" | "content">,
+    messageId?: string
+): TranscriptState {
+    if (messageId && state.committed.some((turn) => turn.messageId === messageId)) {
+        return state;
+    }
+    const id = `mail-${message.timestamp}-${state.committed.length}`;
+    return {
+        ...state,
+        committed: [...state.committed, mailTurn(id, message, messageId)]
     };
 }
 

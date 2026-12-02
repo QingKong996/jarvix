@@ -1,10 +1,11 @@
 import type { ReactNode } from "react";
-import { Bot, Flag, Hourglass, List, Mail, NotebookText, PencilLine, UserMinus, UserPlus } from "lucide-react";
+import { Bot, Flag, Hourglass, List, NotebookText, PencilLine, UserMinus, UserPlus } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
 import { agentTaskStatusSchema, type AgentTaskStatus } from "../../../../../protocol/agent-team.ts";
 import { agentToolTargetIds, type AgentToolName, type AgentToolView, type AgentToolViewFor } from "../../../../../protocol/agent-tool.ts";
 import type { ToolCallEndReason } from "../../../../../protocol/tool.ts";
+import { AgentMailMessage, type AgentMailStatus } from "../AgentMailMessage.tsx";
 import { ApplyPatchDiff } from "./ApplyPatchDiff.tsx";
 
 const icons = {
@@ -12,11 +13,10 @@ const icons = {
     kill: UserMinus,
     list_subagents: List,
     list_agents: List,
-    send_message: Mail,
     update_sharedboard: PencilLine,
     fetch_sharedboard: NotebookText,
     change_status: Flag
-} satisfies Record<Exclude<AgentToolName, "wait">, typeof Bot>;
+} satisfies Record<Exclude<AgentToolName, "wait" | "send_message">, typeof Bot>;
 
 const uuidPattern = /\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b/gi;
 
@@ -27,12 +27,56 @@ type AgentToolCallProps<View extends AgentToolView> = {
 };
 
 export function AgentToolCall({ data, endReason, active }: AgentToolCallProps<AgentToolView>) {
-    return data.name === "wait"
-        ? <AgentWaitToolCall data={data} endReason={endReason} active={active} />
-        : <AgentToolCard data={data} endReason={endReason} active={active} />;
+    if (data.name === "wait") {
+        return <AgentWaitToolCall data={data} endReason={endReason} active={active} />;
+    }
+    if (data.name === "send_message") {
+        return <AgentSendMailToolCall data={data} endReason={endReason} active={active} />;
+    }
+    return <AgentToolCard data={data} endReason={endReason} active={active} />;
 }
 
-function AgentToolCard({ data, endReason, active }: AgentToolCallProps<Exclude<AgentToolView, AgentToolViewFor<"wait">>>) {
+function AgentSendMailToolCall({ data, endReason, active }: AgentToolCallProps<AgentToolViewFor<"send_message">>) {
+    const { t } = useTranslation();
+    const unknownAgent = t("tools.agentTeam.unknownAgent");
+    const agentName = (id: string): string => data.targets?.find((agent) => agent.id === id)?.name.trim() || unknownAgent;
+    const recipientId = typeof data.arguments.agentId === "string" && data.arguments.agentId.trim()
+        ? data.arguments.agentId
+        : undefined;
+    const content = typeof data.arguments.message === "string" ? data.arguments.message : "";
+    const targetIds = agentToolTargetIds(data);
+    const interrupted = endReason === "terminated" && !data.result;
+    const failed = data.status === "failed" && !interrupted && !data.result;
+    const status: AgentMailStatus | undefined = active
+        ? "running"
+        : interrupted
+            ? "interrupted"
+            : failed
+                ? "failed"
+                : data.result
+                    ? "queued"
+                    : undefined;
+    const error = failed && data.output
+        ? targetIds.reduce((text, id) => text.replaceAll(id, () => agentName(id)), data.output)
+            .replace(uuidPattern, agentName)
+        : undefined;
+
+    return (
+        <AgentMailMessage
+            direction="sent"
+            peerName={recipientId ? agentName(recipientId) : undefined}
+            content={content}
+            status={status}
+            error={error}
+            embedded
+            dataSlot="agent-tool"
+            dataTool="send_message"
+            dataStatus={data.status}
+        />
+    );
+}
+
+function AgentToolCard({ data, endReason, active }: AgentToolCallProps<Exclude<AgentToolView, AgentToolViewFor<"wait"> | AgentToolViewFor<"send_message">>>) {
     const { t } = useTranslation();
     const Icon = icons[data.name];
     const stringArg = (key: string): string | undefined => {
@@ -61,13 +105,6 @@ function AgentToolCard({ data, endReason, active }: AgentToolCallProps<Exclude<A
             summary = id ? agentName(id) : null;
             body = stringArg("reason");
             footer = data.result?.archived ? t("tools.agentTeam.archived") : null;
-            break;
-        }
-        case "send_message": {
-            const id = stringArg("agentId");
-            summary = id ? t("tools.agentTeam.recipient", { name: agentName(id) }) : null;
-            body = stringArg("message");
-            footer = data.result ? t("rightSidebar.agentTeam.queued") : null;
             break;
         }
         case "list_subagents":

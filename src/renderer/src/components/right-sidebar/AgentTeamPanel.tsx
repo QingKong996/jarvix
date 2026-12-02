@@ -1,45 +1,57 @@
-import { useCallback, useEffect, useEffectEvent, useMemo, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
     Background, Controls, Handle, Position, ReactFlow, useReactFlow, useViewportStore,
     type BuiltInEdge, type Dimensions, type Node, type NodeProps, type OnNodesChange
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { ArrowRight, Bot, Mail, Network, NotebookText, ScrollText } from "lucide-react";
+import { Bot, Network, NotebookText } from "lucide-react";
 import { Tabs } from "radix-ui";
 import { cn } from "cn";
 import { useTranslation } from "react-i18next";
-import type { AgentActivity, AgentTeam } from "../../../../protocol/agent-team.ts";
+import type { AgentTeam } from "../../../../protocol/agent-team.ts";
 import type { JarvixSession } from "../../../../protocol/session.ts";
-import { hydrateSession } from "../transcript/state/history.ts";
-import { ToolCallBlock } from "../transcript/tools/ToolCallBlock.tsx";
+import { Markdown } from "../transcript/Markdown.tsx";
 import { Button } from "../ui/button.tsx";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "../ui/resizable.tsx";
 import { ScrollArea } from "../ui/scroll-area.tsx";
+import {
+    AGENT_ACTIVITY_DOT,
+    AGENT_TASK_TONE,
+    AgentTranscriptView
+} from "./AgentTranscriptView.tsx";
+import { buildAgentTranscriptItems } from "./agent-team-transcript.ts";
 
 type TeamNode = Node<Pick<AgentTeam["root"], "name" | "activity"> & (
     | { role: "root"; memberIds: string[] }
     | { role: "member"; taskStatus: AgentTeam["members"][number]["taskStatus"] }
 ), "agent">;
 
-const activityColor: Record<AgentActivity, string> = {
-    idle: "bg-muted-foreground/60",
-    running: "bg-success",
-    interrupted: "bg-warning",
-    failed: "bg-destructive"
+type LoadedAgentSession = {
+    agentId: string;
+    session: JarvixSession | null;
 };
+
+const SIDE_BY_SIDE_MIN_WIDTH = 460;
 
 function AgentNode({ data, selected }: NodeProps<TeamNode>) {
     const { t } = useTranslation();
-    const Icon = data.role === "root" ? Network : Bot;
+    const isRoot = data.role === "root";
+    const Icon = isRoot ? Network : Bot;
     const taskStatus = data.role === "member" ? data.taskStatus : undefined;
     const memberIds = data.role === "root" ? data.memberIds : [];
     const middle = (memberIds.length - 1) / 2;
     const handleSpacing = Math.min(14, 60 / Math.max(1, memberIds.length - 1));
     return (
-        <div className={cn(
-            "flex w-36 flex-col gap-1 rounded-xl border border-border bg-popover px-2.5 py-2 text-popover-foreground shadow-sm",
-            selected && "border-primary ring-2 ring-primary/20"
-        )}>
-            {data.role === "root" ? memberIds.map((memberId, index) => (
+        <div
+            className={cn(
+                "flex w-40 flex-col gap-1.5 rounded-xl border px-3 py-2 text-popover-foreground shadow-soft transition-colors",
+                isRoot
+                    ? "border-border-strong/80 bg-sidebar"
+                    : "cursor-pointer border-border bg-popover hover:border-border-strong",
+                selected && "border-foreground/45 ring-2 ring-ring/20"
+            )}
+        >
+            {isRoot ? memberIds.map((memberId, index) => (
                 <Handle
                     key={memberId}
                     id={memberId}
@@ -57,14 +69,33 @@ function AgentNode({ data, selected }: NodeProps<TeamNode>) {
                     className="size-0! min-h-0! min-w-0! border-0!"
                 />
             )}
-            <button type="button" aria-pressed={data.role === "member" ? selected : undefined} className="flex min-w-0 items-center gap-1.5 rounded outline-none focus-visible:ring-1 focus-visible:ring-ring">
+            <button
+                type="button"
+                aria-pressed={data.role === "member" ? selected : undefined}
+                className="flex min-w-0 items-center gap-1.5 rounded text-left outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
                 <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                <span className="truncate text-xs font-medium" title={data.name}>{data.name}</span>
+                <span className="truncate text-xs font-medium text-foreground" title={data.name}>
+                    {data.name}
+                </span>
             </button>
-            <div className="flex items-center gap-1.5 text-tiny text-muted-foreground">
-                <span className={cn("size-1.5 shrink-0 rounded-full", activityColor[data.activity])} />
-                {t(`rightSidebar.agentTeam.activity.${data.activity}`)}
-                {taskStatus ? <span>· {t(`rightSidebar.agentTeam.task.${taskStatus}`)}</span> : null}
+            <div className="flex min-w-0 items-center gap-1.5 text-tiny text-muted-foreground">
+                <span
+                    className={cn(
+                        "size-1.5 shrink-0 rounded-full",
+                        AGENT_ACTIVITY_DOT[data.activity],
+                        data.activity === "running" && "animate-pulse"
+                    )}
+                />
+                <span className="shrink-0">{t(`rightSidebar.agentTeam.activity.${data.activity}`)}</span>
+                {taskStatus ? (
+                    <>
+                        <span aria-hidden="true" className="opacity-50">·</span>
+                        <span className={cn("truncate", AGENT_TASK_TONE[taskStatus])}>
+                            {t(`rightSidebar.agentTeam.task.${taskStatus}`)}
+                        </span>
+                    </>
+                ) : null}
             </div>
         </div>
     );
@@ -102,8 +133,7 @@ function FitTeamViewport() {
 
 const sections = [
     { id: "overview", icon: Network },
-    { id: "sharedboard", icon: NotebookText },
-    { id: "mailbox", icon: Mail }
+    { id: "sharedboard", icon: NotebookText }
 ] as const;
 
 export function AgentTeamPanel({ sessionId }: { sessionId: string | null }) {
@@ -111,9 +141,12 @@ export function AgentTeamPanel({ sessionId }: { sessionId: string | null }) {
     const [team, setTeam] = useState<AgentTeam | null>();
     const [teamError, setTeamError] = useState(false);
     const [agentId, setAgentId] = useState<string | null>(null);
-    const [agentSession, setAgentSession] = useState<JarvixSession | null>(null);
+    const [loadedSession, setLoadedSession] = useState<LoadedAgentSession | null>(null);
     const [section, setSection] = useState("overview");
+    const [overviewWidth, setOverviewWidth] = useState(0);
+    const overviewRef = useRef<HTMLDivElement>(null);
     const [nodeMeasurements, setNodeMeasurements] = useState<ReadonlyMap<string, Dimensions>>(() => new Map());
+
     const rememberNodeMeasurements = useCallback<OnNodesChange<TeamNode>>((changes) => {
         const dimensions = changes.getByType("dimensions");
         if (!dimensions.length) {
@@ -129,18 +162,42 @@ export function AgentTeamPanel({ sessionId }: { sessionId: string | null }) {
             return next;
         });
     }, []);
+
     const selected = team?.members.find((member) => member.id === agentId);
     const selectedId = selected?.id ?? null;
     const graphKey = team ? [team.root.id, ...team.members.map(({ id }) => id)].join(":") : "";
-    const transcript = useMemo(() => agentSession && agentSession.meta.id === selectedId
-        ? hydrateSession(agentSession.messages, agentSession.messageIds)
-        : [], [agentSession, selectedId]);
+    const activeSession = loadedSession && loadedSession.agentId === selectedId ? loadedSession.session : null;
+    const loadingTranscript = Boolean(selectedId) && loadedSession?.agentId !== selectedId;
+    const unknownAgent = t("tools.agentTeam.unknownAgent");
+    const transcriptItems = useMemo(
+        () => team && selectedId ? buildAgentTranscriptItems(activeSession, team, selectedId, unknownAgent) : [],
+        [activeSession, selectedId, team, unknownAgent]
+    );
 
     useEffect(() => {
         const ids = new Set(graphKey ? graphKey.split(":") : []);
         setNodeMeasurements((current) => [...current.keys()].every((id) => ids.has(id))
             ? current : new Map([...current].filter(([id]) => ids.has(id))));
     }, [graphKey]);
+
+    const hasTeam = Boolean(team);
+
+    useEffect(() => {
+        const element = overviewRef.current;
+        if (!hasTeam || !element || typeof ResizeObserver !== "function") {
+            return;
+        }
+        const update = (): void => {
+            const width = element.getBoundingClientRect().width;
+            if (width > 0) {
+                setOverviewWidth(width);
+            }
+        };
+        update();
+        const observer = new ResizeObserver(update);
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, [hasTeam]);
 
     useEffect(() => {
         if (!sessionId) {
@@ -183,11 +240,11 @@ export function AgentTeamPanel({ sessionId }: { sessionId: string | null }) {
             const request = ++revision;
             void window.jarvix.openAgentSession(sessionId, selectedId).then((snapshot) => {
                 if (!cancelled && request === revision) {
-                    setAgentSession(snapshot);
+                    setLoadedSession({ agentId: selectedId, session: snapshot });
                 }
             }).catch(() => {
                 if (!cancelled && request === revision) {
-                    setAgentSession(null);
+                    setLoadedSession({ agentId: selectedId, session: null });
                 }
             });
         };
@@ -208,25 +265,31 @@ export function AgentTeamPanel({ sessionId }: { sessionId: string | null }) {
     if (!team) {
         const label = teamError ? "error" : sessionId && team === undefined ? "loading" : "empty";
         return (
-            <div data-testid="agent-team-panel" className="grid flex-1 place-items-center bg-background p-4 text-xs text-muted-foreground">
-                {t(`rightSidebar.agentTeam.${label}`)}
+            <div
+                data-testid="agent-team-panel"
+                className="flex flex-1 flex-col items-center justify-center gap-2.5 bg-background px-8 text-center"
+            >
+                <div className="rounded-xl border border-border/60 bg-surface-subtle p-3 text-muted-foreground">
+                    <Network className="size-4" aria-hidden="true" />
+                </div>
+                <p className="text-xs text-muted-foreground">{t(`rightSidebar.agentTeam.${label}`)}</p>
             </div>
         );
     }
 
-    const { members, root, mailbox, sharedboard } = team;
+    const { members, root, sharedboard } = team;
     const memberIds = members.map((member) => member.id);
     const nodes: TeamNode[] = [{
         id: root.id,
         type: "agent",
         measured: nodeMeasurements.get(root.id),
-        position: { x: 0, y: (members.length - 1) * 42 },
+        position: { x: 0, y: (members.length - 1) * 44 },
         data: { name: root.name, activity: root.activity, role: "root", memberIds }
     }, ...members.map((member, index): TeamNode => ({
         id: member.id,
         type: "agent",
         measured: nodeMeasurements.get(member.id),
-        position: { x: 218, y: index * 84 },
+        position: { x: 228, y: index * 88 },
         data: { ...member, role: "member" },
         selected: member.id === selectedId
     }))];
@@ -240,117 +303,165 @@ export function AgentTeamPanel({ sessionId }: { sessionId: string | null }) {
         selectable: false,
         interactionWidth: 0
     }));
-    const mail = mailbox.filter((entry) => !selectedId || entry.from.id === selectedId || entry.to.id === selectedId);
-    const time = (timestamp: number): string => new Date(timestamp).toLocaleString(i18n.language, {
+    const splitOrientation = overviewWidth > 0 && overviewWidth < SIDE_BY_SIDE_MIN_WIDTH
+        ? "vertical"
+        : "horizontal";
+    const sectionCounts: Record<(typeof sections)[number]["id"], number | null> = {
+        overview: members.length,
+        sharedboard: sharedboard.revision > 0 ? sharedboard.revision : null
+    };
+    const formatTime = (timestamp: number): string => new Date(timestamp).toLocaleString(i18n.language, {
         dateStyle: "short",
         timeStyle: "short"
     });
 
     return (
-        <Tabs.Root value={section} onValueChange={setSection} data-testid="agent-team-panel" className="flex min-h-0 flex-1 flex-col bg-background">
-            <Tabs.List aria-label={t("rightSidebar.tabs.agents")} className="flex shrink-0 gap-1 border-b border-border bg-sidebar/45 px-2 py-2">
-                {sections.map(({ id, icon: Icon }) => (
-                    <Tabs.Trigger key={id} value={id} asChild>
-                        <Button variant={section === id ? "secondary" : "muted"} size="compact" className="min-w-0 flex-1" title={t(`rightSidebar.agentTeam.${id}`)}>
-                            <Icon aria-hidden="true" />
-                            <span className="truncate">{t(`rightSidebar.agentTeam.${id}`)}</span>
-                        </Button>
-                    </Tabs.Trigger>
-                ))}
-            </Tabs.List>
-            <Tabs.Content value="overview" className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden">
-                <div className={cn("min-h-36", selected ? "h-2/5 shrink-0 border-b border-border" : "flex-1")}>
-                    <ReactFlow<TeamNode>
-                        key={graphKey}
-                        className="[--xy-edge-stroke:color-mix(in_srgb,var(--muted-foreground)_50%,var(--border-strong))]"
-                        style={graphStyle}
-                        nodes={nodes}
-                        onNodesChange={rememberNodeMeasurements}
-                        edges={edges}
-                        nodeTypes={nodeTypes}
-                        nodesDraggable={false}
-                        nodesConnectable={false}
-                        nodesFocusable={false}
-                        edgesFocusable={false}
-                        deleteKeyCode={null}
-                        onNodeClick={(_event, node) => {
-                            setAgentSession(null);
-                            setAgentId(node.id === root.id || node.id === selectedId ? null : node.id);
-                        }}
-                        onPaneClick={() => setAgentId(null)}
-                        fitView
-                        fitViewOptions={fitOptions}
-                        minZoom={minimumZoom}
-                        proOptions={{ hideAttribution: true }}
-                        aria-label={t("rightSidebar.agentTeam.overview")}
-                    >
-                        <FitTeamViewport />
-                        <Background gap={18} size={1} />
-                        <Controls showInteractive={false} position="bottom-right" fitViewOptions={fitOptions} />
-                    </ReactFlow>
-                </div>
-                {selected ? (
-                    <div className="flex min-h-0 flex-1 flex-col">
-                        <div className="flex min-w-0 items-center gap-2 border-b border-border px-3 py-2">
-                            <ScrollText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                            <span className="min-w-0 flex-1 truncate text-xs font-medium">{selected.name}</span>
-                            <Button size="compact" variant="muted" onClick={() => setSection("mailbox")}>
-                                {t("rightSidebar.agentTeam.mailbox")}
+        <Tabs.Root
+            value={section}
+            onValueChange={setSection}
+            data-testid="agent-team-panel"
+            className="flex min-h-0 flex-1 flex-col bg-background"
+        >
+            <Tabs.List
+                aria-label={t("rightSidebar.tabs.agents")}
+                className="flex shrink-0 gap-1 border-b border-border bg-sidebar/45 px-2.5 py-2"
+            >
+                {sections.map(({ id, icon: Icon }) => {
+                    const count = sectionCounts[id];
+                    return (
+                        <Tabs.Trigger key={id} value={id} asChild>
+                            <Button
+                                variant={section === id ? "secondary" : "muted"}
+                                size="compact"
+                                className="min-w-0 flex-1"
+                                title={t(`rightSidebar.agentTeam.${id}`)}
+                            >
+                                <Icon aria-hidden="true" />
+                                <span className="truncate">{t(`rightSidebar.agentTeam.${id}`)}</span>
+                                {count !== null && count > 0 ? (
+                                    <span
+                                        aria-hidden="true"
+                                        className="shrink-0 text-tiny tabular-nums text-muted-foreground"
+                                    >
+                                        {id === "sharedboard" ? `v${count}` : count}
+                                    </span>
+                                ) : null}
                             </Button>
-                        </div>
-                        {selected.statusNote ? <p className="border-b border-border px-3 py-2 text-xs text-muted-foreground">{selected.statusNote}</p> : null}
-                        <ScrollArea className="min-h-0 flex-1">
-                            <div className="space-y-3 p-3 text-xs">
-                                {transcript.flatMap((turn) => turn.role === "assistant"
-                                    ? turn.blocks.map((block, index) => {
-                                        if (block.type === "tool" && block.data.kind === "agent.team") {
-                                            const endReason = block.endReason ?? (selected.activity === "running" ? null : "terminated");
-                                            return <ToolCallBlock key={`${turn.id}:${index}`} toolName={block.toolName} data={block.data} endReason={endReason} />;
-                                        }
-                                        return block.type === "text" && block.text
-                                            ? <p key={`${turn.id}:${index}`} className="whitespace-pre-wrap break-words">{block.text}</p> : null;
-                                    }) : <p key={turn.id} className="whitespace-pre-wrap break-words">{turn.text}</p>)}
+                        </Tabs.Trigger>
+                    );
+                })}
+            </Tabs.List>
+
+            <Tabs.Content
+                value="overview"
+                className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
+            >
+                <div
+                    ref={overviewRef}
+                    data-slot="agent-team-overview"
+                    data-layout={splitOrientation}
+                    className="flex min-h-0 flex-1"
+                >
+                    <ResizablePanelGroup orientation={splitOrientation} className="min-h-0 min-w-0 flex-1">
+                        <ResizablePanel
+                            id="agent-team-graph"
+                            minSize="28%"
+                            className="flex min-h-0 min-w-0 flex-col overflow-hidden"
+                        >
+                            <div className="min-h-36 min-w-0 flex-1 bg-background">
+                                <ReactFlow<TeamNode>
+                                    key={graphKey}
+                                    className="[--xy-edge-stroke:color-mix(in_srgb,var(--muted-foreground)_50%,var(--border-strong))]"
+                                    style={graphStyle}
+                                    nodes={nodes}
+                                    onNodesChange={rememberNodeMeasurements}
+                                    edges={edges}
+                                    nodeTypes={nodeTypes}
+                                    nodesDraggable={false}
+                                    nodesConnectable={false}
+                                    nodesFocusable={false}
+                                    edgesFocusable={false}
+                                    deleteKeyCode={null}
+                                    onNodeClick={(_event, node) => {
+                                        const nextId = node.id === root.id || node.id === selectedId ? null : node.id;
+                                        setAgentId(nextId);
+                                    }}
+                                    onPaneClick={() => setAgentId(null)}
+                                    fitView
+                                    fitViewOptions={fitOptions}
+                                    minZoom={minimumZoom}
+                                    proOptions={{ hideAttribution: true }}
+                                    aria-label={t("rightSidebar.agentTeam.overview")}
+                                >
+                                    <FitTeamViewport />
+                                    <Background gap={18} size={1} />
+                                    <Controls showInteractive={false} position="bottom-right" fitViewOptions={fitOptions} />
+                                </ReactFlow>
                             </div>
-                        </ScrollArea>
-                    </div>
-                ) : null}
-            </Tabs.Content>
-            <Tabs.Content value="sharedboard" className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden">
-                <div className="flex flex-wrap gap-x-2 gap-y-0.5 border-b border-border px-3 py-2 text-xs text-muted-foreground">
-                    <span>{t("rightSidebar.agentTeam.revision", { revision: sharedboard.revision })}</span>
-                    {sharedboard.updatedBy ? <span className="truncate">{sharedboard.updatedBy.name}</span> : null}
-                    {sharedboard.updatedAt ? <span>{time(sharedboard.updatedAt)}</span> : null}
+                        </ResizablePanel>
+
+                        {selected ? (
+                            <>
+                                <ResizableHandle />
+                                <ResizablePanel
+                                    id="agent-team-detail"
+                                    defaultSize="58%"
+                                    minSize="34%"
+                                    maxSize="72%"
+                                    className="flex min-h-0 min-w-0 flex-col overflow-hidden"
+                                >
+                                    <AgentTranscriptView
+                                        member={selected}
+                                        items={transcriptItems}
+                                        loading={loadingTranscript}
+                                        formatTime={formatTime}
+                                        onClose={() => setAgentId(null)}
+                                    />
+                                </ResizablePanel>
+                            </>
+                        ) : null}
+                    </ResizablePanelGroup>
                 </div>
-                <ScrollArea className="min-h-0 flex-1">
-                    <pre className="whitespace-pre-wrap break-words p-3 text-xs">{sharedboard.content || t("rightSidebar.agentTeam.emptyBoard")}</pre>
-                </ScrollArea>
             </Tabs.Content>
-            <Tabs.Content value="mailbox" className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden">
-                {selected ? (
-                    <div className="flex min-w-0 items-center justify-between gap-2 border-b border-border px-3 py-2 text-xs">
-                        <span className="truncate">{selected.name}</span>
-                        <Button variant="muted" size="compact" onClick={() => setAgentId(null)}>{t("rightSidebar.agentTeam.allAgents")}</Button>
+
+            <Tabs.Content
+                value="sharedboard"
+                className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
+            >
+                <header className="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 border-b border-border bg-sidebar/45 px-3.5 py-2 text-mini text-muted-foreground">
+                    <span className="rounded-md border border-border bg-background px-1.5 py-0.5 font-mono text-tiny text-foreground">
+                        {t("rightSidebar.agentTeam.revision", { revision: sharedboard.revision })}
+                    </span>
+                    {sharedboard.updatedBy ? (
+                        <span className="truncate font-medium text-foreground/85">
+                            {sharedboard.updatedBy.name}
+                        </span>
+                    ) : null}
+                    {sharedboard.updatedAt ? (
+                        <time
+                            dateTime={new Date(sharedboard.updatedAt).toISOString()}
+                            className="ml-auto tabular-nums text-tiny"
+                        >
+                            {formatTime(sharedboard.updatedAt)}
+                        </time>
+                    ) : null}
+                </header>
+                {sharedboard.content.trim() ? (
+                    <ScrollArea className="min-h-0 flex-1 bg-background">
+                        <div className="p-4">
+                            <Markdown text={sharedboard.content} className="text-xs leading-6" />
+                        </div>
+                    </ScrollArea>
+                ) : (
+                    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2.5 px-8 text-center">
+                        <div className="rounded-xl border border-border/60 bg-surface-subtle p-3 text-muted-foreground">
+                            <NotebookText className="size-4" aria-hidden="true" />
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                            {t("rightSidebar.agentTeam.emptyBoard")}
+                        </p>
                     </div>
-                ) : null}
-                <ScrollArea className="min-h-0 flex-1">
-                    <div className="divide-y divide-border">
-                        {mail.length === 0 ? <p className="p-3 text-xs text-muted-foreground">{t("rightSidebar.agentTeam.emptyMailbox")}</p> : null}
-                        {[...mail].reverse().map((item) => (
-                            <article key={item.id} className="space-y-1 p-3 text-xs">
-                                <div className="flex min-w-0 items-center gap-1.5 font-medium">
-                                    <span className="truncate" title={item.from.name}>{item.from.name}</span>
-                                    <ArrowRight className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-                                    <span className="truncate" title={item.to.name}>{item.to.name}</span>
-                                </div>
-                                <div className="flex flex-wrap gap-x-2 text-tiny text-muted-foreground">
-                                    <time dateTime={new Date(item.sentAt).toISOString()}>{time(item.sentAt)}</time>
-                                    <span>{t(item.deliveredAt ? "rightSidebar.agentTeam.delivered" : "rightSidebar.agentTeam.queued")}</span>
-                                </div>
-                                <p className="whitespace-pre-wrap break-words">{item.content}</p>
-                            </article>
-                        ))}
-                    </div>
-                </ScrollArea>
+                )}
             </Tabs.Content>
         </Tabs.Root>
     );
