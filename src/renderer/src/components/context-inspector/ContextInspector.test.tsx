@@ -15,22 +15,6 @@ import type { JarvixBridge } from "../../../../protocol/ipc.ts";
 import { ContextInspector } from "./ContextInspector.tsx";
 
 beforeAll(async () => {
-    Object.defineProperty(Element.prototype, "hasPointerCapture", {
-        configurable: true,
-        value: vi.fn(() => false)
-    });
-    Object.defineProperty(Element.prototype, "setPointerCapture", {
-        configurable: true,
-        value: vi.fn()
-    });
-    Object.defineProperty(Element.prototype, "releasePointerCapture", {
-        configurable: true,
-        value: vi.fn()
-    });
-    Object.defineProperty(Element.prototype, "scrollIntoView", {
-        configurable: true,
-        value: vi.fn()
-    });
     await i18n.changeLanguage("zh");
 });
 
@@ -90,13 +74,44 @@ test("refreshes request performance along with the current session context", asy
     expect(performance.getByRole("figure", { name: "首字延迟趋势" })).toBeTruthy();
     expect(performance.queryByText("暂无趋势数据")).toBeNull();
     expect(getProviderContext).toHaveBeenCalledTimes(2);
-    expect(getProviderContext).toHaveBeenLastCalledWith("session", "recent100");
+    expect(getProviderContext).toHaveBeenLastCalledWith(
+        "session",
+        "recent100",
+        100
+    );
 
     const user = userEvent.setup();
-    await user.click(screen.getByRole("combobox", { name: "观测范围" }));
-    await user.click(await screen.findByRole("option", { name: "全部" }));
+    await user.click(screen.getByRole("button", { name: "全部" }));
 
     await waitFor(() => {
-        expect(getProviderContext).toHaveBeenLastCalledWith("session", "all");
+        expect(getProviderContext).toHaveBeenLastCalledWith(
+            "session",
+            "all",
+            1_000
+        );
+    });
+
+    await user.click(screen.getByRole("button", { name: "自定义" }));
+    await waitFor(() => {
+        expect(getProviderContext).toHaveBeenLastCalledWith(
+            "session",
+            "custom",
+            100
+        );
+    });
+
+    const customLimit = screen.getByRole("spinbutton", {
+        name: "自定义观测条数"
+    });
+    await user.clear(customLimit);
+    await user.type(customLimit, "250");
+    await user.tab();
+
+    await waitFor(() => {
+        expect(getProviderContext).toHaveBeenLastCalledWith(
+            "session",
+            "custom",
+            250
+        );
     });
 });

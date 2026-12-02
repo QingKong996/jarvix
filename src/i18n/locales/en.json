@@ -305,8 +305,11 @@
                 "label": "Observation range",
                 "options": {
                     "recent100": "Latest 100",
-                    "all": "All"
-                }
+                    "all": "All",
+                    "custom": "Custom"
+                },
+                "customLimit": "Custom observation limit",
+                "unit": "items"
             },
             "usage": {
                 "title": "Context usage",

@@ -302,9 +302,12 @@
             "observationRange": {
                 "label": "观测范围",
                 "options": {
-                    "recent100": "最近 100 次",
-                    "all": "全部"
-                }
+                    "recent100": "近 100 条",
+                    "all": "全部",
+                    "custom": "自定义"
+                },
+                "customLimit": "自定义观测条数",
+                "unit": "条"
             },
             "usage": {
                 "title": "上下文占用",

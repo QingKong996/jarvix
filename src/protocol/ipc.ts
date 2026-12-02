@@ -124,7 +124,8 @@ export type JarvixBridge = {
     releaseSession(sessionId: string): Promise<boolean>;
     getProviderContext(
         sessionId: string,
-        range?: JarvixObservationRange
+        range?: JarvixObservationRange,
+        limit?: number
     ): Promise<JarvixProviderContext>;
     listSessions(): Promise<JarvixSessionSummary[]>;
     listArchivedSessions(): Promise<JarvixSessionSummary[]>;

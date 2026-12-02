@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { SlidersHorizontal } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { JarvixContextUsage } from "../../../../protocol/context-usage.ts";
 import {
@@ -8,13 +9,6 @@ import {
     type JarvixProviderContext
 } from "../../../../protocol/provider-context.ts";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import {
-    Select,
-    SelectContent,
-    SelectItem,
-    SelectTrigger,
-    SelectValue
-} from "../ui/select.tsx";
 import { ContextMessage } from "./ContextMessage.tsx";
 import { contextMessagesFor } from "./context-messages.ts";
 import { PerspectiveCachePanel } from "./PerspectiveCachePanel.tsx";
@@ -45,8 +39,17 @@ export function ContextInspector({
     const [observationRange, setObservationRange] = useState<JarvixObservationRange>(
         "recent100"
     );
+    const [customLimit, setCustomLimit] = useState(
+        OBSERVATION_RANGE_LIMITS.custom
+    );
+    const [customLimitInput, setCustomLimitInput] = useState(
+        String(OBSERVATION_RANGE_LIMITS.custom)
+    );
     const requestIdRef = useRef(0);
     const loadedSessionIdRef = useRef<string | null>(null);
+    const observationLimit = observationRange === "custom"
+        ? customLimit
+        : OBSERVATION_RANGE_LIMITS[observationRange];
 
     useEffect(() => {
         const requestId = requestIdRef.current + 1;
@@ -62,7 +65,11 @@ export function ContextInspector({
         }
         const requestedSessionId = sessionId;
 
-        void window.jarvix.getProviderContext(requestedSessionId, observationRange)
+        void window.jarvix.getProviderContext(
+            requestedSessionId,
+            observationRange,
+            observationLimit
+        )
             .then((next) => {
                 if (requestIdRef.current !== requestId) {
                     return;
@@ -80,7 +87,7 @@ export function ContextInspector({
                 setLoaded(null);
                 setFailedSessionId(requestedSessionId);
             });
-    }, [observationRange, providerContextRevision, sessionId]);
+    }, [observationLimit, observationRange, providerContextRevision, sessionId]);
 
     const context = loaded?.sessionId === sessionId
         ? loaded.context
@@ -94,11 +101,28 @@ export function ContextInspector({
         () => context
             ? perspectiveTimingFor(
                 context.messages,
-                OBSERVATION_RANGE_LIMITS[observationRange]
+                observationLimit
             )
             : null,
-        [context, observationRange]
+        [context, observationLimit]
     );
+
+    function commitCustomLimit(): void {
+        const parsed = customLimitInput.trim().length > 0
+            ? Number(customLimitInput)
+            : Number.NaN;
+        const next = Number.isFinite(parsed)
+            ? Math.max(
+                1,
+                Math.min(
+                    OBSERVATION_RANGE_LIMITS.all,
+                    Math.round(parsed)
+                )
+            )
+            : customLimit;
+        setCustomLimit(next);
+        setCustomLimitInput(String(next));
+    }
 
     if (!context) {
         const title = failed
@@ -134,35 +158,64 @@ export function ContextInspector({
             data-testid="context-inspector"
             className="flex h-full min-h-0 flex-col bg-background text-foreground"
         >
-            <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border bg-sidebar/45 px-3">
-                <span className="text-tiny text-muted-foreground">
-                    {t("rightSidebar.context.observationRange.label")}
-                </span>
-                <Select
-                    value={observationRange}
-                    onValueChange={(value) => {
-                        setObservationRange(value as JarvixObservationRange);
-                    }}
-                >
-                    <SelectTrigger
-                        size="sm"
-                        aria-label={t("rightSidebar.context.observationRange.label")}
-                        className="h-7 gap-1 rounded-lg px-2 text-mini text-muted-foreground"
-                    >
-                        <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent align="end" className="min-w-32">
-                        {OBSERVATION_RANGES.map((range) => (
-                            <SelectItem
-                                key={range}
-                                value={range}
-                                className="py-1.5 text-mini"
-                            >
-                                {t(`rightSidebar.context.observationRange.options.${range}`)}
-                            </SelectItem>
-                        ))}
-                    </SelectContent>
-                </Select>
+            <div
+                role="group"
+                aria-label={t("rightSidebar.context.observationRange.label")}
+                className="flex shrink-0 flex-wrap items-center justify-end gap-1 px-3 pt-2"
+            >
+                <div className="inline-flex h-7 items-center rounded-lg bg-surface-subtle p-0.5">
+                    {OBSERVATION_RANGES.map((range) => (
+                        <button
+                            key={range}
+                            type="button"
+                            aria-pressed={observationRange === range}
+                            onClick={() => setObservationRange(range)}
+                            className={[
+                                "inline-flex h-6 items-center gap-1 rounded-md px-2.5 text-tiny font-medium transition-colors",
+                                observationRange === range
+                                    ? "bg-background text-foreground shadow-sm"
+                                    : "text-muted-foreground hover:text-foreground"
+                            ].join(" ")}
+                        >
+                            {range === "custom" ? (
+                                <SlidersHorizontal className="size-3" />
+                            ) : null}
+                            {t(
+                                `rightSidebar.context.observationRange.options.${range}`
+                            )}
+                        </button>
+                    ))}
+                </div>
+                {observationRange === "custom" ? (
+                    <label className="inline-flex h-7 items-center gap-1 rounded-lg bg-surface-subtle px-2 text-tiny text-muted-foreground">
+                        <input
+                            type="number"
+                            min={1}
+                            max={OBSERVATION_RANGE_LIMITS.all}
+                            inputMode="numeric"
+                            aria-label={t(
+                                "rightSidebar.context.observationRange.customLimit"
+                            )}
+                            value={customLimitInput}
+                            onChange={(event) => {
+                                setCustomLimitInput(event.target.value);
+                            }}
+                            onBlur={commitCustomLimit}
+                            onKeyDown={(event) => {
+                                if (event.key !== "Enter") {
+                                    return;
+                                }
+                                event.preventDefault();
+                                commitCustomLimit();
+                                event.currentTarget.blur();
+                            }}
+                            className="h-6 w-12 bg-transparent text-right tabular-nums text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+                        />
+                        <span>
+                            {t("rightSidebar.context.observationRange.unit")}
+                        </span>
+                    </label>
+                ) : null}
             </div>
             <ScrollArea
                 className="min-h-0 flex-1"

@@ -66,6 +66,11 @@ const workingDirectoriesSchema = z.array(z.string())
 const projectOrderSchema = z.array(z.string().min(1)).max(1_000);
 const sessionOrderSchema = z.array(z.string().min(1)).max(10_000);
 const observationRangeSchema = z.enum(OBSERVATION_RANGES).default("recent100");
+const observationLimitSchema = z.number()
+    .int()
+    .min(1)
+    .max(OBSERVATION_RANGE_LIMITS.all)
+    .default(OBSERVATION_RANGE_LIMITS.custom);
 
 function elapsedMs(startedAt: number): number {
     return Math.round((performance.now() - startedAt) * 10) / 10;
@@ -335,11 +340,18 @@ export function registerIpc(dependencies: IpcDependencies): void {
     handle(IPC_CHANNELS.sessionProviderContext, (payload: unknown) => {
         const request = requirePayload(payload, "Invalid provider context request");
         const id = requireSessionId(request.sessionId);
-        const limit = OBSERVATION_RANGE_LIMITS[parseWith(
+        const range = parseWith(
             observationRangeSchema,
             request.range,
             "Invalid observation range"
-        )];
+        );
+        const limit = range === "custom"
+            ? parseWith(
+                observationLimitSchema,
+                request.limit,
+                "Invalid observation limit"
+            )
+            : OBSERVATION_RANGE_LIMITS[range];
         return {
             ...jarvix.getProviderContext(id),
             usageHistory: usage.contextHistory(id, limit),
