@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Bot, Flag, Hourglass, List, NotebookText, PencilLine, UserMinus, UserPlus } from "lucide-react";
+import { Bot, Flag, Hourglass, List, ListPlus, NotebookText, PencilLine, UserMinus, UserPlus } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
 import { agentTaskStatusSchema, type AgentTaskStatus } from "../../../../../protocol/agent-team.ts";
@@ -13,8 +13,9 @@ const icons = {
     kill: UserMinus,
     list_subagents: List,
     list_agents: List,
-    update_sharedboard: PencilLine,
     fetch_sharedboard: NotebookText,
+    append_sharedboard: ListPlus,
+    update_sharedboard: PencilLine,
     change_status: Flag
 } satisfies Record<Exclude<AgentToolName, "wait" | "send_message">, typeof Bot>;
 
@@ -132,6 +133,10 @@ function AgentToolCard({ data, endReason, active }: AgentToolCallProps<Exclude<A
             ) : null;
             break;
         }
+        case "append_sharedboard":
+            body = stringArg("content");
+            summary = data.result ? revision(data.result.revision) : null;
+            break;
         case "update_sharedboard": {
             const { baseRevision } = data.arguments;
             summary = typeof baseRevision === "number" && Number.isSafeInteger(baseRevision) && baseRevision >= 0

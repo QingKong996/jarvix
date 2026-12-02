@@ -17,6 +17,8 @@ export const agentMailboxMessageSchema = z.object({
 });
 export type AgentMailboxMessage = z.infer<typeof agentMailboxMessageSchema>;
 
+export const SHAREDBOARD_MAX_LENGTH = 128_000;
+
 export const sharedboardSchema = z.object({
     content: z.string(),
     revision: z.int().nonnegative(),

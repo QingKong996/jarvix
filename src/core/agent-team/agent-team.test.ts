@@ -101,7 +101,7 @@ test("coordinates independent agents, a wait for any target, durable mail, and t
                 } else if (input.endsWith("task A") && !toolOutput(request, "change_status")) {
                     await releaseWorkers.promise;
                     message = reply(
-                        call("update_sharedboard", { baseRevision: 0, patch: "*** Begin Patch\n*** Update File: sharedboard\n@@\n+work\n*** End Patch" }),
+                        call("append_sharedboard", { content: "work" }),
                         call("change_status", { status: "completed" })
                     );
                 } else if (input.endsWith("task B") && !toolOutput(request, "spawn")) {
@@ -125,9 +125,18 @@ test("coordinates independent agents, a wait for any target, durable mail, and t
                 ))) {
                     await releaseLateReply.promise;
                     message = reply({ ...call("send_message", { agentId: rootId, message: "late reply from B" }), id: "call-send-late-reply" });
+                } else if (input === "finish" && !toolOutput(request, "fetch_sharedboard")) {
+                    message = reply(call("fetch_sharedboard"));
                 } else if (input === "finish" && !toolOutput(request, "kill")) {
+                    const { revision } = JSON.parse(toolOutput(request, "fetch_sharedboard")!);
                     message = reply(
-                        call("update_sharedboard", { baseRevision: 0, patch: "unused" }),
+                        call("update_sharedboard", {
+                            baseRevision: revision,
+                            patch: "*** Begin Patch\n*** Update File: sharedboard\n@@\n-work\n+reviewed work\n*** End Patch"
+                        }),
+                        call("append_sharedboard", { content: "    root note" }),
+                        { ...call("update_sharedboard", { baseRevision: revision, patch: "unused" }), id: "call-stale-board-patch" },
+                        { ...call("fetch_sharedboard"), id: "call-read-final-board" },
                         call("kill", { agentId: workerA }),
                         { ...call("kill", { agentId: workerB }), id: "call-kill-b" }
                     );
@@ -156,7 +165,9 @@ test("coordinates independent agents, a wait for any target, durable mail, and t
             kind: "agent.team", targets: [{ id: workerA, name: "A" }, { id: workerB, name: "B" }]
         } });
         expect(firstResult).toEqual({ outcome: "status", agentId: workerA, status: "completed" });
-        expect(jarvix.getAgentTeam(rootId)?.sharedboard).toMatchObject({ revision: 1, content: "work\n" });
+        expect(jarvix.getAgentTeam(rootId)?.sharedboard).toMatchObject({
+            revision: 1, content: "work", updatedBy: { id: workerA, name: "A" }
+        });
         expect(jarvix.openAgentSession(rootId, workerA)?.meta).toMatchObject({
             permission: "full-access", workingDirectory: workspace, agentParentId: rootId
         });
@@ -164,7 +175,9 @@ test("coordinates independent agents, a wait for any target, durable mail, and t
         expect(jarvix.listSessions().map(({ id }) => id)).toEqual([rootId]);
         const workerRequests = requests.filter((request) => lastInput(request).endsWith("task B"));
         expect(workerRequests).toHaveLength(2);
-        expect(workerRequests[0]?.tools?.map(({ name }) => name)).toEqual(expect.arrayContaining(["list_agents", "send_message", "change_status"]));
+        expect(workerRequests[0]?.tools?.map(({ name }) => name)).toEqual(expect.arrayContaining([
+            "list_agents", "send_message", "fetch_sharedboard", "append_sharedboard", "update_sharedboard", "change_status"
+        ]));
         expect(workerRequests[0]?.tools?.some(({ name }) => name === "spawn" || name === "kill" || name === "wait")).toBe(false);
         expect(toolOutput(workerRequests[1]!, "spawn")).toContain("Unknown tool");
         expect(workerRequests[0]?.messages.some((message) => message.role === "user" && message.content === "delegate")).toBe(false);
@@ -209,8 +222,12 @@ test("coordinates independent agents, a wait for any target, durable mail, and t
         expect(killed).toMatchObject({
             details: { kind: "agent.team", name: "kill", targets: [{ id: workerB, name: "B" }], result: { archived: true } }
         });
-        const afterCleanup = requests.findLast((request) => lastInput(request) === "finish");
-        expect(toolOutput(afterCleanup!, "update_sharedboard")).toBe('{"outcome":"conflict","revision":1}');
+        const afterCleanup = requests.findLast((request) => lastInput(request) === "finish")!;
+        expect(toolOutput(afterCleanup, "append_sharedboard")).toBe('{"revision":3}');
+        expect(toolOutput(afterCleanup, "update_sharedboard")).toBe('{"outcome":"conflict","revision":3}');
+        expect(JSON.parse(toolOutput(afterCleanup, "fetch_sharedboard")!)).toMatchObject({
+            revision: 3, content: "reviewed work\n\n    root note", updatedBy: { id: rootId, name: "Root" }
+        });
     } finally {
         releaseWorkers.resolve();
         releaseReply.resolve();

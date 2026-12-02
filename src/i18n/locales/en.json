@@ -434,8 +434,9 @@
                 "list_subagents": "List subagents",
                 "list_agents": "List agents",
                 "send_message": "Send agent message",
-                "update_sharedboard": "Update sharedboard",
                 "fetch_sharedboard": "Read sharedboard",
+                "append_sharedboard": "Append to sharedboard",
+                "update_sharedboard": "Apply sharedboard patch",
                 "wait": "Wait for subagents",
                 "change_status": "Update task status"
             },

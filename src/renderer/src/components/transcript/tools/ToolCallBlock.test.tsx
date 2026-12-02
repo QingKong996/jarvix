@@ -173,8 +173,9 @@ test.each<{
     { name: "list_subagents", arguments: {}, result: [{ id: "worker", name: "Reviewer", activity: "idle", taskStatus: "blocked" }], expected: ["查看子代理", "1 位成员", "Reviewer", "受阻"] },
     { name: "list_agents", arguments: {}, result: [], expected: ["查看团队成员", "暂无成员"] },
     { name: "send_message", arguments: { agentId: "worker", message: "Review this" }, result: { messageId: "mail" }, expected: ["发给 Reviewer", "Review this", "待交付"] },
-    { name: "update_sharedboard", arguments: { baseRevision: 1, patch: "+Review findings" }, result: { outcome: "conflict", revision: 2 }, expected: ["基于版本 1", "版本冲突 · 当前版本 2", 'data-kind="add"', "+Review findings"] },
     { name: "fetch_sharedboard", arguments: {}, result: { revision: 2, content: "Review findings", updatedBy: { id: "worker", name: "Reviewer" } }, expected: ["版本 2", "Review findings", "由 Reviewer 更新"] },
+    { name: "append_sharedboard", arguments: { content: "Review findings" }, result: { revision: 3 }, expected: ["追加到共享白板", "版本 3", "Review findings"] },
+    { name: "update_sharedboard", arguments: { baseRevision: 1, patch: "+Review findings" }, result: { outcome: "conflict", revision: 2 }, expected: ["应用白板补丁", "基于版本 1", "版本冲突 · 当前版本 2", 'data-kind="add"', "+Review findings"] },
     { name: "wait", arguments: { agentIds: ["worker"], timeoutMs: 5000 }, result: { outcome: "message", agentId: "worker", messageId: "mail" }, expected: ["等待 Reviewer", "收到 Reviewer 的消息"] },
     { name: "change_status", arguments: {}, result: { status: "completed", note: "No issues" }, expected: ["更新任务状态", "已完成", "No issues"] }
 ])("renders a dedicated $name card", ({ name, arguments: args, result, expected }) => {
