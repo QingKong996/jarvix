@@ -6,6 +6,7 @@ import {
     type ModelDefinition,
     type ProviderConfig
 } from "../../../../../protocol/providers.ts";
+import { groupModelsBySource, modelDisplayName } from "../../../model-sources.ts";
 import { FormField } from "../../common/FormField.tsx";
 import { Button } from "../../ui/button.tsx";
 import { Input } from "../../ui/input.tsx";
@@ -19,6 +20,7 @@ type ProviderConfigFormProps = {
     syncingModels: boolean;
     modelPanelOpen: boolean;
     editingModelId?: string;
+    modelDirty: boolean;
     query: string;
     onQueryChange(value: string): void;
     onUpdate(patch: Partial<ProviderConfig>): void;
@@ -36,6 +38,7 @@ export function ProviderConfigForm({
     syncingModels,
     modelPanelOpen,
     editingModelId,
+    modelDirty,
     query,
     onQueryChange,
     onUpdate,
@@ -49,15 +52,18 @@ export function ProviderConfigForm({
     const [revealed, setRevealed] = useState(false);
     const search = query.trim().toLowerCase();
     const visibleModels = draft.models.filter((model) => `${model.name} ${model.id}`.toLowerCase().includes(search));
-    const fieldsDisabled = disabled || modelPanelOpen || syncingModels;
+    const modelGroups = groupModelsBySource(visibleModels);
+    const showGroupLabels = modelGroups.size > 1 || !modelGroups.has(undefined);
+    const fieldsDisabled = disabled || syncingModels;
+    const modelsTitleId = `${formId}-models`;
 
     return (
         <form
             id={formId}
             onSubmit={onSubmit}
-            className="flex max-h-[clamp(18rem,62dvh,32rem)] flex-col gap-4 overflow-y-auto p-6 text-sm"
+            className="@container flex min-h-0 flex-col gap-3 overflow-y-auto px-6 py-4 text-sm"
         >
-            <FormField label={t("settings.providers.name")}>
+            <FormField label={t("settings.providers.name")} className="shrink-0">
                 <Input
                     value={draft.name}
                     required
@@ -67,7 +73,7 @@ export function ProviderConfigForm({
                 />
             </FormField>
 
-            <div className="flex items-center justify-between gap-4">
+            <div className="flex shrink-0 items-center justify-between gap-4">
                 <span className="font-medium">{t("settings.providers.protocol")}</span>
                 <Select
                     value={draft.protocol}
@@ -91,7 +97,7 @@ export function ProviderConfigForm({
                 </Select>
             </div>
 
-            <FormField label="Base URL">
+            <FormField label="Base URL" className="shrink-0">
                 <Input
                     required
                     value={draft.baseUrl}
@@ -102,7 +108,7 @@ export function ProviderConfigForm({
                 />
             </FormField>
 
-            <FormField label={t("settings.providers.apiKey")}>
+            <FormField label={t("settings.providers.apiKey")} className="shrink-0">
                 <ApiKeyInput
                     revealed={revealed}
                     onRevealChange={setRevealed}
@@ -114,50 +120,69 @@ export function ProviderConfigForm({
                 />
             </FormField>
 
-            <fieldset className="flex min-w-0 flex-col gap-3 border-t border-border pt-4">
-                <legend className="pr-2 font-medium text-foreground">{t("settings.providers.models")}</legend>
-                <div className="flex items-center justify-between gap-2">
-                    <Button type="button" variant="outline" size="sm" disabled={disabled || syncingModels || modelPanelOpen} onClick={onAddModel}>
-                        <Plus />
-                        {t("settings.providers.addModel")}
-                    </Button>
-                    <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={disabled || syncingModels || modelPanelOpen}
-                        aria-busy={syncingModels}
-                        onClick={onSyncModels}
-                    >
-                        <RefreshCw className={syncingModels ? "animate-spin" : undefined} />
-                        {t(syncingModels ? "settings.providers.syncingModels" : "settings.providers.syncModels")}
-                    </Button>
+            <section aria-labelledby={modelsTitleId} className="flex min-h-0 flex-col gap-2.5">
+                <h3 id={modelsTitleId} className="flex shrink-0 items-center gap-2 font-medium after:flex-1 after:border-t after:border-border">
+                    {t("settings.providers.models")}
+                </h3>
+                <div className="flex shrink-0 flex-col gap-2.5 @min-[22rem]:flex-row @min-[22rem]:items-center">
+                    <div className="flex shrink-0 items-center justify-between gap-2">
+                        <Button type="button" variant="outline" size="sm" disabled={fieldsDisabled} onClick={onAddModel}>
+                            <Plus />
+                            {t("settings.providers.addModel")}
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={fieldsDisabled}
+                            aria-busy={syncingModels}
+                            onClick={onSyncModels}
+                        >
+                            <RefreshCw className={syncingModels ? "animate-spin" : undefined} />
+                            {t(syncingModels ? "settings.providers.syncingModels" : "settings.providers.syncModels")}
+                        </Button>
+                    </div>
+                    <Input
+                        aria-label={t("settings.providers.search")}
+                        placeholder={t("settings.providers.search")}
+                        value={query}
+                        onChange={(event) => onQueryChange(event.target.value)}
+                        className="@min-[22rem]:flex-1"
+                    />
                 </div>
-                <Input
-                    aria-label={t("settings.providers.search")}
-                    placeholder={t("settings.providers.search")}
-                    value={query}
-                    disabled={modelPanelOpen}
-                    onChange={(event) => onQueryChange(event.target.value)}
-                />
-                <ul className="min-h-28 max-h-44 overflow-y-auto rounded-xl border border-border/80 bg-background p-1.5">
-                    {visibleModels.length > 0 ? visibleModels.map((model) => (
-                        <ModelListItem
-                            key={model.id}
-                            model={model}
-                            active={modelPanelOpen && editingModelId === model.id}
-                            disabled={disabled || syncingModels}
-                            removeDisabled={disabled || syncingModels || modelPanelOpen}
-                            onSelect={() => onOpenModel(model)}
-                            onRemove={() => onRemoveModel(model)}
-                        />
-                    )) : (
-                        <li role="status" className="flex min-h-24 items-center justify-center px-4 text-center text-xs text-muted-foreground">
+                <div className="min-h-20 max-h-64 overflow-y-auto rounded-xl border border-border/80 bg-background p-1.5">
+                    {Array.from(modelGroups, ([source, models], index) => {
+                        const labelId = showGroupLabels ? `${modelsTitleId}-source-${index}` : undefined;
+                        return (
+                            <div key={source ?? ""}>
+                                {labelId ? (
+                                    <h4 id={labelId} title={source} className="truncate px-2.5 py-1 text-xs font-medium text-muted-foreground">
+                                        {source ?? t("settings.providers.otherModels")}
+                                    </h4>
+                                ) : null}
+                                <ul aria-labelledby={labelId}>
+                                    {models.map((model) => (
+                                        <ModelListItem
+                                            key={model.id}
+                                            model={model}
+                                            active={modelPanelOpen && editingModelId === model.id}
+                                            disabled={fieldsDisabled}
+                                            removeDisabled={fieldsDisabled || (modelDirty && editingModelId === model.id)}
+                                            onSelect={() => onOpenModel(model)}
+                                            onRemove={() => onRemoveModel(model)}
+                                        />
+                                    ))}
+                                </ul>
+                            </div>
+                        );
+                    })}
+                    {modelGroups.size === 0 ? (
+                        <p role="status" className="flex min-h-24 items-center justify-center px-4 text-center text-xs text-muted-foreground">
                             {t("settings.providers.noModels")}
-                        </li>
-                    )}
-                </ul>
-            </fieldset>
+                        </p>
+                    ) : null}
+                </div>
+            </section>
         </form>
     );
 }
@@ -183,10 +208,11 @@ function ModelListItem({ model, active, disabled, removeDisabled, onSelect, onRe
                 type="button"
                 disabled={disabled}
                 aria-pressed={active}
+                title={model.id}
                 onClick={onSelect}
                 className="min-w-0 flex-1 rounded-sm px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/30 disabled:cursor-not-allowed"
             >
-                <span className="block truncate" title={model.id}>{model.name}</span>
+                <span className="block truncate">{modelDisplayName(model)}</span>
             </button>
             <Button
                 type="button"

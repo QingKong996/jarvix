@@ -116,6 +116,8 @@ function DropdownMenuLabel({
   )
 }
 
+const DropdownMenuGroup = DropdownMenuPrimitive.Group
+
 function DropdownMenuSeparator({
   className,
   ...props
@@ -133,6 +135,7 @@ export {
   DropdownMenu,
   DropdownMenuTrigger,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator

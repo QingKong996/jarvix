@@ -1,22 +1,37 @@
-import type { ModelDefinition } from "../../../../../protocol/providers.ts";
+import { modelDefinitionSchema, type ModelDefinition, type SyncedProviderModel } from "../../../../../protocol/providers.ts";
 
-/**
- * Merge provider metadata without treating an incomplete remote catalog as
- * authorization to delete locally configured models. Existing definitions win
- * so sync never discards user overrides for IDs that are still advertised.
- */
+const defaultContextWindow = modelDefinitionSchema.shape.contextWindow.parse(undefined);
+const defaultOutputTokens = modelDefinitionSchema.shape.maxTokens.parse(undefined);
+
+function fillDefaultLimits(local: ModelDefinition, remote: SyncedProviderModel): ModelDefinition {
+    const contextWindow = local.contextWindow === defaultContextWindow
+        ? remote.reportedLimits.contextWindow ?? local.contextWindow
+        : local.contextWindow;
+    let maxTokens = local.maxTokens;
+    if (maxTokens === defaultOutputTokens) {
+        const reportedOutput = remote.reportedLimits.maxTokens;
+        if (reportedOutput !== undefined && reportedOutput < contextWindow) {
+            maxTokens = reportedOutput;
+        } else if (maxTokens >= contextWindow) {
+            maxTokens = remote.maxTokens;
+        }
+    }
+    return maxTokens < contextWindow ? { ...local, contextWindow, maxTokens } : local;
+}
+
 export function mergeSyncedModels(
     current: readonly ModelDefinition[],
-    remote: readonly ModelDefinition[]
+    remote: readonly SyncedProviderModel[]
 ): ModelDefinition[] {
-    const known = new Set(current.map((model) => model.id));
-    const additions: ModelDefinition[] = [];
+    const incoming = new Map<string, SyncedProviderModel>();
     for (const model of remote) {
-        if (known.has(model.id)) {
-            continue;
-        }
-        known.add(model.id);
-        additions.push(model);
+        if (!incoming.has(model.id)) incoming.set(model.id, model);
     }
-    return additions.length === 0 ? [...current] : [...current, ...additions];
+    const merged = current.map((model) => {
+        const synced = incoming.get(model.id);
+        if (!synced) return model;
+        incoming.delete(model.id);
+        return fillDefaultLimits(model, synced);
+    });
+    return [...merged, ...Array.from(incoming.values(), ({ reportedLimits: _reportedLimits, ...model }) => model)];
 }

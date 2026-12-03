@@ -78,7 +78,7 @@ export function ModelPricingFields({
                         <Input
                             type="number"
                             min={0}
-                            step={0.001}
+                            step="any"
                             value={cost[key]}
                             disabled={disabled}
                             onChange={(event) => updateRate(
@@ -132,7 +132,7 @@ export function ModelPricingFields({
                                 <Input
                                     type="number"
                                     min={0}
-                                    step={0.001}
+                                    step="any"
                                     value={tier[key]}
                                     disabled={disabled}
                                     onChange={(event) => updateTier(index, {

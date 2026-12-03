@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { animate, motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import {
     modelDefinitionSchema,
     providerConfigSchema,
@@ -21,8 +21,7 @@ import {
     DialogHeader,
     DialogTitle
 } from "../../ui/dialog.tsx";
-import { panelTransition, smoothTransition } from "../../../motion.ts";
-import { useMediaQuery } from "../../../use-media-query.ts";
+import { quickTransition } from "../../../motion.ts";
 
 type ProviderConfigDialogProps = {
     provider: ProviderConfig;
@@ -37,36 +36,28 @@ type ModelEditorState = {
     originalId?: string;
 };
 
+type ProviderDraft = {
+    provider: ProviderConfig;
+    selection?: ModelSelection;
+};
+
 export function ProviderConfigDialog({ provider, selectedModel, disabled, onClose, onSave }: ProviderConfigDialogProps) {
     const { t } = useTranslation();
     const formId = useId();
     const [draft, setDraft] = useState(provider);
     const [selection, setSelection] = useState(selectedModel);
     const [editingModel, setEditingModel] = useState<ModelEditorState>();
-    const [modelDraft, setModelDraft] = useState<ModelDefinition>();
+    const [modelChanges, setModelChanges] = useState<Partial<ModelDefinition>>({});
     const [modelError, setModelError] = useState("");
     const [pendingModel, setPendingModel] = useState<ModelEditorState>();
     const [switchDialogOpen, setSwitchDialogOpen] = useState(false);
-    const [modelEditorVersion, setModelEditorVersion] = useState(0);
     const [modelPanelOpen, setModelPanelOpen] = useState(false);
     const [query, setQuery] = useState("");
     const [syncingModels, setSyncingModels] = useState(false);
     const [error, setError] = useState("");
-    const contentRef = useRef<HTMLDivElement>(null);
-    const initialDialogWidth = useRef(modelPanelOpen ? "56rem" : "36rem");
-    const wideViewport = useMediaQuery("(min-width: 640px)");
-    const modelDirty = editingModel !== undefined &&
-        modelDraft !== undefined &&
-        JSON.stringify(editingModel.model) !== JSON.stringify(modelDraft);
-
-    useEffect(() => {
-        const element = contentRef.current;
-        if (!element) return;
-        const controls = animate(element, {
-            "--dialog-width": modelPanelOpen ? "56rem" : "36rem"
-        }, smoothTransition);
-        return () => controls.stop();
-    }, [modelPanelOpen]);
+    const currentModel = draft.models.find((candidate) => candidate.id === editingModel?.originalId) ?? editingModel?.model;
+    const modelDraft = currentModel && { ...currentModel, ...modelChanges };
+    const modelDirty = JSON.stringify(currentModel) !== JSON.stringify(modelDraft);
 
     function update(patch: Partial<ProviderConfig>): void {
         setDraft((current) => ({ ...current, ...patch }));
@@ -74,16 +65,18 @@ export function ProviderConfigDialog({ provider, selectedModel, disabled, onClos
     }
 
     function activateModelPanel(model: ModelEditorState): void {
-        setModelEditorVersion((version) => version + 1);
         setEditingModel(model);
-        setModelDraft(model.model);
+        setModelChanges({});
         setModelError("");
         setModelPanelOpen(true);
     }
 
     function openModelPanel(model: ModelEditorState): void {
-        if (modelPanelOpen && editingModel?.originalId === model.originalId) return;
-        if (modelPanelOpen && modelDirty) {
+        if (editingModel && editingModel.originalId === model.originalId) {
+            setModelPanelOpen((open) => !open);
+            return;
+        }
+        if (modelDirty) {
             setPendingModel(model);
             setSwitchDialogOpen(true);
             return;
@@ -102,44 +95,53 @@ export function ProviderConfigDialog({ provider, selectedModel, disabled, onClos
     }
 
     function updateModelDraft(patch: Partial<ModelDefinition>): void {
-        setModelDraft((current) => current ? { ...current, ...patch } : current);
+        setModelChanges((current) => {
+            const next = { ...current, ...patch };
+            for (const key of Object.keys(patch) as Array<keyof ModelDefinition>) {
+                if (JSON.stringify(next[key]) === JSON.stringify(currentModel?.[key])) delete next[key];
+            }
+            return next;
+        });
         setModelError("");
     }
 
-    function applyModelDraft(): boolean {
-        if (!editingModel || !modelDraft) return false;
+    function draftWithModel(): ProviderDraft | undefined {
+        if (!editingModel || !modelDraft) return undefined;
         const next = { ...modelDraft, id: modelDraft.id.trim(), name: modelDraft.name.trim() };
         const parsed = modelDefinitionSchema.safeParse(next);
         if (!parsed.success) {
             setModelError(t("settings.providers.invalidModel"));
-            return false;
+            return undefined;
         }
         if (draft.models.some((candidate) =>
             candidate.id === parsed.data.id && candidate.id !== editingModel.originalId
         )) {
             setModelError(t("settings.providers.duplicateModelId"));
-            return false;
+            return undefined;
         }
         const model = parsed.data;
         const models = editingModel.originalId === undefined
             ? [...draft.models, model]
             : draft.models.map((item) => item.id === editingModel.originalId ? model : item);
-        update({ models });
-        if (selection?.provider === draft.id && selection.id === editingModel.originalId) {
-            setSelection({ provider: draft.id, id: model.id });
-        }
-        return true;
-    }
-
-    function saveModel(): void {
-        if (applyModelDraft()) setModelPanelOpen(false);
+        return {
+            provider: { ...draft, models },
+            selection: selection?.provider === draft.id && selection.id === editingModel.originalId
+                ? { provider: draft.id, id: model.id }
+                : selection
+        };
     }
 
     function saveAndSwitch(): void {
         const next = pendingModel;
-        const saved = applyModelDraft();
+        const updated = draftWithModel();
         closeSwitchDialog();
-        if (saved && next) activateModelPanel(next);
+        if (!updated) {
+            setModelPanelOpen(true);
+            return;
+        }
+        update({ models: updated.provider.models });
+        setSelection(updated.selection);
+        if (next) activateModelPanel(next);
     }
 
     function discardAndSwitch(): void {
@@ -149,9 +151,14 @@ export function ProviderConfigDialog({ provider, selectedModel, disabled, onClos
     }
 
     function removeModel(model: ModelDefinition): void {
+        const editing = editingModel?.originalId === model.id;
+        if (editing && modelDirty) return;
         update({ models: draft.models.filter((item) => item.id !== model.id) });
         if (selection?.provider === draft.id && selection.id === model.id) setSelection(undefined);
-        if (editingModel?.originalId === model.id) setModelPanelOpen(false);
+        if (editing) {
+            setModelPanelOpen(false);
+            setEditingModel(undefined);
+        }
     }
 
     async function syncModels(): Promise<void> {
@@ -168,11 +175,7 @@ export function ProviderConfigDialog({ provider, selectedModel, disabled, onClos
                 setError(t("settings.providers.syncEmpty"));
                 return;
             }
-            const models = mergeSyncedModels(draft.models, remoteModels);
-            update({ models });
-            if (selection?.provider === draft.id && !models.some((model) => model.id === selection.id)) {
-                setSelection(undefined);
-            }
+            setDraft((current) => ({ ...current, models: mergeSyncedModels(current.models, remoteModels) }));
         } catch {
             setError(t("settings.providers.syncFailed"));
         } finally {
@@ -183,20 +186,24 @@ export function ProviderConfigDialog({ provider, selectedModel, disabled, onClos
     function handleSubmit(event: FormEvent<HTMLFormElement>): void {
         event.preventDefault();
         event.stopPropagation();
-        if (disabled || syncingModels || modelPanelOpen) return;
-        const parsed = providerConfigSchema.safeParse(draft);
+        if (disabled || syncingModels) return;
+        const next = modelDirty ? draftWithModel() : { provider: draft, selection };
+        if (!next) {
+            setModelPanelOpen(true);
+            return;
+        }
+        const parsed = providerConfigSchema.safeParse(next.provider);
         if (!parsed.success) {
             setError(t("settings.providers.invalidConfig"));
             return;
         }
-        onSave(parsed.data, selection);
+        onSave(parsed.data, next.selection);
     }
 
     return (
         <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
             <DialogContent
                 aria-describedby={undefined}
-                showCloseButton={!modelPanelOpen}
                 onEscapeKeyDown={(event) => {
                     if (switchDialogOpen) {
                         event.preventDefault();
@@ -215,11 +222,11 @@ export function ProviderConfigDialog({ provider, selectedModel, disabled, onClos
                     event.preventDefault();
                     setModelPanelOpen(false);
                 }}
-                className="dialog-max-width gap-0 overflow-hidden p-0"
-                style={{
-                    "--dialog-width": initialDialogWidth.current
-                } as CSSProperties}
-                contentRef={contentRef}
+                className={`provider-dialog-size top-[calc(50%+0.75rem)] max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:box-content sm:max-w-none ${
+                    modelPanelOpen
+                        ? "sm:w-[calc(var(--provider-form-width)+var(--model-panel-width))]"
+                        : "sm:w-(--provider-form-width)"
+                }`}
             >
                 <DialogHeader className="flex h-14 justify-center border-b border-border px-6">
                     <DialogTitle className="flex items-center gap-2.5">
@@ -228,12 +235,8 @@ export function ProviderConfigDialog({ provider, selectedModel, disabled, onClos
                     </DialogTitle>
                 </DialogHeader>
 
-                <div className="relative min-w-0 overflow-hidden">
-                    <motion.div
-                        animate={{ marginRight: wideViewport && modelPanelOpen ? 384 : 0 }}
-                        transition={panelTransition}
-                        className="flex min-w-0 flex-col"
-                    >
+                <div className="relative min-h-0 min-w-0 overflow-x-hidden overflow-y-auto sm:overflow-clip">
+                    <div className="flex min-w-0 flex-col sm:max-h-full sm:w-(--provider-form-width)">
                         <ProviderConfigForm
                             formId={formId}
                             draft={draft}
@@ -241,6 +244,7 @@ export function ProviderConfigDialog({ provider, selectedModel, disabled, onClos
                             syncingModels={syncingModels}
                             modelPanelOpen={modelPanelOpen}
                             editingModelId={editingModel?.originalId}
+                            modelDirty={modelDirty}
                             query={query}
                             onQueryChange={setQuery}
                             onUpdate={update}
@@ -250,47 +254,37 @@ export function ProviderConfigDialog({ provider, selectedModel, disabled, onClos
                             onRemoveModel={removeModel}
                             onSubmit={handleSubmit}
                         />
+                    </div>
 
-                        <DialogFooter error={error} className="gap-2.5 border-t border-border bg-sidebar/50 px-6 py-3.5">
-                            <Button type="button" variant="outline" onClick={onClose}>{t("settings.cancel")}</Button>
-                            <Button type="submit" form={formId} disabled={disabled || syncingModels || modelPanelOpen}>
-                                {t("settings.save")}
-                            </Button>
-                        </DialogFooter>
-                    </motion.div>
-
-                    <motion.aside
-                        inert={!modelPanelOpen}
-                        aria-hidden={!modelPanelOpen}
-                        initial={false}
-                        animate={{
-                            x: modelPanelOpen ? 0 : "100%",
-                            opacity: modelPanelOpen ? 1 : 0
-                        }}
-                        transition={panelTransition}
-                        onAnimationComplete={() => {
-                            if (modelPanelOpen) return;
-                            setEditingModel(undefined);
-                            setModelDraft(undefined);
-                        }}
-                        className={`absolute inset-y-0 right-0 w-full border-l border-border bg-card sm:w-96 ${
-                            modelPanelOpen ? "pointer-events-auto" : "pointer-events-none"
-                        }`}
-                    >
-                        {editingModel && modelDraft ? (
-                            <ModelConfigPanel
-                                key={`${editingModel.originalId ?? "new"}-${editingModel.model.id}-${modelEditorVersion}`}
-                                model={modelDraft}
-                                originalId={editingModel.originalId}
-                                error={modelError}
-                                disabled={disabled}
-                                onChange={updateModelDraft}
-                                onClose={() => setModelPanelOpen(false)}
-                                onSave={saveModel}
-                            />
+                    <AnimatePresence>
+                        {modelPanelOpen && editingModel && modelDraft ? (
+                            <motion.aside
+                                initial={{ opacity: 0 }}
+                                animate={{ opacity: 1 }}
+                                exit={{ opacity: 0 }}
+                                transition={quickTransition}
+                                className="bg-card sm:absolute sm:inset-y-0 sm:left-(--provider-form-width) sm:w-(--model-panel-width)"
+                            >
+                                <ModelConfigPanel
+                                    key={editingModel.originalId ?? ""}
+                                    model={modelDraft}
+                                    originalId={editingModel.originalId}
+                                    error={modelError}
+                                    disabled={disabled || syncingModels}
+                                    onChange={updateModelDraft}
+                                    onClose={() => setModelPanelOpen(false)}
+                                />
+                            </motion.aside>
                         ) : null}
-                    </motion.aside>
+                    </AnimatePresence>
                 </div>
+
+                <DialogFooter error={error} className="gap-2.5 bg-sidebar/50 px-6 py-3.5">
+                    <Button type="button" variant="outline" onClick={onClose}>{t("settings.cancel")}</Button>
+                    <Button type="submit" form={formId} disabled={disabled || syncingModels}>
+                        {t("settings.save")}
+                    </Button>
+                </DialogFooter>
             </DialogContent>
 
             <Dialog open={switchDialogOpen} onOpenChange={(open) => { if (!open) closeSwitchDialog(); }}>

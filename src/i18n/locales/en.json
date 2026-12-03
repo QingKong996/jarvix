@@ -545,6 +545,7 @@
             "searchProviders": "Search providers",
             "noResults": "No matching providers",
             "models": "Models",
+            "otherModels": "Other models",
             "noModels": "No known models",
             "invalidConfig": "Check the name, API URL and model settings. Add at least one valid model.",
             "invalidModel": "Check the model name, ID and token limits.",
@@ -562,10 +563,11 @@
             "modelId": "Model ID",
             "modelName": "Model name",
             "modelSettings": "Model settings",
+            "collapseModelEditor": "Collapse model settings",
             "contextWindow": "Context tokens",
             "maxTokens": "Output tokens",
             "pricing": "Pricing",
-            "priceUnit": "USD / 1M tokens (models.dev)",
+            "priceUnit": "USD / 1M tokens",
             "priceInput": "Input",
             "priceOutput": "Output",
             "priceCacheRead": "Cache read",
@@ -580,7 +582,6 @@
             "syncingModels": "Syncing...",
             "syncEmpty": "The provider returned no models. The current model list was kept.",
             "syncFailed": "Could not retrieve models.",
-            "applyModel": "Apply",
             "remove": "Remove provider"
         },
         "mcp": {

@@ -12,7 +12,7 @@ import type {
     JarvixObservationRange,
     JarvixProviderContext
 } from "./provider-context.ts";
-import type { ModelCatalog, ModelDefinition, ProviderModelSyncRequest } from "./providers.ts";
+import type { ModelCatalog, ProviderModelSyncRequest, SyncedProviderModel } from "./providers.ts";
 import type {
     JarvixGoal,
     JarvixSession,
@@ -93,7 +93,7 @@ export type JarvixBridge = {
     onEvents(listener: (batch: JarvixEventBatch) => void): () => void;
     getConfig(): Promise<JarvixConfig>;
     getModelCatalog(force?: boolean): Promise<ModelCatalog>;
-    syncProviderModels(provider: ProviderModelSyncRequest): Promise<ModelDefinition[]>;
+    syncProviderModels(provider: ProviderModelSyncRequest): Promise<SyncedProviderModel[]>;
     testDecisionModel(request: DecisionModelTestRequest): Promise<DecisionModelTestResult>;
     getUsageStats(query: UsageAuditQuery): Promise<UsageStats>;
     setConfig(config: JarvixConfig): Promise<JarvixConfig>;
