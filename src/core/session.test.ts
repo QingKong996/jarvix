@@ -856,13 +856,14 @@ test("records automatic naming as a separate observed run", async () => {
     });
 });
 
-test("names released sessions without loading their full history", async () => {
-    home.path = join(base, "rename-released-home");
+test.each([false, true])("names released sessions without loading their full history (agent teams: %s)", async (agentTeams) => {
+    home.path = join(base, `rename-released-home-${agentTeams}`);
     const directory = join(home.path, ".jarvix", "sessions");
     const requests: LlmMessage[][] = [];
     const jarvix = new Jarvix({
         llm: fakeLlm('{"title":"Stored prompt title"}', requests),
-        config: TEST_CONFIG
+        config: TEST_CONFIG,
+        agentTeamPath: agentTeams ? join(home.path, ".jarvix", "agent-teams.json") : undefined
     });
     const session = jarvix.createSession({}, SESSION_NAME);
     await jarvix.request("Persisted prompt", session.meta.id);
@@ -991,6 +992,43 @@ test("updates a session to a custom working directory", () => {
     const summary = jarvix.listSessions()[0];
     expect(summary?.projectId).toBeUndefined();
     expect(summary?.workingDirectory).toBe(workspace);
+});
+
+test("uses the updated working directory on the next turn of an active standalone request", async () => {
+    home.path = join(base, "active-directory-home");
+    const nextDirectory = join(home.path, "next-workspace");
+    const requests: LlmRequest[] = [];
+    const jarvix = new Jarvix({
+        config: TEST_CONFIG,
+        llm: {
+            getModel: () => MODEL,
+            async *stream(request) {
+                requests.push(request);
+                const message = requests.length === 1
+                    ? toolCallMessage("get_local_time", {})
+                    : assistantMessage("Done");
+                yield { type: "done", message };
+            }
+        }
+    });
+    const id = jarvix.createSession({ workingDirectory: join(home.path, "first-workspace") }).meta.id;
+    const unsubscribe = jarvix.subscribe((event, sessionId) => {
+        if (event.type === "done" && event.message.stopReason === "toolUse" && sessionId === id) {
+            jarvix.updateSessionContext(id, { workingDirectory: nextDirectory });
+        }
+    });
+    try {
+        await jarvix.request("What time is it?", id);
+
+        expect(requests).toHaveLength(2);
+        const updatedEnvironment = requests[1]?.messages.findLast((message) => (
+            message.role === "system" && message.contextKey === "environment"
+        ));
+        expect(updatedEnvironment).toMatchObject({ content: expect.stringContaining(nextDirectory) });
+    } finally {
+        unsubscribe();
+        await jarvix.shutdown();
+    }
 });
 
 test("hides archived sessions from the active list and restores them", () => {

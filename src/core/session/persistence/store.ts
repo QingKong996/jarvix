@@ -23,7 +23,7 @@ import {
     sessionFile,
     sessionMetaFileFor
 } from "./paths.ts";
-import { readSessionMeta } from "./reader.ts";
+import { loadSessionMeta } from "./reader.ts";
 import {
     ensureMessageRecordId,
     messageRecordId,
@@ -45,6 +45,7 @@ export {
     listArchivedSessionSummaries,
     listSessionSummaries,
     loadSession,
+    loadSessionMeta,
     readSessionNamingContext
 } from "./reader.ts";
 
@@ -146,8 +147,7 @@ export function updateSessionNameIfUnchanged(
     name: string,
     directory = defaultSessionDirectory()
 ): { meta: JarvixSessionMeta; updated: boolean } {
-    const file = sessionFile(id, directory);
-    const current = requireSessionMeta(file, id);
+    const { file, meta: current } = requireSessionFile(id, directory);
     if (current.name !== expectedName) {
         return { meta: current, updated: false };
     }
@@ -190,11 +190,14 @@ export function reorderSessions(
 
     const base = Date.now();
     const updates = ids.map((id, index) => {
-        const file = sessionFile(id, directory);
+        const { file, meta } = requireSessionFile(id, directory);
+        if (meta.status !== "active" || meta.agentParentId) {
+            throw new Error("Only active main sessions can be reordered.");
+        }
         return {
             file,
             meta: {
-                ...requireSessionMeta(file, id),
+                ...meta,
                 version: SESSION_FORMAT_VERSION,
                 sortOrder: base - index
             }
@@ -211,8 +214,7 @@ export function deleteSession(
     id: string,
     directory = defaultSessionDirectory()
 ): void {
-    const file = sessionFile(id, directory);
-    requireSessionMeta(file, id);
+    const { file } = requireSessionFile(id, directory);
     unlinkSync(file);
     rmSync(sessionMetaFileFor(file), { force: true });
 }
@@ -253,20 +255,20 @@ function mutateSessionMeta(
     directory: string,
     mutate: (meta: JarvixSessionMeta) => void
 ): JarvixSessionMeta {
-    const file = sessionFile(id, directory);
-    const meta: JarvixSessionMeta = {
-        ...requireSessionMeta(file, id),
-        version: SESSION_FORMAT_VERSION
-    };
+    const { file, meta } = requireSessionFile(id, directory);
+    meta.version = SESSION_FORMAT_VERSION;
     mutate(meta);
     writeSessionMeta(file, meta);
     return meta;
 }
 
-function requireSessionMeta(file: string, id: string): JarvixSessionMeta {
-    const current = readSessionMeta(file);
-    if (!current || current.id !== id) {
+function requireSessionFile(
+    id: string,
+    directory = defaultSessionDirectory()
+): { file: string; meta: JarvixSessionMeta } {
+    const meta = loadSessionMeta(id, directory);
+    if (!meta) {
         throw new Error(`Session not found: ${id}`);
     }
-    return current;
+    return { file: sessionFile(id, directory), meta };
 }

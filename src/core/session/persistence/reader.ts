@@ -214,20 +214,31 @@ export function readSessionNamingContext(
     id: string,
     directory = defaultSessionDirectory()
 ): { name: string; firstPrompt: string | null } | null {
-    const file = sessionFile(id, directory);
-    const meta = readSessionMeta(file);
-    if (!meta || meta.id !== id) {
+    const meta = loadSessionMeta(id, directory);
+    if (!meta) {
         return null;
     }
     return {
         name: meta.name,
-        firstPrompt: readFirstUserPrompt(file)
+        firstPrompt: readFirstUserPrompt(sessionFile(id, directory))
     };
 }
 
 /** Read session metadata from its sidecar, falling back to the legacy JSONL header. */
-export function readSessionMeta(file: string): JarvixSessionMeta | null {
+function readSessionMeta(file: string): JarvixSessionMeta | null {
     return readSessionSidecarMeta(file) ?? parseSessionMeta(readFirstRecord(file));
+}
+
+export function loadSessionMeta(
+    id: string,
+    directory = defaultSessionDirectory()
+): JarvixSessionMeta | null {
+    const file = sessionFile(id, directory);
+    if (!statsIfExists(file)?.isFile()) {
+        return null;
+    }
+    const meta = readSessionMeta(file);
+    return meta?.id === id ? meta : null;
 }
 
 function readSessionSidecarMeta(file: string): JarvixSessionMeta | null {

@@ -1,12 +1,6 @@
-import { randomUUID } from "node:crypto";
 import type { AgentTeam } from "../protocol/agent-team.ts";
 import type { LlmAdapter } from "./llm/index.ts";
 import { type JarvixLogger, noopLogger } from "./logger.ts";
-import {
-    elapsedMs,
-    hashText,
-    rate as tokensPerSecond
-} from "./session/runtime/telemetry.ts";
 import type { JarvixConfig } from "../protocol/config.ts";
 import type { JarvixContextUsage } from "../protocol/context-usage.ts";
 import type { JarvixEvent, JarvixListener } from "../protocol/event.ts";
@@ -20,12 +14,13 @@ import type {
     JarvixGoal,
     JarvixSession,
     JarvixSessionContext,
+    JarvixSessionMeta,
     JarvixSessionSummary,
     SessionMessageSelection
 } from "../protocol/session.ts";
 import {
     defaultSessionName,
-    sessionContextSchema,
+    sessionContextFrom,
     sessionGoalContentSchema,
     sessionNameSchema
 } from "../protocol/session.ts";
@@ -53,7 +48,8 @@ import {
     type ContextManagerFactory
 } from "./session/runtime/context-manager.ts";
 import type { Session } from "./session/runtime/session.ts";
-import { generateSessionNameResult } from "./session/naming.ts";
+import type { SessionRequestOptions, SessionRuntime } from "./session/runtime/types.ts";
+import { observeSessionNaming } from "./session/naming-observation.ts";
 import type { SkillCatalog } from "./skills/skill-catalog.ts";
 import { AgentTeamCoordinator } from "./agent-team/coordinator.ts";
 import { createAgentTeamToolManager } from "./agent-team/tools.ts";
@@ -94,10 +90,7 @@ export class Jarvix {
             this.observer,
             {
                 emit: (sessionId, event) => this.emitSessionEvent(sessionId, event),
-                contextWindow: () => resolveConfiguredModel(
-                    this.config.providers,
-                    this.config.selectedModel
-                )?.model.contextWindow ?? null,
+                contextWindow: () => this.contextWindow(),
                 getWebSearchConfig: () => this.config.webSearch,
                 sessionTools: (meta) => this.agentTeams && createAgentTeamToolManager(this.agentTeams, Boolean(meta.agentParentId))
             }
@@ -107,25 +100,7 @@ export class Jarvix {
                 sessions: this.sessions,
                 logger: this.logger,
                 getConfig: () => this.config,
-                run: (session, config, request, promptId) => session.runRequest(
-                    request.prompt,
-                    {
-                        llm: this.llm,
-                        config,
-                        get workingDirectories() { return workingDirectoriesFor(session.meta); },
-                        mailbox: {
-                            pending: () => this.agentTeams!.pendingMail(session.meta.id),
-                            acknowledge: (id) => this.agentTeams!.acknowledgeMail(session, id)
-                        },
-                        emit: (event) => this.emitSessionEvent(session.meta.id, event)
-                    },
-                    promptId,
-                    {
-                        automatic: request.automatic || Boolean(request.recovery),
-                        promptRecordId: request.promptRecordId ?? request.id,
-                        recovery: request.recovery
-                    }
-                ),
+                run: this.runSessionRequest.bind(this),
                 emit: (sessionId, event) => this.emit(sessionId, event)
             });
         }
@@ -142,9 +117,7 @@ export class Jarvix {
             selectedModel: selectedModelLabel(config),
             language: config.language
         });
-        for (const session of this.sessions.listLoaded()) {
-            this.emitContextUsage(session);
-        }
+        this.emitLoadedContextUsage();
     }
 
     createProject(name: string, workingDirectories: readonly string[]): JarvixProject {
@@ -170,13 +143,9 @@ export class Jarvix {
         name?: string,
         permission: PermissionMode = DEFAULT_PERMISSION_MODE
     ): JarvixSession {
-        const normalizedContext = sessionContextSchema.parse(context);
-        if (normalizedContext.projectId && !loadProject(normalizedContext.projectId)) {
-            throw new Error(`Project not found: ${normalizedContext.projectId}`);
-        }
         const sessionName = name?.trim() || defaultSessionName(this.config.language);
         return this.snapshotSession(
-            this.sessions.create(normalizedContext, sessionName, permission)
+            this.sessions.create(contextForSession(context), sessionName, permission)
         );
     }
 
@@ -186,19 +155,19 @@ export class Jarvix {
     }
 
     getAgentTeam(sessionId: string): AgentTeam | null {
-        this.requireMainSession(sessionId);
+        this.requireMainSessionMeta(sessionId);
         return this.agentTeams?.snapshot(sessionId) ?? null;
     }
 
     openAgentSession(sessionId: string, agentId: string): JarvixSession | null {
-        this.requireMainSession(sessionId);
+        this.requireMainSessionMeta(sessionId);
         const session = this.agentTeams?.openMember(sessionId, agentId);
         return session ? this.snapshotSession(session) : null;
     }
 
     forkSession(sessionId: string, selection: SessionMessageSelection): JarvixSession {
-        this.requireMainSession(sessionId);
-        return this.snapshotSession(this.sessions.fork(sessionId, selection, this.config.language));
+        const parent = this.requireMainSession(sessionId);
+        return this.snapshotSession(this.sessions.fork(parent, selection, this.config.language));
     }
 
     releaseSession(sessionId: string): boolean {
@@ -218,35 +187,30 @@ export class Jarvix {
     }
 
     reorderSessions(sessionIds: readonly string[]): void {
-        if (this.agentTeams) {
-            const visibleIds = new Set(this.listSessions().map(({ id }) => id));
-            if (sessionIds.some((id) => !visibleIds.has(id))) {
-                throw new Error("Only active main sessions can be reordered.");
-            }
-        }
         this.sessions.reorder(sessionIds);
     }
 
     archiveSession(sessionId: string): void | Promise<void> {
-        const session = this.requireMainSession(sessionId);
+        this.requireMainSessionMeta(sessionId);
         if (this.agentTeams) {
-            return this.agentTeams.archive(session);
+            return this.agentTeams.archive(sessionId);
         }
         this.sessions.updateStatus(sessionId, "archived");
     }
 
     unarchiveSession(sessionId: string): void {
-        const session = this.requireMainSession(sessionId);
+        this.requireMainSessionMeta(sessionId);
         if (this.agentTeams) {
-            this.agentTeams.unarchive(session);
+            this.agentTeams.unarchive(sessionId);
             return;
         }
         this.sessions.updateStatus(sessionId, "active");
     }
 
     deleteSession(sessionId: string): void | Promise<void> {
+        this.requireMainSessionMeta(sessionId);
         if (this.agentTeams) {
-            return this.agentTeams.delete(this.requireMainSession(sessionId));
+            return this.agentTeams.delete(sessionId);
         }
         this.sessions.delete(sessionId);
     }
@@ -255,24 +219,14 @@ export class Jarvix {
         sessionId: string,
         context: JarvixSessionContext
     ): JarvixSessionContext {
-        if (this.agentTeams) {
-            this.requireMainSession(sessionId);
-        }
-        const normalizedContext = sessionContextSchema.parse(context);
-        if (normalizedContext.projectId && !loadProject(normalizedContext.projectId)) {
-            throw new Error(`Project not found: ${normalizedContext.projectId}`);
-        }
-        const updated = this.sessions.updateContext(sessionId, normalizedContext);
-        const session = this.sessions.getLoaded(sessionId);
-        if (session) {
-            this.agentTeams?.syncLoadedMembers(session);
-            this.emitContextUsage(session);
-        }
-        return updated;
+        this.requireMainSessionMeta(sessionId);
+        const meta = this.sessions.updateContext(sessionId, contextForSession(context));
+        this.refreshSessionContext(meta);
+        return sessionContextFrom(meta);
     }
 
     getPermission(sessionId: string): PermissionMode {
-        return this.requireMainSession(sessionId).meta.permission;
+        return this.requireMainSessionMeta(sessionId).permission;
     }
 
     getProviderContext(sessionId: string): JarvixProviderContext {
@@ -327,16 +281,10 @@ export class Jarvix {
     }
 
     setPermission(sessionId: string, permission: PermissionMode): PermissionMode {
-        if (this.agentTeams) {
-            this.requireMainSession(sessionId);
-        }
-        const updated = this.sessions.updatePermission(sessionId, permission);
-        const session = this.sessions.getLoaded(sessionId);
-        if (session) {
-            this.agentTeams?.syncLoadedMembers(session);
-            this.emitContextUsage(session);
-        }
-        return updated;
+        this.requireMainSessionMeta(sessionId);
+        const meta = this.sessions.updatePermission(sessionId, permission);
+        this.refreshSessionContext(meta);
+        return meta.permission;
     }
 
     async registerToolManager(manager: ToolManager): Promise<void> {
@@ -353,186 +301,34 @@ export class Jarvix {
     }
 
     renameSession(sessionId: string, name: string): string {
-        if (this.agentTeams) {
-            this.requireMainSession(sessionId);
-        }
+        this.requireMainSessionMeta(sessionId);
         const renamed = this.sessions.rename(sessionId, sessionNameSchema.parse(name));
         this.emit(sessionId, { type: "session.renamed", name: renamed });
         return renamed;
     }
 
     async autoNameSession(sessionId: string, firstPrompt?: string): Promise<string> {
-        if (this.agentTeams) {
-            this.requireMainSession(sessionId);
-        }
-        const startedAt = performance.now();
-        const startedAtMs = Date.now();
-        const { currentName, prompt } = this.sessions.namingContext(
-            sessionId,
-            firstPrompt
-        );
+        this.requireMainSessionMeta(sessionId);
+        const { currentName, prompt } = this.sessions.namingContext(sessionId, firstPrompt);
         if (!prompt) {
-            this.logger.warn("Session auto-naming requires a prompt", {
-                sessionId
-            });
+            this.logger.warn("Session auto-naming requires a prompt", { sessionId });
             throw new Error("The session has no user prompt to name");
         }
 
-        const runId = `run_${randomUUID()}`;
-        const turnId = `${runId}:n0`;
-        const selectedModel = this.config.selectedModel;
-        let turnFinished = false;
-        let runFinished = false;
-        this.observer.runStarted({
-            runId,
+        return observeSessionNaming({
             sessionId,
-            runType: "naming",
-            startedAtMs,
-            lastHeartbeatMs: startedAtMs,
-            provider: selectedModel?.provider,
-            model: selectedModel?.id,
-            promptChars: prompt.length,
-            promptHash: hashText(prompt)
-        });
-        this.observer.turnStarted({
-            turnId,
-            sessionId,
-            runId,
-            turnKind: "naming",
-            turnIndex: 0,
-            startedAtMs,
-            provider: selectedModel?.provider,
-            model: selectedModel?.id,
-            messageCount: 1
-        });
-
-        try {
-            const result = await generateSessionNameResult(
-                this.llm,
-                this.config,
-                prompt
-            );
-            const endedAtMs = Date.now();
-            const durationMs = Math.round(performance.now() - startedAt);
-            const usage = result.usage;
-            this.observer.turnFinished(turnId, {
-                endedAtMs,
-                durationMs: result.durationMs,
-                outcome: "completed",
-                ttftMs: result.ttftMs,
-                firstTokenKind: result.ttftMs === undefined ? undefined : "text",
-                generationMs: result.generationMs,
-                inputTokens: usage?.inputTokens,
-                outputTokens: usage?.outputTokens,
-                cacheReadTokens: usage?.cacheReadTokens,
-                cacheWriteTokens: usage?.cacheWriteTokens,
-                reasoningTokens: usage?.reasoningTokens,
-                costUsd: usage?.cost,
-                tokensPerSecond: tokensPerSecond(usage?.outputTokens, result.generationMs),
-                wallTokensPerSecond: tokensPerSecond(usage?.outputTokens, result.durationMs),
-                stopReason: result.stopReason,
-                responseId: result.responseId,
-                responseModel: result.responseModel,
-                toolCalls: 0,
-                receivedTextChars: result.receivedTextChars
-            });
-            turnFinished = true;
-
-            const update = this.sessions.renameIfUnchanged(
-                sessionId,
-                currentName,
-                result.name
-            );
+            prompt,
+            config: this.config,
+            llm: this.llm,
+            logger: this.logger,
+            observer: this.observer
+        }, (name) => {
+            const update = this.sessions.renameIfUnchanged(sessionId, currentName, name);
             if (update.renamed) {
                 this.emit(sessionId, { type: "session.renamed", name: update.name });
             }
-            this.observer.runFinished(runId, {
-                endedAtMs: Date.now(),
-                durationMs,
-                outcome: "completed",
-                provider: selectedModel?.provider,
-                model: selectedModel?.id,
-                activeDurationMs: durationMs,
-                llmTurns: 1,
-                toolCalls: 0,
-                agentSteps: 0,
-                llmDurationMs: result.durationMs,
-                ttftMs: result.ttftMs,
-                inputTokens: usage?.inputTokens,
-                outputTokens: usage?.outputTokens,
-                cacheReadTokens: usage?.cacheReadTokens,
-                cacheWriteTokens: usage?.cacheWriteTokens,
-                reasoningTokens: usage?.reasoningTokens,
-                costUsd: usage?.cost,
-                tokensPerSecond: tokensPerSecond(usage?.outputTokens, result.generationMs),
-                wallTokensPerSecond: tokensPerSecond(usage?.outputTokens, durationMs),
-                finalStopReason: result.stopReason,
-                toolSequenceJson: "[]"
-            });
-            runFinished = true;
-            this.logger.info("Session auto-naming completed", {
-                sessionId,
-                runId,
-                renamed: update.renamed,
-                durationMs: elapsedMs(startedAt)
-            });
-            return update.name;
-        } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            const failedAtModelResolve = message === "No model configured"
-                || message.startsWith("Model not found:");
-            const timedOut = /timed out/i.test(message);
-            const endedAtMs = Date.now();
-            const durationMs = Math.round(performance.now() - startedAt);
-            if (!turnFinished) {
-                this.observer.turnFinished(turnId, {
-                    endedAtMs,
-                    durationMs,
-                    outcome: "error",
-                    toolCalls: 0,
-                    errorCode: failedAtModelResolve
-                        ? "naming_model_resolve"
-                        : timedOut
-                            ? "naming_timeout"
-                            : "naming_failed",
-                    errorMessage: message
-                });
-                turnFinished = true;
-            }
-            if (!runFinished) {
-                this.observer.runFinished(runId, {
-                    endedAtMs,
-                    durationMs,
-                    outcome: "failed",
-                    provider: selectedModel?.provider,
-                    model: selectedModel?.id,
-                    activeDurationMs: durationMs,
-                    errorStage: failedAtModelResolve
-                        ? "model_resolve"
-                        : timedOut
-                            ? "naming_timeout"
-                            : "naming",
-                    errorCode: failedAtModelResolve
-                        ? "naming_model_resolve"
-                        : timedOut
-                            ? "naming_timeout"
-                            : "naming_failed",
-                    errorMessage: message,
-                    llmTurns: failedAtModelResolve ? 0 : 1,
-                    llmDurationMs: failedAtModelResolve ? 0 : durationMs,
-                    toolCalls: 0,
-                    agentSteps: 0,
-                    toolSequenceJson: "[]"
-                });
-                runFinished = true;
-            }
-            this.logger.error("Session auto-naming failed", error, {
-                sessionId,
-                runId,
-                durationMs: elapsedMs(startedAt)
-            });
-            throw error;
-        }
+            return update;
+        });
     }
 
     private emit(sessionId: string, event: JarvixEvent): void {
@@ -553,10 +349,25 @@ export class Jarvix {
 
     private requireMainSession(id: string): Session {
         const session = this.sessions.require(id);
-        if (session.meta.agentParentId) {
-            throw new Error(`Session is managed by an agent team: ${id}`);
-        }
+        assertMainSession(session.meta);
         return session;
+    }
+
+    private requireMainSessionMeta(id: string): JarvixSessionMeta {
+        const meta = this.sessions.getMeta(id);
+        if (!meta) {
+            throw new Error(`Session not found: ${id}`);
+        }
+        assertMainSession(meta);
+        return meta;
+    }
+
+    private refreshSessionContext(meta: JarvixSessionMeta): void {
+        this.agentTeams?.syncLoadedMembers(meta);
+        const session = this.sessions.getLoaded(meta.id);
+        if (session) {
+            this.emitContextUsage(session);
+        }
     }
 
     private snapshotSession(session: Session): JarvixSession {
@@ -571,16 +382,17 @@ export class Jarvix {
         };
     }
 
-    private contextUsageFor(session: Session): JarvixContextUsage | undefined {
-        const resolved = resolveConfiguredModel(
+    private contextWindow(): number | null {
+        return resolveConfiguredModel(
             this.config.providers,
             this.config.selectedModel
-        );
-        return resolved
-            ? session.contextUsage(
-                resolved.model.contextWindow,
-                workingDirectoriesFor(session.meta)
-            )
+        )?.model.contextWindow ?? null;
+    }
+
+    private contextUsageFor(session: Session): JarvixContextUsage | undefined {
+        const window = this.contextWindow();
+        return window !== null
+            ? session.contextUsage(window, workingDirectoriesFor(session.meta))
             : undefined;
     }
 
@@ -614,12 +426,24 @@ export class Jarvix {
         if (this.agentTeams) {
             return this.agentTeams.request(session, question, promptId, submit);
         }
-        await session.request(question, {
+        await this.runSessionRequest(session, question, this.config, promptId);
+    }
+
+    private runSessionRequest(
+        session: Session,
+        question: string,
+        config: JarvixConfig,
+        promptId?: string,
+        options?: SessionRequestOptions,
+        mailbox?: SessionRuntime["mailbox"]
+    ) {
+        return session.runRequest(question, {
             llm: this.llm,
-            config: this.config,
-            workingDirectories: workingDirectoriesFor(session.meta),
-            emit: (event) => this.emit(session.meta.id, event)
-        }, promptId);
+            config,
+            get workingDirectories() { return workingDirectoriesFor(session.meta); },
+            mailbox,
+            emit: (event) => this.emitSessionEvent(session.meta.id, event)
+        }, promptId, options);
     }
 
     injectPrompt(
@@ -655,6 +479,20 @@ export class Jarvix {
     dispose(): void {
         this.sessions.dispose();
     }
+}
+
+function assertMainSession({ id, agentParentId }: JarvixSessionMeta): void {
+    if (agentParentId) {
+        throw new Error(`Session is managed by an agent team: ${id}`);
+    }
+}
+
+function contextForSession(context: JarvixSessionContext): JarvixSessionContext {
+    const normalized = sessionContextFrom(context);
+    if (normalized.projectId && !loadProject(normalized.projectId)) {
+        throw new Error(`Project not found: ${normalized.projectId}`);
+    }
+    return normalized;
 }
 
 function selectedModelLabel(config: JarvixConfig): string | null {

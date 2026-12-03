@@ -3,6 +3,7 @@ import type { Language } from "../../protocol/config.ts";
 import type {
     JarvixSession,
     JarvixSessionContext,
+    JarvixSessionMeta,
     JarvixSessionSummary,
     JarvixSessionStatus,
     SessionMessageSelection
@@ -38,6 +39,7 @@ import {
     listArchivedSessionSummaries,
     listSessionSummaries,
     loadSession,
+    loadSessionMeta,
     reorderSessions as reorderStoredSessions,
     readSessionNamingContext,
     updateSessionContext,
@@ -117,8 +119,8 @@ export class SessionManager {
         }
     }
 
-    fork(parentSessionId: string, selection: SessionMessageSelection, language?: Language): Session {
-        const parent = this.require(parentSessionId);
+    fork(parent: Session, selection: SessionMessageSelection, language?: Language): Session {
+        const parentSessionId = parent.meta.id;
         parent.assertCanFork();
         const messages = forkHistoryAt(parent.snapshot().messages, selection);
         const child = this.track(createSession(
@@ -204,13 +206,17 @@ export class SessionManager {
         return this.sessions.get(id);
     }
 
-    syncAgentContext(agent: Session, parent: Session): void {
-        const context = sessionContextFrom(parent.meta);
+    getMeta(id: string): JarvixSessionMeta | null {
+        return this.sessions.get(id)?.meta ?? loadSessionMeta(id);
+    }
+
+    syncAgentContext(agent: Session, parent: JarvixSessionMeta): void {
+        const context = sessionContextFrom(parent);
         if (agent.meta.projectId !== context.projectId || agent.meta.workingDirectory !== context.workingDirectory) {
             this.updateContext(agent.meta.id, context);
         }
-        if (agent.meta.permission !== parent.meta.permission) {
-            this.updatePermission(agent.meta.id, parent.meta.permission);
+        if (agent.meta.permission !== parent.permission) {
+            this.updatePermission(agent.meta.id, parent.permission);
         }
     }
 
@@ -225,25 +231,27 @@ export class SessionManager {
         return true;
     }
 
-    updateContext(id: string, context: JarvixSessionContext): JarvixSessionContext {
+    updateContext(id: string, context: JarvixSessionContext): JarvixSessionMeta {
         const meta = updateSessionContext(id, context);
-        const updated = sessionContextFrom(meta);
         const session = this.sessions.get(id);
         if (session) {
-            this.applyContext(session, updated);
+            delete session.meta.projectId;
+            delete session.meta.workingDirectory;
+            Object.assign(session.meta, sessionContextFrom(meta));
+            session.markContextChanged();
         }
         this.logger.info("Session context updated", {
             sessionId: id,
-            projectId: updated.projectId,
-            hasWorkingDirectory: updated.workingDirectory !== undefined
+            projectId: meta.projectId,
+            hasWorkingDirectory: meta.workingDirectory !== undefined
         });
-        return updated;
+        return meta;
     }
 
-    updatePermission(id: string, permission: PermissionMode): PermissionMode {
+    updatePermission(id: string, permission: PermissionMode): JarvixSessionMeta {
         const session = this.sessions.get(id);
         if (session?.meta.permission === permission) {
-            return permission;
+            return session.meta;
         }
         const meta = updateStoredSessionPermission(id, permission);
         if (session) {
@@ -253,7 +261,7 @@ export class SessionManager {
             sessionId: id,
             permission: meta.permission
         });
-        return meta.permission;
+        return meta;
     }
 
     async registerToolManager(manager: ToolManager): Promise<void> {
@@ -479,12 +487,5 @@ export class SessionManager {
         if (this.toolManagers.has(managerId)) {
             throw new Error(`Tool manager already registered: ${managerId}`);
         }
-    }
-
-    private applyContext(session: Session, context: JarvixSessionContext): void {
-        delete session.meta.projectId;
-        delete session.meta.workingDirectory;
-        Object.assign(session.meta, context);
-        session.markContextChanged();
     }
 }
