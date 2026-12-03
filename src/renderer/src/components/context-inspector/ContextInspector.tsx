@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+    memo,
+    useEffect,
+    useMemo,
+    useRef,
+    useState,
+    type CSSProperties
+} from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { SlidersHorizontal } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { JarvixContextUsage } from "../../../../protocol/context-usage.ts";
@@ -9,8 +17,12 @@ import {
     type JarvixProviderContext
 } from "../../../../protocol/provider-context.ts";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { ChartRevealProvider } from "./chart-reveal.tsx";
 import { ContextMessage } from "./ContextMessage.tsx";
-import { contextMessagesFor } from "./context-messages.ts";
+import {
+    contextMessagesFor,
+    type ContextMessageEntry
+} from "./context-messages.ts";
 import { PerspectiveCachePanel } from "./PerspectiveCachePanel.tsx";
 import { PerspectiveContextPanel } from "./PerspectiveContextPanel.tsx";
 import { PerspectivePerformancePanel } from "./PerspectivePerformancePanel.tsx";
@@ -21,6 +33,7 @@ type ContextInspectorProps = {
     sessionId: string | null;
     providerContextRevision: number;
     contextUsage: JarvixContextUsage | null;
+    deferCharts?: boolean;
 };
 
 type LoadedContext = {
@@ -28,10 +41,143 @@ type LoadedContext = {
     context: JarvixProviderContext;
 };
 
+type ContextRow =
+    | { key: "performance"; kind: "performance" }
+    | { key: "context"; kind: "context" }
+    | { key: "cache"; kind: "cache" }
+    | { key: "timing"; kind: "timing" }
+    | { key: string; kind: "message"; entry: ContextMessageEntry };
+
+const VIRTUALIZATION_ENABLED = typeof window !== "undefined"
+    && typeof window.ResizeObserver === "function";
+
+function estimateRowSize(row: ContextRow): number {
+    switch (row.kind) {
+        case "performance":
+            return 340;
+        case "context":
+            return 280;
+        case "cache":
+            return 220;
+        case "timing":
+            return 260;
+        case "message":
+            return 40;
+    }
+}
+
+const ContextRowView = memo(function ContextRowView({
+    row,
+    context,
+    contextUsage,
+    timing
+}: {
+    row: ContextRow;
+    context: JarvixProviderContext;
+    contextUsage: JarvixContextUsage | null;
+    timing: ReturnType<typeof perspectiveTimingFor> | null;
+}) {
+    switch (row.kind) {
+        case "performance":
+            return <PerspectivePerformancePanel performance={context.performance} />;
+        case "context":
+            return (
+                <PerspectiveContextPanel
+                    usage={contextUsage}
+                    history={context.usageHistory ?? []}
+                    breakdown={context.breakdown}
+                />
+            );
+        case "cache":
+            return <PerspectiveCachePanel history={context.cacheHistory ?? []} />;
+        case "timing":
+            return timing ? <PerspectiveTimingPanel timing={timing} /> : null;
+        case "message":
+            return <ContextMessage entry={row.entry} />;
+    }
+});
+
+function StaticContextRows({
+    rows,
+    context,
+    contextUsage,
+    timing
+}: {
+    rows: readonly ContextRow[];
+    context: JarvixProviderContext;
+    contextUsage: JarvixContextUsage | null;
+    timing: ReturnType<typeof perspectiveTimingFor> | null;
+}) {
+    return (
+        <div className="flex flex-col">
+            {rows.map((row) => (
+                <ContextRowView
+                    key={row.key}
+                    row={row}
+                    context={context}
+                    contextUsage={contextUsage}
+                    timing={timing}
+                />
+            ))}
+        </div>
+    );
+}
+
+function VirtualizedContextRows({
+    rows,
+    context,
+    contextUsage,
+    timing,
+    scrollElement
+}: {
+    rows: readonly ContextRow[];
+    context: JarvixProviderContext;
+    contextUsage: JarvixContextUsage | null;
+    timing: ReturnType<typeof perspectiveTimingFor> | null;
+    scrollElement: HTMLDivElement;
+}) {
+    const virtualizer = useVirtualizer({
+        count: rows.length,
+        getScrollElement: () => scrollElement,
+        estimateSize: (index) => estimateRowSize(rows[index]!),
+        getItemKey: (index) => rows[index]!.key,
+        overscan: 0
+    });
+
+    return (
+        <div
+            className="context-inspector-total-height relative w-full overflow-anchor-none"
+            style={{
+                "--context-inspector-height": `${virtualizer.getTotalSize()}px`
+            } as CSSProperties}
+        >
+            {virtualizer.getVirtualItems().map((virtualItem) => (
+                <div
+                    key={virtualItem.key}
+                    ref={virtualizer.measureElement}
+                    data-index={virtualItem.index}
+                    className="context-inspector-row-offset absolute inset-x-0 top-0"
+                    style={{
+                        "--context-inspector-offset": `${virtualItem.start}px`
+                    } as CSSProperties}
+                >
+                    <ContextRowView
+                        row={rows[virtualItem.index]!}
+                        context={context}
+                        contextUsage={contextUsage}
+                        timing={timing}
+                    />
+                </div>
+            ))}
+        </div>
+    );
+}
+
 export function ContextInspector({
     sessionId,
     providerContextRevision,
-    contextUsage
+    contextUsage,
+    deferCharts = false
 }: ContextInspectorProps) {
     const { t } = useTranslation();
     const [loaded, setLoaded] = useState<LoadedContext | null>(null);
@@ -45,6 +191,7 @@ export function ContextInspector({
     const [customLimitInput, setCustomLimitInput] = useState(
         String(OBSERVATION_RANGE_LIMITS.custom)
     );
+    const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null);
     const requestIdRef = useRef(0);
     const loadedSessionIdRef = useRef<string | null>(null);
     const observationLimit = observationRange === "custom"
@@ -106,6 +253,22 @@ export function ContextInspector({
             : null,
         [context, observationLimit]
     );
+    const rows = useMemo<ContextRow[]>(() => {
+        const next: ContextRow[] = [
+            { key: "performance", kind: "performance" },
+            { key: "context", kind: "context" },
+            { key: "cache", kind: "cache" }
+        ];
+        if (timing) {
+            next.push({ key: "timing", kind: "timing" });
+        }
+        next.push(...entries.map((entry, index) => ({
+            key: `message-${index}`,
+            kind: "message" as const,
+            entry
+        })));
+        return next;
+    }, [entries, timing]);
 
     function commitCustomLimit(): void {
         const parsed = customLimitInput.trim().length > 0
@@ -220,30 +383,32 @@ export function ContextInspector({
                     </label>
                 ) : null}
             </div>
-            <ScrollArea
-                className="min-h-0 flex-1"
-                viewportClassName="[&>div]:!block"
-            >
-                <PerspectivePerformancePanel performance={context.performance} />
-                <PerspectiveContextPanel
-                    usage={contextUsage}
-                    history={context.usageHistory ?? []}
-                    breakdown={context.breakdown}
-                />
-                <PerspectiveCachePanel history={context.cacheHistory ?? []} />
-                {timing ? <PerspectiveTimingPanel timing={timing} /> : null}
-                <div
-                    data-testid="context-inspector-messages"
-                    className="flex flex-col"
+            <ChartRevealProvider deferred={deferCharts}>
+                <ScrollArea
+                    className="min-h-0 flex-1"
+                    viewportClassName="[&>div]:!block"
+                    viewportRef={setScrollElement}
                 >
-                    {entries.map((entry, index) => (
-                        <ContextMessage
-                            key={`${entry.kind}-${index}`}
-                            entry={entry}
+                    {VIRTUALIZATION_ENABLED ? (
+                        scrollElement ? (
+                            <VirtualizedContextRows
+                                rows={rows}
+                                context={context}
+                                contextUsage={contextUsage}
+                                timing={timing}
+                                scrollElement={scrollElement}
+                            />
+                        ) : null
+                    ) : (
+                        <StaticContextRows
+                            rows={rows}
+                            context={context}
+                            contextUsage={contextUsage}
+                            timing={timing}
                         />
-                    ))}
-                </div>
-            </ScrollArea>
+                    )}
+                </ScrollArea>
+            </ChartRevealProvider>
         </section>
     );
 }

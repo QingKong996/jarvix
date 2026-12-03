@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 const DESKTOP_RIGHT_SIDEBAR_QUERY = "(min-width: 60rem)";
 
 export const RIGHT_SIDEBAR_PANEL_ID = "right-sidebar";
+export const RIGHT_SIDEBAR_MIN_SIZE = 256;
 
 export function useRightSidebarLayout() {
     const [open, setOpen] = useState(false);

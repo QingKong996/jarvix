@@ -7,6 +7,7 @@ import type {
     PerspectiveTiming,
     PerspectiveTimingKind
 } from "./perspective-timing.ts";
+import { CHART_SLOT, useChartVisible } from "./chart-reveal.tsx";
 
 const TIMING_COLORS: Record<PerspectiveTimingKind, string> = {
     waiting: "var(--timing-waiting)",
@@ -18,6 +19,7 @@ const TIMING_COLORS: Record<PerspectiveTimingKind, string> = {
 
 export function PerspectiveTimingPanel({ timing }: { timing: PerspectiveTiming }) {
     const { t, i18n } = useTranslation();
+    const chartVisible = useChartVisible(CHART_SLOT.timing);
     const locale = i18n.language;
     const categories = timing.categories.filter(
         (category) => category.durationMs > 0
@@ -49,44 +51,48 @@ export function PerspectiveTimingPanel({ timing }: { timing: PerspectiveTiming }
             {hasTiming ? (
                 <>
                     <div className="mt-2 flex items-center gap-3">
-                        <div className="relative size-[88px] shrink-0">
-                            <PieChart
-                                width={88}
-                                height={88}
-                                margin={{ top: 0, right: 0, bottom: 0, left: 0 }}
-                            >
-                                <Pie
-                                    data={categories}
-                                    dataKey="durationMs"
-                                    nameKey="kind"
-                                    cx="50%"
-                                    cy="50%"
-                                    innerRadius={28}
-                                    outerRadius={40}
-                                    paddingAngle={categories.length > 1 ? 1.5 : 0}
-                                    startAngle={90}
-                                    endAngle={-270}
-                                    stroke="var(--card)"
-                                    strokeWidth={1.5}
-                                    isAnimationActive={false}
+                        {chartVisible ? (
+                            <div className="relative size-[88px] shrink-0">
+                                <PieChart
+                                    width={88}
+                                    height={88}
+                                    margin={{ top: 0, right: 0, bottom: 0, left: 0 }}
                                 >
-                                    {categories.map((category) => (
-                                        <Cell
-                                            key={category.kind}
-                                            fill={TIMING_COLORS[category.kind]}
-                                        />
-                                    ))}
-                                </Pie>
-                            </PieChart>
-                            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-                                <span className="text-micro text-muted-foreground">
-                                    {t("rightSidebar.context.timing.total")}
-                                </span>
-                                <span className="max-w-16 truncate text-xs font-semibold tabular-nums text-foreground">
-                                    {formatDuration(timing.totalMs, locale)}
-                                </span>
+                                    <Pie
+                                        data={categories}
+                                        dataKey="durationMs"
+                                        nameKey="kind"
+                                        cx="50%"
+                                        cy="50%"
+                                        innerRadius={28}
+                                        outerRadius={40}
+                                        paddingAngle={categories.length > 1 ? 1.5 : 0}
+                                        startAngle={90}
+                                        endAngle={-270}
+                                        stroke="var(--card)"
+                                        strokeWidth={1.5}
+                                        isAnimationActive={false}
+                                    >
+                                        {categories.map((category) => (
+                                            <Cell
+                                                key={category.kind}
+                                                fill={TIMING_COLORS[category.kind]}
+                                            />
+                                        ))}
+                                    </Pie>
+                                </PieChart>
+                                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+                                    <span className="text-micro text-muted-foreground">
+                                        {t("rightSidebar.context.timing.total")}
+                                    </span>
+                                    <span className="max-w-16 truncate text-xs font-semibold tabular-nums text-foreground">
+                                        {formatDuration(timing.totalMs, locale)}
+                                    </span>
+                                </div>
                             </div>
-                        </div>
+                        ) : (
+                            <div className="size-[88px] shrink-0 animate-pulse rounded-full bg-surface-subtle" />
+                        )}
 
                         <div className="min-w-0 flex-1 space-y-1">
                             {categories.map((category) => (

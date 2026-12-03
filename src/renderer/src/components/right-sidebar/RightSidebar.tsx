@@ -23,6 +23,7 @@ const AgentTeamPanel = lazy(() => import("./AgentTeamPanel.tsx").then(({ AgentTe
 
 type RightSidebarProps = {
     variant: "panel" | "overlay";
+    deferCharts?: boolean;
     tabs: RightSidebarTabs;
     sessionId: string | null;
     providerContextRevision: number;
@@ -35,6 +36,7 @@ type RightSidebarProps = {
 
 export function RightSidebar({
     variant,
+    deferCharts = false,
     tabs,
     sessionId,
     providerContextRevision,
@@ -124,6 +126,7 @@ export function RightSidebar({
                                     sessionId={sessionId}
                                     providerContextRevision={providerContextRevision}
                                     contextUsage={contextUsage}
+                                    deferCharts={deferCharts}
                                 />
                             ) : activeTab.panel === "background" ? (
                                 <BackgroundTasksPanel sessionId={sessionId} />

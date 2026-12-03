@@ -24,7 +24,12 @@ import { createPromptActions } from "./sessions/prompt-actions.ts";
 import { createSessionActions } from "./sessions/session-actions.ts";
 import { connectSessionEvents } from "./sessions/session-events.ts";
 import { createSessionStore } from "./sessions/session-store.ts";
-import { LEFT_SIDEBAR_PANEL_ID, MAIN_LAYOUT_ID, useMainPanelLayout } from "./use-main-panel-layout.ts";
+import {
+    CONTENT_PANEL_MIN_PERCENT,
+    LEFT_SIDEBAR_PANEL_ID,
+    MAIN_LAYOUT_ID,
+    useMainPanelLayout
+} from "./use-main-panel-layout.ts";
 import type { JarvixConfig } from "../../protocol/config.ts";
 import type { JarvixPathCompletionResult } from "../../protocol/path-completion.ts";
 import type { JarvixProject } from "../../protocol/project.ts";
@@ -50,6 +55,7 @@ export function App() {
     const [skills, setSkills] = useState<JarvixSkill[]>([]);
     const [draggingFiles, setDraggingFiles] = useState(false);
     const composerRef = useRef<ComposerHandle>(null);
+    const contentPanelRef = useRef<HTMLDivElement>(null);
     const dragDepthRef = useRef(0);
     const panelGroupRef = useGroupRef();
     const rightSidebarTabs = useRightSidebarTabs();
@@ -283,7 +289,8 @@ export function App() {
 
                         <ResizablePanel
                             id="content"
-                            minSize="30%"
+                            minSize={`${CONTENT_PANEL_MIN_PERCENT}%`}
+                            elementRef={contentPanelRef}
                             className="overflow-hidden"
                         >
                             <main className="relative flex h-full min-h-0 min-w-0 flex-col bg-background">
@@ -338,6 +345,7 @@ export function App() {
                             <RightSidebarPanel
                                 open={rightSidebarInPanel}
                                 groupRef={panelGroupRef}
+                                contentRef={contentPanelRef}
                                 savedSize={savedRightSize}
                                 tabs={rightSidebarTabs}
                                 sessionId={activeSessionId}
