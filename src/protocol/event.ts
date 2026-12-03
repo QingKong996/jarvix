@@ -44,6 +44,7 @@ export type JarvixEvent = Exclude<LlmStreamEvent, { type: "done" }>
     reviewId: string;
     toolCallId: string;
     toolName: string;
+    arguments: Record<string, unknown>;
     model: string;
     source: PermissionReviewSource;
     startedAt: number;

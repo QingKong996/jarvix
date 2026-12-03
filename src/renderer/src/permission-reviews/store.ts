@@ -11,6 +11,7 @@ export type PermissionReviewEntry = {
     id: string;
     toolCallId: string;
     toolName: string;
+    arguments?: Record<string, unknown>;
     outcome: PermissionReviewOutcome | "reviewing";
     model?: string;
     source?: PermissionReviewSource;
@@ -42,6 +43,7 @@ export function reducePermissionReviews(
                 id: event.reviewId,
                 toolCallId: event.toolCallId,
                 toolName: event.toolName,
+                arguments: event.arguments,
                 outcome: "reviewing",
                 model: event.model,
                 source: event.source,

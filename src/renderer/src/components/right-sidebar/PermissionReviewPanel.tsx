@@ -183,6 +183,21 @@ function ReviewItem({
                             </>
                         ) : null}
                     </p>
+                    {review.arguments && Object.keys(review.arguments).length > 0 ? (
+                        <dl
+                            data-testid="permission-review-arguments"
+                            className="mt-2 flex max-h-40 flex-col gap-1 overflow-y-auto rounded-lg border border-border/60 bg-background/50 px-2 py-1.5 font-mono text-micro leading-relaxed"
+                        >
+                            {Object.entries(review.arguments).map(([key, value]) => (
+                                <div key={key} className="flex min-w-0 gap-1.5">
+                                    <dt className="shrink-0 text-muted-foreground">{key}</dt>
+                                    <dd className="min-w-0 flex-1 wrap-anywhere whitespace-pre-wrap text-foreground/90">
+                                        {formatArgument(value)}
+                                    </dd>
+                                </div>
+                            ))}
+                        </dl>
+                    ) : null}
                 </div>
             </div>
 
@@ -275,4 +290,18 @@ function formatTime(ms: number, locale: string): string {
         hour: "2-digit",
         minute: "2-digit"
     }).format(new Date(ms));
+}
+
+function formatArgument(value: unknown): string {
+    if (typeof value === "string") {
+        return value;
+    }
+    if (value === undefined || value === null) {
+        return "";
+    }
+    try {
+        return JSON.stringify(value) ?? "";
+    } catch {
+        return String(value);
+    }
 }

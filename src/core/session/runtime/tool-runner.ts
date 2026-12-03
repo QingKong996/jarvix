@@ -483,6 +483,7 @@ export class ToolCallRunner {
             reviewId,
             toolCallId: toolCall.id,
             toolName: toolCall.name,
+            arguments: toolCall.arguments,
             model: target.model,
             source: target.source,
             startedAt: Date.now()

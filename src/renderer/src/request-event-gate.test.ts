@@ -119,6 +119,7 @@ test("keeps permission review lifecycle events after a stop", () => {
         reviewId: "review-1",
         toolCallId: "call-1",
         toolName: "exec_command",
+        arguments: { command: "npm test" },
         model: "Test / Test",
         source: "llm",
         startedAt: 1
