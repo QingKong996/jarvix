@@ -23,6 +23,8 @@ const buttonVariants = cva(
           "text-muted-foreground hover:bg-accent hover:text-accent-foreground",
         danger:
           "text-muted-foreground hover:bg-accent hover:text-destructive",
+        "window-close":
+          "text-muted-foreground hover:bg-destructive hover:text-destructive-foreground focus-visible:ring-destructive/25 active:bg-destructive/90",
         warning:
           "text-warning hover:bg-accent hover:text-warning",
         "muted-plain":
@@ -45,6 +47,7 @@ const buttonVariants = cva(
         "sm-text": "h-8 gap-1.5 rounded-lg px-3 text-mini has-[>svg]:px-2.5 [&_svg:not([class*='size-'])]:size-3.5",
         "icon-xs-round": "size-6 rounded-full p-0",
         "icon-sm-round": "size-8 rounded-full p-0",
+        window: "h-full w-[46px] rounded-none p-0 [&_svg:not([class*='size-'])]:size-3.5",
       },
     },
     defaultVariants: {

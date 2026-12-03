@@ -301,14 +301,15 @@
 }
 
 .window-title-bar {
-    --window-controls-bottom: calc(env(titlebar-area-y, 0px) + env(titlebar-area-height, 0px));
-    min-height: calc(max(2.5rem, var(--window-controls-bottom)) + 1px);
-    padding-left: calc(env(titlebar-area-x, 0px) + 0.75rem);
-    padding-right: calc(100% - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100%) + 0.75rem);
+    min-height: 2.5rem;
 }
 
 .window-title-bar-content {
     app-region: drag;
+}
+
+.window-title-bar-controls {
+    app-region: no-drag;
 }
 
 [data-streamdown="code-block"] {

@@ -464,20 +464,31 @@ test("keeps browser-style sidebar tabs below the window title bar", async ({ cli
     await expect(titleBar.getByTestId("right-sidebar-close")).toHaveCount(0);
     await expect(titleBar.getByRole("tablist")).toHaveCount(0);
 
+    await expect(titleBar.getByTestId("window-controls")).toBeVisible();
     await expect.poll(() => titleBar.evaluate((header) => {
-        const overlay = (navigator as Navigator & {
-            windowControlsOverlay?: { visible: boolean; getTitlebarAreaRect(): DOMRect };
-        }).windowControlsOverlay;
-        if (!overlay?.visible) {
-            return false;
-        }
-        const area = overlay.getTitlebarAreaRect();
         const headerBounds = header.getBoundingClientRect();
         const borderWidth = Number.parseFloat(getComputedStyle(header).borderBottomWidth);
-        return area.width < window.innerWidth
-            && headerBounds.width === window.innerWidth
-            && borderWidth > 0 && headerBounds.bottom - borderWidth >= area.bottom;
+        return headerBounds.width === window.innerWidth
+            && headerBounds.height >= 40
+            && borderWidth > 0;
     })).toBe(true);
+    await expect.poll(async () => {
+        const headerBounds = await titleBar.boundingBox();
+        const closeBounds = await titleBar
+            .getByTestId("window-controls")
+            .getByRole("button")
+            .last()
+            .boundingBox();
+        const borderRadius = await titleBar
+            .getByTestId("window-controls")
+            .getByRole("button")
+            .last()
+            .evaluate((element) => getComputedStyle(element).borderRadius);
+        return Boolean(headerBounds && closeBounds)
+            && Math.abs(headerBounds.y - closeBounds.y) < 1
+            && Math.abs(closeBounds.x + closeBounds.width - headerBounds.width) < 1
+            && borderRadius === "0px";
+    }).toBe(true);
 
     await expect.poll(async () => {
         const titleBounds = await titleBar.boundingBox();

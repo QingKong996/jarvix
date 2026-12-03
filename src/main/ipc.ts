@@ -116,6 +116,26 @@ export function registerIpc(dependencies: IpcDependencies): void {
     }
 
     const handlers: IpcHandlers = {
+        minimizeWindow() {
+            windows.current?.minimize();
+        },
+        toggleMaximizeWindow() {
+            const window = windows.current;
+            if (!window) {
+                return { maximized: false };
+            }
+            const maximized = !window.isMaximized();
+            if (maximized) {
+                window.maximize();
+            } else {
+                window.unmaximize();
+            }
+            return { maximized };
+        },
+        closeWindow() {
+            windows.current?.close();
+        },
+        getWindowState: () => ({ maximized: windows.current?.isMaximized() ?? false }),
         request(question, sessionId, promptId) {
             if (typeof question !== "string") {
                 throw new Error("Question must be a string");

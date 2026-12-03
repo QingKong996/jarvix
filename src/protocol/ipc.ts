@@ -29,6 +29,10 @@ import type { UsageAuditQuery, UsageStats } from "./usage.ts";
 export const IPC_EVENT_CHANNEL = "jarvix:event";
 
 export const IPC_METHOD_CHANNELS = {
+    minimizeWindow: "jarvix:window:minimize",
+    toggleMaximizeWindow: "jarvix:window:toggle-maximize",
+    closeWindow: "jarvix:window:close",
+    getWindowState: "jarvix:window:state",
     request: "jarvix:request",
     injectPrompt: "jarvix:request:inject",
     stopRequest: "jarvix:request:stop",
@@ -66,14 +70,23 @@ export const IPC_METHOD_CHANNELS = {
     listSessions: "jarvix:sessions:list",
     listArchivedSessions: "jarvix:sessions:list-archived",
     reorderSessions: "jarvix:sessions:reorder"
-} as const satisfies Record<keyof Omit<JarvixBridge, "onEvents" | "pathForFile">, string>;
+} as const satisfies Record<keyof Omit<JarvixBridge, "onEvents" | "pathForFile" | "platform">, string>;
 
 export type JarvixEventBatch = {
     sessionId: string;
     events: JarvixEvent[];
 };
 
+export type JarvixWindowState = {
+    maximized: boolean;
+};
+
 export type JarvixBridge = {
+    platform: string;
+    minimizeWindow(): Promise<void>;
+    toggleMaximizeWindow(): Promise<JarvixWindowState>;
+    closeWindow(): Promise<void>;
+    getWindowState(): Promise<JarvixWindowState>;
     request(question: string, sessionId: string, promptId?: string): Promise<void | "injected">;
     injectPrompt(
         question: string,
