@@ -484,8 +484,10 @@ test("keeps browser-style sidebar tabs below the window title bar", async ({ cli
             .getByRole("button")
             .last()
             .evaluate((element) => getComputedStyle(element).borderRadius);
-        return Boolean(headerBounds && closeBounds)
-            && Math.abs(headerBounds.y - closeBounds.y) < 1
+        if (!headerBounds || !closeBounds) {
+            return false;
+        }
+        return Math.abs(headerBounds.y - closeBounds.y) < 1
             && Math.abs(closeBounds.x + closeBounds.width - headerBounds.width) < 1
             && borderRadius === "0px";
     }).toBe(true);
