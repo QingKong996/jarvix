@@ -12,12 +12,13 @@ import {
 } from "../../protocol/agent-team.ts";
 import type { JarvixConfig } from "../../protocol/config.ts";
 import type { JarvixEvent } from "../../protocol/event.ts";
+import type { JarvixSessionMeta } from "../../protocol/session.ts";
 import { parseApplyPatch } from "../../runtime/tools/apply-patch/apply-patch-parser.ts";
 import { applyUpdateToText } from "../../runtime/tools/apply-patch/source-file.ts";
 import type { JarvixLogger } from "../logger.ts";
 import type { SessionManager } from "../session/manager.ts";
 import type { Session } from "../session/runtime/session.ts";
-import type { SessionRequestResult } from "../session/runtime/types.ts";
+import type { SessionRequestOptions, SessionRequestResult, SessionRuntime } from "../session/runtime/types.ts";
 import { AgentTeamStore, storedTeam, type AgentState, type StoredRequest, type StoredTeam } from "./store.ts";
 
 type RunningRequest = {
@@ -34,7 +35,14 @@ type AgentTeamHost = {
     sessions: SessionManager;
     logger: JarvixLogger;
     getConfig(): JarvixConfig;
-    run(session: Session, config: JarvixConfig, request: StoredRequest, promptId?: string): Promise<SessionRequestResult>;
+    run(
+        session: Session,
+        prompt: string,
+        config: JarvixConfig,
+        promptId: string | undefined,
+        options: SessionRequestOptions,
+        mailbox: NonNullable<SessionRuntime["mailbox"]>
+    ): Promise<SessionRequestResult>;
     emit(sessionId: string, event: JarvixEvent): void;
 };
 
@@ -129,13 +137,13 @@ export class AgentTeamCoordinator {
     }
 
     snapshot(rootId: string): AgentTeam | null {
-        const root = this.host.sessions.getLoaded(rootId);
         const team = storedTeam(this.store.current, rootId);
-        if (!team || team.archived || !root || root.meta.status !== "active") {
+        const root = this.host.sessions.getMeta(rootId);
+        if (!team || team.archived || root?.status !== "active") {
             return null;
         }
         return {
-            root: { id: rootId, name: root.meta.name, activity: this.activityFor(rootId) },
+            root: { id: rootId, name: root.name, activity: this.activityFor(rootId) },
             members: team.members.filter((member) => !member.killed).map((member) => ({
                 id: member.id,
                 name: member.name,
@@ -164,9 +172,9 @@ export class AgentTeamCoordinator {
         if (!team || team.archived) {
             return [];
         }
-        const root = targetIds.includes(rootId) ? this.host.sessions.load(rootId) : undefined;
+        const root = targetIds.includes(rootId) ? this.host.sessions.getMeta(rootId) : null;
         const targets = new Set(targetIds);
-        const agents = root ? [{ id: rootId, name: root.meta.name }, ...team.members] : team.members;
+        const agents = root ? [root, ...team.members] : team.members;
         return agents.filter(({ id }) => targets.has(id)).map(({ id, name }) => ({ id, name }));
     }
 
@@ -228,7 +236,7 @@ export class AgentTeamCoordinator {
     send(callerId: string, recipientId: string, content: string): { messageId: string } {
         const { team, sender } = this.requireTeam(callerId);
         const recipient = recipientId === team.rootId
-            ? { id: team.rootId, name: this.host.sessions.require(team.rootId).meta.name }
+            ? this.host.sessions.getMeta(team.rootId)
             : team.members.find((member) => member.id === recipientId && !member.killed);
         if (!recipient || callerId === recipientId) {
             throw new Error(`Unknown teammate: ${recipientId}`);
@@ -253,33 +261,6 @@ export class AgentTeamCoordinator {
         });
         this.changed(team.rootId);
         return { status, note };
-    }
-
-    pendingMail(sessionId: string): AgentMailboxMessage[] {
-        const state = this.store.current;
-        const session = this.host.sessions.getLoaded(sessionId);
-        const team = storedTeam(state, session?.meta.agentParentId ?? sessionId);
-        const messages = [...state.detachedMail, ...(team?.mailbox ?? [])];
-        return messages.filter((mail) => mail.to.id === sessionId && mail.deliveredAt === undefined);
-    }
-
-    acknowledgeMail(session: Session, messageId: string): void {
-        const rootId = session.meta.agentParentId ?? session.meta.id;
-        const team = storedTeam(this.store.current, rootId);
-        if (!team?.mailbox.some(({ id }) => id === messageId) &&
-            !this.store.current.detachedMail.some(({ id }) => id === messageId)) {
-            return;
-        }
-        this.store.update((state) => {
-            state.detachedMail = state.detachedMail.filter(({ id }) => id !== messageId);
-            const mail = storedTeam(state, rootId)?.mailbox.find(({ id }) => id === messageId);
-            if (mail) {
-                mail.deliveredAt = Date.now();
-            }
-        });
-        if (team) {
-            this.changed(rootId);
-        }
     }
 
     fetchSharedboard(callerId: string): Sharedboard {
@@ -371,8 +352,8 @@ export class AgentTeamCoordinator {
         });
     }
 
-    syncLoadedMembers(root: Session): void {
-        const team = storedTeam(this.store.current, root.meta.id);
+    syncLoadedMembers(root: JarvixSessionMeta): void {
+        const team = storedTeam(this.store.current, root.id);
         for (const member of team?.members ?? []) {
             const session = this.host.sessions.getLoaded(member.id);
             if (!member.killed && session) {
@@ -381,8 +362,7 @@ export class AgentTeamCoordinator {
         }
     }
 
-    async archive(root: Session): Promise<void> {
-        const id = root.meta.id;
+    async archive(id: string): Promise<void> {
         if (this.transitions.has(id)) {
             throw new Error("The agent team is changing state.");
         }
@@ -394,8 +374,7 @@ export class AgentTeamCoordinator {
         }
     }
 
-    unarchive(root: Session): void {
-        const id = root.meta.id;
+    unarchive(id: string): void {
         if (this.transitions.has(id)) {
             throw new Error("The agent team is changing state.");
         }
@@ -412,8 +391,7 @@ export class AgentTeamCoordinator {
         this.changed(id);
     }
 
-    async delete(root: Session): Promise<void> {
-        const id = root.meta.id;
+    async delete(id: string): Promise<void> {
         if (this.transitions.has(id)) {
             throw new Error("The agent team is changing state.");
         }
@@ -529,7 +507,14 @@ export class AgentTeamCoordinator {
             try {
                 if (!active.interruption) {
                     active.started = true;
-                    result = await this.host.run(session, config, request, promptId);
+                    result = await this.host.run(session, request.prompt, config, promptId, {
+                        automatic: request.automatic || Boolean(request.recovery),
+                        promptRecordId: request.promptRecordId ?? request.id,
+                        recovery: request.recovery
+                    }, {
+                        pending: () => this.pendingMail(id, rootId),
+                        acknowledge: (messageId) => this.acknowledgeMail(rootId, messageId)
+                    });
                 }
             } catch (error) {
                 result = { outcome: "failed", reason: error instanceof Error ? error.message : String(error) };
@@ -589,16 +574,19 @@ export class AgentTeamCoordinator {
             }
             try {
                 const session = this.host.sessions.load(sessionId);
-                const root = session && this.host.sessions.load(session.meta.agentParentId ?? sessionId);
-                if (!session || !root || root.meta.status !== "active" || session.meta.status !== "active" ||
-                    this.transitions.has(root.meta.id)) {
+                if (!session || session.meta.status !== "active") {
                     return;
                 }
-                const team = storedTeam(this.store.current, root.meta.id);
-                if (team?.archived || (session !== root && !team?.members.some(({ id, killed }) => id === sessionId && !killed))) {
+                const { agentParentId } = session.meta;
+                const root = agentParentId ? this.host.sessions.getMeta(agentParentId) : session.meta;
+                if (root?.status !== "active" || this.transitions.has(root.id)) {
                     return;
                 }
-                if (session !== root) {
+                const team = storedTeam(this.store.current, root.id);
+                if (team?.archived || (agentParentId && !team?.members.some(({ id, killed }) => id === sessionId && !killed))) {
+                    return;
+                }
+                if (agentParentId) {
                     this.host.sessions.syncAgentContext(session, root);
                 }
                 if (!recovery && !this.hasPendingMail(sessionId)) {
@@ -615,7 +603,7 @@ export class AgentTeamCoordinator {
                     state.requests = state.requests.filter((entry) => entry.sessionId !== sessionId);
                     state.requests.push(request);
                 });
-                const currentConfig = config ?? (session !== root ? this.running.get(root.meta.id)?.config : undefined);
+                const currentConfig = config ?? (agentParentId ? this.running.get(root.id)?.config : undefined);
                 void this.launch(session, request, currentConfig ?? this.host.getConfig()).catch((error: unknown) => {
                     this.host.logger.error("Agent request failed", error, { sessionId });
                 });
@@ -627,8 +615,32 @@ export class AgentTeamCoordinator {
 
     private hasPendingMail(sessionId: string): boolean {
         const state = this.store.current;
-        const forAgent = (mail: AgentMailboxMessage): boolean => mail.to.id === sessionId && mail.deliveredAt === undefined;
+        const forAgent = (mail: AgentMailboxMessage) => isPendingMail(mail, sessionId);
         return state.detachedMail.some(forAgent) || state.teams.some((team) => !team.archived && team.mailbox.some(forAgent));
+    }
+
+    private pendingMail(sessionId: string, rootId = sessionId): AgentMailboxMessage[] {
+        const state = this.store.current;
+        const team = storedTeam(state, rootId);
+        return [...state.detachedMail, ...(team?.mailbox ?? [])].filter((mail) => isPendingMail(mail, sessionId));
+    }
+
+    private acknowledgeMail(rootId: string, messageId: string): void {
+        const team = storedTeam(this.store.current, rootId);
+        if (!team?.mailbox.some(({ id }) => id === messageId) &&
+            !this.store.current.detachedMail.some(({ id }) => id === messageId)) {
+            return;
+        }
+        this.store.update((state) => {
+            state.detachedMail = state.detachedMail.filter(({ id }) => id !== messageId);
+            const mail = storedTeam(state, rootId)?.mailbox.find(({ id }) => id === messageId);
+            if (mail) {
+                mail.deliveredAt = Date.now();
+            }
+        });
+        if (team) {
+            this.changed(rootId);
+        }
     }
 
     private newMail(from: AgentIdentity, to: AgentIdentity, content: string): AgentMailboxMessage {
@@ -651,8 +663,8 @@ export class AgentTeamCoordinator {
     }
 
     private assertAvailable(session: Session): void {
-        const id = session.meta.agentParentId ?? session.meta.id;
-        if (this.closing || this.transitions.has(id) || session.meta.status !== "active") {
+        const { id, agentParentId, status } = session.meta;
+        if (this.closing || this.transitions.has(agentParentId ?? id) || status !== "active") {
             throw new Error("The agent session is not active.");
         }
     }
@@ -757,10 +769,10 @@ export class AgentTeamCoordinator {
 
     private discardKilledMail(rootId: string, agentId: string): void {
         const team = storedTeam(this.store.current, rootId);
-        if (team?.mailbox.some((mail) => mail.to.id === agentId && !mail.deliveredAt)) {
+        if (team?.mailbox.some((mail) => isPendingMail(mail, agentId))) {
             this.store.update((state) => {
                 const current = storedTeam(state, rootId)!;
-                current.mailbox = current.mailbox.filter((mail) => mail.to.id !== agentId || mail.deliveredAt !== undefined);
+                current.mailbox = current.mailbox.filter((mail) => !isPendingMail(mail, agentId));
             });
         }
     }
@@ -771,9 +783,13 @@ export class AgentTeamCoordinator {
             return;
         }
         this.store.update((state) => {
-            state.detachedMail.push(...team.mailbox.filter((mail) => mail.to.id === rootId && !mail.deliveredAt));
+            state.detachedMail.push(...team.mailbox.filter((mail) => isPendingMail(mail, rootId)));
             state.teams = state.teams.filter((entry) => entry.rootId !== rootId);
         });
         this.host.emit(rootId, { type: "agent.team.changed" });
     }
+}
+
+function isPendingMail(mail: AgentMailboxMessage, sessionId: string): boolean {
+    return mail.to.id === sessionId && mail.deliveredAt === undefined;
 }

@@ -157,11 +157,11 @@ test("moves a session between projects and clears the association for temporary 
     const nextProjectId = "20000000-0000-4000-8000-000000000002";
 
     expect(manager.updateContext(session.meta.id, { projectId: nextProjectId }))
-        .toEqual({ projectId: nextProjectId });
+        .toMatchObject({ projectId: nextProjectId });
     expect(session.meta.projectId).toBe(nextProjectId);
     expect(manager.listSummaries()[0]?.projectId).toBe(nextProjectId);
 
-    expect(manager.updateContext(session.meta.id, {})).toEqual({});
+    expect(manager.updateContext(session.meta.id, {}).projectId).toBeUndefined();
     expect(session.meta.projectId).toBeUndefined();
     expect(manager.listSummaries()[0]?.projectId).toBeUndefined();
 });

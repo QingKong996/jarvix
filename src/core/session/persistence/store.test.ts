@@ -768,6 +768,20 @@ test("listSessionSummaries follows persisted order instead of message updates", 
         .toEqual([newer.meta.id, older.meta.id]);
 });
 
+test("validates the sidebar order before writing any session metadata", () => {
+    const directory = join(base, "invalid-sidebar-order");
+    const active = createSession({}, "Active", directory);
+    const archived = createSession({}, "Archived", directory);
+    const agent = createSession({}, "Agent", directory, DEFAULT_PERMISSION_MODE, { agentParentId: active.meta.id });
+    updateSessionStatus(archived.meta.id, "archived", directory);
+
+    for (const id of [archived.meta.id, agent.meta.id]) {
+        expect(() => reorderSessions([active.meta.id, id], directory))
+            .toThrow("Only active main sessions can be reordered.");
+        expect(existsSync(join(directory, `${active.meta.id}.meta.json`))).toBe(false);
+    }
+});
+
 test("new sessions sort by creation order and stay put after message updates", () => {
     const directory = join(base, "creation-sort");
     const clock = vi.spyOn(Date, "now")

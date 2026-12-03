@@ -188,6 +188,7 @@ test("coordinates independent agents, a wait for any target, durable mail, and t
         jarvix.unarchiveSession(rootId);
         expect(jarvix.getAgentTeam(rootId)?.members).toHaveLength(2);
         expect(loadSession(workerA)?.meta.status).toBe("active");
+        expect(jarvix.releaseSession(rootId)).toBe(false);
 
         await jarvix.request("exchange", rootId);
         const started = observe(jarvix, rootId, "start");
