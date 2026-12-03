@@ -711,6 +711,12 @@
     "ui": {
         "dialog": {
             "close": "Close"
+        },
+        "windowControls": {
+            "minimize": "Minimize",
+            "maximize": "Maximize",
+            "restore": "Restore",
+            "close": "Close"
         }
     }
 }

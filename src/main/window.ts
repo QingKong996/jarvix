@@ -1,5 +1,5 @@
 import { BrowserWindow, nativeTheme, shell } from "electron";
-import type { IpcMainInvokeEvent, TitleBarOverlay } from "electron";
+import type { IpcMainInvokeEvent } from "electron";
 import { join } from "node:path";
 import { DEFAULT_THEME, type Theme } from "../protocol/config.ts";
 import { mainLogger } from "./logger.ts";
@@ -8,11 +8,6 @@ const WINDOW_BACKGROUND: Record<Theme, string> = {
     dark: "#191919",
     light: "#ffffff"
 };
-const TITLE_BAR_OVERLAY: Record<Theme, TitleBarOverlay> = {
-    dark: { color: "#141414", symbolColor: "#ececec", height: 40 },
-    light: { color: "#f9f9f9", symbolColor: "#171717", height: 40 }
-};
-const supportsOverlayStyling = process.platform === "win32" || process.platform === "linux";
 const log = mainLogger("window");
 
 function activeTheme(theme: Theme | undefined): Theme {
@@ -40,9 +35,6 @@ export class MainWindowController {
         const window = this.current;
         if (window) {
             window.setBackgroundColor(WINDOW_BACKGROUND[this.theme]);
-            if (supportsOverlayStyling) {
-                window.setTitleBarOverlay(TITLE_BAR_OVERLAY[this.theme]);
-            }
         }
         log.debug("Applied window theme", { theme: this.theme, windowId: window?.id });
     }
@@ -89,8 +81,7 @@ export class MainWindowController {
             minWidth: 760,
             minHeight: 520,
             backgroundColor: WINDOW_BACKGROUND[this.theme],
-            titleBarStyle: "hidden",
-            titleBarOverlay: supportsOverlayStyling ? TITLE_BAR_OVERLAY[this.theme] : true,
+            titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "hidden",
             autoHideMenuBar: true,
             webPreferences: {
                 preload: join(import.meta.dirname, "../preload/index.cjs"),

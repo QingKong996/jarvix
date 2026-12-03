@@ -13,6 +13,7 @@ const methods = Object.fromEntries(Object.entries(IPC_METHOD_CHANNELS).map(([met
 
 const bridge: JarvixBridge = {
     ...methods,
+    platform: process.platform,
     pathForFile(file) {
         return webUtils.getPathForFile(file as Parameters<typeof webUtils.getPathForFile>[0]);
     },
