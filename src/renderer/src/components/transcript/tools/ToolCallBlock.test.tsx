@@ -169,7 +169,7 @@ test.each<{
     expected: string[];
 }>([
     { name: "spawn", arguments: { name: "Reviewer", task: "Check the patch" }, result: { id: "worker", name: "Reviewer" }, expected: ["启动子代理", "Reviewer", "Check the patch"] },
-    { name: "kill", arguments: { agentId: "worker", reason: "Task is done" }, result: { agentId: "worker", archived: true }, expected: ["终止子代理", "Reviewer", "子代理已归档", "Task is done"] },
+    { name: "kill", arguments: { agentId: "worker" }, result: { agentId: "worker", archived: true }, expected: ["终止子代理", "Reviewer", "子代理已归档"] },
     { name: "list_subagents", arguments: {}, result: [{ id: "worker", name: "Reviewer", activity: "idle", taskStatus: "blocked" }], expected: ["查看子代理", "1 位成员", "Reviewer", "受阻"] },
     { name: "list_agents", arguments: {}, result: [], expected: ["查看团队成员", "暂无成员"] },
     { name: "send_message", arguments: { agentId: "worker", message: "Review this" }, result: { messageId: "mail" }, expected: ["发给 Reviewer", "Review this", "待交付"] },

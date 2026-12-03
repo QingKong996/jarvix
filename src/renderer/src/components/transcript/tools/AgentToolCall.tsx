@@ -104,7 +104,6 @@ function AgentToolCard({ data, endReason, active }: AgentToolCallProps<Exclude<A
         case "kill": {
             const id = data.result?.agentId ?? stringArg("agentId");
             summary = id ? agentName(id) : null;
-            body = stringArg("reason");
             footer = data.result?.archived ? t("tools.agentTeam.archived") : null;
             break;
         }
@@ -116,9 +115,9 @@ function AgentToolCard({ data, endReason, active }: AgentToolCallProps<Exclude<A
             }
             summary = t("tools.agentTeam.agentCount", { count: agents.length });
             body = agents.length ? (
-                <ul className="divide-y divide-border/70">
+                <ul className="flex flex-col gap-1.5">
                     {agents.map((agent) => (
-                        <li key={agent.id} className="flex min-w-0 items-start gap-2 px-3 py-2">
+                        <li key={agent.id} className="flex min-w-0 items-start gap-2">
                             <div className="min-w-0 flex-1">
                                 <p className="truncate text-xs font-medium" title={agent.name}>{agent.name.trim() || unknownAgent}</p>
                                 {agent.statusNote ? <p className="mt-1 wrap-anywhere text-xs text-muted-foreground">{agent.statusNote}</p> : null}
@@ -142,7 +141,7 @@ function AgentToolCard({ data, endReason, active }: AgentToolCallProps<Exclude<A
             summary = typeof baseRevision === "number" && Number.isSafeInteger(baseRevision) && baseRevision >= 0
                 ? t("tools.agentTeam.baseRevision", { revision: baseRevision }) : null;
             const patch = stringArg("patch");
-            body = patch ? <div className="p-2"><ApplyPatchDiff patch={patch} /></div> : null;
+            body = patch ? <ApplyPatchDiff patch={patch} /> : null;
             if (data.result) {
                 const conflict = data.result.outcome === "conflict";
                 footer = conflict ? t("tools.agentTeam.conflict", { revision: data.result.revision }) : revision(data.result.revision);
@@ -172,34 +171,36 @@ function AgentToolCard({ data, endReason, active }: AgentToolCallProps<Exclude<A
         tone = "text-warning";
     }
     const failed = data.status === "failed" && !interrupted && !data.result;
-    const hasHeader = summary || active || (failed && !data.output);
+    const hasHeader = summary || footer || active || (failed && !data.output);
     const output = targetIds.reduce((text, id) => text.replaceAll(id, () => agentName(id)), data.output)
         .replace(uuidPattern, agentName);
 
     return (
         <div data-slot="agent-tool" data-tool={data.name} data-status={data.status}
             className="min-w-0 overflow-hidden rounded-xl border border-border/80 bg-surface-subtle">
-            {hasHeader ? (
-                <div className="flex min-w-0 items-start gap-2.5 px-3 py-2.5">
-                    <Icon aria-hidden="true" className={cn("mt-0.5 size-4 shrink-0 text-muted-foreground", active && "animate-pulse text-foreground")} />
-                    <div className="min-w-0 flex-1">
-                        {summary ? <p className="text-compact font-medium wrap-anywhere text-foreground">{summary}</p> : null}
-                        {active ? <p role="status" className="text-xs text-muted-foreground">{t("tools.status.running")}</p> : null}
-                        {failed && !data.output ? <p role="alert" className="text-xs font-medium text-destructive">{t("tools.agentTeam.failed")}</p> : null}
+            <div className="flex min-w-0 flex-col gap-1.5 px-3 py-2.5">
+                {hasHeader ? (
+                    <div className="flex min-w-0 items-start gap-2 text-compact">
+                        <Icon aria-hidden="true" className={cn("mt-0.5 size-3.5 shrink-0 text-muted-foreground", active && "animate-pulse text-foreground")} />
+                        <div className="min-w-0 flex-1">
+                            <p className="wrap-anywhere">
+                                {summary ? <span className="font-medium text-foreground">{summary}</span> : null}
+                                {summary && footer ? <span aria-hidden="true" className="mx-1.5 text-muted-foreground">·</span> : null}
+                                {footer ? <span className={cn("text-xs", tone)}>{footer}</span> : null}
+                            </p>
+                            {active ? <p role="status" className="text-xs text-muted-foreground">{t("tools.status.running")}</p> : null}
+                            {failed && !data.output ? <p role="alert" className="text-xs font-medium text-destructive">{t("tools.agentTeam.failed")}</p> : null}
+                        </div>
                     </div>
-                </div>
-            ) : null}
-            {body ? (
-                <div className={cn("bg-background/50", hasHeader && "border-t border-border/80")}>
-                    {typeof body === "string" ? <AgentText text={body} /> : body}
-                </div>
-            ) : null}
-            {footer ? <div className={cn("px-3 py-2 text-xs wrap-anywhere", (hasHeader || body) && "border-t border-border/80", tone)}>{footer}</div> : null}
-            {data.output ? (
-                <div role={failed ? "alert" : undefined} className={cn((hasHeader || body || footer) && "border-t border-border/80", failed && "text-destructive")}>
-                    <AgentText text={output} />
-                </div>
-            ) : null}
+                ) : null}
+                {body ? (typeof body === "string" ? <AgentText text={body} /> : body) : null}
+                {data.output ? (
+                    <p role={failed ? "alert" : undefined}
+                        className={cn("max-h-64 overflow-y-auto text-xs leading-relaxed wrap-anywhere whitespace-pre-wrap", failed && "text-destructive")}>
+                        {output}
+                    </p>
+                ) : null}
+            </div>
         </div>
     );
 }
@@ -256,5 +257,5 @@ function AgentWaitToolCall({ data, endReason, active }: AgentToolCallProps<Agent
 }
 
 function AgentText({ text }: { text: string }) {
-    return <p className="max-h-64 overflow-y-auto px-3 py-2.5 text-xs leading-relaxed wrap-anywhere whitespace-pre-wrap">{text}</p>;
+    return <p className="max-h-64 overflow-y-auto text-xs leading-relaxed wrap-anywhere whitespace-pre-wrap">{text}</p>;
 }
