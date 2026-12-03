@@ -3,6 +3,7 @@ import type {
     ModelDefinition,
     ModelSelection
 } from "../../../../protocol/providers.ts";
+import { groupModelsBySource, modelDisplayName } from "../../model-sources.ts";
 
 export type ComposerModel = {
     selection: ModelSelection;
@@ -14,21 +15,22 @@ export type ComposerModel = {
 export type ProviderGroup = {
     id: string;
     name: string;
+    source?: string;
     models: ComposerModel[];
 };
 
 export function providerGroupsFor(config: JarvixConfig | null): ProviderGroup[] {
-    return config?.providers?.flatMap((provider) => {
-        if (provider.models.length === 0) return [];
-        return [{
+    return config?.providers?.flatMap((provider) => (
+        Array.from(groupModelsBySource(provider.models), ([source, models]) => ({
             id: provider.id,
             name: provider.name,
-            models: provider.models.map((model) => ({
+            source,
+            models: models.map((model) => ({
                 selection: { provider: provider.id, id: model.id },
-                name: model.name,
+                name: modelDisplayName(model),
                 reasoning: model.reasoning,
                 reasoningLevels: model.reasoningLevels
             }))
-        }];
-    }) ?? [];
+        }))
+    )) ?? [];
 }

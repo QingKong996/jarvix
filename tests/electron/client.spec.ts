@@ -3,6 +3,7 @@ import {
     expect,
     test as base,
     type ElectronApplication,
+    type Locator,
     type Page
 } from "@playwright/test";
 import {
@@ -123,6 +124,152 @@ test("opens settings and persists a theme change through IPC", async ({ client }
         }
     ).jarvix.getConfig());
     expect(config.theme).toBe("dark");
+});
+
+test("opens the model editor beside the editable provider form and refreshes model limits", async ({ client }) => {
+    const { app, page, runtimeErrors } = client;
+    let reportedContext = 32_768;
+    let reportedOutput = 4_096;
+    const server = createServer((request, response) => {
+        if (request.url !== "/v1/models") {
+            response.writeHead(404).end();
+            return;
+        }
+        response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+            data: [
+                {
+                    id: "fixture-model",
+                    display_name: "Fixture Model",
+                    context_length: reportedContext,
+                    max_output_tokens: reportedOutput,
+                    pricing: { prompt: "0.0000000625" }
+                },
+                ...Array.from({ length: 12 }, (_, index) => ({ id: `fixture-model-${index + 2}` })),
+                { id: "cubence/gpt-6.2-astra" },
+                { id: "rightcode/gpt-6.2-astra", display_name: "gpt-6.2-astra" }
+            ]
+        }));
+    });
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const width = (locator: Locator) => locator.evaluate((element) => element.clientWidth);
+
+    try {
+        await page.getByTestId("open-settings").click();
+        await page.getByTestId("settings-section-model").click();
+        await page.getByRole("button", { name: "自定义供应商" }).click();
+        const dialog = page.getByRole("dialog", { name: "自定义供应商" });
+        const baseUrl = dialog.getByRole("textbox", { name: "Base URL" });
+        const save = dialog.getByRole("button", { name: "保存", exact: true });
+        const cancel = dialog.getByRole("button", { name: "取消", exact: true });
+        await baseUrl.fill(`http://127.0.0.1:${port}/v1`);
+        await dialog.getByRole("button", { name: "同步模型" }).click();
+        const modelList = dialog.getByRole("region", { name: "模型", exact: true });
+        const list = modelList.getByRole("list", { name: "其他模型", exact: true });
+        const fixtureModel = page.getByRole("button", { name: "Fixture Model", exact: true });
+        const row = list.getByRole("listitem").filter({ has: fixtureModel });
+        const model = row.getByRole("button", { name: "Fixture Model", exact: true });
+        await expect(modelList).toBeInViewport({ ratio: 1 });
+        await expect(list.getByRole("listitem").nth(2)).toBeInViewport({ ratio: 1 });
+
+        await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(760, 600));
+        await dialog.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)));
+        await expect(save).toBeInViewport({ ratio: 1 });
+        await expect(model).toBeInViewport({ ratio: 0.9 });
+        const closedWidth = await width(dialog);
+        const originalFieldWidth = await width(baseUrl);
+        await model.click();
+        const editor = dialog.getByRole("region", { name: "模型设置" });
+        await expect(editor.getByLabel("上下文长度")).toHaveValue("32768");
+        await expect(editor.getByLabel("最大输出长度")).toHaveValue("4096");
+        await expect.poll(async () => await width(dialog) - closedWidth).toBeGreaterThanOrEqual(await width(editor));
+        expect(await width(baseUrl)).toBe(originalFieldWidth);
+        const editorLeft = (await editor.boundingBox())!.x;
+        for (const action of [cancel, save]) {
+            await expect(action).toBeInViewport({ ratio: 1 });
+            expect((await action.boundingBox())!.x).toBeGreaterThan(editorLeft);
+        }
+
+        await expect(baseUrl).toBeEditable();
+        await dialog.getByRole("textbox", { name: "名称", exact: true }).fill("Fixture Provider");
+        const search = dialog.getByRole("textbox", { name: "搜索模型" });
+        await search.fill("missing");
+        await expect(model).toBeHidden();
+        await expect(editor).toBeVisible();
+        await search.clear();
+        await expect(dialog.getByRole("button", { name: "添加模型" })).toBeEnabled();
+        await expect(row.getByRole("button", { name: "移除模型" })).toBeEnabled();
+
+        const name = editor.getByLabel("模型名称");
+        await name.fill("Local Model Name");
+        reportedContext = 64_000;
+        reportedOutput = 8_000;
+        await dialog.getByRole("button", { name: "同步模型" }).click();
+        await expect(editor.getByLabel("上下文长度")).toHaveValue("64000");
+        await expect(editor.getByLabel("最大输出长度")).toHaveValue("8000");
+        await expect(name).toHaveValue("Local Model Name");
+
+        await expect(model).toHaveAttribute("aria-pressed", "true");
+        await model.click();
+        await expect(editor).toBeHidden();
+        await expect(model).toHaveAttribute("aria-pressed", "false");
+        await expect.poll(() => width(dialog)).toBe(closedWidth);
+
+        await model.click();
+        await expect(name).toHaveValue("Local Model Name");
+        const collapse = editor.getByRole("button", { name: "收起模型设置" });
+        await editor.getByLabel("最大输出长度").fill("64000");
+        await collapse.click();
+        await expect(editor).toBeHidden();
+        await save.click();
+        await expect(editor.getByRole("alert")).toBeVisible();
+        await editor.getByLabel("最大输出长度").fill("7000");
+
+        await search.fill("gpt-6.2-astra");
+        for (const source of ["cubence", "rightcode"]) {
+            const sourceList = modelList.getByRole("list", { name: source, exact: true });
+            const sourceModel = sourceList.getByRole("button", { name: "gpt-6.2-astra", exact: true });
+            await expect(sourceModel).toHaveAttribute("title", `${source}/gpt-6.2-astra`);
+        }
+        await search.fill("cubence");
+        await expect(modelList.getByRole("list", { name: "rightcode", exact: true })).toHaveCount(0);
+        await collapse.click();
+        await expect(editor).toBeHidden();
+        await save.click();
+        await expect(dialog).toBeHidden();
+        await page.getByTestId("settings-save").click();
+        await expect(page.getByTestId("settings-dialog")).toBeHidden();
+
+        const config = await page.evaluate(() => (
+            window as unknown as { jarvix: JarvixBridge }
+        ).jarvix.getConfig());
+        expect(config.providers).toMatchObject([{
+            name: "Fixture Provider",
+            models: expect.arrayContaining([expect.objectContaining({
+                id: "fixture-model", name: "Local Model Name", contextWindow: 64_000, maxTokens: 7_000,
+                cost: expect.objectContaining({ input: 0.0625 })
+            })])
+        }]);
+
+        const modelMenuTrigger = page.getByTestId("model-menu-trigger");
+        await modelMenuTrigger.click();
+        await page.getByRole("menuitem", { name: /^模型/ }).click();
+        const menu = page.getByRole("menu");
+        const cubence = menu.getByRole("group", { name: "Fixture Provider · cubence", exact: true });
+        const rightcode = menu.getByRole("group", { name: "Fixture Provider · rightcode", exact: true });
+        await expect(rightcode.getByRole("menuitem", { name: "gpt-6.2-astra", exact: true }))
+            .toHaveAttribute("title", "rightcode/gpt-6.2-astra");
+        await cubence.getByRole("menuitem", { name: "gpt-6.2-astra", exact: true }).click();
+        await expect(modelMenuTrigger).toHaveAccessibleName("gpt-6.2-astra · cubence");
+        const selected = await page.evaluate(async () => {
+            const { jarvix } = window as unknown as { jarvix: JarvixBridge };
+            return (await jarvix.getConfig()).selectedModel;
+        });
+        expect(selected?.id).toBe("cubence/gpt-6.2-astra");
+        expect(runtimeErrors).toEqual([]);
+    } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
 });
 
 test.describe("Agent Team", () => {

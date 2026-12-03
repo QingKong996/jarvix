@@ -8,10 +8,12 @@ import {
     resolveReasoningLevel,
     type ReasoningLevel
 } from "../../../../protocol/providers.ts";
+import { modelDisplayName, modelSource } from "../../model-sources.ts";
 import { Button } from "../ui/button.tsx";
 import {
     DropdownMenu,
     DropdownMenuContent,
+    DropdownMenuGroup,
     DropdownMenuItem,
     DropdownMenuLabel,
     DropdownMenuSeparator,
@@ -33,12 +35,10 @@ export function ComposerModelMenu({ config, disabled, saving, onSave }: Composer
     const resolved = resolveConfiguredModel(config?.providers, config?.selectedModel);
     const selection = resolved?.selection;
     const providerGroups = providerGroupsFor(config);
-    const selectedModel = selection
-        ? providerGroups
-            .flatMap((provider) => provider.models)
-            .find((item) => item.selection.provider === selection.provider && item.selection.id === selection.id)
-        : undefined;
-    const model = selectedModel?.name ?? selection?.id ?? "";
+    const selectedModel = resolved?.model;
+    const model = selectedModel
+        ? [modelDisplayName(selectedModel), modelSource(selectedModel.id)].filter(Boolean).join(" · ")
+        : "";
     const reasoningLevels = selectedModel ? availableReasoningLevels(selectedModel) : [];
     const reasoningLevel = selectedModel ? resolveReasoningLevel(selectedModel, config?.reasoning) : undefined;
     const [menuOpen, setMenuOpen] = useState(false);
@@ -146,28 +146,36 @@ export function ComposerModelMenu({ config, disabled, saving, onSave }: Composer
                         <DropdownMenuSeparator />
 
                         {menuView === "model"
-                            ? providerGroups.map((provider, index) => (
-                                <Fragment key={provider.id}>
-                                    {index > 0 ? <DropdownMenuSeparator /> : null}
-                                    <DropdownMenuLabel>{provider.name}</DropdownMenuLabel>
-                                    {provider.models.map((option) => (
-                                        <DropdownMenuItem
-                                            key={`${option.selection.provider}/${option.selection.id}`}
-                                            disabled={saving}
-                                            onSelect={(event) => {
-                                                event.preventDefault();
-                                                void selectModel(option);
-                                            }}
-                                        >
-                                            {option.name}
-                                            {option.selection.provider === selection?.provider
-                                            && option.selection.id === selection?.id
-                                                ? <Check className="ml-auto size-4 text-foreground" />
-                                                : null}
-                                        </DropdownMenuItem>
-                                    ))}
-                                </Fragment>
-                            ))
+                            ? providerGroups.map((provider, index) => {
+                                const label = provider.source && provider.name !== provider.source
+                                    ? `${provider.name} · ${provider.source}`
+                                    : provider.name;
+                                return (
+                                    <Fragment key={`${provider.id}/${provider.source ?? ""}`}>
+                                        {index > 0 ? <DropdownMenuSeparator /> : null}
+                                        <DropdownMenuGroup aria-label={label}>
+                                            <DropdownMenuLabel>{label}</DropdownMenuLabel>
+                                            {provider.models.map((option) => (
+                                                <DropdownMenuItem
+                                                    key={option.selection.id}
+                                                    title={option.selection.id}
+                                                    disabled={saving}
+                                                    onSelect={(event) => {
+                                                        event.preventDefault();
+                                                        void selectModel(option);
+                                                    }}
+                                                >
+                                                    {option.name}
+                                                    {option.selection.provider === selection?.provider
+                                                    && option.selection.id === selection?.id
+                                                        ? <Check className="ml-auto size-4 text-foreground" />
+                                                        : null}
+                                                </DropdownMenuItem>
+                                            ))}
+                                        </DropdownMenuGroup>
+                                    </Fragment>
+                                );
+                            })
                             : reasoningLevels.map((level) => (
                                 <DropdownMenuItem
                                     key={level}

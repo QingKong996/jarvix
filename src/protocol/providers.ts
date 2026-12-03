@@ -116,6 +116,9 @@ export type ModelDefinition = z.infer<typeof modelDefinitionSchema>;
 export type ProviderCatalogEntry = z.infer<typeof providerCatalogEntrySchema>;
 export type ProviderConfig = z.infer<typeof providerConfigSchema>;
 export type ProviderModelSyncRequest = Pick<ProviderConfig, "baseUrl" | "apiKey" | "env">;
+export type SyncedProviderModel = ModelDefinition & {
+    reportedLimits: Partial<Pick<ModelDefinition, "contextWindow" | "maxTokens">>;
+};
 export type ModelSelection = z.infer<typeof modelSelectionSchema>;
 export type ModelCatalog = { providers: ProviderCatalogEntry[]; fetchedAt: number; stale: boolean };
 

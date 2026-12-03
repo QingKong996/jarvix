@@ -23,6 +23,7 @@ function render(syncingModels: boolean): string {
                 disabled={false}
                 syncingModels={syncingModels}
                 modelPanelOpen={false}
+                modelDirty={false}
                 query=""
                 onQueryChange={() => undefined}
                 onUpdate={() => undefined}
