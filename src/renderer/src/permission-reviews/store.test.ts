@@ -11,6 +11,7 @@ test("tracks running and completed permission reviews", () => {
         reviewId: "review-1",
         toolCallId: "call-1",
         toolName: "exec_command",
+        arguments: { command: "npm test" },
         model: "Jev / jev-latest",
         source: "decision",
         startedAt: 1_000
@@ -30,6 +31,7 @@ test("tracks running and completed permission reviews", () => {
     expect(reviewing[0]).toMatchObject({
         id: "review-1",
         outcome: "reviewing",
+        arguments: { command: "npm test" },
         model: "Jev / jev-latest",
         source: "decision"
     });

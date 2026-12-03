@@ -232,6 +232,7 @@ test("emits permission review lifecycle events", async () => {
         type: "permission.review.start",
         reviewId: "call-review",
         toolName: "exec_command",
+        arguments: { command: "npm test" },
         model: "Test / Review",
         source: "llm",
         startedAt: expect.any(Number)
