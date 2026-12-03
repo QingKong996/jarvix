@@ -61,9 +61,9 @@ const tools = {
         ({ name, task }, { sessionId }, team) => team.spawn(sessionId, name, task)
     ),
     kill: teamTool(
-        z.strictObject({ agentId, reason: note.optional(), requestedByUser: z.boolean().default(false) }),
-        "Stop and archive a subagent and its background tools. The last kill clears the team and its sharedboard. Provide the reason if known. Set requestedByUser only when the user explicitly asked to stop this subagent.",
-        ({ agentId, reason, requestedByUser }, { sessionId }, team) => team.kill(sessionId, agentId, { source: requestedByUser ? "user" : "system", reason })
+        z.strictObject({ agentId }),
+        "Stop and archive a subagent and its background tools. The last kill clears the team and its sharedboard.",
+        ({ agentId }, { sessionId }, team) => team.kill(sessionId, agentId, { source: "system" })
     ),
     list_subagents: teamTool(
         empty,
