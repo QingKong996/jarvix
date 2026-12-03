@@ -4,6 +4,7 @@ import { RIGHT_SIDEBAR_PANEL_ID } from "./components/right-sidebar/use-right-sid
 
 export const MAIN_LAYOUT_ID = "jarvix:main";
 export const LEFT_SIDEBAR_PANEL_ID = "sidebar";
+export const CONTENT_PANEL_MIN_PERCENT = 30;
 
 const LEFT_SIDEBAR_WIDTH_KEY = `${MAIN_LAYOUT_ID}:left-sidebar-width`;
 const DEFAULT_LEFT_SIDEBAR_WIDTH = 280;

@@ -80,6 +80,14 @@
     transform: translate3d(0, var(--transcript-offset), 0);
 }
 
+@utility context-inspector-total-height {
+    height: var(--context-inspector-height);
+}
+
+@utility context-inspector-row-offset {
+    transform: translate3d(0, var(--context-inspector-offset), 0);
+}
+
 @utility overflow-anchor-none {
     overflow-anchor: none;
 }

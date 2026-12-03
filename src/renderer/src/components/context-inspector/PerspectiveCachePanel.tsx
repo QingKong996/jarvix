@@ -17,6 +17,7 @@ import {
     type PerspectiveCacheAnomaly,
     type PerspectiveCachePoint
 } from "./perspective-cache.ts";
+import { CHART_SLOT, useChartVisible } from "./chart-reveal.tsx";
 
 export function PerspectiveCachePanel({
     history
@@ -24,6 +25,7 @@ export function PerspectiveCachePanel({
     history: readonly JarvixCacheUsagePoint[];
 }) {
     const { t, i18n } = useTranslation();
+    const chartVisible = useChartVisible(CHART_SLOT.cache);
     const locale = i18n.language;
     const cache = useMemo(() => perspectiveCacheFor(history), [history]);
     if (!cache) {
@@ -66,86 +68,90 @@ export function PerspectiveCachePanel({
             </div>
 
             <div className="relative mt-1 h-[112px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart
-                        data={cache.points}
-                        margin={{ top: 6, right: 3, bottom: 0, left: 0 }}
-                    >
-                        <CartesianGrid
-                            vertical={false}
-                            stroke="var(--border)"
-                            strokeDasharray="2 4"
-                        />
-                        <XAxis
-                            dataKey="step"
-                            axisLine={false}
-                            tickLine={false}
-                            interval="preserveStartEnd"
-                            minTickGap={20}
-                            tickMargin={5}
-                            tick={{
-                                fill: "var(--muted-foreground)",
-                                fontSize: 9
-                            }}
-                            tickFormatter={(value: number | string) => (
-                                `#${value}`
-                            )}
-                        />
-                        <YAxis
-                            width={yAxis.width}
-                            domain={yAxis.domain}
-                            ticks={yAxis.ticks}
-                            axisLine={false}
-                            tickLine={false}
-                            tick={{
-                                fill: "var(--muted-foreground)",
-                                fontSize: 9
-                            }}
-                            tickFormatter={(value: number) => (
-                                formatAxisHitRate(
-                                    value,
-                                    yAxis.fractionDigits,
-                                    locale
-                                )
-                            )}
-                        />
-                        <Tooltip
-                            cursor={{ stroke: "var(--border-strong)" }}
-                            content={(
-                                <CacheTrendTooltip locale={locale} />
-                            )}
-                        />
-                        <Area
-                            type="monotone"
-                            dataKey="hitRate"
-                            stroke="var(--success)"
-                            fill="var(--success)"
-                            fillOpacity={0.08}
-                            strokeWidth={1.6}
-                            dot={cache.points.length === 1
-                                ? {
-                                    r: 2.5,
-                                    fill: "var(--success)",
-                                    strokeWidth: 0
-                                }
-                                : false}
-                            activeDot={{ r: 2.5, strokeWidth: 0 }}
-                            isAnimationActive={false}
-                        />
-                        {cache.anomalies.map((point) => (
-                            <ReferenceDot
-                                key={`${point.step}:${point.atMs}:${point.anomaly}`}
-                                x={point.step}
-                                y={point.hitRate}
-                                r={3.4}
-                                fill={anomalyColor(point.anomaly)}
-                                stroke="var(--background)"
-                                strokeWidth={1.4}
-                                ifOverflow="extendDomain"
+                {chartVisible ? (
+                    <ResponsiveContainer width="100%" height="100%">
+                        <AreaChart
+                            data={cache.points}
+                            margin={{ top: 6, right: 3, bottom: 0, left: 0 }}
+                        >
+                            <CartesianGrid
+                                vertical={false}
+                                stroke="var(--border)"
+                                strokeDasharray="2 4"
                             />
-                        ))}
-                    </AreaChart>
-                </ResponsiveContainer>
+                            <XAxis
+                                dataKey="step"
+                                axisLine={false}
+                                tickLine={false}
+                                interval="preserveStartEnd"
+                                minTickGap={20}
+                                tickMargin={5}
+                                tick={{
+                                    fill: "var(--muted-foreground)",
+                                    fontSize: 9
+                                }}
+                                tickFormatter={(value: number | string) => (
+                                    `#${value}`
+                                )}
+                            />
+                            <YAxis
+                                width={yAxis.width}
+                                domain={yAxis.domain}
+                                ticks={yAxis.ticks}
+                                axisLine={false}
+                                tickLine={false}
+                                tick={{
+                                    fill: "var(--muted-foreground)",
+                                    fontSize: 9
+                                }}
+                                tickFormatter={(value: number) => (
+                                    formatAxisHitRate(
+                                        value,
+                                        yAxis.fractionDigits,
+                                        locale
+                                    )
+                                )}
+                            />
+                            <Tooltip
+                                cursor={{ stroke: "var(--border-strong)" }}
+                                content={(
+                                    <CacheTrendTooltip locale={locale} />
+                                )}
+                            />
+                            <Area
+                                type="monotone"
+                                dataKey="hitRate"
+                                stroke="var(--success)"
+                                fill="var(--success)"
+                                fillOpacity={0.08}
+                                strokeWidth={1.6}
+                                dot={cache.points.length === 1
+                                    ? {
+                                        r: 2.5,
+                                        fill: "var(--success)",
+                                        strokeWidth: 0
+                                    }
+                                    : false}
+                                activeDot={{ r: 2.5, strokeWidth: 0 }}
+                                isAnimationActive={false}
+                            />
+                            {cache.anomalies.map((point) => (
+                                <ReferenceDot
+                                    key={`${point.step}:${point.atMs}:${point.anomaly}`}
+                                    x={point.step}
+                                    y={point.hitRate}
+                                    r={3.4}
+                                    fill={anomalyColor(point.anomaly)}
+                                    stroke="var(--background)"
+                                    strokeWidth={1.4}
+                                    ifOverflow="extendDomain"
+                                />
+                            ))}
+                        </AreaChart>
+                    </ResponsiveContainer>
+                ) : (
+                    <div className="h-full w-full animate-pulse rounded-md bg-surface-subtle" />
+                )}
             </div>
         </section>
     );

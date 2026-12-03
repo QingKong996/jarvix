@@ -21,6 +21,7 @@ import {
     perspectiveContextParts,
     type PerspectiveContextKind
 } from "./perspective-context.ts";
+import { CHART_SLOT, useChartVisible } from "./chart-reveal.tsx";
 
 type PerspectiveContextPanelProps = {
     usage: JarvixContextUsage | null;
@@ -43,6 +44,7 @@ export function PerspectiveContextPanel({
     breakdown
 }: PerspectiveContextPanelProps) {
     const { t, i18n } = useTranslation();
+    const chartVisible = useChartVisible(CHART_SLOT.context);
     const locale = i18n.language;
     const points = useMemo(
         () => contextTrendFor(history, usage, Date.now()),
@@ -243,68 +245,72 @@ export function PerspectiveContextPanel({
                     {t("rightSidebar.context.usage.trend")}
                 </p>
                 <div className="relative mt-1 h-24 w-full">
-                    <ResponsiveContainer width="100%" height="100%">
-                        <AreaChart
-                            data={points}
-                            margin={{ top: 5, right: 2, bottom: 0, left: 0 }}
-                        >
-                            <CartesianGrid
-                                vertical={false}
-                                stroke="var(--border)"
-                                strokeDasharray="2 4"
-                            />
-                            <XAxis
-                                dataKey="step"
-                                axisLine={false}
-                                tickLine={false}
-                                interval="preserveStartEnd"
-                                minTickGap={20}
-                                tickMargin={6}
-                                tick={{
-                                    fill: "var(--muted-foreground)",
-                                    fontSize: 9
-                                }}
-                                tickFormatter={(value: number | string) => (
-                                    `#${value}`
-                                )}
-                            />
-                            <YAxis
-                                width={38}
-                                axisLine={false}
-                                tickLine={false}
-                                tick={{
-                                    fill: "var(--muted-foreground)",
-                                    fontSize: 9
-                                }}
-                                tickFormatter={(value: number) => (
-                                    formatCompact(value, locale)
-                                )}
-                            />
-                            <Tooltip
-                                cursor={{ stroke: "var(--border-strong)" }}
-                                content={(
-                                    <ContextTrendTooltip locale={locale} />
-                                )}
-                            />
-                            <Area
-                                type="stepAfter"
-                                dataKey="estimatedTokens"
-                                stroke="var(--timing-output)"
-                                fill="var(--timing-output)"
-                                fillOpacity={0.08}
-                                strokeWidth={1.6}
-                                dot={points.length === 1
-                                    ? {
-                                        r: 2.5,
-                                        fill: "var(--timing-output)",
-                                        strokeWidth: 0
-                                    }
-                                    : false}
-                                activeDot={{ r: 2.5, strokeWidth: 0 }}
-                                isAnimationActive={false}
-                            />
-                        </AreaChart>
-                    </ResponsiveContainer>
+                    {chartVisible ? (
+                        <ResponsiveContainer width="100%" height="100%">
+                            <AreaChart
+                                data={points}
+                                margin={{ top: 5, right: 2, bottom: 0, left: 0 }}
+                            >
+                                <CartesianGrid
+                                    vertical={false}
+                                    stroke="var(--border)"
+                                    strokeDasharray="2 4"
+                                />
+                                <XAxis
+                                    dataKey="step"
+                                    axisLine={false}
+                                    tickLine={false}
+                                    interval="preserveStartEnd"
+                                    minTickGap={20}
+                                    tickMargin={6}
+                                    tick={{
+                                        fill: "var(--muted-foreground)",
+                                        fontSize: 9
+                                    }}
+                                    tickFormatter={(value: number | string) => (
+                                        `#${value}`
+                                    )}
+                                />
+                                <YAxis
+                                    width={38}
+                                    axisLine={false}
+                                    tickLine={false}
+                                    tick={{
+                                        fill: "var(--muted-foreground)",
+                                        fontSize: 9
+                                    }}
+                                    tickFormatter={(value: number) => (
+                                        formatCompact(value, locale)
+                                    )}
+                                />
+                                <Tooltip
+                                    cursor={{ stroke: "var(--border-strong)" }}
+                                    content={(
+                                        <ContextTrendTooltip locale={locale} />
+                                    )}
+                                />
+                                <Area
+                                    type="stepAfter"
+                                    dataKey="estimatedTokens"
+                                    stroke="var(--timing-output)"
+                                    fill="var(--timing-output)"
+                                    fillOpacity={0.08}
+                                    strokeWidth={1.6}
+                                    dot={points.length === 1
+                                        ? {
+                                            r: 2.5,
+                                            fill: "var(--timing-output)",
+                                            strokeWidth: 0
+                                        }
+                                        : false}
+                                    activeDot={{ r: 2.5, strokeWidth: 0 }}
+                                    isAnimationActive={false}
+                                />
+                            </AreaChart>
+                        </ResponsiveContainer>
+                    ) : (
+                        <div className="h-full w-full animate-pulse rounded-md bg-surface-subtle" />
+                    )}
                     {points.length === 0 ? (
                         <p className="pointer-events-none absolute inset-0 flex items-center justify-center text-tiny text-muted-foreground">
                             {t("rightSidebar.context.usage.emptyTrend")}

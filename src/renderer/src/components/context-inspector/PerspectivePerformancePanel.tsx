@@ -6,6 +6,7 @@ import type {
     JarvixSessionPerformancePoint
 } from "../../../../protocol/provider-context.ts";
 import { formatDuration, formatInteger, formatPercent } from "../right-sidebar/usage-format.ts";
+import { useChartVisible } from "./chart-reveal.tsx";
 
 type PerformanceMetric = "tokensPerSecond" | "successRate" | "ttftMs";
 
@@ -86,13 +87,14 @@ export function PerspectivePerformancePanel({
             </dl>
             {history.length > 0 ? (
                 <div className="mt-3 grid gap-2">
-                    {metrics.map(({ key, label, format }) => (
+                    {metrics.map(({ key, label, format }, index) => (
                         <PerformanceTrend
                             key={key}
                             metric={key}
                             label={label}
                             history={history}
                             format={format}
+                            slot={index}
                         />
                     ))}
                 </div>
@@ -110,87 +112,101 @@ type PerformanceTrendProps = {
     label: string;
     history: readonly JarvixSessionPerformancePoint[];
     format: (value: number) => string;
+    slot: number;
 };
 
 const AXIS_TICK = { fill: "var(--muted-foreground)", fontSize: 9 };
 
-function PerformanceTrend({ metric, label, history, format }: PerformanceTrendProps) {
+function PerformanceTrend({ metric, label, history, format, slot }: PerformanceTrendProps) {
     const { t, i18n } = useTranslation();
     const title = metric === "successRate"
         ? t("rightSidebar.context.performance.cumulativeSuccessRateTrend")
         : t("rightSidebar.context.performance.trend", { metric: label });
     const color = TREND_COLORS[metric];
     const hasData = history.some((point) => point[metric] !== null);
+    const visible = useChartVisible(slot);
 
     return (
         <figure aria-label={title} className="min-w-0">
             <figcaption className="text-tiny font-medium text-muted-foreground">{title}</figcaption>
             {hasData ? (
                 <div className="h-20 w-full">
-                    <ResponsiveContainer width="100%" height="100%">
-                        <LineChart data={history} margin={{ top: 7, right: 8, bottom: 0, left: 0 }}>
-                            <CartesianGrid vertical={false} stroke="var(--border)" />
-                            <XAxis
-                                dataKey="step"
-                                height={18}
-                                axisLine={false}
-                                tickLine={false}
-                                interval="preserveStartEnd"
-                                minTickGap={16}
-                                tick={AXIS_TICK}
-                                tickFormatter={(value: number) => `#${value}`}
-                            />
-                            <YAxis
-                                width={42}
-                                tickCount={3}
-                                axisLine={false}
-                                tickLine={false}
-                                domain={metric === "successRate" ? [0, 1] : [0, "auto"]}
-                                ticks={metric === "successRate" ? [0, 0.5, 1] : undefined}
-                                tick={AXIS_TICK}
-                                tickFormatter={format}
-                            />
-                            <Tooltip
-                                cursor={{ stroke: "var(--border-strong)" }}
-                                filterNull={false}
-                                contentStyle={{
-                                    background: "var(--popover)",
-                                    borderColor: "var(--border-strong)",
-                                    borderRadius: 8,
-                                    fontSize: 11
-                                }}
-                                labelStyle={{ color: "var(--muted-foreground)" }}
-                                itemStyle={{ color: "var(--foreground)" }}
-                                labelFormatter={(step, payload) => {
-                                    const point = payload[0]?.payload as JarvixSessionPerformancePoint | undefined;
-                                    const request = t("rightSidebar.context.performance.request", { step });
-                                    return point
-                                        ? `${request} · ${new Date(point.atMs).toLocaleTimeString(i18n.language)}`
-                                        : request;
-                                }}
-                                formatter={(value) => typeof value === "number"
-                                    ? format(value)
-                                    : t("rightSidebar.context.performance.unavailable")}
-                            />
-                            <Line
-                                name={label}
-                                dataKey={metric}
-                                type={metric === "successRate" ? "stepAfter" : "linear"}
-                                stroke={color}
-                                strokeWidth={1.6}
-                                dot={history.length > 60
-                                    ? false
-                                    : {
-                                        r: history.length > 20 ? 1.25 : 2,
-                                        fill: color,
-                                        strokeWidth: 0
+                    {visible ? (
+                        <ResponsiveContainer width="100%" height="100%">
+                            <LineChart
+                                data={history}
+                                margin={{ top: 7, right: 8, bottom: 0, left: 0 }}
+                            >
+                                <CartesianGrid vertical={false} stroke="var(--border)" />
+                                <XAxis
+                                    dataKey="step"
+                                    height={18}
+                                    axisLine={false}
+                                    tickLine={false}
+                                    interval="preserveStartEnd"
+                                    minTickGap={16}
+                                    tick={AXIS_TICK}
+                                    tickFormatter={(value: number) => `#${value}`}
+                                />
+                                <YAxis
+                                    width={42}
+                                    tickCount={3}
+                                    axisLine={false}
+                                    tickLine={false}
+                                    domain={metric === "successRate" ? [0, 1] : [0, "auto"]}
+                                    ticks={metric === "successRate" ? [0, 0.5, 1] : undefined}
+                                    tick={AXIS_TICK}
+                                    tickFormatter={format}
+                                />
+                                <Tooltip
+                                    cursor={{ stroke: "var(--border-strong)" }}
+                                    filterNull={false}
+                                    contentStyle={{
+                                        background: "var(--popover)",
+                                        borderColor: "var(--border-strong)",
+                                        borderRadius: 8,
+                                        fontSize: 11
                                     }}
-                                activeDot={{ r: 3, strokeWidth: 0 }}
-                                connectNulls={false}
-                                isAnimationActive={false}
-                            />
-                        </LineChart>
-                    </ResponsiveContainer>
+                                    labelStyle={{ color: "var(--muted-foreground)" }}
+                                    itemStyle={{ color: "var(--foreground)" }}
+                                    labelFormatter={(step, payload) => {
+                                        const point = payload[0]?.payload as
+                                            | JarvixSessionPerformancePoint
+                                            | undefined;
+                                        const request = t(
+                                            "rightSidebar.context.performance.request",
+                                            { step }
+                                        );
+                                        return point
+                                            ? `${request} · ${new Date(point.atMs).toLocaleTimeString(i18n.language)}`
+                                            : request;
+                                    }}
+                                    formatter={(value) => typeof value === "number"
+                                        ? format(value)
+                                        : t("rightSidebar.context.performance.unavailable")}
+                                />
+                                <Line
+                                    name={label}
+                                    dataKey={metric}
+                                    type={metric === "successRate" ? "stepAfter" : "linear"}
+                                    stroke={color}
+                                    strokeWidth={1.6}
+                                    dot={history.length > 60
+                                        ? false
+                                        : {
+                                            r: history.length > 20 ? 1.25 : 2,
+                                            fill: color,
+                                            strokeWidth: 0
+                                        }}
+                                    activeDot={{ r: 3, strokeWidth: 0 }}
+                                    connectNulls={false}
+                                    isAnimationActive={false}
+                                />
+                            </LineChart>
+                        </ResponsiveContainer>
+                    ) : (
+                        <div className="h-full w-full animate-pulse rounded-md bg-surface-subtle" />
+                    )}
                 </div>
             ) : (
                 <p className="py-2 text-tiny text-muted-foreground">

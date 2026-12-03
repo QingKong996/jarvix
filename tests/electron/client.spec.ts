@@ -392,6 +392,61 @@ test("resizes the sidebars down to their minimum widths", async ({ client }) => 
         .toBe(256);
 });
 
+test("opens the right sidebar without resizing the left sidebar", async ({ client }) => {
+    const { page } = client;
+    const leftSidebar = page.getByTestId("session-sidebar");
+    const rightSidebar = page.getByRole("complementary", { name: "右侧栏" });
+    const rightPanel = page.locator('[data-panel][id="right-sidebar"]');
+    const rightHandle = page.getByTestId("right-sidebar-resize-handle");
+    const leftWidth = async () => Math.round((await leftSidebar.boundingBox())?.width ?? 0);
+    const rightWidth = async () => Math.round((await rightSidebar.boundingBox())?.width ?? 0);
+
+    await expect.poll(leftWidth).toBe(280);
+
+    const leftWidthsDuringOpen = await page.evaluate(async () => {
+        const left = document.querySelector('[data-testid="session-sidebar"]');
+        const trigger = document.querySelector('[data-testid="right-sidebar-open"]');
+        if (!(left instanceof HTMLElement) || !(trigger instanceof HTMLElement)) {
+            throw new Error("Sidebar layout elements are missing");
+        }
+        const widths: number[] = [];
+        const started = performance.now();
+        trigger.click();
+        await new Promise<void>((resolve) => {
+            const sample = (): void => {
+                widths.push(Math.round(left.getBoundingClientRect().width));
+                if (performance.now() - started < 400) {
+                    window.requestAnimationFrame(sample);
+                } else {
+                    resolve();
+                }
+            };
+            window.requestAnimationFrame(sample);
+        });
+        return widths;
+    });
+    expect(new Set(leftWidthsDuringOpen)).toEqual(new Set([280]));
+
+    await expect.poll(rightWidth).toBeGreaterThan(400);
+    await expect.poll(() => rightPanel.evaluate((panel) => panel.getAnimations().length))
+        .toBe(0);
+    const expandedRightWidth = await rightWidth();
+    expect(await leftWidth()).toBe(280);
+
+    const handle = await rightHandle.boundingBox();
+    if (!handle) {
+        throw new Error("Right sidebar resize handle is not visible");
+    }
+    const handleX = handle.x + handle.width / 2;
+    const handleY = handle.y + handle.height / 2;
+    await page.mouse.move(handleX, handleY);
+    await page.mouse.down();
+    await page.mouse.move(handleX - 80, handleY, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(leftWidth).toBeLessThan(280);
+    await expect.poll(rightWidth).toBeGreaterThan(expandedRightWidth);
+});
+
 test("restores the left sidebar pixel width when restarting in a narrower window", async ({ client }) => {
     const { app, page } = client;
     const leftSidebar = page.getByTestId("session-sidebar");
