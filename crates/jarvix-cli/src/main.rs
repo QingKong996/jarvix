@@ -1,12 +1,14 @@
-use std::{error::Error, io::IsTerminal, process::ExitCode};
+use std::{
+    error::Error,
+    io::{self, IsTerminal, Write},
+    process::ExitCode,
+};
 
+use anstyle::{AnsiColor, Style};
 use clap::Parser;
 use jarvix_adapter::GenaiAdapter;
 use jarvix_core::{Core, ModelRequest, TurnEventKind, TurnExitReason};
-use tokio::{
-    io::{self, AsyncWriteExt, Stdout},
-    sync::broadcast::error::RecvError,
-};
+use tokio::sync::broadcast::error::RecvError;
 use tracing::error;
 use tracing_subscriber::EnvFilter;
 
@@ -58,7 +60,11 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
         model: args.model,
     })?;
 
-    let mut output = Output::new();
+    let stdout = io::stdout();
+    let stderr = anstream::stderr();
+    let shared_terminal = stdout.is_terminal() && stderr.is_terminal();
+    let mut answer = Output::new(stdout, Style::new());
+    let mut thinking = Output::new(stderr, AnsiColor::BrightBlack.on_default());
     let interrupt = tokio::signal::ctrl_c();
     tokio::pin!(interrupt);
     let mut interrupted = false;
@@ -76,9 +82,18 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
 
         match event {
             Ok(event) if event.turn_id == turn_id => match event.kind {
-                TurnEventKind::TextDelta(delta) => output.write(&delta).await?,
+                TurnEventKind::ThinkingDelta(delta) => {
+                    if shared_terminal {
+                        answer.finish_line()?;
+                    }
+                    thinking.write(&delta)?;
+                }
+                TurnEventKind::TextDelta(delta) => {
+                    thinking.finish_line()?;
+                    answer.write(&delta)?;
+                }
                 TurnEventKind::Exited(reason) => break reason,
-                TurnEventKind::Started | TurnEventKind::ThinkingDelta(_) => {}
+                TurnEventKind::Started => {}
             },
             Ok(_) => {}
             Err(RecvError::Lagged(_)) => return Err("core event stream lagged".into()),
@@ -86,34 +101,38 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
         }
     };
 
-    output.finish().await?;
+    thinking.finish_line()?;
+    answer.finish_line()?;
     Ok(exit_reason)
 }
 
-struct Output {
-    writer: Stdout,
+struct Output<W> {
+    writer: W,
+    style: Style,
     needs_newline: bool,
 }
 
-impl Output {
-    fn new() -> Self {
+impl<W: Write> Output<W> {
+    fn new(writer: W, style: Style) -> Self {
         Self {
-            writer: io::stdout(),
+            writer,
+            style,
             needs_newline: false,
         }
     }
 
-    async fn write(&mut self, delta: &str) -> io::Result<()> {
-        self.writer.write_all(delta.as_bytes()).await?;
-        self.writer.flush().await?;
+    fn write(&mut self, delta: &str) -> io::Result<()> {
+        let style = self.style;
+        write!(self.writer, "{style}{delta}{}", style.render_reset())?;
+        self.writer.flush()?;
         self.needs_newline = !delta.ends_with('\n');
         Ok(())
     }
 
-    async fn finish(&mut self) -> io::Result<()> {
+    fn finish_line(&mut self) -> io::Result<()> {
         if self.needs_newline {
-            self.writer.write_all(b"\n").await?;
+            self.write("\n")?;
         }
-        self.writer.flush().await
+        Ok(())
     }
 }

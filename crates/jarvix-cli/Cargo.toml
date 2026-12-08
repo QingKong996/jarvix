@@ -11,9 +11,11 @@ name = "jarvix"
 path = "src/main.rs"
 
 [dependencies]
+anstream = "1"
+anstyle = "1"
 clap = { version = "4", features = ["derive"] }
 jarvix-adapter = { path = "../jarvix-adapter" }
 jarvix-core = { path = "../jarvix-core" }
-tokio = { workspace = true, features = ["io-std", "io-util", "macros", "rt-multi-thread", "signal", "sync"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "sync"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
