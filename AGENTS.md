@@ -1,5 +1,7 @@
-## PR 版本检查
+## PR 检查
 
-提 PR 前先获取最新的目标分支，再从仓库根目录运行 `pwsh -File scripts/check-pr-version.ps1 -Base origin/master -Bump` 更新工作区版本和 `Cargo.lock`。目标分支不是 `master` 时，替换 `-Base` 的值。
+提 PR 前必须在仓库根目录运行 `node scripts/check.mjs`。格式检查、Clippy 和工作区测试全部通过后，再创建 PR。
 
-开 PR 前还要用同一个 `-Base` 运行检查，例如 `pwsh -File scripts/check-pr-version.ps1 -Base origin/master`，通过后再创建 PR。目标分支有新版本时，更新分支后重新检查。
+## 版本
+
+将 PR squash 合并到 `master`，用 PR 标题作为合并提交的标题。每次合并默认增加一位 patch。破坏性变更在 Conventional Commit 标题中加 `!`，例如 `feat(cli)!: change output format`，会增加 major 并将 minor 和 patch 归零。GitHub Actions 在 PR 上预览下一版，合并后将计算出的版本写入 CLI 构建产物。

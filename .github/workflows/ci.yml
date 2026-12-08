@@ -2,7 +2,9 @@ name: CI
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, edited]
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [master]
 
 permissions:
   contents: read
@@ -11,23 +13,6 @@ jobs:
   version:
     name: Version
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          fetch-depth: 2
-
-      - name: Check patch version
-        shell: pwsh
-        env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: ./scripts/check-pr-version.ps1 -Base $env:PR_BASE_SHA
-
-  rust:
-    name: Rust
-    runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       RUSTUP_TOOLCHAIN: 1.94.0
@@ -35,15 +20,43 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Preview next version
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          version=$(node scripts/version.mjs --base "$PR_BASE_SHA" --title="$PR_TITLE")
+          printf 'Next version: `%s`\n' "$version" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Install Rust
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
+      - name: Check Rust workspace
+        run: node scripts/check.mjs
 
-      - name: Run Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Build versioned CLI
+        if: github.event_name == 'push'
+        id: build
+        run: |
+          version=$(node scripts/version.mjs --apply)
+          cargo build --release --locked
+          archive="jarvix-${version}-linux-x64"
+          tar -czf "${archive}.tar.gz" -C target/release jarvix
+          printf 'archive=%s\n' "$archive" >> "$GITHUB_OUTPUT"
 
-      - name: Run tests
-        run: cargo test --workspace --locked
+      - name: Upload CLI
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.build.outputs.archive }}
+          path: ${{ steps.build.outputs.archive }}.tar.gz
+          if-no-files-found: error
