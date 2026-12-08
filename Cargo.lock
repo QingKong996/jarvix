@@ -979,6 +979,8 @@ dependencies = [
 name = "jarvix-cli"
 version = "0.1.0"
 dependencies = [
+ "anstream",
+ "anstyle",
  "clap",
  "jarvix-adapter",
  "jarvix-core",
