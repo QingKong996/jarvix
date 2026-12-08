@@ -1,0 +1,15 @@
+[workspace]
+members = ["crates/jarvix-core", "crates/jarvix-adapter", "crates/jarvix-cli"]
+default-members = ["crates/jarvix-cli"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+futures-util = "0.3"
+tokio = "1"
