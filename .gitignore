@@ -1,11 +1,5 @@
-# dependencies (npm install)
-node_modules
-
-# output
-out
-dist
-release
-*.tgz
+# Rust build output
+/target/
 
 # code coverage
 coverage
@@ -14,7 +8,6 @@ coverage
 # logs
 logs
 _.log
-report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 
 # dotenv environment variable files
 .env
@@ -24,13 +17,8 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 .env.local
 
 # caches
-.eslintcache
 .cache
-*.tsbuildinfo
 .test-tmp
-.electron-cache
-.electron-builder-cache
-.npm-cache
 
 # IntelliJ based IDEs
 .idea
@@ -40,6 +28,5 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 
 # Finder (MacOS) folder config
 .DS_Store
-
 
 /.claude/
