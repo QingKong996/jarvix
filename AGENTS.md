@@ -1,12 +1,5 @@
-## Git 与改动范围
+## PR 版本检查
 
-- 除新建分支和提交到当前开发分支外，不可逆或联网的 Git 操作须经用户批准。禁止直接向主分支提交。
-- 在已有改动的代码上做另一项工作前，先提交已有改动。只改任务所需内容，每个分支和 PR 聚焦一件事。
-- PR 全文用英文，按 `Why`、`What`、`Tests` 组织。
+提 PR 前先获取最新的目标分支，再从仓库根目录运行 `pwsh -File scripts/check-pr-version.ps1 -Base origin/master -Bump` 更新工作区版本和 `Cargo.lock`。目标分支不是 `master` 时，替换 `-Base` 的值。
 
-## 实现与验证
-
-- 沿用仓库风格。
-- 英文注释只简述代码无法表达的信息。
-- UI 只加与使用相关的文案和功能。
-- 已删除的功能不补回归测试。
+开 PR 前还要用同一个 `-Base` 运行检查，例如 `pwsh -File scripts/check-pr-version.ps1 -Base origin/master`，通过后再创建 PR。目标分支有新版本时，更新分支后重新检查。
