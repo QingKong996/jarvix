@@ -3,6 +3,7 @@ use std::time::Duration;
 use jarvix_core::{Core, TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest};
 use ratatui::{layout::Position, widgets::ScrollDirection};
 use ratatui_textarea::{Input, Key, TextArea};
+use serde_json::Value;
 use statig::{
     Outcome::{self, Handled, Transition},
     blocking::{IntoStateMachineExt as _, StateMachine},
@@ -14,6 +15,7 @@ use termina::event::{
 use tokio::time::Instant;
 
 use super::{composer, motion::Motion, transcript::TranscriptViewport};
+use crate::shell::{EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL};
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 const MOUSE_SCROLL_LINES: isize = 3;
@@ -36,6 +38,7 @@ pub(crate) enum KeyAction {
 pub(crate) enum Activity {
     Waiting,
     Thinking,
+    RunningTool,
     Streaming,
 }
 
@@ -50,6 +53,83 @@ pub(super) struct Exchange {
 pub(super) enum ExchangeItem {
     Thinking(String),
     Reply(String),
+    ToolCall(ToolCard),
+}
+
+pub(super) struct ToolCard {
+    pub(super) call_id: String,
+    pub(super) kind: ToolCardKind,
+    pub(super) output: String,
+    pub(super) status: ToolCardStatus,
+}
+
+pub(super) enum ToolCardKind {
+    ExecCommand {
+        command: String,
+        working_dir: String,
+    },
+    WriteStdin {
+        session_id: u64,
+        input: String,
+    },
+    Other {
+        name: String,
+        arguments: String,
+    },
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum ToolCardStatus {
+    Running,
+    Finished { summary: String, is_error: bool },
+}
+
+impl ToolCard {
+    pub(super) fn from_call(call_id: String, name: &str, arguments: &Value) -> Self {
+        let kind = match name {
+            EXEC_COMMAND_TOOL => ToolCardKind::ExecCommand {
+                command: arguments
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                working_dir: arguments
+                    .get("working_dir")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            },
+            WRITE_STDIN_TOOL => ToolCardKind::WriteStdin {
+                session_id: arguments
+                    .get("session_id")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default(),
+                input: arguments
+                    .get("input")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            },
+            _ => ToolCardKind::Other {
+                name: name.to_owned(),
+                arguments: arguments.to_string(),
+            },
+        };
+        Self {
+            call_id,
+            kind,
+            output: String::new(),
+            status: ToolCardStatus::Running,
+        }
+    }
+
+    pub(super) fn is_running(&self) -> bool {
+        matches!(self.status, ToolCardStatus::Running)
+    }
+
+    pub(super) fn is_error(&self) -> bool {
+        matches!(self.status, ToolCardStatus::Finished { is_error: true, .. })
+    }
 }
 
 impl Exchange {
@@ -67,6 +147,13 @@ impl Exchange {
         } else {
             self.items.push(ExchangeItem::Reply(delta.to_owned()));
         }
+    }
+
+    fn tool_card_mut(&mut self, call_id: &str) -> Option<&mut ToolCard> {
+        self.items.iter_mut().rev().find_map(|item| match item {
+            ExchangeItem::ToolCall(card) if card.call_id == call_id => Some(card),
+            _ => None,
+        })
     }
 }
 
@@ -109,6 +196,8 @@ impl Chat {
         }
         let exchange = self.view.exchanges.last()?;
         match exchange.items.last() {
+            Some(ExchangeItem::ToolCall(card)) if card.is_running() => Some(Activity::RunningTool),
+            Some(ExchangeItem::ToolCall(_)) => Some(Activity::Waiting),
             Some(ExchangeItem::Reply(_)) => Some(Activity::Streaming),
             Some(ExchangeItem::Thinking(_)) => Some(Activity::Thinking),
             None => Some(Activity::Waiting),
@@ -306,12 +395,39 @@ impl Turns {
             .expect("running turn has a transcript entry");
         match event {
             TurnInput::Event(event) if event.turn_id == *id => match &event.kind {
-                TurnEventKind::Started
-                | TurnEventKind::ToolCallStarted { .. }
-                | TurnEventKind::ToolCallOutput { .. }
-                | TurnEventKind::ToolCallFinished { .. } => {}
+                TurnEventKind::Started => {}
                 TurnEventKind::ThinkingDelta(delta) => exchange.append_thinking(delta),
                 TurnEventKind::TextDelta(delta) => exchange.append_reply(delta),
+                TurnEventKind::ToolCallStarted {
+                    call_id,
+                    name,
+                    arguments,
+                } => {
+                    exchange
+                        .items
+                        .push(ExchangeItem::ToolCall(ToolCard::from_call(
+                            call_id.clone(),
+                            name,
+                            arguments,
+                        )));
+                }
+                TurnEventKind::ToolCallOutput { call_id, delta } => {
+                    if let Some(card) = exchange.tool_card_mut(call_id) {
+                        card.output.push_str(delta);
+                    }
+                }
+                TurnEventKind::ToolCallFinished {
+                    call_id,
+                    summary,
+                    is_error,
+                } => {
+                    if let Some(card) = exchange.tool_card_mut(call_id) {
+                        card.status = ToolCardStatus::Finished {
+                            summary: summary.clone(),
+                            is_error: *is_error,
+                        };
+                    }
+                }
                 TurnEventKind::Exited(reason) => {
                     exchange.exit = Some(reason.clone());
                     return Transition(TurnState::idle());

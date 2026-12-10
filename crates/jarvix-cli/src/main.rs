@@ -1,4 +1,8 @@
+mod shell;
 mod tui;
+
+#[cfg(test)]
+mod e2e_tests;
 
 use std::{
     error::Error,
@@ -11,9 +15,12 @@ use anstyle::{AnsiColor, Style};
 use clap::Parser;
 use jarvix_adapter::GenaiAdapter;
 use jarvix_core::{Core, TurnEventKind, TurnExitReason, TurnRequest};
+use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 use tracing::error;
 use tracing_subscriber::EnvFilter;
+
+use crate::shell::{EXEC_COMMAND_TOOL, ShellRuntime, WRITE_STDIN_TOOL};
 
 #[derive(Parser)]
 #[command(
@@ -68,7 +75,10 @@ fn init_logging() {
 }
 
 async fn run(model: String, prompt: Option<String>) -> Result<TurnExitReason, Box<dyn Error>> {
-    let core = Core::new(GenaiAdapter::new()?);
+    let shell = ShellRuntime::new();
+    let core = Core::new(GenaiAdapter::new()?)
+        .with_system(shell.system_prompt())
+        .with_tools(shell.tools());
     if let Some(prompt) = prompt {
         return run_prompt(&core, TurnRequest { model, prompt }).await;
     }
@@ -130,11 +140,24 @@ async fn run_prompt_with_io(
                     thinking.finish_line()?;
                     answer.write(&delta)?;
                 }
+                TurnEventKind::ToolCallStarted {
+                    name, arguments, ..
+                } => {
+                    thinking.finish_line()?;
+                    answer.finish_line()?;
+                    let header = format_tool_header(&name, &arguments);
+                    answer.write(&format!("{header}\n"))?;
+                }
+                TurnEventKind::ToolCallOutput { delta, .. } => {
+                    thinking.finish_line()?;
+                    answer.write(&delta)?;
+                }
+                TurnEventKind::ToolCallFinished { summary, .. } => {
+                    answer.finish_line()?;
+                    answer.write(&format!("[{summary}]\n"))?;
+                }
                 TurnEventKind::Exited(reason) => break reason,
-                TurnEventKind::Started
-                | TurnEventKind::ToolCallStarted { .. }
-                | TurnEventKind::ToolCallOutput { .. }
-                | TurnEventKind::ToolCallFinished { .. } => {}
+                TurnEventKind::Started => {}
             },
             Ok(_) => {}
             Err(RecvError::Lagged(_)) => return Err("core event stream lagged".into()),
@@ -175,5 +198,33 @@ impl<W: Write> Output<W> {
             self.write("\n")?;
         }
         Ok(())
+    }
+}
+
+fn format_tool_header(name: &str, arguments: &Value) -> String {
+    match name {
+        EXEC_COMMAND_TOOL => {
+            let command = arguments
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            format!("$ {command}")
+        }
+        WRITE_STDIN_TOOL => {
+            let session_id = arguments
+                .get("session_id")
+                .and_then(Value::as_u64)
+                .unwrap_or_default();
+            let input = arguments
+                .get("input")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if input.is_empty() {
+                format!("[session #{session_id} poll]")
+            } else {
+                format!("[session #{session_id} stdin: {:?}]", input)
+            }
+        }
+        _ => format!("[{name}] {arguments}"),
     }
 }
