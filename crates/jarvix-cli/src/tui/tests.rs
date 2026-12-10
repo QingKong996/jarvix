@@ -1,0 +1,483 @@
+use std::time::Duration;
+
+use jarvix_core::{Core, ModelAdapter, ModelRequest, ModelStream, TurnEventKind, TurnExitReason};
+use proptest::prelude::*;
+use ratatui::{
+    Terminal,
+    backend::TestBackend,
+    buffer::Buffer,
+    layout::Position,
+    style::{Color, Modifier},
+    widgets::ScrollDirection,
+};
+use termina::event::{KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseEventKind};
+
+use super::{
+    composer,
+    state::{Activity, Chat, Exchange, ExchangeItem, KeyAction, Status},
+    view,
+};
+
+const SETTLE: Duration = Duration::from_secs(1);
+
+struct PendingAdapter;
+
+impl ModelAdapter for PendingAdapter {
+    fn stream(&self, _request: ModelRequest) -> ModelStream<'_> {
+        Box::pin(futures_util::stream::pending())
+    }
+}
+
+fn row_text(buffer: &Buffer, y: u16) -> String {
+    (buffer.area.left()..buffer.area.right())
+        .map(|x| buffer[(x, y)].symbol())
+        .collect()
+}
+
+fn find_row(buffer: &Buffer, needle: &str) -> Option<u16> {
+    (buffer.area.top()..buffer.area.bottom()).find(|&y| row_text(buffer, y).contains(needle))
+}
+
+#[tokio::test]
+async fn waits_for_the_current_turn_to_exit_before_submitting_the_next() {
+    let core = Core::new(PendingAdapter);
+    let mut events = core.subscribe();
+    let mut chat = Chat::new("test-model".into());
+    let enter = KeyCode::Enter.into();
+    let escape = KeyCode::Escape.into();
+
+    chat.view.paste("First prompt");
+    chat.handle_key(enter, &core);
+    chat.handle_turn_event(events.try_recv().unwrap());
+    assert!(matches!(chat.activity(), Some(Activity::Waiting)));
+    assert!(chat.view.motion.is_running());
+
+    chat.view.paste("Next prompt");
+    chat.handle_key(escape, &core);
+    assert!(matches!(chat.view.status(), Some(Status::Stop)));
+    chat.handle_key(escape, &core);
+    let exited = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        exited.kind,
+        TurnEventKind::Exited(TurnExitReason::Cancelled)
+    );
+
+    chat.handle_key(enter, &core);
+    assert_eq!(chat.view.exchanges.len(), 1);
+    assert_eq!(chat.view.input.lines(), &["Next prompt"]);
+
+    chat.handle_turn_event(exited.clone());
+    assert_eq!(chat.view.exchanges[0].exit, Some(TurnExitReason::Cancelled));
+    assert!(chat.activity().is_none());
+    assert!(!chat.view.motion.is_running());
+
+    chat.handle_key(enter, &core);
+    chat.handle_turn_event(events.try_recv().unwrap());
+    chat.handle_turn_event(exited);
+    assert_eq!(chat.view.exchanges.len(), 2);
+    assert_eq!(chat.view.exchanges[1].prompt, "Next prompt");
+    assert!(matches!(chat.activity(), Some(Activity::Waiting)));
+}
+
+#[test]
+fn renders_the_landing_wordmark_and_positions_the_conversation_composer() {
+    let mut terminal = Terminal::new(TestBackend::new(90, 30)).unwrap();
+    let mut chat = Chat::new("deepseek::deepseek-flash".into());
+
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, Duration::ZERO))
+        .unwrap();
+
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(0, 0)].bg, Color::Reset);
+    let art_top = find_row(buffer, "█").expect("JARVIX wordmark should be rendered");
+    let landing_top = find_row(buffer, "╭").expect("composer box should be rendered");
+    let landing_bottom = find_row(buffer, "╰").expect("composer bottom should be rendered");
+    assert!(art_top < landing_top);
+    assert!(landing_top >= 12);
+    assert!(landing_bottom < buffer.area.bottom() - 4);
+
+    chat.view.exchanges.push(Exchange {
+        prompt: "First prompt".into(),
+        ..Exchange::default()
+    });
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, Duration::ZERO))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    assert!(find_row(buffer, "First prompt").is_some());
+    assert_eq!(find_row(buffer, "╰"), Some(buffer.area.bottom() - 2));
+}
+
+#[test]
+fn scrollbar_reaches_both_ends_of_the_transcript() {
+    let mut terminal = Terminal::new(TestBackend::new(28, 10)).unwrap();
+    let mut chat = Chat::new("test-model".into());
+    chat.view.exchanges.push(Exchange {
+        prompt: "A prompt that wraps before the reply begins".into(),
+        items: vec![ExchangeItem::Reply(
+            "First line\nNext line\nThird line\nLast reply line".into(),
+        )],
+        ..Exchange::default()
+    });
+
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    let area = chat.view.transcript.area;
+    let track = area.right() - 1;
+    let body_left = area.left();
+    let first = area.top();
+    let last = area.bottom() - 1;
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(body_left, last)].symbol(), "L");
+    assert_eq!(buffer[(track, last)].symbol(), "┃");
+    assert_eq!(buffer[(body_left, area.bottom())].symbol(), "╭");
+    assert_eq!(buffer[(track, area.bottom())].symbol(), "╮");
+    assert_eq!(buffer[(body_left, buffer.area.bottom() - 2)].symbol(), "╰");
+
+    let wheel = Position::new(track, last);
+    assert!(chat.view.transcript.scroll_at(wheel, -3));
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    assert_eq!(terminal.backend().buffer()[(track, last)].symbol(), "│");
+    assert!(chat.view.transcript.scroll_percent().is_some());
+
+    chat.view.transcript.scroll_page(ScrollDirection::Backward);
+    chat.view.transcript.scroll_page(ScrollDirection::Backward);
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(body_left, first)].symbol(), "┃");
+    assert_eq!(buffer[(track, first)].symbol(), "┃");
+    assert!(row_text(buffer, buffer.area.bottom() - 1).contains("↑ 0%"));
+
+    chat.view.transcript.scroll_page(ScrollDirection::Forward);
+    chat.view.transcript.scroll_page(ScrollDirection::Forward);
+    chat.view.transcript.scroll_page(ScrollDirection::Forward);
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(body_left, last)].symbol(), "L");
+    assert_eq!(buffer[(track, last)].symbol(), "┃");
+    assert_eq!(chat.view.transcript.scroll_percent(), None);
+
+    terminal.backend_mut().resize(22, 11);
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    let area = chat.view.transcript.area;
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(area.left(), area.bottom() - 1)].symbol(), "L");
+    assert_eq!(buffer[(area.right() - 1, area.bottom() - 1)].symbol(), "┃");
+    assert_eq!(buffer[(area.right() - 1, area.bottom())].symbol(), "╮");
+
+    terminal.backend_mut().resize(60, 24);
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    let area = chat.view.transcript.area;
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(area.left(), area.top())].symbol(), "┃");
+    assert_eq!(buffer[(area.right() - 1, area.bottom() - 1)].symbol(), " ");
+}
+
+#[test]
+fn scrolling_up_keeps_the_visible_rows_until_returning_to_the_bottom() {
+    let mut terminal = Terminal::new(TestBackend::new(28, 10)).unwrap();
+    let mut chat = Chat::new("test-model".into());
+    chat.view.exchanges.push(Exchange {
+        prompt: "Prompt".into(),
+        items: vec![ExchangeItem::Reply(
+            "First line\nSecond line\nThird line\nFourth line\nFifth line".into(),
+        )],
+        ..Exchange::default()
+    });
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    let area = chat.view.transcript.area;
+    let top_left = (area.left(), area.top());
+    assert_eq!(terminal.backend().buffer()[top_left].symbol(), " ");
+
+    chat.view.transcript.scroll_page(ScrollDirection::Backward);
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    assert_eq!(terminal.backend().buffer()[top_left].symbol(), "┃");
+
+    let ExchangeItem::Reply(reply) = &mut chat.view.exchanges[0].items[0] else {
+        unreachable!();
+    };
+    reply.push_str("\nSixth line");
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    assert_eq!(terminal.backend().buffer()[top_left].symbol(), "┃");
+
+    chat.view.transcript.scroll_page(ScrollDirection::Forward);
+    chat.view.transcript.scroll_page(ScrollDirection::Forward);
+    let ExchangeItem::Reply(reply) = &mut chat.view.exchanges[0].items[0] else {
+        unreachable!();
+    };
+    reply.push_str("\nNewest line");
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(top_left.0, area.bottom() - 1)].symbol(), "N");
+    assert_eq!(buffer[(area.right() - 1, area.bottom() - 1)].symbol(), "┃");
+}
+
+#[test]
+fn copying_a_transcript_selection_preserves_source_text_after_reflow() {
+    let core = Core::new(PendingAdapter);
+    let mut terminal = Terminal::new(TestBackend::new(24, 15)).unwrap();
+    let mut chat = Chat::new("test-model".into());
+    let message = "你好 alpha beta gamma delta\n  next line";
+    chat.view.exchanges.push(Exchange {
+        prompt: message.into(),
+        items: vec![ExchangeItem::Reply("Tail".into())],
+        ..Exchange::default()
+    });
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+
+    let left = chat.view.transcript.area.left();
+    let first = find_row(terminal.backend().buffer(), "alpha").unwrap();
+    let last = find_row(terminal.backend().buffer(), "next line").unwrap();
+    assert!(last > first + 1);
+    for (kind, column, row) in [
+        (MouseEventKind::Down(MouseButton::Left), left + 12, last),
+        (MouseEventKind::Drag(MouseButton::Left), left + 3, first),
+        (MouseEventKind::Up(MouseButton::Left), left + 3, first),
+    ] {
+        assert!(chat.view.handle_mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: Modifiers::NONE
+        }));
+    }
+
+    terminal.backend_mut().resize(56, 15);
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let first = find_row(buffer, "alpha").unwrap();
+    assert!(
+        buffer[(left + 2, first)]
+            .modifier
+            .contains(Modifier::REVERSED)
+    );
+    assert!(!buffer[(left, first)].modifier.contains(Modifier::REVERSED));
+
+    let copy = KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL);
+    assert!(matches!(chat.handle_key(copy, &core), KeyAction::Copy(text) if text == message));
+
+    let reply = find_row(buffer, "Tail").unwrap();
+    for (kind, column) in [
+        (MouseEventKind::Down(MouseButton::Left), left + 1),
+        (MouseEventKind::Drag(MouseButton::Left), left + 2),
+        (MouseEventKind::Up(MouseButton::Left), left + 2),
+    ] {
+        assert!(chat.view.handle_mouse(MouseEvent {
+            kind,
+            column,
+            row: reply,
+            modifiers: Modifiers::NONE,
+        }));
+    }
+    chat.view.exchanges[0].items.push(ExchangeItem::Thinking(
+        "This arrived after the selection".into(),
+    ));
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    assert!(matches!(chat.handle_key(copy, &core), KeyAction::Copy(text) if text == "ai"));
+    chat.handle_key(KeyCode::Escape.into(), &core);
+    assert!(matches!(chat.handle_key(copy, &core), KeyAction::Continue));
+    assert!(matches!(chat.handle_key(copy, &core), KeyAction::Quit));
+}
+
+#[test]
+fn composer_grows_with_multiline_input_and_caps_height() {
+    let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
+    let mut chat = Chat::new("deepseek::deepseek-flash".into());
+    chat.view.exchanges.push(Exchange {
+        prompt: "Hello".into(),
+        items: vec![ExchangeItem::Reply("Hi".into())],
+        ..Exchange::default()
+    });
+
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    let single_line_transcript = chat.view.transcript.area.height;
+
+    chat.view.paste("line 1\nline 2\nline 3");
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    let three_line_transcript = chat.view.transcript.area.height;
+    assert_eq!(single_line_transcript - three_line_transcript, 2);
+
+    chat.view.paste("\n4\n5\n6\n7\n8\n9");
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    let capped_transcript = chat.view.transcript.area.height;
+    assert_eq!(single_line_transcript - capped_transcript, 5);
+}
+
+#[test]
+fn renders_monochrome_hierarchy_for_prompt_thinking_reply_and_error() {
+    let mut terminal = Terminal::new(TestBackend::new(64, 22)).unwrap();
+    let mut chat = Chat::new("deepseek::deepseek-flash".into());
+    chat.view.exchanges.push(Exchange {
+        prompt: "Explain tokio broadcast".into(),
+        items: vec![
+            ExchangeItem::Thinking("Review lagged semantics".into()),
+            ExchangeItem::Reply("Receivers see RecvError::Lagged.".into()),
+        ],
+        exit: Some(TurnExitReason::Failed("network timeout".into())),
+        skipped_output: false,
+    });
+
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+
+    assert!(!row_text(buffer, 0).contains("Jarvix"));
+    assert!(!row_text(buffer, 0).contains("deepseek::deepseek-flash"));
+
+    let area = chat.view.transcript.area;
+    let prompt_y = area.top();
+    assert_eq!(buffer[(area.left(), prompt_y)].symbol(), "┃");
+    assert_eq!(buffer[(area.left(), prompt_y)].bg, Color::Reset);
+    assert_eq!(buffer[(0, 0)].bg, Color::Reset);
+
+    let full_transcript: Vec<_> = (area.top()..area.bottom())
+        .map(|y| row_text(buffer, y))
+        .collect();
+    assert!(full_transcript.iter().any(|r| r.contains("│ Thinking")));
+    assert!(
+        full_transcript
+            .iter()
+            .any(|r| r.contains("│ Review lagged semantics"))
+    );
+    assert!(
+        full_transcript
+            .iter()
+            .any(|r| r.contains("Receivers see RecvError::Lagged."))
+    );
+    assert!(full_transcript.iter().any(|r| r.contains("┃ Error")));
+    assert!(
+        full_transcript
+            .iter()
+            .any(|r| r.contains("┃ network timeout"))
+    );
+
+    let composer_top = area.bottom() + 1;
+    assert_eq!(buffer[(area.left(), composer_top)].symbol(), "╭");
+    assert_eq!(buffer[(area.left(), composer_top)].bg, Color::Reset);
+    assert_eq!(buffer[(area.left() + 2, composer_top + 1)].symbol(), "›");
+    assert_eq!(buffer[(area.left() + 2, composer_top + 1)].bg, Color::Reset);
+}
+
+fn printable_text() -> impl Strategy<Value = String> {
+    "[a-zA-Z0-9 \u{4e00}-\u{9fff}.,!?-]{0,40}"
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    #[test]
+    fn composer_height_respects_bounds_and_is_monotonic(
+        lines in prop::collection::vec(printable_text(), 0..=10),
+        extra in printable_text(),
+        width in 0u16..100,
+        max_height in 0u16..30,
+    ) {
+        let mut editor = composer::new_editor();
+        editor.insert_str(lines.join("\n"));
+        let h1 = composer::height(&editor, width, max_height);
+        if max_height == 0 {
+            prop_assert_eq!(h1, 0);
+        } else {
+            prop_assert!((1..=max_height).contains(&h1));
+        }
+
+        editor.insert_newline();
+        editor.insert_str(extra);
+        let h2 = composer::height(&editor, width, max_height);
+        prop_assert!(h1 <= h2);
+        prop_assert!(h2 <= max_height);
+    }
+
+    #[test]
+    fn transcript_selection_copy_is_invariant_across_arbitrary_width_reflow(
+        words in prop::collection::vec("[a-zA-Z0-9\u{4e00}-\u{9fff}]{2,6}", 2..=8),
+        w1 in 24u16..70,
+        w2 in 16u16..90,
+    ) {
+        let core = Core::new(PendingAdapter);
+        let prompt = words.join(" ");
+        let mut chat = Chat::new("test-model".into());
+        chat.view.exchanges.push(Exchange {
+            prompt: prompt.clone(),
+            items: vec![ExchangeItem::Reply("ok".into())],
+            ..Exchange::default()
+        });
+        let mut terminal = Terminal::new(TestBackend::new(w1, 20)).unwrap();
+        terminal
+            .draw(|frame| view::render(frame, &mut chat, SETTLE))
+            .unwrap();
+
+        let area = chat.view.transcript.area;
+        let start = Position::new(area.left() + 2, area.top());
+        let end_col = area.left() + 2 + (area.width.saturating_sub(5)).min(6);
+        let end = Position::new(end_col, area.top());
+        for (kind, pos) in [
+            (MouseEventKind::Down(MouseButton::Left), start),
+            (MouseEventKind::Drag(MouseButton::Left), end),
+            (MouseEventKind::Up(MouseButton::Left), end),
+        ] {
+            chat.view.handle_mouse(MouseEvent {
+                kind,
+                column: pos.x,
+                row: pos.y,
+                modifiers: Modifiers::NONE,
+            });
+        }
+
+        let copy = KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL);
+        let KeyAction::Copy(before) = chat.handle_key(copy, &core) else {
+            prop_assert!(false, "expected non-empty selection before resize");
+            unreachable!();
+        };
+
+        terminal.backend_mut().resize(w2, 20);
+        terminal
+            .draw(|frame| view::render(frame, &mut chat, SETTLE))
+            .unwrap();
+
+        let KeyAction::Copy(after) = chat.handle_key(copy, &core) else {
+            prop_assert!(false, "expected selection to survive resize");
+            unreachable!();
+        };
+
+        prop_assert_eq!(&before, &after);
+        prop_assert!(!before.is_empty());
+        prop_assert!(prompt.contains(&before), "copied {before:?} not in {prompt:?}");
+    }
+}

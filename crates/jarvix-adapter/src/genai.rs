@@ -1,9 +1,15 @@
 use ::genai::{
     self,
-    chat::{ChatMessage, ChatOptions, ChatRequest, ChatStreamEvent, StopReason, StreamEnd},
+    chat::{
+        ChatMessage, ChatOptions, ChatRequest, ChatStreamEvent, ContentPart, MessageContent,
+        StopReason, StreamEnd,
+    },
 };
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
-use jarvix_core::{ModelAdapter, ModelError, ModelEvent, ModelRequest, ModelStream};
+use jarvix_core::{
+    AssistantContent, AssistantMessage, Message, ModelAdapter, ModelError, ModelEvent,
+    ModelRequest, ModelStream, TextContent, ThinkingContent, UserContent,
+};
 
 #[cfg(test)]
 mod tests;
@@ -21,11 +27,20 @@ impl GenaiAdapter {
     }
 }
 
+impl From<genai::Client> for GenaiAdapter {
+    fn from(client: genai::Client) -> Self {
+        Self { client }
+    }
+}
+
 impl ModelAdapter for GenaiAdapter {
     fn stream(&self, request: ModelRequest) -> ModelStream<'_> {
         stream::once(async move {
-            let chat = ChatRequest::from_messages(vec![ChatMessage::user(request.prompt)]);
-            let options = ChatOptions::default().with_capture_reasoning_content(true);
+            let messages = request.messages.into_iter().map(to_chat_message).collect();
+            let chat = ChatRequest::from_messages(messages);
+            let options = ChatOptions::default()
+                .with_capture_content(true)
+                .with_capture_reasoning_content(true);
             let response = self
                 .client
                 .exec_chat_stream(request.model.trim(), chat, Some(&options))
@@ -38,48 +53,192 @@ impl ModelAdapter for GenaiAdapter {
     }
 }
 
+fn to_chat_message(message: Message) -> ChatMessage {
+    match message {
+        Message::User(user) => {
+            let content: MessageContent = user
+                .content
+                .into_iter()
+                .map(|content| match content {
+                    UserContent::Text(TextContent { text }) => ContentPart::Text(text),
+                })
+                .collect();
+            ChatMessage::user(content)
+        }
+        Message::Assistant(assistant) => {
+            let mut parts = Vec::new();
+            for content in assistant.content {
+                match content {
+                    AssistantContent::Thinking(thinking) => {
+                        if let Some(signature) = thinking.signature {
+                            parts.push(ContentPart::ThoughtSignature(signature));
+                        }
+                        if let Some(text) = thinking.text {
+                            parts.push(ContentPart::ReasoningContent(text));
+                        }
+                    }
+                    AssistantContent::Text(TextContent { text }) if !text.is_empty() => {
+                        parts.push(ContentPart::Text(text));
+                    }
+                    AssistantContent::Text(_) => {}
+                }
+            }
+            ChatMessage::assistant(MessageContent::from_parts(parts))
+        }
+    }
+}
+
 fn model_events(
     events: impl Stream<Item = genai::Result<ChatStreamEvent>>,
 ) -> impl Stream<Item = Result<ModelEvent, ModelError>> {
     let mut streamed_thinking = String::new();
+    let mut streamed_text = String::new();
     events.flat_map(move |event| {
-        let remaining_thinking = match &event {
+        let mut out = Vec::new();
+        match event {
+            Ok(ChatStreamEvent::Chunk(chunk)) => {
+                streamed_text.push_str(&chunk.content);
+                out.push(Ok(ModelEvent::TextDelta(chunk.content)));
+            }
             Ok(ChatStreamEvent::ReasoningChunk(chunk)) => {
                 streamed_thinking.push_str(&chunk.content);
-                None
+                out.push(Ok(ModelEvent::ThinkingDelta(chunk.content)));
             }
-            Ok(ChatStreamEvent::End(end)) => end
-                .captured_reasoning_content
-                .as_deref()
-                .and_then(|text| text.strip_prefix(streamed_thinking.as_str()))
-                .filter(|text| !text.is_empty())
-                .map(|text| Ok(ModelEvent::ThinkingDelta(text.to_owned()))),
-            _ => None,
-        };
-        stream::iter(remaining_thinking.into_iter().chain(model_event(event)))
+            Ok(ChatStreamEvent::End(end)) => {
+                if let Some(remaining) = end
+                    .captured_reasoning_content
+                    .as_deref()
+                    .and_then(|text| text.strip_prefix(streamed_thinking.as_str()))
+                    .filter(|text| !text.is_empty())
+                {
+                    streamed_thinking.push_str(remaining);
+                    out.push(Ok(ModelEvent::ThinkingDelta(remaining.to_owned())));
+                }
+                out.push(model_end(end, &streamed_thinking, &streamed_text));
+            }
+            Ok(
+                ChatStreamEvent::Start
+                | ChatStreamEvent::ToolCallChunk(_)
+                | ChatStreamEvent::ThoughtSignatureChunk(_)
+                | ChatStreamEvent::Heartbeat,
+            ) => {}
+            Err(error) => out.push(Err(model_error(error))),
+        }
+        stream::iter(out)
     })
 }
 
-fn model_event(event: genai::Result<ChatStreamEvent>) -> Option<Result<ModelEvent, ModelError>> {
-    match event {
-        Ok(ChatStreamEvent::Chunk(chunk)) => Some(Ok(ModelEvent::TextDelta(chunk.content))),
-        Ok(ChatStreamEvent::ReasoningChunk(chunk)) => {
-            Some(Ok(ModelEvent::ThinkingDelta(chunk.content)))
+fn assistant_message(
+    end: &StreamEnd,
+    streamed_thinking: &str,
+    streamed_text: &str,
+) -> AssistantMessage {
+    let mut content = Vec::new();
+    if let Some(captured) = &end.captured_content {
+        let mut parts = captured.parts().iter().peekable();
+        while let Some(part) = parts.next() {
+            match part {
+                ContentPart::ThoughtSignature(signature) => {
+                    let text = match parts.peek() {
+                        Some(ContentPart::ReasoningContent(text)) => {
+                            parts.next();
+                            Some(text.clone())
+                        }
+                        _ => None,
+                    };
+                    content.push(AssistantContent::Thinking(ThinkingContent {
+                        text,
+                        signature: Some(signature.clone()),
+                    }));
+                }
+                ContentPart::ReasoningContent(text) if !text.is_empty() => {
+                    content.push(AssistantContent::Thinking(ThinkingContent {
+                        text: Some(text.clone()),
+                        signature: None,
+                    }));
+                }
+                ContentPart::Text(text) if !text.is_empty() => {
+                    content.push(AssistantContent::Text(TextContent { text: text.clone() }));
+                }
+                _ => {}
+            }
         }
-        Ok(ChatStreamEvent::End(end)) => Some(model_end(end)),
-        Ok(
-            ChatStreamEvent::Start
-            | ChatStreamEvent::ToolCallChunk(_)
-            | ChatStreamEvent::ThoughtSignatureChunk(_)
-            | ChatStreamEvent::Heartbeat,
-        ) => None,
-        Err(error) => Some(Err(model_error(error))),
     }
+
+    let reasoning = end
+        .captured_reasoning_content
+        .as_deref()
+        .filter(|text| !text.is_empty())
+        .or_else(|| (!streamed_thinking.is_empty()).then_some(streamed_thinking));
+
+    if let Some(reasoning) = reasoning {
+        let thinking_indices: Vec<_> = content
+            .iter()
+            .enumerate()
+            .filter_map(|(index, part)| {
+                matches!(part, AssistantContent::Thinking(_)).then_some(index)
+            })
+            .collect();
+
+        match thinking_indices.as_slice() {
+            [] => content.insert(
+                0,
+                AssistantContent::Thinking(ThinkingContent {
+                    text: Some(reasoning.to_owned()),
+                    signature: None,
+                }),
+            ),
+            [index]
+                if matches!(
+                    &content[*index],
+                    AssistantContent::Thinking(ThinkingContent { text: None, .. })
+                ) =>
+            {
+                if let AssistantContent::Thinking(thinking) = &mut content[*index] {
+                    thinking.text = Some(reasoning.to_owned());
+                }
+            }
+            [.., last]
+                if thinking_indices.iter().all(|&index| {
+                    matches!(
+                        &content[index],
+                        AssistantContent::Thinking(ThinkingContent { text: None, .. })
+                    )
+                }) =>
+            {
+                content.insert(
+                    last + 1,
+                    AssistantContent::Thinking(ThinkingContent {
+                        text: Some(reasoning.to_owned()),
+                        signature: None,
+                    }),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    let has_text = content
+        .iter()
+        .any(|part| matches!(part, AssistantContent::Text(_)));
+    if !has_text && !streamed_text.is_empty() {
+        content.push(AssistantContent::Text(TextContent {
+            text: streamed_text.to_owned(),
+        }));
+    }
+
+    AssistantMessage { content }
 }
 
-fn model_end(end: StreamEnd) -> Result<ModelEvent, ModelError> {
+fn model_end(
+    end: StreamEnd,
+    streamed_thinking: &str,
+    streamed_text: &str,
+) -> Result<ModelEvent, ModelError> {
     match end.captured_stop_reason {
-        Some(StopReason::Completed(_) | StopReason::StopSequence(_)) => Ok(ModelEvent::Completed),
+        Some(StopReason::Completed(_) | StopReason::StopSequence(_)) => Ok(ModelEvent::Completed(
+            assistant_message(&end, streamed_thinking, streamed_text),
+        )),
         Some(StopReason::MaxTokens(_)) => Err(ModelError("output token limit reached".into())),
         Some(StopReason::ContentFilter(_)) => {
             Err(ModelError("response filtered by the model provider".into()))

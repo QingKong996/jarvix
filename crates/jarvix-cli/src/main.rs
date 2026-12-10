@@ -1,5 +1,8 @@
+mod tui;
+
 use std::{
     error::Error,
+    future::Future,
     io::{self, IsTerminal, Write},
     process::ExitCode,
 };
@@ -7,7 +10,7 @@ use std::{
 use anstyle::{AnsiColor, Style};
 use clap::Parser;
 use jarvix_adapter::GenaiAdapter;
-use jarvix_core::{Core, ModelRequest, TurnEventKind, TurnExitReason};
+use jarvix_core::{Core, TurnEventKind, TurnExitReason, TurnRequest};
 use tokio::sync::broadcast::error::RecvError;
 use tracing::error;
 use tracing_subscriber::EnvFilter;
@@ -16,28 +19,29 @@ use tracing_subscriber::EnvFilter;
 #[command(
     name = "jarvix",
     version,
-    about = "Run one prompt and stream the reply"
+    about = "Chat interactively or stream a reply to one prompt"
 )]
 struct Args {
     #[arg(long, default_value = "deepseek::deepseek-flash")]
     model: String,
-    prompt: String,
+    #[arg(help = "Prompt to run once. Omit it to open the interactive chat")]
+    prompt: Option<String>,
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let args = Args::parse();
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")),
-        )
-        .with_writer(std::io::stderr)
-        .with_ansi(std::io::stderr().is_terminal())
-        .without_time()
-        .with_target(false)
-        .init();
+    let Args { model, prompt } = Args::parse();
+    let prompt = prompt.filter(|text| !text.trim().is_empty());
+    let interactive = prompt.is_none();
+    if !interactive {
+        init_logging();
+    }
+    let result = run(model, prompt).await;
+    if interactive {
+        init_logging();
+    }
 
-    match run(args).await {
+    match result {
         Ok(TurnExitReason::Completed) => ExitCode::SUCCESS,
         Ok(TurnExitReason::Cancelled) => ExitCode::from(130),
         Ok(TurnExitReason::Failed(reason)) => {
@@ -51,21 +55,55 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
-    let adapter = GenaiAdapter::new()?;
-    let core = Core::new(adapter);
-    let mut events = core.subscribe();
-    let turn_id = core.take_turn(ModelRequest {
-        prompt: args.prompt,
-        model: args.model,
-    })?;
+fn init_logging() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")),
+        )
+        .with_writer(io::stderr)
+        .with_ansi(io::stderr().is_terminal())
+        .without_time()
+        .with_target(false)
+        .init();
+}
 
+async fn run(model: String, prompt: Option<String>) -> Result<TurnExitReason, Box<dyn Error>> {
+    let core = Core::new(GenaiAdapter::new()?);
+    if let Some(prompt) = prompt {
+        return run_prompt(&core, TurnRequest { model, prompt }).await;
+    }
+    tui::run(&core, model).await?;
+    Ok(TurnExitReason::Completed)
+}
+
+async fn run_prompt(core: &Core, request: TurnRequest) -> Result<TurnExitReason, Box<dyn Error>> {
     let stdout = io::stdout();
     let stderr = anstream::stderr();
     let shared_terminal = stdout.is_terminal() && stderr.is_terminal();
+    run_prompt_with_io(
+        core,
+        request,
+        stdout,
+        stderr,
+        shared_terminal,
+        tokio::signal::ctrl_c(),
+    )
+    .await
+}
+
+async fn run_prompt_with_io(
+    core: &Core,
+    request: TurnRequest,
+    stdout: impl Write,
+    stderr: impl Write,
+    shared_terminal: bool,
+    interrupt: impl Future<Output = io::Result<()>>,
+) -> Result<TurnExitReason, Box<dyn Error>> {
+    let mut events = core.subscribe();
+    let turn_id = core.take_turn(request)?;
+
     let mut answer = Output::new(stdout, Style::new());
     let mut thinking = Output::new(stderr, AnsiColor::BrightBlack.on_default());
-    let interrupt = tokio::signal::ctrl_c();
     tokio::pin!(interrupt);
     let mut interrupted = false;
 

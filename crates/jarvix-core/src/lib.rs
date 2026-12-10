@@ -6,8 +6,11 @@ use std::sync::{Arc, Mutex};
 use thiserror::Error;
 use tokio::{runtime::Handle, sync::broadcast};
 
-pub use model::{ModelAdapter, ModelError, ModelEvent, ModelRequest, ModelStream};
-pub use turn::{TurnEvent, TurnEventKind, TurnExitReason, TurnId};
+pub use model::{
+    AssistantContent, AssistantMessage, Message, ModelAdapter, ModelError, ModelEvent,
+    ModelRequest, ModelStream, TextContent, ThinkingContent, UserContent, UserMessage,
+};
+pub use turn::{TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest};
 
 use crate::turn::Turn;
 
@@ -28,7 +31,14 @@ pub enum TakeTurnError {
 pub struct Core {
     adapter: Arc<dyn ModelAdapter>,
     events: broadcast::Sender<TurnEvent>,
-    latest: Mutex<Option<Arc<Turn>>>,
+    state: Arc<Mutex<CoreState>>,
+}
+
+#[derive(Default)]
+struct CoreState {
+    history: Vec<Message>,
+    active_turn: Option<Arc<Turn>>,
+    last_turn_id: u64,
 }
 
 impl Core {
@@ -37,7 +47,7 @@ impl Core {
         Self {
             adapter: Arc::new(adapter),
             events,
-            latest: Mutex::new(None),
+            state: Arc::default(),
         }
     }
 
@@ -45,7 +55,7 @@ impl Core {
         self.events.subscribe()
     }
 
-    pub fn take_turn(&self, request: ModelRequest) -> Result<TurnId, TakeTurnError> {
+    pub fn take_turn(&self, request: TurnRequest) -> Result<TurnId, TakeTurnError> {
         if request.prompt.trim().is_empty() {
             return Err(TakeTurnError::EmptyPrompt);
         }
@@ -54,37 +64,66 @@ impl Core {
         }
 
         let runtime = Handle::try_current().map_err(|_| TakeTurnError::NoRuntime)?;
-        let mut latest = self.latest.lock().expect("core state lock poisoned");
-        let id = match latest.as_ref() {
-            Some(turn) if turn.is_running() => return Err(TakeTurnError::Busy),
-            Some(turn) => TurnId(turn.id.0 + 1),
-            None => TurnId(1),
+        let mut state = self.state.lock().expect("core state lock poisoned");
+        if state.active_turn.is_some() {
+            return Err(TakeTurnError::Busy);
+        }
+
+        let user_message = Message::User(UserMessage::text(request.prompt));
+        let mut messages = state.history.clone();
+        messages.push(user_message.clone());
+        let request = ModelRequest {
+            model: request.model,
+            messages,
         };
 
+        state.last_turn_id += 1;
+        let id = TurnId(state.last_turn_id);
         let turn = Arc::new(Turn::new(id, self.events.clone()));
-        *latest = Some(Arc::clone(&turn));
+        state.active_turn = Some(Arc::clone(&turn));
         turn.start();
+        drop(state);
+
         let adapter = Arc::clone(&self.adapter);
+        let state = Arc::clone(&self.state);
         runtime.spawn(async move {
-            turn.run(adapter.as_ref(), request).await;
+            let (reason, assistant) = turn.run(adapter.as_ref(), request).await;
+            let mut state = state.lock().expect("core state lock poisoned");
+            let reason = if turn.is_cancelled() {
+                TurnExitReason::Cancelled
+            } else {
+                reason
+            };
+            if reason == TurnExitReason::Completed
+                && let Some(assistant) = assistant
+                && assistant.has_text()
+            {
+                state
+                    .history
+                    .extend([user_message, Message::Assistant(assistant)]);
+            }
+            state.active_turn = None;
+            turn.finish(reason);
         });
 
         Ok(id)
     }
 
     pub fn cancel_turn(&self, id: TurnId) -> bool {
-        self.latest
-            .lock()
-            .expect("core state lock poisoned")
-            .as_ref()
-            .filter(|turn| turn.id == id)
-            .is_some_and(|turn| turn.cancel_if_running())
+        let state = self.state.lock().expect("core state lock poisoned");
+        let Some(turn) = state.active_turn.as_ref().filter(|turn| turn.id == id) else {
+            return false;
+        };
+        turn.cancel();
+        true
     }
 }
 
 impl Drop for Core {
     fn drop(&mut self) {
-        if let Ok(Some(turn)) = self.latest.get_mut() {
+        if let Ok(state) = self.state.lock()
+            && let Some(turn) = &state.active_turn
+        {
             turn.cancel();
         }
     }
