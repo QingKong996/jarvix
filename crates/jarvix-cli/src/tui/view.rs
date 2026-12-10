@@ -200,6 +200,7 @@ fn render_status(
             let label = match activity {
                 Activity::Waiting => "· Waiting…",
                 Activity::Thinking => "· Thinking…",
+                Activity::RunningTool => "· Running…",
                 Activity::Streaming => "· Generating…",
             };
             Line::styled(label, theme::muted())

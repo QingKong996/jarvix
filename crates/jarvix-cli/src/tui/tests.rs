@@ -8,15 +8,18 @@ use ratatui::{
     buffer::Buffer,
     layout::Position,
     style::{Color, Modifier},
+    text::Span,
     widgets::ScrollDirection,
 };
+use serde_json::json;
 use termina::event::{KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseEventKind};
 
 use super::{
     composer,
-    state::{Activity, Chat, Exchange, ExchangeItem, KeyAction, Status},
-    view,
+    state::{Activity, Chat, Exchange, ExchangeItem, KeyAction, Status, ToolCard, ToolCardStatus},
+    transcript, view,
 };
+use crate::shell::{EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL};
 
 const SETTLE: Duration = Duration::from_secs(1);
 
@@ -394,12 +397,131 @@ fn renders_monochrome_hierarchy_for_prompt_thinking_reply_and_error() {
     assert_eq!(buffer[(area.left() + 2, composer_top + 1)].bg, Color::Reset);
 }
 
+#[test]
+fn tool_cards_differentiate_tools_cap_output_and_copy_clean_text() {
+    let core = Core::new(PendingAdapter);
+    let mut chat = Chat::new("test-model".into());
+
+    let mut exec_card = ToolCard::from_call(
+        "c1".into(),
+        EXEC_COMMAND_TOOL,
+        &json!({
+            "command": "cargo test",
+            "working_dir": "/repo",
+            "timeout_ms": 5000
+        }),
+    );
+    exec_card.output = (1..=14).map(|n| format!("line-{n}\n")).collect();
+    exec_card.status = super::state::ToolCardStatus::Finished {
+        summary: "exit 1".into(),
+        is_error: true,
+    };
+
+    let mut stdin_card = ToolCard::from_call(
+        "c2".into(),
+        WRITE_STDIN_TOOL,
+        &json!({
+            "session_id": 1,
+            "input": "\x03",
+            "timeout_ms": 5000
+        }),
+    );
+    stdin_card.output = "interrupted_payload\n".into();
+
+    chat.view.exchanges.push(Exchange {
+        prompt: "Run checks".into(),
+        items: vec![
+            ExchangeItem::ToolCall(exec_card),
+            ExchangeItem::ToolCall(stdin_card),
+        ],
+        ..Exchange::default()
+    });
+
+    let mut terminal = Terminal::new(TestBackend::new(72, 34)).unwrap();
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let rows: Vec<_> = (0..buffer.area.bottom())
+        .map(|y| row_text(buffer, y))
+        .collect();
+
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("╭─ $ shell") && r.contains("exit 1"))
+    );
+    assert!(rows.iter().any(|r| r.contains("… 4 lines omitted")));
+    assert!(!rows.iter().any(|r| r.contains("line-4")));
+    assert!(rows.iter().any(|r| r.contains("line-5")));
+    assert!(rows.iter().any(|r| r.contains("line-14")));
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("┌─ ↪ session #1") && r.contains("running…"))
+    );
+    assert!(rows.iter().any(|r| r.contains("^C")));
+
+    // Selecting inside a bordered tool card must copy raw output without box borders.
+    let payload_row = find_row(buffer, "interrupted_payload").unwrap();
+    let start_col = (buffer.area.left()..buffer.area.right())
+        .find(|&x| buffer[(x, payload_row)].symbol() == "i")
+        .unwrap();
+    let end_col = start_col + "interrupted_payload".len() as u16 - 1;
+    for (kind, column) in [
+        (MouseEventKind::Down(MouseButton::Left), start_col),
+        (MouseEventKind::Drag(MouseButton::Left), end_col),
+        (MouseEventKind::Up(MouseButton::Left), end_col),
+    ] {
+        assert!(chat.view.handle_mouse(MouseEvent {
+            kind,
+            column,
+            row: payload_row,
+            modifiers: Modifiers::NONE,
+        }));
+    }
+    let copy = KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL);
+    assert!(
+        matches!(chat.handle_key(copy, &core), KeyAction::Copy(text) if text == "interrupted_payload")
+    );
+
+    // Narrow viewports degrade cards gracefully without clipping border corners past width.
+    terminal.backend_mut().resize(6, 10);
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    let narrow = terminal.backend().buffer();
+    let narrow_rows: Vec<_> = (0..narrow.area.bottom())
+        .map(|y| row_text(narrow, y))
+        .collect();
+    assert!(narrow_rows.iter().any(|r| r.contains("…")));
+}
+
 fn printable_text() -> impl Strategy<Value = String> {
     "[a-zA-Z0-9 \u{4e00}-\u{9fff}.,!?-]{0,40}"
 }
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
+
+    #[test]
+    fn truncate_to_width_never_exceeds_target_cell_width(
+        text in printable_text(),
+        max_width in 0usize..64,
+    ) {
+        let out = transcript::truncate_to_width(&text, max_width);
+        let original_width = Span::raw(text.as_str()).width();
+        let truncated_width = Span::raw(out.as_str()).width();
+
+        prop_assert!(truncated_width <= max_width);
+        if original_width <= max_width {
+            prop_assert_eq!(out, text);
+        } else if max_width == 0 {
+            prop_assert!(out.is_empty());
+        } else {
+            let prefix = out.strip_suffix('…');
+            prop_assert!(prefix.is_some());
+            prop_assert!(text.starts_with(prefix.unwrap()));
+        }
+    }
 
     #[test]
     fn composer_height_respects_bounds_and_is_monotonic(
@@ -422,6 +544,87 @@ proptest! {
         let h2 = composer::height(&editor, width, max_height);
         prop_assert!(h1 <= h2);
         prop_assert!(h2 <= max_height);
+    }
+
+    #[test]
+    fn tool_card_rendering_preserves_alignment_and_output_cap_for_arbitrary_inputs(
+        is_stdin in any::<bool>(),
+        cmd in printable_text(),
+        cwd in printable_text(),
+        line_count in 0usize..=20,
+        width in 1u16..100,
+        height in 1u16..40,
+    ) {
+        let mut card = if is_stdin {
+            ToolCard::from_call(
+                "c1".into(),
+                WRITE_STDIN_TOOL,
+                &json!({"session_id": 1, "input": cmd, "timeout_ms": 1000}),
+            )
+        } else {
+            ToolCard::from_call(
+                "c1".into(),
+                EXEC_COMMAND_TOOL,
+                &json!({"command": cmd, "working_dir": cwd, "timeout_ms": 1000}),
+            )
+        };
+        card.output = (0..line_count).map(|i| format!("L{i}\n")).collect();
+        card.status = ToolCardStatus::Finished {
+            summary: "exit 0".into(),
+            is_error: false,
+        };
+
+        let mut chat = Chat::new("test-model".into());
+        chat.view.exchanges.push(Exchange {
+            prompt: "p".into(),
+            items: vec![ExchangeItem::ToolCall(card)],
+            ..Exchange::default()
+        });
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| view::render(frame, &mut chat, SETTLE))
+            .unwrap();
+
+        if width >= 36 && height >= 24 && line_count > 10 {
+            let area = chat.view.transcript.area;
+            let buffer = terminal.backend().buffer();
+            let rows: Vec<_> = (area.top()..area.bottom())
+                .map(|y| row_text(buffer, y))
+                .collect();
+            let omitted = line_count - 10;
+            let expected_notice = if omitted == 1 {
+                "… 1 line omitted".to_owned()
+            } else {
+                format!("… {omitted} lines omitted")
+            };
+            prop_assert!(
+                rows.iter().any(|r| r.contains(&expected_notice)),
+                "expected {expected_notice:?} in rows: {rows:?}",
+            );
+            let last_line = format!("L{}", line_count - 1);
+            prop_assert!(rows.iter().any(|r| r.contains(&last_line)));
+            prop_assert!(!rows.iter().any(|r| r.contains("│ L0 ")));
+
+            let (tl, tr, bl, br) = if is_stdin {
+                ("┌", "┐", "└", "┘")
+            } else {
+                ("╭", "╮", "╰", "╯")
+            };
+            let top_y = (area.top()..area.bottom()).find(|&y| {
+                buffer[(area.left(), y)].symbol() == tl
+            });
+            let bottom_y = (area.top()..area.bottom()).find(|&y| {
+                buffer[(area.left(), y)].symbol() == bl
+            });
+            prop_assert!(top_y.is_some());
+            prop_assert!(bottom_y.is_some());
+            let top_right = (area.left()..area.right())
+                .rfind(|&x| buffer[(x, top_y.unwrap())].symbol() == tr);
+            let bottom_right = (area.left()..area.right())
+                .rfind(|&x| buffer[(x, bottom_y.unwrap())].symbol() == br);
+            prop_assert!(top_right.is_some());
+            prop_assert_eq!(top_right, bottom_right);
+        }
     }
 
     #[test]

@@ -89,3 +89,30 @@ pub(super) fn scrollbar_track() -> Style {
 pub(super) fn scrollbar_thumb() -> Style {
     Style::new().fg(INK_MUTED)
 }
+
+pub(super) fn card_border(is_error: bool) -> Style {
+    Style::new().fg(if is_error { RAIL_ERROR } else { BORDER })
+}
+
+pub(super) fn card_divider() -> Style {
+    Style::new().fg(RULE)
+}
+
+pub(super) fn card_badge(is_error: bool) -> Style {
+    let style = Style::new().fg(INK_STRONG);
+    if is_error {
+        style.add_modifier(Modifier::BOLD)
+    } else {
+        style
+    }
+}
+
+pub(super) fn card_status(running: bool, is_error: bool) -> Style {
+    if is_error {
+        error_title()
+    } else if running {
+        muted()
+    } else {
+        dim()
+    }
+}
