@@ -8,24 +8,56 @@ use std::{
 use ::genai::{
     ModelIden, ServiceTarget,
     adapter::AdapterKind,
-    chat::{ChatStreamEvent, StreamChunk},
+    chat::{ChatStreamEvent, ContentPart, MessageContent, StopReason, StreamChunk, StreamEnd},
     resolver::{AuthData, Endpoint},
 };
-use jarvix_core::{Core, ModelRequest, TurnEventKind, TurnExitReason};
+use futures_util::{StreamExt, stream};
+use jarvix_core::{
+    AssistantContent, AssistantMessage, Core, Message, ModelEvent, TextContent, ThinkingContent,
+    TurnEventKind, TurnExitReason, TurnRequest,
+};
+use proptest::prelude::*;
 use serde_json::{Value, json};
 
-use super::{GenaiAdapter, model_event};
+use super::{GenaiAdapter, model_events, to_chat_message};
 
-#[test]
-fn keeps_transport_frames_and_provider_error_details_in_the_adapter() {
-    for frame in [
-        ChatStreamEvent::Start,
-        ChatStreamEvent::Heartbeat,
-        ChatStreamEvent::ThoughtSignatureChunk(StreamChunk {
+#[tokio::test]
+async fn keeps_transport_frames_and_provider_error_details_in_the_adapter() {
+    let events: Vec<_> = model_events(stream::iter([
+        Ok(ChatStreamEvent::Start),
+        Ok(ChatStreamEvent::Heartbeat),
+        Ok(ChatStreamEvent::ThoughtSignatureChunk(StreamChunk {
             content: "opaque signature".into(),
-        }),
+        })),
+    ]))
+    .collect()
+    .await;
+    assert!(events.is_empty());
+
+    for (stop_reason, expected) in [
+        (
+            Some(StopReason::MaxTokens("length".into())),
+            "output token limit reached",
+        ),
+        (
+            Some(StopReason::ContentFilter("safety".into())),
+            "response filtered by the model provider",
+        ),
+        (
+            Some(StopReason::Other("mystery".into())),
+            "model stopped for an unknown reason",
+        ),
+        (None, "model stream ended without a stop reason"),
     ] {
-        assert!(model_event(Ok(frame)).is_none());
+        let end = StreamEnd {
+            captured_stop_reason: stop_reason,
+            ..StreamEnd::default()
+        };
+        let events: Vec<_> = model_events(stream::iter([Ok(ChatStreamEvent::End(end))]))
+            .collect()
+            .await;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].as_ref().unwrap_err().0, expected);
     }
 
     let error = super::model_error(::genai::Error::ChatResponse {
@@ -36,10 +68,105 @@ fn keeps_transport_frames_and_provider_error_details_in_the_adapter() {
 }
 
 #[tokio::test]
-async fn broadcasts_jarvix_events_from_a_genai_response() {
+async fn preserves_signed_thinking_blocks_and_stream_fallbacks_across_adapter_boundaries() {
+    let end = StreamEnd {
+        captured_stop_reason: Some(StopReason::Completed("end_turn".into())),
+        captured_content: Some(MessageContent::from_parts(vec![
+            ContentPart::ThoughtSignature("sig-1".into()),
+            ContentPart::ReasoningContent("Plan".into()),
+            ContentPart::Text("Answer".into()),
+        ])),
+        captured_reasoning_content: Some("Plan".into()),
+        ..StreamEnd::default()
+    };
+
+    let events: Vec<_> = model_events(stream::iter([
+        Ok(ChatStreamEvent::ReasoningChunk(StreamChunk {
+            content: "Plan".into(),
+        })),
+        Ok(ChatStreamEvent::Chunk(StreamChunk {
+            content: "Answer".into(),
+        })),
+        Ok(ChatStreamEvent::End(end)),
+    ]))
+    .map(Result::unwrap)
+    .collect()
+    .await;
+
+    let expected_assistant = AssistantMessage {
+        content: vec![
+            AssistantContent::Thinking(ThinkingContent {
+                text: Some("Plan".into()),
+                signature: Some("sig-1".into()),
+            }),
+            AssistantContent::Text(TextContent {
+                text: "Answer".into(),
+            }),
+        ],
+    };
+    assert_eq!(
+        events,
+        vec![
+            ModelEvent::ThinkingDelta("Plan".into()),
+            ModelEvent::TextDelta("Answer".into()),
+            ModelEvent::Completed(expected_assistant.clone()),
+        ],
+    );
+
+    let message = to_chat_message(Message::Assistant(expected_assistant));
+    let parts = message.content.parts();
+    assert!(matches!(&parts[0], ContentPart::ThoughtSignature(sig) if sig == "sig-1"));
+    assert!(matches!(&parts[1], ContentPart::ReasoningContent(text) if text == "Plan"));
+    assert!(matches!(&parts[2], ContentPart::Text(text) if text == "Answer"));
+
+    let gemini_end = StreamEnd {
+        captured_stop_reason: Some(StopReason::Completed("STOP".into())),
+        captured_content: Some(MessageContent::from_parts(vec![
+            ContentPart::ThoughtSignature("gem-sig".into()),
+        ])),
+        captured_reasoning_content: Some("Step 1. Step 2.".into()),
+        ..StreamEnd::default()
+    };
+    let events: Vec<_> = model_events(stream::iter([
+        Ok(ChatStreamEvent::ReasoningChunk(StreamChunk {
+            content: "Step 1.".into(),
+        })),
+        Ok(ChatStreamEvent::Chunk(StreamChunk {
+            content: "Result".into(),
+        })),
+        Ok(ChatStreamEvent::End(gemini_end)),
+    ]))
+    .map(Result::unwrap)
+    .collect()
+    .await;
+    assert_eq!(
+        events,
+        vec![
+            ModelEvent::ThinkingDelta("Step 1.".into()),
+            ModelEvent::TextDelta("Result".into()),
+            ModelEvent::ThinkingDelta(" Step 2.".into()),
+            ModelEvent::Completed(AssistantMessage {
+                content: vec![
+                    AssistantContent::Thinking(ThinkingContent {
+                        text: Some("Step 1. Step 2.".into()),
+                        signature: Some("gem-sig".into()),
+                    }),
+                    AssistantContent::Text(TextContent {
+                        text: "Result".into(),
+                    }),
+                ],
+            }),
+        ],
+    );
+}
+
+#[tokio::test]
+async fn streams_replies_and_sends_conversation_history_on_the_next_turn() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = Endpoint::from_owned(format!("http://{}/", listener.local_addr().unwrap()));
-    let server = thread::spawn(move || serve_reply(listener));
+    let server = thread::spawn(move || {
+        Ok::<_, io::Error>([serve_reply(&listener)?, serve_reply(&listener)?])
+    });
     let client = ::genai::Client::builder()
         .with_auth_resolver_fn(|_| Ok(Some(AuthData::from_single("test"))))
         .with_service_target_resolver_fn(move |mut target: ServiceTarget| {
@@ -48,34 +175,53 @@ async fn broadcasts_jarvix_events_from_a_genai_response() {
         })
         .build()
         .unwrap();
-    let core = Core::new(GenaiAdapter { client });
+    let core = Core::new(GenaiAdapter::from(client));
     let mut subscriber = core.subscribe();
-    let id = core
-        .take_turn(ModelRequest {
-            model: "deepseek::deepseek-chat".into(),
-            prompt: "Say hello".into(),
-        })
-        .unwrap();
+    for prompt in ["Say hello", "Say it again"] {
+        let id = core
+            .take_turn(TurnRequest {
+                model: "deepseek::deepseek-chat".into(),
+                prompt: prompt.into(),
+            })
+            .unwrap();
 
-    let expected = [
-        TurnEventKind::Started,
-        TurnEventKind::ThinkingDelta("Greeting".into()),
-        TurnEventKind::TextDelta("Hello".into()),
-        TurnEventKind::TextDelta(" world".into()),
-        TurnEventKind::Exited(TurnExitReason::Completed),
-    ];
-    for expected in expected {
-        let event = subscriber.recv().await.unwrap();
-        assert_eq!(event.turn_id, id);
-        assert_eq!(event.kind, expected);
+        let expected = [
+            TurnEventKind::Started,
+            TurnEventKind::ThinkingDelta("Greeting".into()),
+            TurnEventKind::TextDelta("Hello".into()),
+            TurnEventKind::TextDelta(" world".into()),
+            TurnEventKind::Exited(TurnExitReason::Completed),
+        ];
+        for expected in expected {
+            let event = subscriber.recv().await.unwrap();
+            assert_eq!(event.turn_id, id);
+            assert_eq!(event.kind, expected);
+        }
     }
 
-    let request = server.join().unwrap().unwrap();
-    assert_eq!(request["messages"][0]["role"], "user");
-    assert_eq!(request["messages"][0]["content"], "Say hello");
+    let [first, second] = server.join().unwrap().unwrap();
+    assert_eq!(
+        first["messages"],
+        json!([{"role": "user", "content": "Say hello"}]),
+    );
+    assert_eq!(
+        second["messages"],
+        json!([
+            {"role": "user", "content": "Say hello"},
+            {"role": "assistant", "content": "Hello world", "reasoning_content": "Greeting"},
+            {"role": "user", "content": "Say it again"},
+        ]),
+    );
 }
 
-fn serve_reply(listener: TcpListener) -> io::Result<Value> {
+fn serve_reply(listener: &TcpListener) -> io::Result<Value> {
+    let response = concat!(
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Greeting\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\" world\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n",
+    );
     let (mut socket, _) = listener.accept()?;
     socket.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(&mut socket);
@@ -94,17 +240,126 @@ fn serve_reply(listener: TcpListener) -> io::Result<Value> {
     let mut request = vec![0; content_length];
     reader.read_exact(&mut request)?;
 
-    let response = concat!(
-        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Greeting\"}}]}\n\n",
-        "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n",
-        "data: {\"choices\":[{\"delta\":{\"content\":\" world\"}}]}\n\n",
-        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
-        "data: [DONE]\n\n",
-    );
     write!(
         socket,
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
         response.len(),
     )?;
     Ok(serde_json::from_slice(&request).expect("valid request JSON"))
+}
+
+fn non_empty_string() -> impl Strategy<Value = String> {
+    "[^\0]{1,24}"
+}
+
+fn assistant_content_strategy() -> impl Strategy<Value = AssistantContent> {
+    prop_oneof![
+        (non_empty_string(), non_empty_string()).prop_map(|(text, signature)| {
+            AssistantContent::Thinking(ThinkingContent {
+                text: Some(text),
+                signature: Some(signature),
+            })
+        }),
+        non_empty_string().prop_map(|text| {
+            AssistantContent::Thinking(ThinkingContent {
+                text: Some(text),
+                signature: None,
+            })
+        }),
+        non_empty_string().prop_map(|text| AssistantContent::Text(TextContent { text })),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    #[test]
+    fn assistant_message_roundtrips_through_genai_content_parts(
+        content in prop::collection::vec(assistant_content_strategy(), 0..=8),
+    ) {
+        let original = AssistantMessage { content };
+        let chat_message = to_chat_message(Message::Assistant(original.clone()));
+        let end = StreamEnd {
+            captured_stop_reason: Some(StopReason::Completed("stop".into())),
+            captured_content: Some(chat_message.content),
+            ..StreamEnd::default()
+        };
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let events: Vec<_> = runtime.block_on(async {
+            model_events(stream::iter([Ok(ChatStreamEvent::End(end))]))
+                .map(Result::unwrap)
+                .collect()
+                .await
+        });
+
+        prop_assert_eq!(events, vec![ModelEvent::Completed(original)]);
+    }
+
+    #[test]
+    fn reasoning_stream_and_tail_reconstruct_full_reasoning_across_arbitrary_chunk_splits(
+        full_reasoning in ".{1,80}",
+        cuts in prop::collection::vec(0usize..=80, 1..=6),
+    ) {
+        let char_boundaries: Vec<usize> = full_reasoning
+            .char_indices()
+            .map(|(idx, _)| idx)
+            .chain(std::iter::once(full_reasoning.len()))
+            .collect();
+        let mut split_points: Vec<usize> = cuts
+            .into_iter()
+            .map(|raw| char_boundaries[raw % char_boundaries.len()])
+            .collect();
+        split_points.sort_unstable();
+        split_points.dedup();
+
+        let mut chunks = Vec::new();
+        let mut prev = 0;
+        for boundary in split_points {
+            if boundary > prev {
+                chunks.push(Ok(ChatStreamEvent::ReasoningChunk(StreamChunk {
+                    content: full_reasoning[prev..boundary].to_owned(),
+                })));
+                prev = boundary;
+            }
+        }
+        chunks.push(Ok(ChatStreamEvent::End(StreamEnd {
+            captured_stop_reason: Some(StopReason::Completed("stop".into())),
+            captured_reasoning_content: Some(full_reasoning.clone()),
+            ..StreamEnd::default()
+        })));
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let events: Vec<_> = runtime.block_on(async {
+            model_events(stream::iter(chunks))
+                .map(Result::unwrap)
+                .collect()
+                .await
+        });
+
+        let mut reassembled = String::new();
+        let mut completed = None;
+        for event in events {
+            match event {
+                ModelEvent::ThinkingDelta(delta) => reassembled.push_str(&delta),
+                ModelEvent::Completed(message) => completed = Some(message),
+                ModelEvent::TextDelta(_) => prop_assert!(false, "unexpected text delta"),
+            }
+        }
+
+        prop_assert_eq!(&reassembled, &full_reasoning);
+        prop_assert_eq!(
+            completed,
+            Some(AssistantMessage {
+                content: vec![AssistantContent::Thinking(ThinkingContent {
+                    text: Some(full_reasoning),
+                    signature: None,
+                })],
+            }),
+        );
+    }
 }

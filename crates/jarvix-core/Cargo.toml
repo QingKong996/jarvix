@@ -11,3 +11,6 @@ futures-util = { workspace = true }
 thiserror = "2"
 tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 tokio-util = "0.7"
+
+[dev-dependencies]
+proptest = { workspace = true }
