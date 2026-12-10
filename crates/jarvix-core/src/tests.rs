@@ -1,4 +1,6 @@
+use futures_util::future::BoxFuture;
 use proptest::prelude::*;
+use serde_json::json;
 
 use super::*;
 
@@ -175,6 +177,194 @@ async fn keeps_thinking_and_signatures_in_conversation_history() {
     );
 }
 
+struct EchoTool;
+
+impl Tool for EchoTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "echo".into(),
+            description: "Echo input".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": { "text": { "type": "string" } },
+                "required": ["text"]
+            }),
+        }
+    }
+
+    fn execute<'a>(
+        &'a self,
+        arguments: serde_json::Value,
+        context: ToolContext,
+    ) -> BoxFuture<'a, ToolExecution> {
+        Box::pin(async move {
+            let text = arguments
+                .get("text")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+                .to_owned();
+            context.emit_output(format!("{text}\n"));
+            ToolExecution {
+                output: text,
+                summary: "ok".into(),
+                is_error: false,
+            }
+        })
+    }
+}
+
+struct ToolLoopAdapter {
+    seen: Arc<Mutex<Vec<ModelRequest>>>,
+    fail_second_step: bool,
+}
+
+impl ModelAdapter for ToolLoopAdapter {
+    fn stream(&self, request: ModelRequest) -> ModelStream<'_> {
+        let step = {
+            let mut seen = self.seen.lock().unwrap();
+            seen.push(request);
+            seen.len()
+        };
+        let events = match step {
+            1 => vec![Ok(ModelEvent::Completed(AssistantMessage {
+                content: vec![
+                    AssistantContent::ToolCall(ToolCallContent {
+                        call_id: "call-1".into(),
+                        name: "echo".into(),
+                        arguments: json!({"text": "ping"}),
+                    }),
+                    AssistantContent::ToolCall(ToolCallContent {
+                        call_id: "call-2".into(),
+                        name: "missing".into(),
+                        arguments: json!({}),
+                    }),
+                ],
+            }))],
+            2 if self.fail_second_step => vec![Err(ModelError("transient error".into()))],
+            _ => vec![
+                Ok(ModelEvent::TextDelta("done".into())),
+                Ok(ModelEvent::Completed(AssistantMessage {
+                    content: vec![AssistantContent::Text(TextContent {
+                        text: "done".into(),
+                    })],
+                })),
+            ],
+        };
+        Box::pin(futures_util::stream::iter(events))
+    }
+}
+
+#[tokio::test]
+async fn runs_tool_calls_streams_output_and_keeps_completed_steps_on_failure() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let core = Core::new(ToolLoopAdapter {
+        seen: Arc::clone(&seen),
+        fail_second_step: true,
+    })
+    .with_system("env context")
+    .with_tool(EchoTool);
+    let mut events = core.subscribe();
+
+    let first_id = core
+        .take_turn(TurnRequest {
+            prompt: "run echo".into(),
+            model: "test-model".into(),
+        })
+        .unwrap();
+
+    let mut received = Vec::new();
+    loop {
+        let event = events.recv().await.unwrap();
+        if event.turn_id == first_id {
+            let done = matches!(event.kind, TurnEventKind::Exited(_));
+            received.push(event.kind);
+            if done {
+                break;
+            }
+        }
+    }
+
+    assert_eq!(
+        received,
+        vec![
+            TurnEventKind::Started,
+            TurnEventKind::ToolCallStarted {
+                call_id: "call-1".into(),
+                name: "echo".into(),
+                arguments: json!({"text": "ping"}),
+            },
+            TurnEventKind::ToolCallOutput {
+                call_id: "call-1".into(),
+                delta: "ping\n".into(),
+            },
+            TurnEventKind::ToolCallFinished {
+                call_id: "call-1".into(),
+                summary: "ok".into(),
+                is_error: false,
+            },
+            TurnEventKind::ToolCallStarted {
+                call_id: "call-2".into(),
+                name: "missing".into(),
+                arguments: json!({}),
+            },
+            TurnEventKind::ToolCallFinished {
+                call_id: "call-2".into(),
+                summary: "unknown tool: missing".into(),
+                is_error: true,
+            },
+            TurnEventKind::Exited(TurnExitReason::Failed("transient error".into())),
+        ],
+    );
+
+    let second_id = core
+        .take_turn(TurnRequest {
+            prompt: "continue".into(),
+            model: "test-model".into(),
+        })
+        .unwrap();
+    loop {
+        let event = events.recv().await.unwrap();
+        if event.turn_id == second_id && matches!(event.kind, TurnEventKind::Exited(_)) {
+            assert_eq!(event.kind, TurnEventKind::Exited(TurnExitReason::Completed));
+            break;
+        }
+    }
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    assert_eq!(seen[0].system.as_deref(), Some("env context"));
+    assert_eq!(seen[0].tools.len(), 1);
+    assert_eq!(seen[0].tools[0].name, "echo");
+    assert_eq!(
+        seen[2].messages,
+        vec![
+            Message::User(UserMessage::text("run echo")),
+            Message::Assistant(AssistantMessage {
+                content: vec![
+                    AssistantContent::ToolCall(ToolCallContent {
+                        call_id: "call-1".into(),
+                        name: "echo".into(),
+                        arguments: json!({"text": "ping"}),
+                    }),
+                    AssistantContent::ToolCall(ToolCallContent {
+                        call_id: "call-2".into(),
+                        name: "missing".into(),
+                        arguments: json!({}),
+                    }),
+                ],
+            }),
+            Message::ToolResult(ToolResultMessage::text("call-1", "echo", "ping", false)),
+            Message::ToolResult(ToolResultMessage::text(
+                "call-2",
+                "missing",
+                "unknown tool: missing",
+                true,
+            )),
+            Message::User(UserMessage::text("continue")),
+        ],
+    );
+}
+
 #[tokio::test]
 async fn rejects_empty_requests_and_skips_history_for_textless_replies() {
     struct ThinkingOnlyAdapter {
@@ -237,11 +427,169 @@ async fn rejects_empty_requests_and_skips_history_for_textless_replies() {
     assert_eq!(seen[1], vec![Message::User(UserMessage::text("second"))]);
 }
 
+#[tokio::test]
+async fn cancelling_mid_tool_batch_keeps_prior_completed_steps_and_drops_unpaired_calls() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Notify;
+
+    struct BlockingTool {
+        started: Arc<Notify>,
+        runs: Arc<AtomicUsize>,
+    }
+
+    impl Tool for BlockingTool {
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition {
+                name: "block".into(),
+                description: "Blocks until cancelled".into(),
+                parameters: json!({"type": "object"}),
+            }
+        }
+
+        fn execute<'a>(
+            &'a self,
+            _arguments: serde_json::Value,
+            context: ToolContext,
+        ) -> BoxFuture<'a, ToolExecution> {
+            Box::pin(async move {
+                self.runs.fetch_add(1, Ordering::SeqCst);
+                self.started.notify_one();
+                context.cancellation().cancelled().await;
+                ToolExecution {
+                    output: "cancelled".into(),
+                    summary: "cancelled".into(),
+                    is_error: true,
+                }
+            })
+        }
+    }
+
+    struct TwoStepToolAdapter {
+        seen: Arc<Mutex<Vec<Vec<Message>>>>,
+    }
+
+    impl ModelAdapter for TwoStepToolAdapter {
+        fn stream(&self, request: ModelRequest) -> ModelStream<'_> {
+            let step = {
+                let mut seen = self.seen.lock().unwrap();
+                seen.push(request.messages);
+                seen.len()
+            };
+            let event = match step {
+                1 => ModelEvent::Completed(AssistantMessage {
+                    content: vec![AssistantContent::ToolCall(ToolCallContent {
+                        call_id: "step1-call".into(),
+                        name: "echo".into(),
+                        arguments: json!({"text": "ok"}),
+                    })],
+                }),
+                2 => ModelEvent::Completed(AssistantMessage {
+                    content: vec![
+                        AssistantContent::ToolCall(ToolCallContent {
+                            call_id: "step2-block".into(),
+                            name: "block".into(),
+                            arguments: json!({}),
+                        }),
+                        AssistantContent::ToolCall(ToolCallContent {
+                            call_id: "step2-never".into(),
+                            name: "echo".into(),
+                            arguments: json!({"text": "must not run"}),
+                        }),
+                    ],
+                }),
+                _ => ModelEvent::Completed(AssistantMessage {
+                    content: vec![AssistantContent::Text(TextContent {
+                        text: "recovered".into(),
+                    })],
+                }),
+            };
+            Box::pin(futures_util::stream::iter([Ok(event)]))
+        }
+    }
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let block_started = Arc::new(Notify::new());
+    let block_runs = Arc::new(AtomicUsize::new(0));
+    let core = Core::new(TwoStepToolAdapter {
+        seen: Arc::clone(&seen),
+    })
+    .with_tool(EchoTool)
+    .with_tool(BlockingTool {
+        started: Arc::clone(&block_started),
+        runs: Arc::clone(&block_runs),
+    });
+    let mut events = core.subscribe();
+
+    let first_id = core
+        .take_turn(TurnRequest {
+            prompt: "start".into(),
+            model: "test-model".into(),
+        })
+        .unwrap();
+    block_started.notified().await;
+    assert!(core.cancel_turn(first_id));
+
+    let mut received = Vec::new();
+    loop {
+        let event = events.recv().await.unwrap();
+        if event.turn_id == first_id {
+            let done = matches!(event.kind, TurnEventKind::Exited(_));
+            received.push(event.kind);
+            if done {
+                break;
+            }
+        }
+    }
+    assert_eq!(block_runs.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        received.last(),
+        Some(&TurnEventKind::Exited(TurnExitReason::Cancelled)),
+    );
+    assert!(!received.iter().any(|kind| matches!(
+        kind,
+        TurnEventKind::ToolCallStarted { call_id, .. } if call_id == "step2-never"
+    )));
+
+    let second_id = core
+        .take_turn(TurnRequest {
+            prompt: "next".into(),
+            model: "test-model".into(),
+        })
+        .unwrap();
+    loop {
+        let event = events.recv().await.unwrap();
+        if event.turn_id == second_id && matches!(event.kind, TurnEventKind::Exited(_)) {
+            assert_eq!(event.kind, TurnEventKind::Exited(TurnExitReason::Completed));
+            break;
+        }
+    }
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    assert_eq!(
+        seen[2],
+        vec![
+            Message::User(UserMessage::text("start")),
+            Message::Assistant(AssistantMessage {
+                content: vec![AssistantContent::ToolCall(ToolCallContent {
+                    call_id: "step1-call".into(),
+                    name: "echo".into(),
+                    arguments: json!({"text": "ok"}),
+                })],
+            }),
+            Message::ToolResult(ToolResultMessage::text("step1-call", "echo", "ok", false)),
+            Message::User(UserMessage::text("next")),
+        ],
+    );
+}
+
 #[derive(Debug, Clone)]
 enum TurnOutcomeScript {
     Reply(String),
     ThinkingOnly(String),
     ImmediateFailure,
+    ToolThenReply { calls: Vec<String>, reply: String },
+    ToolThenFailure { calls: Vec<String> },
 }
 
 fn non_empty_text() -> impl Strategy<Value = String> {
@@ -253,6 +601,13 @@ fn turn_script_strategy() -> impl Strategy<Value = (String, TurnOutcomeScript)> 
         non_empty_text().prop_map(TurnOutcomeScript::Reply),
         non_empty_text().prop_map(TurnOutcomeScript::ThinkingOnly),
         Just(TurnOutcomeScript::ImmediateFailure),
+        (
+            prop::collection::vec(non_empty_text(), 1..=3),
+            non_empty_text(),
+        )
+            .prop_map(|(calls, reply)| TurnOutcomeScript::ToolThenReply { calls, reply }),
+        prop::collection::vec(non_empty_text(), 1..=3)
+            .prop_map(|calls| TurnOutcomeScript::ToolThenFailure { calls }),
     ];
     (non_empty_text(), outcome)
 }
@@ -261,26 +616,32 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
     #[test]
-    fn history_keeps_only_completed_turns_with_reply_text(
+    fn history_preserves_tool_call_pairing_and_turn_outcomes_for_arbitrary_scripts(
         scripts in prop::collection::vec(turn_script_strategy(), 1..=6),
     ) {
         struct ScriptedAdapter {
             turns: Mutex<Vec<TurnOutcomeScript>>,
+            active: Mutex<Option<TurnOutcomeScript>>,
             seen: Arc<Mutex<Vec<Vec<Message>>>>,
+            call_seq: Mutex<usize>,
         }
 
         impl ModelAdapter for ScriptedAdapter {
             fn stream(&self, request: ModelRequest) -> ModelStream<'_> {
+                let is_new_turn = matches!(request.messages.last(), Some(Message::User(_)));
                 self.seen.lock().unwrap().push(request.messages);
-                let next = {
+
+                let mut active = self.active.lock().unwrap();
+                if is_new_turn {
                     let mut turns = self.turns.lock().unwrap();
-                    if turns.is_empty() {
+                    *active = if turns.is_empty() {
                         None
                     } else {
                         Some(turns.remove(0))
-                    }
-                };
-                let events = match next {
+                    };
+                }
+
+                let events = match active.take() {
                     Some(TurnOutcomeScript::Reply(text)) => vec![
                         Ok(ModelEvent::TextDelta(text.clone())),
                         Ok(ModelEvent::Completed(AssistantMessage {
@@ -298,6 +659,38 @@ proptest! {
                     ],
                     Some(TurnOutcomeScript::ImmediateFailure) => {
                         vec![Err(ModelError("boom".into()))]
+                    }
+                    Some(TurnOutcomeScript::ToolThenReply { calls, reply }) => {
+                        let mut seq = self.call_seq.lock().unwrap();
+                        let content = calls
+                            .into_iter()
+                            .map(|arg| {
+                                *seq += 1;
+                                AssistantContent::ToolCall(ToolCallContent {
+                                    call_id: format!("c{}", *seq),
+                                    name: "echo".into(),
+                                    arguments: json!({"text": arg}),
+                                })
+                            })
+                            .collect();
+                        *active = Some(TurnOutcomeScript::Reply(reply));
+                        vec![Ok(ModelEvent::Completed(AssistantMessage { content }))]
+                    }
+                    Some(TurnOutcomeScript::ToolThenFailure { calls }) => {
+                        let mut seq = self.call_seq.lock().unwrap();
+                        let content = calls
+                            .into_iter()
+                            .map(|arg| {
+                                *seq += 1;
+                                AssistantContent::ToolCall(ToolCallContent {
+                                    call_id: format!("c{}", *seq),
+                                    name: "echo".into(),
+                                    arguments: json!({"text": arg}),
+                                })
+                            })
+                            .collect();
+                        *active = Some(TurnOutcomeScript::ImmediateFailure);
+                        vec![Ok(ModelEvent::Completed(AssistantMessage { content }))]
                     }
                     None => vec![Ok(ModelEvent::Completed(AssistantMessage {
                         content: vec![AssistantContent::Text(TextContent {
@@ -317,11 +710,15 @@ proptest! {
             let outcomes: Vec<_> = scripts.iter().map(|(_, outcome)| outcome.clone()).collect();
             let core = Core::new(ScriptedAdapter {
                 turns: Mutex::new(outcomes),
+                active: Mutex::new(None),
                 seen: Arc::clone(&seen),
-            });
+                call_seq: Mutex::new(0),
+            })
+            .with_tool(EchoTool);
             let mut events = core.subscribe();
 
             let mut expected = Vec::new();
+            let mut call_seq = 0_usize;
             for (prompt, outcome) in &scripts {
                 let id = core
                     .take_turn(TurnRequest {
@@ -329,19 +726,94 @@ proptest! {
                         model: "test-model".into(),
                     })
                     .unwrap();
+                let mut turn_events = Vec::new();
                 loop {
                     let event = events.recv().await.unwrap();
-                    if event.turn_id == id && matches!(event.kind, TurnEventKind::Exited(_)) {
-                        break;
+                    if event.turn_id == id {
+                        let done = matches!(event.kind, TurnEventKind::Exited(_));
+                        turn_events.push(event.kind);
+                        if done {
+                            break;
+                        }
                     }
                 }
-                if let TurnOutcomeScript::Reply(text) = outcome {
-                    expected.push(Message::User(UserMessage::text(prompt.clone())));
-                    expected.push(Message::Assistant(AssistantMessage {
-                        content: vec![AssistantContent::Text(TextContent {
-                            text: text.clone(),
-                        })],
-                    }));
+                assert_eq!(turn_events.first(), Some(&TurnEventKind::Started));
+                let mut started_calls = Vec::new();
+                for kind in &turn_events {
+                    match kind {
+                        TurnEventKind::ToolCallStarted { call_id, .. } => {
+                            started_calls.push(call_id.clone());
+                        }
+                        TurnEventKind::ToolCallFinished { call_id, .. } => {
+                            assert!(started_calls.contains(call_id));
+                        }
+                        _ => {}
+                    }
+                }
+
+                match outcome {
+                    TurnOutcomeScript::Reply(text) => {
+                        expected.push(Message::User(UserMessage::text(prompt.clone())));
+                        expected.push(Message::Assistant(AssistantMessage {
+                            content: vec![AssistantContent::Text(TextContent {
+                                text: text.clone(),
+                            })],
+                        }));
+                    }
+                    TurnOutcomeScript::ThinkingOnly(_) | TurnOutcomeScript::ImmediateFailure => {}
+                    TurnOutcomeScript::ToolThenReply { calls, reply } => {
+                        expected.push(Message::User(UserMessage::text(prompt.clone())));
+                        let mut tool_calls = Vec::new();
+                        let mut results = Vec::new();
+                        for arg in calls {
+                            call_seq += 1;
+                            let call_id = format!("c{call_seq}");
+                            tool_calls.push(AssistantContent::ToolCall(ToolCallContent {
+                                call_id: call_id.clone(),
+                                name: "echo".into(),
+                                arguments: json!({"text": arg}),
+                            }));
+                            results.push(Message::ToolResult(ToolResultMessage::text(
+                                call_id,
+                                "echo",
+                                arg.clone(),
+                                false,
+                            )));
+                        }
+                        expected.push(Message::Assistant(AssistantMessage {
+                            content: tool_calls,
+                        }));
+                        expected.extend(results);
+                        expected.push(Message::Assistant(AssistantMessage {
+                            content: vec![AssistantContent::Text(TextContent {
+                                text: reply.clone(),
+                            })],
+                        }));
+                    }
+                    TurnOutcomeScript::ToolThenFailure { calls } => {
+                        expected.push(Message::User(UserMessage::text(prompt.clone())));
+                        let mut tool_calls = Vec::new();
+                        let mut results = Vec::new();
+                        for arg in calls {
+                            call_seq += 1;
+                            let call_id = format!("c{call_seq}");
+                            tool_calls.push(AssistantContent::ToolCall(ToolCallContent {
+                                call_id: call_id.clone(),
+                                name: "echo".into(),
+                                arguments: json!({"text": arg}),
+                            }));
+                            results.push(Message::ToolResult(ToolResultMessage::text(
+                                call_id,
+                                "echo",
+                                arg.clone(),
+                                false,
+                            )));
+                        }
+                        expected.push(Message::Assistant(AssistantMessage {
+                            content: tool_calls,
+                        }));
+                        expected.extend(results);
+                    }
                 }
             }
 
@@ -359,13 +831,42 @@ proptest! {
             }
 
             let mut probe_messages = seen.lock().unwrap().last().unwrap().clone();
-            assert_eq!(
-                probe_messages.pop(),
-                Some(Message::User(UserMessage::text("probe")))
-            );
+            let last = probe_messages.pop();
+            assert_eq!(last, Some(Message::User(UserMessage::text("probe"))));
             (probe_messages, expected)
         });
 
-        prop_assert_eq!(final_history, expected_history);
+        prop_assert_eq!(&final_history, &expected_history);
+
+        // Structural invariant: every Assistant ToolCall batch is immediately followed by exact matching ToolResults.
+        let mut idx = 0;
+        while idx < final_history.len() {
+            match &final_history[idx] {
+                Message::ToolResult(_) => {
+                    prop_assert!(false, "orphaned ToolResult at index {idx}");
+                }
+                Message::Assistant(assistant) => {
+                    let calls: Vec<_> = assistant.tool_calls().collect();
+                    for (offset, call) in calls.iter().enumerate() {
+                        match final_history.get(idx + 1 + offset) {
+                            Some(Message::ToolResult(result)) => {
+                                prop_assert_eq!(&result.call_id, &call.call_id);
+                                prop_assert_eq!(&result.tool_name, &call.name);
+                            }
+                            other => {
+                                prop_assert!(
+                                    false,
+                                    "expected ToolResult for {}, got {:?}",
+                                    call.call_id,
+                                    other
+                                );
+                            }
+                        }
+                    }
+                    idx += 1 + calls.len();
+                }
+                Message::User(_) => idx += 1,
+            }
+        }
     }
 }

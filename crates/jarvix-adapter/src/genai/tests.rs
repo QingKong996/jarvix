@@ -11,10 +11,11 @@ use ::genai::{
     chat::{ChatStreamEvent, ContentPart, MessageContent, StopReason, StreamChunk, StreamEnd},
     resolver::{AuthData, Endpoint},
 };
-use futures_util::{StreamExt, stream};
+use futures_util::{StreamExt, future::BoxFuture, stream};
 use jarvix_core::{
     AssistantContent, AssistantMessage, Core, Message, ModelEvent, TextContent, ThinkingContent,
-    TurnEventKind, TurnExitReason, TurnRequest,
+    Tool, ToolCallContent, ToolContext, ToolDefinition, ToolExecution, TurnEventKind,
+    TurnExitReason, TurnRequest,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -119,6 +120,7 @@ async fn preserves_signed_thinking_blocks_and_stream_fallbacks_across_adapter_bo
     assert!(matches!(&parts[1], ContentPart::ReasoningContent(text) if text == "Plan"));
     assert!(matches!(&parts[2], ContentPart::Text(text) if text == "Answer"));
 
+    // Signature-only captured_content (Gemini style) attaches captured_reasoning_content and falls back to streamed text.
     let gemini_end = StreamEnd {
         captured_stop_reason: Some(StopReason::Completed("STOP".into())),
         captured_content: Some(MessageContent::from_parts(vec![
@@ -158,6 +160,133 @@ async fn preserves_signed_thinking_blocks_and_stream_fallbacks_across_adapter_bo
             }),
         ],
     );
+}
+
+struct TestEchoTool;
+
+impl Tool for TestEchoTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "echo".into(),
+            description: "Echo text".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": { "text": { "type": "string" } },
+                "required": ["text"]
+            }),
+        }
+    }
+
+    fn execute<'a>(
+        &'a self,
+        arguments: Value,
+        context: ToolContext,
+    ) -> BoxFuture<'a, ToolExecution> {
+        Box::pin(async move {
+            let text = arguments["text"].as_str().unwrap_or_default().to_owned();
+            context.emit_output(text.clone());
+            ToolExecution {
+                output: text,
+                summary: "ok".into(),
+                is_error: false,
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn sends_system_tools_and_tool_results_in_followup_request() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = Endpoint::from_owned(format!("http://{}/", listener.local_addr().unwrap()));
+    let tool_call_sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Call echo\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"echo\",\"arguments\":\"{\\\"text\\\":\\\"hi\\\"}\"}}]}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let final_sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"All set\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let server = thread::spawn(move || {
+        Ok::<_, io::Error>([
+            serve_sse(&listener, tool_call_sse)?,
+            serve_sse(&listener, final_sse)?,
+        ])
+    });
+    let client = ::genai::Client::builder()
+        .with_auth_resolver_fn(|_| Ok(Some(AuthData::from_single("test"))))
+        .with_service_target_resolver_fn(move |mut target: ServiceTarget| {
+            target.endpoint = endpoint.clone();
+            Ok(target)
+        })
+        .build()
+        .unwrap();
+    let core = Core::new(GenaiAdapter::from(client))
+        .with_system("OS: test")
+        .with_tool(TestEchoTool);
+    let mut subscriber = core.subscribe();
+    let id = core
+        .take_turn(TurnRequest {
+            model: "deepseek::deepseek-chat".into(),
+            prompt: "call echo".into(),
+        })
+        .unwrap();
+
+    let mut received = Vec::new();
+    loop {
+        let event = subscriber.recv().await.unwrap();
+        if event.turn_id == id {
+            let done = matches!(event.kind, TurnEventKind::Exited(_));
+            received.push(event.kind);
+            if done {
+                break;
+            }
+        }
+    }
+    assert_eq!(
+        received,
+        vec![
+            TurnEventKind::Started,
+            TurnEventKind::ThinkingDelta("Call echo".into()),
+            TurnEventKind::ToolCallStarted {
+                call_id: "call_1".into(),
+                name: "echo".into(),
+                arguments: json!({"text": "hi"}),
+            },
+            TurnEventKind::ToolCallOutput {
+                call_id: "call_1".into(),
+                delta: "hi".into(),
+            },
+            TurnEventKind::ToolCallFinished {
+                call_id: "call_1".into(),
+                summary: "ok".into(),
+                is_error: false,
+            },
+            TurnEventKind::TextDelta("All set".into()),
+            TurnEventKind::Exited(TurnExitReason::Completed),
+        ],
+    );
+
+    let [first, second] = server.join().unwrap().unwrap();
+    assert_eq!(first["messages"][0]["role"], "system");
+    assert_eq!(first["messages"][0]["content"], "OS: test");
+    assert_eq!(first["tools"][0]["function"]["name"], "echo");
+    assert_eq!(
+        first["tools"][0]["function"]["parameters"]["required"],
+        json!(["text"]),
+    );
+    assert_eq!(second["messages"][2]["role"], "assistant");
+    assert_eq!(second["messages"][2]["reasoning_content"], "Call echo");
+    assert_eq!(second["messages"][2]["tool_calls"][0]["id"], "call_1",);
+    assert_eq!(
+        second["messages"][2]["tool_calls"][0]["function"]["name"],
+        "echo",
+    );
+    assert_eq!(second["messages"][3]["role"], "tool");
+    assert_eq!(second["messages"][3]["tool_call_id"], "call_1");
+    assert_eq!(second["messages"][3]["content"], "hi");
 }
 
 #[tokio::test]
@@ -222,6 +351,10 @@ fn serve_reply(listener: &TcpListener) -> io::Result<Value> {
         "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
         "data: [DONE]\n\n",
     );
+    serve_sse(listener, response)
+}
+
+fn serve_sse(listener: &TcpListener, response: &str) -> io::Result<Value> {
     let (mut socket, _) = listener.accept()?;
     socket.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(&mut socket);
@@ -267,6 +400,15 @@ fn assistant_content_strategy() -> impl Strategy<Value = AssistantContent> {
             })
         }),
         non_empty_string().prop_map(|text| AssistantContent::Text(TextContent { text })),
+        (non_empty_string(), "[a-z_]{1,12}", non_empty_string()).prop_map(
+            |(call_id, name, val)| {
+                AssistantContent::ToolCall(ToolCallContent {
+                    call_id,
+                    name,
+                    arguments: json!({"v": val}),
+                })
+            },
+        ),
     ]
 }
 
@@ -314,6 +456,7 @@ proptest! {
             .collect();
         split_points.sort_unstable();
         split_points.dedup();
+        let streamed_prefix_end = *split_points.last().unwrap();
 
         let mut chunks = Vec::new();
         let mut prev = 0;
@@ -325,6 +468,7 @@ proptest! {
                 prev = boundary;
             }
         }
+        debug_assert_eq!(prev, streamed_prefix_end);
         chunks.push(Ok(ChatStreamEvent::End(StreamEnd {
             captured_stop_reason: Some(StopReason::Completed("stop".into())),
             captured_reasoning_content: Some(full_reasoning.clone()),

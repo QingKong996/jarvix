@@ -1,4 +1,5 @@
 mod model;
+mod tool;
 mod turn;
 
 use std::sync::{Arc, Mutex};
@@ -8,11 +9,13 @@ use tokio::{runtime::Handle, sync::broadcast};
 
 pub use model::{
     AssistantContent, AssistantMessage, Message, ModelAdapter, ModelError, ModelEvent,
-    ModelRequest, ModelStream, TextContent, ThinkingContent, UserContent, UserMessage,
+    ModelRequest, ModelStream, TextContent, ThinkingContent, ToolCallContent, ToolResultContent,
+    ToolResultMessage, UserContent, UserMessage,
 };
+pub use tool::{Tool, ToolContext, ToolDefinition, ToolExecution};
 pub use turn::{TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest};
 
-use crate::turn::Turn;
+use crate::turn::{Turn, TurnRun};
 
 const EVENT_CAPACITY: usize = 1024;
 
@@ -30,6 +33,8 @@ pub enum TakeTurnError {
 
 pub struct Core {
     adapter: Arc<dyn ModelAdapter>,
+    system: Option<String>,
+    tools: Arc<Vec<Arc<dyn Tool>>>,
     events: broadcast::Sender<TurnEvent>,
     state: Arc<Mutex<CoreState>>,
 }
@@ -46,9 +51,27 @@ impl Core {
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         Self {
             adapter: Arc::new(adapter),
+            system: None,
+            tools: Arc::new(Vec::new()),
             events,
             state: Arc::default(),
         }
+    }
+
+    pub fn with_system(mut self, system: impl Into<String>) -> Self {
+        let system = system.into();
+        self.system = (!system.trim().is_empty()).then_some(system);
+        self
+    }
+
+    pub fn with_tool(mut self, tool: impl Tool + 'static) -> Self {
+        Arc::make_mut(&mut self.tools).push(Arc::new(tool));
+        self
+    }
+
+    pub fn with_tools(mut self, tools: impl IntoIterator<Item = Arc<dyn Tool>>) -> Self {
+        Arc::make_mut(&mut self.tools).extend(tools);
+        self
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<TurnEvent> {
@@ -69,12 +92,11 @@ impl Core {
             return Err(TakeTurnError::Busy);
         }
 
-        let user_message = Message::User(UserMessage::text(request.prompt));
-        let mut messages = state.history.clone();
-        messages.push(user_message.clone());
-        let request = ModelRequest {
+        let turn_run = TurnRun {
             model: request.model,
-            messages,
+            system: self.system.clone(),
+            history: state.history.clone(),
+            user_message: Message::User(UserMessage::text(request.prompt)),
         };
 
         state.last_turn_id += 1;
@@ -85,22 +107,28 @@ impl Core {
         drop(state);
 
         let adapter = Arc::clone(&self.adapter);
+        let tools = Arc::clone(&self.tools);
         let state = Arc::clone(&self.state);
         runtime.spawn(async move {
-            let (reason, assistant) = turn.run(adapter.as_ref(), request).await;
+            let (reason, new_messages) = turn.run(adapter.as_ref(), &tools, turn_run).await;
             let mut state = state.lock().expect("core state lock poisoned");
             let reason = if turn.is_cancelled() {
                 TurnExitReason::Cancelled
             } else {
                 reason
             };
-            if reason == TurnExitReason::Completed
-                && let Some(assistant) = assistant
-                && assistant.has_text()
-            {
-                state
-                    .history
-                    .extend([user_message, Message::Assistant(assistant)]);
+            if reason == TurnExitReason::Completed {
+                state.history.extend(new_messages);
+            } else if !new_messages.is_empty() {
+                let keep = match new_messages.last() {
+                    Some(Message::Assistant(assistant)) if !assistant.has_tool_calls() => {
+                        new_messages.len() - 1
+                    }
+                    _ => new_messages.len(),
+                };
+                if keep > 1 {
+                    state.history.extend(new_messages.into_iter().take(keep));
+                }
             }
             state.active_turn = None;
             turn.finish(reason);

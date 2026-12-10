@@ -13,5 +13,5 @@ jarvix-core = { path = "../jarvix-core" }
 
 [dev-dependencies]
 proptest = { workspace = true }
-serde_json = "1"
+serde_json = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }

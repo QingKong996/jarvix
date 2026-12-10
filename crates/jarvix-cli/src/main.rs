@@ -131,7 +131,10 @@ async fn run_prompt_with_io(
                     answer.write(&delta)?;
                 }
                 TurnEventKind::Exited(reason) => break reason,
-                TurnEventKind::Started => {}
+                TurnEventKind::Started
+                | TurnEventKind::ToolCallStarted { .. }
+                | TurnEventKind::ToolCallOutput { .. }
+                | TurnEventKind::ToolCallFinished { .. } => {}
             },
             Ok(_) => {}
             Err(RecvError::Lagged(_)) => return Err("core event stream lagged".into()),

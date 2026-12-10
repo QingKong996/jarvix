@@ -1274,6 +1274,7 @@ version = "0.1.1"
 dependencies = [
  "futures-util",
  "proptest",
+ "serde_json",
  "thiserror",
  "tokio",
  "tokio-util",
