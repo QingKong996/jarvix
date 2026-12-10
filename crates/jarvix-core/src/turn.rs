@@ -1,8 +1,17 @@
+use std::sync::Arc;
+
 use futures_util::StreamExt;
+use serde_json::Value;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
-use crate::model::{AssistantMessage, ModelAdapter, ModelEvent, ModelRequest};
+use crate::{
+    model::{
+        AssistantMessage, Message, ModelAdapter, ModelEvent, ModelRequest, ToolCallContent,
+        ToolResultMessage,
+    },
+    tool::{Tool, ToolContext, ToolDefinition, ToolExecution},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TurnId(pub(crate) u64);
@@ -25,6 +34,20 @@ pub enum TurnEventKind {
     Started,
     ThinkingDelta(String),
     TextDelta(String),
+    ToolCallStarted {
+        call_id: String,
+        name: String,
+        arguments: Value,
+    },
+    ToolCallOutput {
+        call_id: String,
+        delta: String,
+    },
+    ToolCallFinished {
+        call_id: String,
+        summary: String,
+        is_error: bool,
+    },
     Exited(TurnExitReason),
 }
 
@@ -32,6 +55,13 @@ pub enum TurnEventKind {
 pub struct TurnEvent {
     pub turn_id: TurnId,
     pub kind: TurnEventKind,
+}
+
+pub(crate) struct TurnRun {
+    pub(crate) model: String,
+    pub(crate) system: Option<String>,
+    pub(crate) history: Vec<Message>,
+    pub(crate) user_message: Message,
 }
 
 pub(crate) struct Turn {
@@ -56,12 +86,78 @@ impl Turn {
     pub(crate) async fn run(
         &self,
         adapter: &dyn ModelAdapter,
-        request: ModelRequest,
-    ) -> (TurnExitReason, Option<AssistantMessage>) {
-        tokio::select! {
-            biased;
-            _ = self.cancellation.cancelled() => (TurnExitReason::Cancelled, None),
-            outcome = self.consume_model_stream(adapter, request) => outcome,
+        tools: &[Arc<dyn Tool>],
+        run: TurnRun,
+    ) -> (TurnExitReason, Vec<Message>) {
+        let TurnRun {
+            model,
+            system,
+            mut history,
+            user_message,
+        } = run;
+        history.push(user_message.clone());
+
+        let definitions: Vec<ToolDefinition> = tools.iter().map(|tool| tool.definition()).collect();
+        let mut committed = Vec::new();
+
+        loop {
+            if self.cancellation.is_cancelled() {
+                return (TurnExitReason::Cancelled, committed);
+            }
+
+            let request = ModelRequest {
+                model: model.clone(),
+                system: system.clone(),
+                messages: history.clone(),
+                tools: definitions.clone(),
+            };
+            let (reason, assistant) = tokio::select! {
+                biased;
+                _ = self.cancellation.cancelled() => (TurnExitReason::Cancelled, None),
+                outcome = self.consume_model_stream(adapter, request) => outcome,
+            };
+
+            let Some(assistant) = assistant else {
+                return (reason, committed);
+            };
+            if reason != TurnExitReason::Completed {
+                return (reason, committed);
+            }
+
+            if !assistant.has_tool_calls() {
+                if assistant.has_text() {
+                    if committed.is_empty() {
+                        committed.push(user_message);
+                    }
+                    committed.push(Message::Assistant(assistant));
+                }
+                return (TurnExitReason::Completed, committed);
+            }
+
+            let calls: Vec<ToolCallContent> = assistant.tool_calls().cloned().collect();
+            let mut results = Vec::with_capacity(calls.len());
+            for call in calls {
+                if self.cancellation.is_cancelled() {
+                    return (TurnExitReason::Cancelled, committed);
+                }
+                let Some(result) = self.execute_tool_call(tools, &call).await else {
+                    return (TurnExitReason::Cancelled, committed);
+                };
+                results.push(Message::ToolResult(result));
+            }
+
+            if self.cancellation.is_cancelled() {
+                return (TurnExitReason::Cancelled, committed);
+            }
+
+            let assistant_message = Message::Assistant(assistant);
+            if committed.is_empty() {
+                committed.push(user_message.clone());
+            }
+            committed.push(assistant_message.clone());
+            committed.extend(results.iter().cloned());
+            history.push(assistant_message);
+            history.extend(results);
         }
     }
 
@@ -75,6 +171,59 @@ impl Turn {
 
     pub(crate) fn is_cancelled(&self) -> bool {
         self.cancellation.is_cancelled()
+    }
+
+    async fn execute_tool_call(
+        &self,
+        tools: &[Arc<dyn Tool>],
+        call: &ToolCallContent,
+    ) -> Option<ToolResultMessage> {
+        self.emit(TurnEventKind::ToolCallStarted {
+            call_id: call.call_id.clone(),
+            name: call.name.clone(),
+            arguments: call.arguments.clone(),
+        });
+
+        let execution = match tools
+            .iter()
+            .find(|tool| tool.definition().name == call.name)
+        {
+            Some(tool) => {
+                let context = ToolContext::new(
+                    self.id,
+                    call.call_id.clone(),
+                    self.cancellation.child_token(),
+                    self.events.clone(),
+                );
+                tokio::select! {
+                    biased;
+                    _ = self.cancellation.cancelled() => return None,
+                    execution = tool.execute(call.arguments.clone(), context) => execution,
+                }
+            }
+            None => ToolExecution {
+                output: format!("unknown tool: {}", call.name),
+                summary: format!("unknown tool: {}", call.name),
+                is_error: true,
+            },
+        };
+
+        if self.cancellation.is_cancelled() {
+            return None;
+        }
+
+        self.emit(TurnEventKind::ToolCallFinished {
+            call_id: call.call_id.clone(),
+            summary: execution.summary,
+            is_error: execution.is_error,
+        });
+
+        Some(ToolResultMessage::text(
+            call.call_id.clone(),
+            call.name.clone(),
+            execution.output,
+            execution.is_error,
+        ))
     }
 
     async fn consume_model_stream(

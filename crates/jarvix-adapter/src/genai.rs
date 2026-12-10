@@ -2,13 +2,14 @@ use ::genai::{
     self,
     chat::{
         ChatMessage, ChatOptions, ChatRequest, ChatStreamEvent, ContentPart, MessageContent,
-        StopReason, StreamEnd,
+        StopReason, StreamEnd, Tool, ToolCall, ToolResponse,
     },
 };
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use jarvix_core::{
     AssistantContent, AssistantMessage, Message, ModelAdapter, ModelError, ModelEvent,
-    ModelRequest, ModelStream, TextContent, ThinkingContent, UserContent,
+    ModelRequest, ModelStream, TextContent, ThinkingContent, ToolCallContent, ToolDefinition,
+    UserContent,
 };
 
 #[cfg(test)]
@@ -37,10 +38,17 @@ impl ModelAdapter for GenaiAdapter {
     fn stream(&self, request: ModelRequest) -> ModelStream<'_> {
         stream::once(async move {
             let messages = request.messages.into_iter().map(to_chat_message).collect();
-            let chat = ChatRequest::from_messages(messages);
+            let mut chat = ChatRequest::from_messages(messages);
+            if let Some(system) = request.system {
+                chat = chat.with_system(system);
+            }
+            if !request.tools.is_empty() {
+                chat = chat.with_tools(request.tools.into_iter().map(to_genai_tool));
+            }
             let options = ChatOptions::default()
                 .with_capture_content(true)
-                .with_capture_reasoning_content(true);
+                .with_capture_reasoning_content(true)
+                .with_capture_tool_calls(true);
             let response = self
                 .client
                 .exec_chat_stream(request.model.trim(), chat, Some(&options))
@@ -51,6 +59,12 @@ impl ModelAdapter for GenaiAdapter {
         .try_flatten()
         .boxed()
     }
+}
+
+fn to_genai_tool(definition: ToolDefinition) -> Tool {
+    Tool::new(definition.name)
+        .with_description(definition.description)
+        .with_schema(definition.parameters)
 }
 
 fn to_chat_message(message: Message) -> ChatMessage {
@@ -81,9 +95,22 @@ fn to_chat_message(message: Message) -> ChatMessage {
                         parts.push(ContentPart::Text(text));
                     }
                     AssistantContent::Text(_) => {}
+                    AssistantContent::ToolCall(call) => {
+                        parts.push(ContentPart::ToolCall(ToolCall {
+                            call_id: call.call_id,
+                            fn_name: call.name,
+                            fn_arguments: call.arguments,
+                            thought_signatures: None,
+                        }));
+                    }
                 }
             }
             ChatMessage::assistant(MessageContent::from_parts(parts))
+        }
+        Message::ToolResult(result) => {
+            let body = result.text_body();
+            let response = ToolResponse::new(result.call_id, body).with_fn_name(result.tool_name);
+            ChatMessage::tool(MessageContent::from_tool_responses(vec![response]))
         }
     }
 }
@@ -159,6 +186,13 @@ fn assistant_message(
                 }
                 ContentPart::Text(text) if !text.is_empty() => {
                     content.push(AssistantContent::Text(TextContent { text: text.clone() }));
+                }
+                ContentPart::ToolCall(call) => {
+                    content.push(AssistantContent::ToolCall(ToolCallContent {
+                        call_id: call.call_id.clone(),
+                        name: call.fn_name.clone(),
+                        arguments: call.fn_arguments.clone(),
+                    }));
                 }
                 _ => {}
             }
@@ -236,16 +270,18 @@ fn model_end(
     streamed_text: &str,
 ) -> Result<ModelEvent, ModelError> {
     match end.captured_stop_reason {
-        Some(StopReason::Completed(_) | StopReason::StopSequence(_)) => Ok(ModelEvent::Completed(
-            assistant_message(&end, streamed_thinking, streamed_text),
-        )),
+        Some(StopReason::Completed(_) | StopReason::StopSequence(_) | StopReason::ToolCall(_)) => {
+            Ok(ModelEvent::Completed(assistant_message(
+                &end,
+                streamed_thinking,
+                streamed_text,
+            )))
+        }
         Some(StopReason::MaxTokens(_)) => Err(ModelError("output token limit reached".into())),
         Some(StopReason::ContentFilter(_)) => {
             Err(ModelError("response filtered by the model provider".into()))
         }
-        Some(StopReason::ToolCall(_) | StopReason::Other(_)) => {
-            Err(ModelError("model stopped for an unknown reason".into()))
-        }
+        Some(StopReason::Other(_)) => Err(ModelError("model stopped for an unknown reason".into())),
         None => Err(ModelError(
             "model stream ended without a stop reason".into(),
         )),

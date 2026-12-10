@@ -1,5 +1,8 @@
 use futures_util::stream::BoxStream;
+use serde_json::Value;
 use thiserror::Error;
+
+use crate::tool::ToolDefinition;
 
 pub trait ModelAdapter: Send + Sync {
     fn stream(&self, request: ModelRequest) -> ModelStream<'_>;
@@ -8,13 +11,16 @@ pub trait ModelAdapter: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct ModelRequest {
     pub model: String,
+    pub system: Option<String>,
     pub messages: Vec<Message>,
+    pub tools: Vec<ToolDefinition>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
     User(UserMessage),
     Assistant(AssistantMessage),
+    ToolResult(ToolResultMessage),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -49,12 +55,24 @@ impl AssistantMessage {
             )
         })
     }
+
+    pub(crate) fn tool_calls(&self) -> impl Iterator<Item = &ToolCallContent> {
+        self.content.iter().filter_map(|content| match content {
+            AssistantContent::ToolCall(call) => Some(call),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn has_tool_calls(&self) -> bool {
+        self.tool_calls().next().is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssistantContent {
     Thinking(ThinkingContent),
     Text(TextContent),
+    ToolCall(ToolCallContent),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +84,57 @@ pub struct TextContent {
 pub struct ThinkingContent {
     pub text: Option<String>,
     pub signature: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCallContent {
+    pub call_id: String,
+    pub name: String,
+    pub arguments: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolResultMessage {
+    pub call_id: String,
+    pub tool_name: String,
+    pub content: Vec<ToolResultContent>,
+    pub is_error: bool,
+}
+
+impl ToolResultMessage {
+    pub fn text(
+        call_id: impl Into<String>,
+        tool_name: impl Into<String>,
+        text: impl Into<String>,
+        is_error: bool,
+    ) -> Self {
+        Self {
+            call_id: call_id.into(),
+            tool_name: tool_name.into(),
+            content: vec![ToolResultContent::Text(TextContent { text: text.into() })],
+            is_error,
+        }
+    }
+
+    pub fn text_body(&self) -> String {
+        let mut out = String::new();
+        for part in &self.content {
+            match part {
+                ToolResultContent::Text(TextContent { text }) => {
+                    if !out.is_empty() && !text.is_empty() {
+                        out.push('\n');
+                    }
+                    out.push_str(text);
+                }
+            }
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolResultContent {
+    Text(TextContent),
 }
 
 pub type ModelStream<'a> = BoxStream<'a, Result<ModelEvent, ModelError>>;
