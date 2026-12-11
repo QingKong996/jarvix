@@ -278,6 +278,21 @@ impl Chat {
         matches!(self.turns.state(), TurnState::Running { .. })
     }
 
+    pub(crate) fn will_submit_turn(&self, key: KeyEvent) -> bool {
+        if self.is_running() || self.view.sessions.is_some() {
+            return false;
+        }
+        let submit = matches!(
+            (key.code, key.modifiers),
+            (KeyCode::Enter, Modifiers::NONE) | (KeyCode::Char('s' | 'S'), Modifiers::CONTROL)
+        );
+        if !submit || self.view.slash_completion(false).is_some() {
+            return false;
+        }
+        let prompt = self.view.input.lines().join("\n");
+        !prompt.trim().is_empty() && resolve_slash_command(&prompt).is_none()
+    }
+
     pub(crate) fn activity(&self) -> Option<Activity> {
         if !self.is_running() {
             return None;

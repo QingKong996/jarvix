@@ -31,16 +31,35 @@ use tokio::{
 use tracing::warn;
 
 use self::state::{Chat, KeyAction};
-use crate::session::{Session, SessionStore};
+use crate::{
+    agents::AgentsTracker,
+    session::{Session, SessionStore},
+};
 
 pub(crate) struct SessionRuntime {
     pub(crate) store: SessionStore,
     pub(crate) cwd: PathBuf,
     pub(crate) session: Session,
+    pub(crate) agents: AgentsTracker,
     pub(crate) initial_history: Vec<Message>,
 }
 
 impl SessionRuntime {
+    pub(crate) fn prepare_turn(&mut self, core: &Core) {
+        self.agents.sync_changes(core);
+    }
+
+    pub(crate) fn observe_turn_event(&mut self, core: &Core, kind: &TurnEventKind) {
+        match kind {
+            TurnEventKind::ToolCallStarted {
+                name, arguments, ..
+            } => self.agents.observe_tool_call(core, name, arguments),
+            TurnEventKind::ToolCallFinished { .. } => self.agents.sync_changes(core),
+            TurnEventKind::Exited(_) => self.sync(core),
+            _ => {}
+        }
+    }
+
     pub(crate) fn sync(&mut self, core: &Core) {
         if let Err(error) = self.session.sync(&core.history()) {
             warn!("failed to save session: {error}");
@@ -65,6 +84,11 @@ impl SessionRuntime {
             Ok((session, history)) => match core.replace_history(history.clone()) {
                 Ok(()) => {
                     let model = session.model().to_owned();
+                    self.agents = AgentsTracker::from_history(
+                        self.cwd.clone(),
+                        self.agents.dirs().clone(),
+                        &history,
+                    );
                     self.session = session;
                     chat.load_session(model, &history);
                 }
@@ -181,6 +205,9 @@ async fn event_loop(
             event = terminal_events.next() => {
                 match event.transpose()? {
                     Some(Event::Key(key)) if key.kind != KeyEventKind::Release => {
+                        if chat.will_submit_turn(key) {
+                            runtime.prepare_turn(core);
+                        }
                         match chat.handle_key(key, core) {
                             KeyAction::Continue => {}
                             KeyAction::Quit => return Ok(()),
@@ -208,11 +235,9 @@ async fn event_loop(
             event = turn_events.recv() => {
                 match event {
                     Ok(event) => {
-                        let exited = matches!(event.kind, TurnEventKind::Exited(_));
+                        let kind = event.kind.clone();
                         chat.handle_turn_event(event);
-                        if exited {
-                            runtime.sync(core);
-                        }
+                        runtime.observe_turn_event(core, &kind);
                     }
                     Err(RecvError::Lagged(_)) => chat.mark_lagged(),
                     Err(RecvError::Closed) => return Err(io::Error::other("core event stream closed")),

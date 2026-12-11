@@ -235,6 +235,27 @@ pub(crate) fn preview_patch_operations(patch: &str) -> Vec<String> {
         .collect()
 }
 
+pub(crate) fn patch_target_paths(patch: &str) -> Vec<PathBuf> {
+    let Ok(parsed) = parse_patch(patch) else {
+        return Vec::new();
+    };
+    let mut paths = Vec::new();
+    for hunk in parsed.hunks {
+        match hunk {
+            Hunk::AddFile { path, .. } | Hunk::DeleteFile { path } => paths.push(path),
+            Hunk::UpdateFile {
+                path, move_path, ..
+            } => {
+                paths.push(path);
+                if let Some(dest) = move_path {
+                    paths.push(dest);
+                }
+            }
+        }
+    }
+    paths
+}
+
 fn format_affected_lines(affected: &AffectedPaths) -> String {
     let mut out = String::new();
     for path in &affected.added {

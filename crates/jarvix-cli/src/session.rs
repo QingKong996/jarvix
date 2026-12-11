@@ -203,6 +203,13 @@ impl Session {
         if history.len() <= self.persisted_len {
             return Ok(());
         }
+        if !self.header_written
+            && !history
+                .iter()
+                .any(|message| matches!(message, Message::User(_)))
+        {
+            return Ok(());
+        }
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
         }

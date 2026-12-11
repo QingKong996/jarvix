@@ -1,3 +1,5 @@
+mod agents_tests;
+
 use std::{
     env,
     future::pending,
@@ -23,6 +25,7 @@ use termina::event::KeyCode;
 use tokio::sync::Notify;
 
 use crate::{
+    agents::{AgentsDirs, AgentsTracker},
     apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
     run_prompt_with_io,
     session::{SessionStore, short_id},
@@ -350,6 +353,8 @@ async fn e2e_single_shot_cli_streams_tool_output_to_stdout_and_thinking_to_stder
     let (endpoint, server) = spawn_sse_server(responses);
     let core = build_core(endpoint);
 
+    let isolated = tempfile::tempdir().unwrap();
+    let mut agents = AgentsTracker::new(isolated.path().to_path_buf(), AgentsDirs::default());
     let stdout = SharedBuffer::default();
     let stderr = SharedBuffer::default();
     let reason = run_prompt_with_io(
@@ -358,6 +363,7 @@ async fn e2e_single_shot_cli_streams_tool_output_to_stdout_and_thinking_to_stder
             model: "deepseek::deepseek-chat".into(),
             prompt: "Run echo".into(),
         },
+        &mut agents,
         stdout.clone(),
         stderr.clone(),
         false,
@@ -421,6 +427,8 @@ async fn e2e_single_shot_cli_cancels_in_flight_command_on_interrupt() {
         }
     });
 
+    let isolated = tempfile::tempdir().unwrap();
+    let mut agents = AgentsTracker::new(isolated.path().to_path_buf(), AgentsDirs::default());
     let started = Instant::now();
     let stdout = SharedBuffer::default();
     let stderr = SharedBuffer::default();
@@ -430,6 +438,7 @@ async fn e2e_single_shot_cli_cancels_in_flight_command_on_interrupt() {
             model: "deepseek::deepseek-chat".into(),
             prompt: "Sleep".into(),
         },
+        &mut agents,
         stdout.clone(),
         stderr.clone(),
         false,
@@ -473,6 +482,7 @@ async fn e2e_single_shot_cli_applies_patch_and_reports_summary() {
     let (endpoint, server) = spawn_sse_server(responses);
     let core = build_core(endpoint);
 
+    let mut agents = AgentsTracker::new(dir.path().to_path_buf(), AgentsDirs::default());
     let stdout = SharedBuffer::default();
     let stderr = SharedBuffer::default();
     let reason = run_prompt_with_io(
@@ -481,6 +491,7 @@ async fn e2e_single_shot_cli_applies_patch_and_reports_summary() {
             model: "deepseek::deepseek-chat".into(),
             prompt: "Update note".into(),
         },
+        &mut agents,
         stdout.clone(),
         stderr.clone(),
         false,
@@ -552,6 +563,7 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
         store: store.clone(),
         cwd: ws_current.path().to_path_buf(),
         session: session_b,
+        agents: AgentsTracker::new(ws_current.path().to_path_buf(), AgentsDirs::default()),
         initial_history: Vec::new(),
     };
     let mut chat = Chat::from_history("deepseek::deepseek-chat".into(), &runtime.initial_history);
