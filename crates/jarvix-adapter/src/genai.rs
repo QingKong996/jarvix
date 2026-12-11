@@ -1,8 +1,9 @@
 use ::genai::{
-    self,
+    self, ModelIden,
+    adapter::AdapterKind,
     chat::{
-        ChatMessage, ChatOptions, ChatRequest, ChatStreamEvent, ContentPart, MessageContent,
-        StopReason, StreamEnd, Tool, ToolCall, ToolResponse,
+        ChatMessage, ChatOptions, ChatRequest, ChatRole, ChatStreamEvent, ContentPart,
+        MessageContent, StopReason, StreamEnd, Tool, ToolCall, ToolResponse,
     },
 };
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
@@ -37,7 +38,13 @@ impl From<genai::Client> for GenaiAdapter {
 impl ModelAdapter for GenaiAdapter {
     fn stream(&self, request: ModelRequest) -> ModelStream<'_> {
         stream::once(async move {
-            let messages = request.messages.into_iter().map(to_chat_message).collect();
+            let target = self
+                .client
+                .resolve_service_target(request.model.trim())
+                .await
+                .map_err(model_error)?;
+            let inline_system = supports_inline_system(&target.model);
+            let messages = build_chat_messages(request.messages, inline_system);
             let mut chat = ChatRequest::from_messages(messages);
             if let Some(system) = request.system {
                 chat = chat.with_system(system);
@@ -51,7 +58,7 @@ impl ModelAdapter for GenaiAdapter {
                 .with_capture_tool_calls(true);
             let response = self
                 .client
-                .exec_chat_stream(request.model.trim(), chat, Some(&options))
+                .exec_chat_stream(target, chat, Some(&options))
                 .await
                 .map_err(model_error)?;
             Ok::<_, ModelError>(model_events(response.stream))
@@ -61,14 +68,96 @@ impl ModelAdapter for GenaiAdapter {
     }
 }
 
+fn supports_inline_system(model: &ModelIden) -> bool {
+    match model.adapter_kind {
+        AdapterKind::Anthropic
+        | AdapterKind::MiniMax
+        | AdapterKind::Gemini
+        | AdapterKind::GeminiIx
+        | AdapterKind::Vertex
+        | AdapterKind::BedrockApi
+        | AdapterKind::Cohere => false,
+        AdapterKind::Baidu => !model.model_name.namespace_is("baidu-coding-anthropic"),
+        AdapterKind::OpenCodeGo => !model
+            .model_name
+            .namespace_and_name()
+            .1
+            .to_ascii_lowercase()
+            .starts_with("minimax-"),
+        AdapterKind::OpenAI
+        | AdapterKind::OpenAIResp
+        | AdapterKind::Fireworks
+        | AdapterKind::Together
+        | AdapterKind::Groq
+        | AdapterKind::Aihubmix
+        | AdapterKind::Kimi
+        | AdapterKind::Mimo
+        | AdapterKind::Moonshot
+        | AdapterKind::Nebius
+        | AdapterKind::Xai
+        | AdapterKind::DeepSeek
+        | AdapterKind::Mistral
+        | AdapterKind::Zai
+        | AdapterKind::BigModel
+        | AdapterKind::Aliyun
+        | AdapterKind::QwenCloud
+        | AdapterKind::Ollama
+        | AdapterKind::OllamaCloud
+        | AdapterKind::Omlx
+        | AdapterKind::GithubCopilot
+        | AdapterKind::OpenRouter
+        | AdapterKind::AtlasCloud
+        | AdapterKind::Requesty
+        | AdapterKind::ApiRoute
+        | AdapterKind::Heabsy
+        | AdapterKind::Runcrate
+        | AdapterKind::CloudGpu
+        | AdapterKind::Cheapaimodel
+        | AdapterKind::StandardCompute
+        | AdapterKind::UberLlm
+        | AdapterKind::Llmtr
+        | AdapterKind::Morse
+        | AdapterKind::Custom(_) => true,
+    }
+}
+
+fn build_chat_messages(messages: Vec<Message>, inline_system: bool) -> Vec<ChatMessage> {
+    let mut out: Vec<ChatMessage> = Vec::with_capacity(messages.len());
+    for message in messages {
+        let converted = to_chat_message(message, inline_system);
+        if !inline_system
+            && converted.role == ChatRole::User
+            && let Some(last) = out.last_mut()
+            && last.role == ChatRole::User
+        {
+            for part in converted.content.into_parts() {
+                last.content.push(part);
+            }
+            continue;
+        }
+        out.push(converted);
+    }
+    out
+}
+
 fn to_genai_tool(definition: ToolDefinition) -> Tool {
     Tool::new(definition.name)
         .with_description(definition.description)
         .with_schema(definition.parameters)
 }
 
-fn to_chat_message(message: Message) -> ChatMessage {
+fn to_chat_message(message: Message, inline_system: bool) -> ChatMessage {
     match message {
+        Message::System(system) => {
+            if inline_system {
+                ChatMessage::system(system.text)
+            } else {
+                ChatMessage::user(format!(
+                    "<system-reminder>\n{}\n</system-reminder>",
+                    system.text.trim()
+                ))
+            }
+        }
         Message::User(user) => {
             let content: MessageContent = user
                 .content

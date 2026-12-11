@@ -6,21 +6,26 @@ use std::{
 };
 
 use ::genai::{
-    ModelIden, ServiceTarget,
+    Headers, ModelIden, ServiceTarget,
     adapter::AdapterKind,
-    chat::{ChatStreamEvent, ContentPart, MessageContent, StopReason, StreamChunk, StreamEnd},
+    chat::{
+        ChatMessage, ChatRequest, ChatRole, ChatStreamEvent, ContentPart, MessageContent,
+        StopReason, StreamChunk, StreamEnd,
+    },
     resolver::{AuthData, Endpoint},
 };
 use futures_util::{StreamExt, future::BoxFuture, stream};
 use jarvix_core::{
-    AssistantContent, AssistantMessage, Core, Message, ModelEvent, TextContent, ThinkingContent,
-    Tool, ToolCallContent, ToolContext, ToolDefinition, ToolExecution, TurnEventKind,
-    TurnExitReason, TurnRequest,
+    AssistantContent, AssistantMessage, Core, Message, ModelEvent, SystemMessage, TextContent,
+    ThinkingContent, Tool, ToolCallContent, ToolContext, ToolDefinition, ToolExecution,
+    ToolResultMessage, TurnEventKind, TurnExitReason, TurnRequest, UserMessage,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
-use super::{GenaiAdapter, model_events, to_chat_message};
+use super::{
+    GenaiAdapter, build_chat_messages, model_events, supports_inline_system, to_chat_message,
+};
 
 #[tokio::test]
 async fn keeps_transport_frames_and_provider_error_details_in_the_adapter() {
@@ -114,7 +119,7 @@ async fn preserves_signed_thinking_blocks_and_stream_fallbacks_across_adapter_bo
         ],
     );
 
-    let message = to_chat_message(Message::Assistant(expected_assistant));
+    let message = to_chat_message(Message::Assistant(expected_assistant), true);
     let parts = message.content.parts();
     assert!(matches!(&parts[0], ContentPart::ThoughtSignature(sig) if sig == "sig-1"));
     assert!(matches!(&parts[1], ContentPart::ReasoningContent(text) if text == "Plan"));
@@ -381,6 +386,240 @@ fn serve_sse(listener: &TcpListener, response: &str) -> io::Result<Value> {
     Ok(serde_json::from_slice(&request).expect("valid request JSON"))
 }
 
+fn serve_status_and_capture(listener: &TcpListener, status: &str) -> io::Result<Value> {
+    let (mut socket, _) = listener.accept()?;
+    socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut reader = BufReader::new(&mut socket);
+    let mut content_length = 0;
+    for line in (&mut reader).lines() {
+        let line = line?;
+        if line.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            content_length = value.trim().parse().expect("valid content length");
+        }
+    }
+    let mut request = vec![0; content_length];
+    reader.read_exact(&mut request)?;
+
+    write!(
+        socket,
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+    )?;
+    Ok(serde_json::from_slice(&request).expect("valid request JSON"))
+}
+
+#[test]
+fn fallback_merges_adjacent_user_messages_without_altering_tool_messages() {
+    let messages = build_chat_messages(
+        vec![
+            Message::System(SystemMessage::text("rule one")),
+            Message::System(SystemMessage::text("rule two")),
+            Message::User(UserMessage::text("hello")),
+            Message::ToolResult(ToolResultMessage::text("c1", "echo", "ok", false)),
+            Message::System(SystemMessage::text("after tool")),
+        ],
+        false,
+    );
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[0].role, ChatRole::User);
+    assert_eq!(
+        messages[0].content.texts(),
+        vec![
+            "<system-reminder>\nrule one\n</system-reminder>",
+            "<system-reminder>\nrule two\n</system-reminder>",
+            "hello",
+        ],
+    );
+    assert_eq!(messages[1].role, ChatRole::Tool);
+    assert_eq!(messages[2].role, ChatRole::User);
+    assert_eq!(
+        messages[2].content.texts(),
+        vec!["<system-reminder>\nafter tool\n</system-reminder>"],
+    );
+}
+
+#[tokio::test]
+async fn sends_injected_system_inline_for_openai_and_falls_back_to_user_for_anthropic() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = Endpoint::from_owned(format!("http://{}/", listener.local_addr().unwrap()));
+    let anthropic_sse = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-sonnet-4-5\"}}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Ack\"}}\n\n",
+        "event: content_block_stop\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: message_delta\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    );
+    let server = thread::spawn(move || {
+        Ok::<_, io::Error>([
+            serve_reply(&listener)?,
+            serve_reply(&listener)?,
+            serve_sse(&listener, anthropic_sse)?,
+            serve_sse(&listener, anthropic_sse)?,
+        ])
+    });
+
+    let build_core = |endpoint: Endpoint| {
+        let client = ::genai::Client::builder()
+            .with_auth_resolver_fn(|_| Ok(Some(AuthData::from_single("test"))))
+            .with_service_target_resolver_fn(move |mut target: ServiceTarget| {
+                target.endpoint = endpoint.clone();
+                Ok(target)
+            })
+            .build()
+            .unwrap();
+        Core::new(GenaiAdapter::from(client)).with_system("Top system")
+    };
+
+    for model in ["deepseek::deepseek-chat", "anthropic::claude-sonnet-4-5"] {
+        let core = build_core(endpoint.clone());
+        let mut events = core.subscribe();
+        for (idx, prompt) in ["Turn 1", "Turn 2"].into_iter().enumerate() {
+            if idx == 1 {
+                core.inject_system("Mid-turn policy").unwrap();
+            }
+            let id = core
+                .take_turn(TurnRequest {
+                    model: model.into(),
+                    prompt: prompt.into(),
+                })
+                .unwrap();
+            loop {
+                let event = events.recv().await.unwrap();
+                if event.turn_id == id && matches!(event.kind, TurnEventKind::Exited(_)) {
+                    assert_eq!(event.kind, TurnEventKind::Exited(TurnExitReason::Completed));
+                    break;
+                }
+            }
+        }
+    }
+
+    let [_, openai_second, _, anthropic_second] = server.join().unwrap().unwrap();
+    assert_eq!(openai_second["messages"][0]["role"], "system");
+    assert_eq!(openai_second["messages"][0]["content"], "Top system");
+    assert_eq!(openai_second["messages"][3]["role"], "system");
+    assert_eq!(openai_second["messages"][3]["content"], "Mid-turn policy");
+    assert_eq!(openai_second["messages"][4]["role"], "user");
+    assert_eq!(openai_second["messages"][4]["content"], "Turn 2");
+
+    assert_eq!(anthropic_second["system"], "Top system");
+    assert_eq!(anthropic_second["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(anthropic_second["messages"][2]["role"], "user");
+    assert_eq!(
+        anthropic_second["messages"][2]["content"],
+        "<system-reminder>\nMid-turn policy\n</system-reminder>\n\nTurn 2",
+    );
+}
+
+#[tokio::test]
+async fn genai_inline_system_contract_matches_every_adapter_kind() {
+    const TOP_SYSTEM_PROBE: &str = "__TOP_SYSTEM_PROBE__";
+    const MID_SYSTEM_PROBE: &str = "__MID_SYSTEM_PROBE__";
+
+    let mut targets: Vec<ModelIden> = Vec::new();
+    for &kind in AdapterKind::all() {
+        match kind {
+            AdapterKind::Vertex => {
+                targets.push(ModelIden::new(kind, "vertex::gemini-2.5-flash"));
+                targets.push(ModelIden::new(kind, "vertex::claude-sonnet-4-5"));
+            }
+            AdapterKind::Baidu => {
+                targets.push(ModelIden::new(kind, "baidu::ERNIE-4.0-8K"));
+                targets.push(ModelIden::new(kind, "baidu-coding-openai::deepseek-v3"));
+                targets.push(ModelIden::new(kind, "baidu-coding-anthropic::deepseek-v3"));
+            }
+            AdapterKind::OpenCodeGo => {
+                targets.push(ModelIden::new(kind, "opencode_go::gpt-4o"));
+                targets.push(ModelIden::new(kind, "opencode_go::minimax-m1"));
+            }
+            _ => {
+                targets.push(ModelIden::new(kind, "probe-model"));
+            }
+        }
+    }
+    targets.push(ModelIden::new(
+        AdapterKind::Custom(1),
+        "genai_1::probe-model",
+    ));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/probe", listener.local_addr().unwrap());
+    let expected_requests = targets.len();
+    let server = thread::spawn(move || {
+        let mut payloads = Vec::with_capacity(expected_requests);
+        for _ in 0..expected_requests {
+            payloads.push(serve_status_and_capture(
+                &listener,
+                "500 Internal Server Error",
+            )?);
+        }
+        Ok::<_, io::Error>(payloads)
+    });
+
+    let client = ::genai::Client::builder().build().unwrap();
+    for model in &targets {
+        let probe_req = ChatRequest::from_messages(vec![
+            ChatMessage::user("hello"),
+            ChatMessage::assistant("hi"),
+            ChatMessage::system(MID_SYSTEM_PROBE),
+            ChatMessage::user("next"),
+        ])
+        .with_system(TOP_SYSTEM_PROBE);
+        let service_target = ServiceTarget {
+            endpoint: Endpoint::from_owned(url.clone()),
+            auth: AuthData::RequestOverride {
+                url: url.clone(),
+                headers: Headers::default(),
+            },
+            model: model.clone(),
+        };
+        let _ = client.exec_chat(service_target, probe_req, None).await;
+    }
+
+    let payloads = server.join().unwrap().unwrap();
+    for (model, payload) in targets.iter().zip(payloads.iter()) {
+        let inline_in_array = ["messages", "input"]
+            .into_iter()
+            .filter_map(|key| payload.get(key).and_then(Value::as_array))
+            .any(|items| {
+                items.iter().enumerate().any(|(idx, item)| {
+                    idx > 0
+                        && item.get("role").and_then(Value::as_str) == Some("system")
+                        && item.to_string().contains(MID_SYSTEM_PROBE)
+                })
+            });
+        let hoisted_to_top = [
+            "system",
+            "systemInstruction",
+            "system_instruction",
+            "preamble",
+        ]
+        .into_iter()
+        .filter_map(|key| payload.get(key))
+        .any(|val| val.to_string().contains(MID_SYSTEM_PROBE));
+
+        assert!(
+            inline_in_array ^ hoisted_to_top,
+            "unexpected mid-system serialization for {model:?}: {payload}",
+        );
+        assert_eq!(
+            supports_inline_system(model),
+            inline_in_array,
+            "supports_inline_system mismatch for {model:?}: {payload}",
+        );
+    }
+}
+
 fn non_empty_string() -> impl Strategy<Value = String> {
     "[^\0]{1,24}"
 }
@@ -420,7 +659,7 @@ proptest! {
         content in prop::collection::vec(assistant_content_strategy(), 0..=8),
     ) {
         let original = AssistantMessage { content };
-        let chat_message = to_chat_message(Message::Assistant(original.clone()));
+        let chat_message = to_chat_message(Message::Assistant(original.clone()), true);
         let end = StreamEnd {
             captured_stop_reason: Some(StopReason::Completed("stop".into())),
             captured_content: Some(chat_message.content),

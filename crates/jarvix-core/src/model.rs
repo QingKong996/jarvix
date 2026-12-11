@@ -18,9 +18,21 @@ pub struct ModelRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
+    System(SystemMessage),
     User(UserMessage),
     Assistant(AssistantMessage),
     ToolResult(ToolResultMessage),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SystemMessage {
+    pub text: String,
+}
+
+impl SystemMessage {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self { text: text.into() }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

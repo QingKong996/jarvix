@@ -9,8 +9,8 @@ use tokio::{runtime::Handle, sync::broadcast};
 
 pub use model::{
     AssistantContent, AssistantMessage, Message, ModelAdapter, ModelError, ModelEvent,
-    ModelRequest, ModelStream, TextContent, ThinkingContent, ToolCallContent, ToolResultContent,
-    ToolResultMessage, UserContent, UserMessage,
+    ModelRequest, ModelStream, SystemMessage, TextContent, ThinkingContent, ToolCallContent,
+    ToolResultContent, ToolResultMessage, UserContent, UserMessage,
 };
 pub use tool::{Tool, ToolContext, ToolDefinition, ToolExecution};
 pub use turn::{TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest};
@@ -31,6 +31,12 @@ pub enum TakeTurnError {
     NoRuntime,
 }
 
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum InjectSystemError {
+    #[error("system prompt must contain text")]
+    EmptyPrompt,
+}
+
 pub struct Core {
     adapter: Arc<dyn ModelAdapter>,
     system: Option<String>,
@@ -42,6 +48,7 @@ pub struct Core {
 #[derive(Default)]
 struct CoreState {
     history: Vec<Message>,
+    pending_systems: Vec<SystemMessage>,
     active_turn: Option<Arc<Turn>>,
     last_turn_id: u64,
 }
@@ -78,6 +85,21 @@ impl Core {
         self.events.subscribe()
     }
 
+    pub fn inject_system(&self, prompt: impl Into<String>) -> Result<(), InjectSystemError> {
+        let prompt = prompt.into();
+        if prompt.trim().is_empty() {
+            return Err(InjectSystemError::EmptyPrompt);
+        }
+        let message = SystemMessage::text(prompt);
+        let mut state = self.state.lock().expect("core state lock poisoned");
+        if state.active_turn.is_some() {
+            state.pending_systems.push(message);
+        } else {
+            state.history.push(Message::System(message));
+        }
+        Ok(())
+    }
+
     pub fn take_turn(&self, request: TurnRequest) -> Result<TurnId, TakeTurnError> {
         if request.prompt.trim().is_empty() {
             return Err(TakeTurnError::EmptyPrompt);
@@ -110,7 +132,13 @@ impl Core {
         let tools = Arc::clone(&self.tools);
         let state = Arc::clone(&self.state);
         runtime.spawn(async move {
-            let (reason, new_messages) = turn.run(adapter.as_ref(), &tools, turn_run).await;
+            let drain_state = Arc::clone(&state);
+            let (reason, new_messages) = turn
+                .run(adapter.as_ref(), &tools, turn_run, move || {
+                    let mut state = drain_state.lock().expect("core state lock poisoned");
+                    std::mem::take(&mut state.pending_systems)
+                })
+                .await;
             let mut state = state.lock().expect("core state lock poisoned");
             let reason = if turn.is_cancelled() {
                 TurnExitReason::Cancelled
@@ -126,9 +154,23 @@ impl Core {
                     }
                     _ => new_messages.len(),
                 };
-                if keep > 1 {
-                    state.history.extend(new_messages.into_iter().take(keep));
+                let kept = &new_messages[..keep];
+                if kept
+                    .iter()
+                    .any(|message| matches!(message, Message::Assistant(_)))
+                {
+                    state.history.extend_from_slice(kept);
+                } else {
+                    state.history.extend(
+                        kept.iter()
+                            .filter(|message| matches!(message, Message::System(_)))
+                            .cloned(),
+                    );
                 }
+            }
+            let pending = std::mem::take(&mut state.pending_systems);
+            for system in pending {
+                state.history.push(Message::System(system));
             }
             state.active_turn = None;
             turn.finish(reason);
