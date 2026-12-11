@@ -37,6 +37,12 @@ pub enum InjectSystemError {
     EmptyPrompt,
 }
 
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ReplaceHistoryError {
+    #[error("a turn is already running")]
+    Busy,
+}
+
 pub struct Core {
     adapter: Arc<dyn ModelAdapter>,
     system: Option<String>,
@@ -79,6 +85,29 @@ impl Core {
     pub fn with_tools(mut self, tools: impl IntoIterator<Item = Arc<dyn Tool>>) -> Self {
         Arc::make_mut(&mut self.tools).extend(tools);
         self
+    }
+
+    pub fn with_history(self, history: Vec<Message>) -> Self {
+        self.state.lock().expect("core state lock poisoned").history = history;
+        self
+    }
+
+    pub fn history(&self) -> Vec<Message> {
+        self.state
+            .lock()
+            .expect("core state lock poisoned")
+            .history
+            .clone()
+    }
+
+    pub fn replace_history(&self, history: Vec<Message>) -> Result<(), ReplaceHistoryError> {
+        let mut state = self.state.lock().expect("core state lock poisoned");
+        if state.active_turn.is_some() {
+            return Err(ReplaceHistoryError::Busy);
+        }
+        state.history = history;
+        state.pending_systems.clear();
+        Ok(())
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<TurnEvent> {

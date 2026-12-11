@@ -1,3 +1,4 @@
+mod history;
 mod system_injection;
 
 use futures_util::future::BoxFuture;

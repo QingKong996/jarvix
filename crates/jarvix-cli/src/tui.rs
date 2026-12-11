@@ -11,12 +11,13 @@ mod tests;
 use std::{
     future::pending,
     io::{self, IsTerminal, Write},
+    path::PathBuf,
     time::Duration,
 };
 
 use arboard::Clipboard;
 use futures_util::StreamExt;
-use jarvix_core::Core;
+use jarvix_core::{Core, Message, TurnEventKind};
 use ratatui::{Terminal, backend::TerminaBackend};
 use termina::{
     Event, EventStream, PlatformTerminal, Terminal as _,
@@ -27,8 +28,52 @@ use tokio::{
     sync::broadcast::error::RecvError,
     time::{self, Instant, MissedTickBehavior},
 };
+use tracing::warn;
 
 use self::state::{Chat, KeyAction};
+use crate::session::{Session, SessionStore};
+
+pub(crate) struct SessionRuntime {
+    pub(crate) store: SessionStore,
+    pub(crate) cwd: PathBuf,
+    pub(crate) session: Session,
+    pub(crate) initial_history: Vec<Message>,
+}
+
+impl SessionRuntime {
+    pub(crate) fn sync(&mut self, core: &Core) {
+        if let Err(error) = self.session.sync(&core.history()) {
+            warn!("failed to save session: {error}");
+        }
+    }
+
+    pub(crate) fn open_sessions(&mut self, chat: &mut Chat, core: &Core) {
+        self.sync(core);
+        match self.store.list_for_workspace(&self.cwd) {
+            Ok(entries) => chat.open_sessions(entries, self.session.id().to_owned()),
+            Err(error) => chat.show_error(error.to_string()),
+        }
+    }
+
+    pub(crate) fn resume_session(&mut self, chat: &mut Chat, core: &Core, id: &str) {
+        self.sync(core);
+        if id == self.session.id() {
+            chat.close_sessions();
+            return;
+        }
+        match self.store.open(id) {
+            Ok((session, history)) => match core.replace_history(history.clone()) {
+                Ok(()) => {
+                    let model = session.model().to_owned();
+                    self.session = session;
+                    chat.load_session(model, &history);
+                }
+                Err(error) => chat.show_error(error.to_string()),
+            },
+            Err(error) => chat.show_error(error.to_string()),
+        }
+    }
+}
 
 type ChatTerminal = Terminal<TerminaBackend<PlatformTerminal>>;
 
@@ -41,7 +86,7 @@ const TERMINAL_MODES: [DecPrivateModeCode; 4] = [
     DecPrivateModeCode::SGRMouse,
 ];
 
-pub(crate) async fn run(core: &Core, model: String) -> io::Result<()> {
+pub(crate) async fn run(core: &Core, model: String, mut runtime: SessionRuntime) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other(
             "interactive chat requires a terminal. Pass a prompt to run once",
@@ -55,15 +100,16 @@ pub(crate) async fn run(core: &Core, model: String) -> io::Result<()> {
     output.enter_raw_mode()?;
     let reader = output.event_reader();
     let mut terminal = Terminal::new(TerminaBackend::new(output))?;
-    let mut chat = Chat::new(model);
+    let mut chat = Chat::from_history(model, &runtime.initial_history);
 
     let result = match enable_terminal(terminal.backend_mut()) {
         Ok(()) => {
             let events = EventStream::new(reader, |_| true);
-            event_loop(&mut terminal, events, &mut chat, core).await
+            event_loop(&mut terminal, events, &mut chat, core, &mut runtime).await
         }
         Err(error) => Err(error),
     };
+    runtime.sync(core);
     result.and(restore_terminal(terminal.backend_mut()))
 }
 
@@ -98,6 +144,7 @@ async fn event_loop(
     mut terminal_events: EventStream,
     chat: &mut Chat,
     core: &Core,
+    runtime: &mut SessionRuntime,
 ) -> io::Result<()> {
     let mut turn_events = core.subscribe();
     let mut clipboard = None;
@@ -140,6 +187,12 @@ async fn event_loop(
                             KeyAction::Copy(text) => {
                                 chat.view.show_copy_result(copy_text(&mut clipboard, text).is_ok());
                             }
+                            KeyAction::OpenSessions => {
+                                runtime.open_sessions(chat, core);
+                            }
+                            KeyAction::ResumeSession(id) => {
+                                runtime.resume_session(chat, core, &id);
+                            }
                         }
                     }
                     Some(Event::Paste(text)) => chat.view.paste(&text),
@@ -154,7 +207,13 @@ async fn event_loop(
             }
             event = turn_events.recv() => {
                 match event {
-                    Ok(event) => chat.handle_turn_event(event),
+                    Ok(event) => {
+                        let exited = matches!(event.kind, TurnEventKind::Exited(_));
+                        chat.handle_turn_event(event);
+                        if exited {
+                            runtime.sync(core);
+                        }
+                    }
                     Err(RecvError::Lagged(_)) => chat.mark_lagged(),
                     Err(RecvError::Closed) => return Err(io::Error::other("core event stream closed")),
                 }

@@ -1328,6 +1328,7 @@ dependencies = [
  "anstream",
  "anstyle",
  "arboard",
+ "chrono",
  "clap",
  "futures-util",
  "genai",
@@ -1350,6 +1351,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tui-markdown",
+ "uuid",
 ]
 
 [[package]]
@@ -1358,6 +1360,7 @@ version = "0.1.1"
 dependencies = [
  "futures-util",
  "proptest",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",

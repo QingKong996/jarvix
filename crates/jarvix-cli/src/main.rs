@@ -1,4 +1,5 @@
 mod apply_patch;
+mod session;
 mod shell;
 mod tui;
 
@@ -6,6 +7,7 @@ mod tui;
 mod e2e_tests;
 
 use std::{
+    env,
     error::Error,
     future::Future,
     io::{self, IsTerminal, Write},
@@ -13,41 +15,62 @@ use std::{
 };
 
 use anstyle::{AnsiColor, Style};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use jarvix_adapter::GenaiAdapter;
 use jarvix_core::{Core, TurnEventKind, TurnExitReason, TurnRequest};
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
-use tracing::error;
+use tracing::{error, warn};
 use tracing_subscriber::EnvFilter;
 
 use crate::{
     apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
+    session::SessionStore,
     shell::{EXEC_COMMAND_TOOL, ShellRuntime, WRITE_STDIN_TOOL},
+    tui::SessionRuntime,
 };
+
+const DEFAULT_MODEL: &str = "deepseek::deepseek-flash";
 
 #[derive(Parser)]
 #[command(
     name = "jarvix",
     version,
-    about = "Chat interactively or stream a reply to one prompt"
+    about = "Chat interactively or stream a reply to one prompt",
+    subcommand_negates_reqs = true
 )]
 struct Args {
-    #[arg(long, default_value = "deepseek::deepseek-flash")]
-    model: String,
+    #[arg(long, global = true)]
+    model: Option<String>,
+    #[command(subcommand)]
+    command: Option<Command>,
     #[arg(help = "Prompt to run once. Omit it to open the interactive chat")]
     prompt: Option<String>,
 }
 
+#[derive(Subcommand)]
+enum Command {
+    #[command(about = "Resume a previous session")]
+    Resume {
+        #[arg(
+            help = "Session ID or unique prefix. Omit it to resume the latest session in this workspace"
+        )]
+        session_id: Option<String>,
+    },
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
-    let Args { model, prompt } = Args::parse();
-    let prompt = prompt.filter(|text| !text.trim().is_empty());
-    let interactive = prompt.is_none();
+    let args = Args::parse();
+    let interactive = args.command.is_some()
+        || args
+            .prompt
+            .as_deref()
+            .is_none_or(|text| text.trim().is_empty());
     if !interactive {
         init_logging();
     }
-    let result = run(model, prompt).await;
+    let result = run(args).await;
     if interactive {
         init_logging();
     }
@@ -78,17 +101,65 @@ fn init_logging() {
         .init();
 }
 
-async fn run(model: String, prompt: Option<String>) -> Result<TurnExitReason, Box<dyn Error>> {
+async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
+    let cwd = env::current_dir()?;
+    let store = SessionStore::default_location()?;
     let shell = ShellRuntime::new();
-    let core = Core::new(GenaiAdapter::new()?)
-        .with_system(shell.system_prompt())
-        .with_tools(shell.tools())
-        .with_tool(ApplyPatchTool::from_current_dir());
-    if let Some(prompt) = prompt {
-        return run_prompt(&core, TurnRequest { model, prompt }).await;
+
+    match args.command {
+        Some(Command::Resume { session_id }) => {
+            let (session, history) = match session_id {
+                Some(id) => store.open(&id)?,
+                None => store.open_latest_for_workspace(&cwd)?,
+            };
+            let model = args.model.unwrap_or_else(|| session.model().to_owned());
+            let core = Core::new(GenaiAdapter::new()?)
+                .with_system(shell.system_prompt())
+                .with_tools(shell.tools())
+                .with_tool(ApplyPatchTool::from_current_dir())
+                .with_history(history.clone());
+            tui::run(
+                &core,
+                model,
+                SessionRuntime {
+                    store,
+                    cwd,
+                    session,
+                    initial_history: history,
+                },
+            )
+            .await?;
+            Ok(TurnExitReason::Completed)
+        }
+        None => {
+            let prompt = args.prompt.filter(|text| !text.trim().is_empty());
+            let model = args.model.unwrap_or_else(|| DEFAULT_MODEL.to_owned());
+            let mut session = store.create(&cwd, &model);
+            let core = Core::new(GenaiAdapter::new()?)
+                .with_system(shell.system_prompt())
+                .with_tools(shell.tools())
+                .with_tool(ApplyPatchTool::from_current_dir());
+            if let Some(prompt) = prompt {
+                let exit = run_prompt(&core, TurnRequest { model, prompt }).await?;
+                if let Err(error) = session.sync(&core.history()) {
+                    warn!("failed to save session: {error}");
+                }
+                return Ok(exit);
+            }
+            tui::run(
+                &core,
+                model,
+                SessionRuntime {
+                    store,
+                    cwd,
+                    session,
+                    initial_history: Vec::new(),
+                },
+            )
+            .await?;
+            Ok(TurnExitReason::Completed)
+        }
     }
-    tui::run(&core, model).await?;
-    Ok(TurnExitReason::Completed)
 }
 
 async fn run_prompt(core: &Core, request: TurnRequest) -> Result<TurnExitReason, Box<dyn Error>> {
