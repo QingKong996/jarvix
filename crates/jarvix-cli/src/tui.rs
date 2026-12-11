@@ -34,6 +34,7 @@ use self::state::{Chat, KeyAction};
 use crate::{
     agents::AgentsTracker,
     session::{Session, SessionStore},
+    skills::{SkillEntry, SkillsTracker},
 };
 
 pub(crate) struct SessionRuntime {
@@ -41,20 +42,29 @@ pub(crate) struct SessionRuntime {
     pub(crate) cwd: PathBuf,
     pub(crate) session: Session,
     pub(crate) agents: AgentsTracker,
+    pub(crate) skills: SkillsTracker,
     pub(crate) initial_history: Vec<Message>,
 }
 
 impl SessionRuntime {
-    pub(crate) fn prepare_turn(&mut self, core: &Core) {
+    pub(crate) fn prepare_turn(&mut self, core: &Core, prompt: &str) -> Result<(), String> {
         self.agents.sync_changes(core);
+        self.skills.sync_changes(core);
+        self.skills.inject_prompt_invocations(core, prompt)
     }
 
     pub(crate) fn observe_turn_event(&mut self, core: &Core, kind: &TurnEventKind) {
         match kind {
             TurnEventKind::ToolCallStarted {
                 name, arguments, ..
-            } => self.agents.observe_tool_call(core, name, arguments),
-            TurnEventKind::ToolCallFinished { .. } => self.agents.sync_changes(core),
+            } => {
+                self.agents.observe_tool_call(core, name, arguments);
+                self.skills.observe_tool_call(core, name, arguments);
+            }
+            TurnEventKind::ToolCallFinished { .. } => {
+                self.agents.sync_changes(core);
+                self.skills.sync_changes(core);
+            }
             TurnEventKind::Exited(_) => self.sync(core),
             _ => {}
         }
@@ -74,6 +84,20 @@ impl SessionRuntime {
         }
     }
 
+    pub(crate) fn sync_chat_skills(&self, chat: &mut Chat) {
+        chat.set_skills(self.skills.list_entries());
+    }
+
+    pub(crate) fn open_skills(&self, chat: &mut Chat) {
+        chat.open_skills(self.skills.list_entries());
+    }
+
+    pub(crate) fn apply_skills(&mut self, chat: &mut Chat, core: &Core, entries: &[SkillEntry]) {
+        self.skills.apply_entries(core, entries);
+        self.sync_chat_skills(chat);
+        self.sync(core);
+    }
+
     pub(crate) fn resume_session(&mut self, chat: &mut Chat, core: &Core, id: &str) {
         self.sync(core);
         if id == self.session.id() {
@@ -89,8 +113,14 @@ impl SessionRuntime {
                         self.agents.dirs().clone(),
                         &history,
                     );
+                    self.skills = SkillsTracker::from_history(
+                        self.cwd.clone(),
+                        self.skills.dirs().clone(),
+                        &history,
+                    );
                     self.session = session;
                     chat.load_session(model, &history);
+                    self.sync_chat_skills(chat);
                 }
                 Err(error) => chat.show_error(error.to_string()),
             },
@@ -125,6 +155,7 @@ pub(crate) async fn run(core: &Core, model: String, mut runtime: SessionRuntime)
     let reader = output.event_reader();
     let mut terminal = Terminal::new(TerminaBackend::new(output))?;
     let mut chat = Chat::from_history(model, &runtime.initial_history);
+    runtime.sync_chat_skills(&mut chat);
 
     let result = match enable_terminal(terminal.backend_mut()) {
         Ok(()) => {
@@ -205,8 +236,12 @@ async fn event_loop(
             event = terminal_events.next() => {
                 match event.transpose()? {
                     Some(Event::Key(key)) if key.kind != KeyEventKind::Release => {
-                        if chat.will_submit_turn(key) {
-                            runtime.prepare_turn(core);
+                        if let Some(prompt) = chat.pending_submit_prompt(key)
+                            && let Err(error) = runtime.prepare_turn(core, &prompt)
+                        {
+                            chat.show_error(error);
+                            redraw = true;
+                            continue;
                         }
                         match chat.handle_key(key, core) {
                             KeyAction::Continue => {}
@@ -219,6 +254,12 @@ async fn event_loop(
                             }
                             KeyAction::ResumeSession(id) => {
                                 runtime.resume_session(chat, core, &id);
+                            }
+                            KeyAction::OpenSkills => {
+                                runtime.open_skills(chat);
+                            }
+                            KeyAction::ApplySkills(entries) => {
+                                runtime.apply_skills(chat, core, &entries);
                             }
                         }
                     }
@@ -238,6 +279,14 @@ async fn event_loop(
                         let kind = event.kind.clone();
                         chat.handle_turn_event(event);
                         runtime.observe_turn_event(core, &kind);
+                        if matches!(
+                            kind,
+                            TurnEventKind::ToolCallStarted { .. }
+                                | TurnEventKind::ToolCallFinished { .. }
+                                | TurnEventKind::Exited(_)
+                        ) {
+                            runtime.sync_chat_skills(chat);
+                        }
                     }
                     Err(RecvError::Lagged(_)) => chat.mark_lagged(),
                     Err(RecvError::Closed) => return Err(io::Error::other("core event stream closed")),

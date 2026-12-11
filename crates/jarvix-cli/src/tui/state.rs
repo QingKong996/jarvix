@@ -1,11 +1,10 @@
+mod overlays;
+
 use std::time::Duration;
 
-use jarvix_core::{
-    AssistantContent, Core, Message, TextContent, TurnEvent, TurnEventKind, TurnExitReason, TurnId,
-    TurnRequest, UserContent,
-};
+use jarvix_core::{Core, Message, TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest};
 use ratatui::{layout::Position, widgets::ScrollDirection};
-use ratatui_textarea::{Input, Key, TextArea};
+use ratatui_textarea::{CursorMove, Input, Key, TextArea};
 use serde_json::Value;
 use statig::{
     Outcome::{self, Handled, Transition},
@@ -17,19 +16,20 @@ use termina::event::{
 };
 use tokio::time::Instant;
 
+use self::overlays::{
+    CompletionKind, detect_completion, exchanges_from_history, resolve_slash_command,
+};
+pub(super) use self::overlays::{CompletionMenu, SessionPicker, SkillsPicker};
 use super::{composer, motion::Motion, transcript::TranscriptViewport};
 use crate::{
     apply_patch::{APPLY_PATCH_TOOL, preview_patch_operations},
     session::SessionSummary,
     shell::{EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL},
+    skills::SkillEntry,
 };
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 const MOUSE_SCROLL_LINES: isize = 3;
-const SLASH_COMMANDS: [SlashCommand; 1] = [SlashCommand {
-    name: "/sessions",
-    summary: "Resume workspace sessions",
-}];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Status {
@@ -45,23 +45,8 @@ pub(crate) enum KeyAction {
     Copy(String),
     OpenSessions,
     ResumeSession(String),
-}
-
-pub(super) struct SessionPicker {
-    pub(super) entries: Vec<SessionSummary>,
-    pub(super) selected: usize,
-    pub(super) current_id: String,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct SlashCommand {
-    pub(super) name: &'static str,
-    pub(super) summary: &'static str,
-}
-
-pub(super) struct SlashCompletion {
-    pub(super) items: Vec<SlashCommand>,
-    pub(super) selected: usize,
+    OpenSkills,
+    ApplySkills(Vec<SkillEntry>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -208,6 +193,8 @@ pub(crate) struct ViewState {
     pub(super) input: TextArea<'static>,
     pub(super) exchanges: Vec<Exchange>,
     pub(super) sessions: Option<SessionPicker>,
+    pub(super) skills: Option<SkillsPicker>,
+    available_skills: Vec<SkillEntry>,
     slash_selected: usize,
     slash_dismissed: bool,
     status: Option<(Status, Instant)>,
@@ -224,6 +211,8 @@ impl Chat {
                 input: composer::new_editor(),
                 exchanges: Vec::new(),
                 sessions: None,
+                skills: None,
+                available_skills: Vec::new(),
                 slash_selected: 0,
                 slash_dismissed: false,
                 status: None,
@@ -248,6 +237,7 @@ impl Chat {
             .unwrap_or(0);
         self.view.transcript.clear_selection();
         self.view.submit_error = None;
+        self.view.skills = None;
         self.view.sessions = Some(SessionPicker {
             entries,
             selected,
@@ -259,9 +249,26 @@ impl Chat {
         self.view.sessions = None;
     }
 
+    pub(crate) fn set_skills(&mut self, entries: Vec<SkillEntry>) {
+        self.view.available_skills = entries;
+    }
+
+    pub(crate) fn open_skills(&mut self, entries: Vec<SkillEntry>) {
+        self.view.available_skills = entries.clone();
+        self.view.transcript.clear_selection();
+        self.view.submit_error = None;
+        self.view.sessions = None;
+        self.view.skills = Some(SkillsPicker {
+            entries,
+            selected: 0,
+            dirty: false,
+        });
+    }
+
     pub(crate) fn load_session(&mut self, model: String, history: &[Message]) {
         self.turns = Turns { model }.state_machine();
         self.view.sessions = None;
+        self.view.skills = None;
         self.view.submit_error = None;
         self.view.exchanges = exchanges_from_history(history);
         self.view.transcript.clear_area();
@@ -270,6 +277,7 @@ impl Chat {
 
     pub(crate) fn show_error(&mut self, message: String) {
         self.view.sessions = None;
+        self.view.skills = None;
         self.view.transcript.clear_selection();
         self.view.submit_error = Some(message);
     }
@@ -278,19 +286,22 @@ impl Chat {
         matches!(self.turns.state(), TurnState::Running { .. })
     }
 
-    pub(crate) fn will_submit_turn(&self, key: KeyEvent) -> bool {
-        if self.is_running() || self.view.sessions.is_some() {
-            return false;
+    pub(crate) fn pending_submit_prompt(&self, key: KeyEvent) -> Option<String> {
+        if self.is_running() || self.view.sessions.is_some() || self.view.skills.is_some() {
+            return None;
         }
         let submit = matches!(
             (key.code, key.modifiers),
             (KeyCode::Enter, Modifiers::NONE) | (KeyCode::Char('s' | 'S'), Modifiers::CONTROL)
         );
-        if !submit || self.view.slash_completion(false).is_some() {
-            return false;
+        if !submit || self.view.completion(false).is_some() {
+            return None;
         }
         let prompt = self.view.input.lines().join("\n");
-        !prompt.trim().is_empty() && resolve_slash_command(&prompt).is_none()
+        if prompt.trim().is_empty() || resolve_slash_command(&prompt).is_some() {
+            return None;
+        }
+        Some(prompt)
     }
 
     pub(crate) fn activity(&self) -> Option<Activity> {
@@ -356,6 +367,32 @@ impl Chat {
         }
 
         view.clear_status();
+        if let Some(picker) = view.skills.as_mut() {
+            match shortcut {
+                (KeyCode::Escape, Modifiers::NONE) => {
+                    let picker = view.skills.take().expect("skills picker open");
+                    if picker.dirty {
+                        return KeyAction::ApplySkills(picker.entries);
+                    }
+                }
+                (KeyCode::Up, Modifiers::NONE) | (KeyCode::Char('k' | 'K'), Modifiers::NONE) => {
+                    picker.selected = picker.selected.saturating_sub(1);
+                }
+                (KeyCode::Down, Modifiers::NONE) | (KeyCode::Char('j' | 'J'), Modifiers::NONE) => {
+                    if picker.selected + 1 < picker.entries.len() {
+                        picker.selected += 1;
+                    }
+                }
+                (KeyCode::Char(' '), Modifiers::NONE) | (KeyCode::Enter, Modifiers::NONE) => {
+                    if let Some(entry) = picker.entries.get_mut(picker.selected) {
+                        entry.enabled = !entry.enabled;
+                        picker.dirty = true;
+                    }
+                }
+                _ => {}
+            }
+            return KeyAction::Continue;
+        }
         if let Some(picker) = view.sessions.as_mut() {
             match shortcut {
                 (KeyCode::Escape, Modifiers::NONE) => {
@@ -381,7 +418,7 @@ impl Chat {
             }
             return KeyAction::Continue;
         }
-        if let Some(completion) = view.slash_completion(running) {
+        if let Some(completion) = view.completion(running) {
             match shortcut {
                 (KeyCode::Tab, Modifiers::NONE) | (KeyCode::Down, Modifiers::NONE) => {
                     view.slash_selected = (completion.selected + 1) % completion.items.len();
@@ -402,17 +439,31 @@ impl Chat {
                     return KeyAction::Continue;
                 }
                 (KeyCode::Char(' '), Modifiers::NONE) => {
-                    let command = completion.items[completion.selected].name;
-                    view.set_input(&format!("{command} "));
+                    let name = completion.items[completion.selected].name.clone();
+                    match completion.kind {
+                        CompletionKind::Slash => view.set_input(&format!("{name} ")),
+                        CompletionKind::Skill {
+                            replace_chars,
+                            trailing_space,
+                        } => view.accept_skill_completion(&name, replace_chars, trailing_space),
+                    }
                     return KeyAction::Continue;
                 }
                 (KeyCode::Enter, Modifiers::NONE)
                 | (KeyCode::Char('s' | 'S'), Modifiers::CONTROL) => {
-                    let command = completion.items[completion.selected].name;
-                    view.clear_input();
-                    view.submit_error = None;
-                    if let Some(action) = resolve_slash_command(command) {
-                        return action;
+                    let name = completion.items[completion.selected].name.clone();
+                    match completion.kind {
+                        CompletionKind::Slash => {
+                            view.clear_input();
+                            view.submit_error = None;
+                            if let Some(action) = resolve_slash_command(&name) {
+                                return action;
+                            }
+                        }
+                        CompletionKind::Skill {
+                            replace_chars,
+                            trailing_space,
+                        } => view.accept_skill_completion(&name, replace_chars, trailing_space),
                     }
                     return KeyAction::Continue;
                 }
@@ -428,9 +479,9 @@ impl Chat {
                         view.submit_error = None;
                         return action;
                     }
+                    self.turns
+                        .handle_with_context(&TurnInput::Submit(core, prompt), view);
                 }
-                self.turns
-                    .handle_with_context(&TurnInput::Submit(core), view);
             }
             (KeyCode::Enter, Modifiers::SHIFT)
             | (KeyCode::Enter, Modifiers::ALT)
@@ -460,28 +511,30 @@ impl ViewState {
         self.exchanges.is_empty() && self.submit_error.is_none()
     }
 
-    pub(super) fn slash_completion(&self, running: bool) -> Option<SlashCompletion> {
-        if running || self.sessions.is_some() || self.slash_dismissed {
+    pub(super) fn completion(&self, running: bool) -> Option<CompletionMenu> {
+        if running || self.sessions.is_some() || self.skills.is_some() || self.slash_dismissed {
             return None;
         }
-        let lines = self.input.lines();
-        if lines.len() != 1 {
-            return None;
+        let cursor = self.input.cursor();
+        detect_completion(
+            self.input.lines(),
+            (cursor.0, cursor.1),
+            &self.available_skills,
+            self.slash_selected,
+        )
+    }
+
+    fn accept_skill_completion(&mut self, token: &str, replace_chars: usize, trailing_space: bool) {
+        for _ in 0..replace_chars {
+            self.input.delete_char();
         }
-        let line = lines[0].as_str();
-        if !line.starts_with('/') || line.chars().any(char::is_whitespace) {
-            return None;
+        if trailing_space {
+            self.input.insert_str(format!("{token} "));
+        } else {
+            self.input.insert_str(token);
+            self.input.move_cursor(CursorMove::Forward);
         }
-        let query = line.to_ascii_lowercase();
-        let items: Vec<SlashCommand> = SLASH_COMMANDS
-            .into_iter()
-            .filter(|command| command.name.starts_with(&query))
-            .collect();
-        if items.is_empty() {
-            return None;
-        }
-        let selected = self.slash_selected.min(items.len() - 1);
-        Some(SlashCompletion { items, selected })
+        self.reset_slash();
     }
 
     fn reset_slash(&mut self) {
@@ -528,7 +581,7 @@ impl ViewState {
     }
 
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent) -> bool {
-        if self.sessions.is_some() {
+        if self.sessions.is_some() || self.skills.is_some() {
             return false;
         }
         let position = Position::new(mouse.column, mouse.row);
@@ -568,7 +621,7 @@ struct Turns {
 }
 
 enum TurnInput<'a> {
-    Submit(&'a Core),
+    Submit(&'a Core, String),
     Cancel(&'a Core),
     Event(TurnEvent),
     Lagged,
@@ -578,10 +631,9 @@ enum TurnInput<'a> {
 impl Turns {
     #[state]
     fn idle(&self, event: &TurnInput<'_>, context: &mut ViewState) -> Outcome<TurnState> {
-        let TurnInput::Submit(core) = event else {
+        let TurnInput::Submit(core, prompt) = event else {
             return Handled;
         };
-        let prompt = context.input.lines().join("\n");
         if prompt.trim().is_empty() {
             return Handled;
         }
@@ -598,12 +650,12 @@ impl Turns {
             }
         };
         context.exchanges.push(Exchange {
-            prompt,
+            prompt: prompt.clone(),
             ..Exchange::default()
         });
         context.submit_error = None;
         context.transcript.follow_latest();
-        context.input = composer::new_editor();
+        context.clear_input();
         Transition(TurnState::running(id))
     }
 
@@ -674,93 +726,6 @@ impl Turns {
             context.clear_status();
         }
     }
-}
-
-fn resolve_slash_command(prompt: &str) -> Option<KeyAction> {
-    let trimmed = prompt.trim();
-    if trimmed == "/sessions" {
-        return Some(KeyAction::OpenSessions);
-    }
-    if let Some(id) = trimmed.strip_prefix("/sessions ").map(str::trim)
-        && !id.is_empty()
-    {
-        return Some(KeyAction::ResumeSession(id.to_owned()));
-    }
-    None
-}
-
-fn exchanges_from_history(history: &[Message]) -> Vec<Exchange> {
-    let mut exchanges: Vec<Exchange> = Vec::new();
-    for message in history {
-        match message {
-            Message::System(_) => {}
-            Message::User(user) => {
-                let mut prompt = String::new();
-                for part in &user.content {
-                    match part {
-                        UserContent::Text(TextContent { text }) => {
-                            if !prompt.is_empty() && !text.is_empty() {
-                                prompt.push('\n');
-                            }
-                            prompt.push_str(text);
-                        }
-                    }
-                }
-                exchanges.push(Exchange {
-                    prompt,
-                    items: Vec::new(),
-                    exit: Some(TurnExitReason::Completed),
-                    skipped_output: false,
-                });
-            }
-            Message::Assistant(assistant) => {
-                let Some(exchange) = exchanges.last_mut() else {
-                    continue;
-                };
-                for part in &assistant.content {
-                    match part {
-                        AssistantContent::Thinking(thinking) => {
-                            if let Some(text) = thinking.text.as_deref()
-                                && !text.is_empty()
-                            {
-                                exchange.append_thinking(text);
-                            }
-                        }
-                        AssistantContent::Text(TextContent { text }) if !text.is_empty() => {
-                            exchange.append_reply(text);
-                        }
-                        AssistantContent::Text(_) => {}
-                        AssistantContent::ToolCall(call) => {
-                            exchange
-                                .items
-                                .push(ExchangeItem::ToolCall(ToolCard::from_call(
-                                    call.call_id.clone(),
-                                    &call.name,
-                                    &call.arguments,
-                                )));
-                        }
-                    }
-                }
-            }
-            Message::ToolResult(result) => {
-                let Some(exchange) = exchanges.last_mut() else {
-                    continue;
-                };
-                if let Some(card) = exchange.tool_card_mut(&result.call_id) {
-                    card.output = result.text_body();
-                    card.status = ToolCardStatus::Finished {
-                        summary: if result.is_error {
-                            "error".into()
-                        } else {
-                            "done".into()
-                        },
-                        is_error: result.is_error,
-                    };
-                }
-            }
-        }
-    }
-    exchanges
 }
 
 fn editor_input(
