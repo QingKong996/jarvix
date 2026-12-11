@@ -1,3 +1,5 @@
+mod system_injection;
+
 use futures_util::future::BoxFuture;
 use proptest::prelude::*;
 use serde_json::json;
@@ -865,7 +867,7 @@ proptest! {
                     }
                     idx += 1 + calls.len();
                 }
-                Message::User(_) => idx += 1,
+                Message::System(_) | Message::User(_) => idx += 1,
             }
         }
     }

@@ -7,8 +7,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     model::{
-        AssistantMessage, Message, ModelAdapter, ModelEvent, ModelRequest, ToolCallContent,
-        ToolResultMessage,
+        AssistantMessage, Message, ModelAdapter, ModelEvent, ModelRequest, SystemMessage,
+        ToolCallContent, ToolResultMessage,
     },
     tool::{Tool, ToolContext, ToolDefinition, ToolExecution},
 };
@@ -88,6 +88,7 @@ impl Turn {
         adapter: &dyn ModelAdapter,
         tools: &[Arc<dyn Tool>],
         run: TurnRun,
+        mut drain_pending_systems: impl FnMut() -> Vec<SystemMessage>,
     ) -> (TurnExitReason, Vec<Message>) {
         let TurnRun {
             model,
@@ -99,10 +100,19 @@ impl Turn {
 
         let definitions: Vec<ToolDefinition> = tools.iter().map(|tool| tool.definition()).collect();
         let mut committed = Vec::new();
+        let mut user_committed = false;
+        let mut unrecorded_systems = Vec::new();
 
         loop {
             if self.cancellation.is_cancelled() {
+                committed.append(&mut unrecorded_systems);
                 return (TurnExitReason::Cancelled, committed);
+            }
+
+            for injected in drain_pending_systems() {
+                let message = Message::System(injected);
+                history.push(message.clone());
+                unrecorded_systems.push(message);
             }
 
             let request = ModelRequest {
@@ -118,18 +128,23 @@ impl Turn {
             };
 
             let Some(assistant) = assistant else {
+                committed.append(&mut unrecorded_systems);
                 return (reason, committed);
             };
             if reason != TurnExitReason::Completed {
+                committed.append(&mut unrecorded_systems);
                 return (reason, committed);
             }
 
             if !assistant.has_tool_calls() {
                 if assistant.has_text() {
-                    if committed.is_empty() {
+                    if !user_committed {
                         committed.push(user_message);
                     }
+                    committed.append(&mut unrecorded_systems);
                     committed.push(Message::Assistant(assistant));
+                } else {
+                    committed.append(&mut unrecorded_systems);
                 }
                 return (TurnExitReason::Completed, committed);
             }
@@ -138,22 +153,27 @@ impl Turn {
             let mut results = Vec::with_capacity(calls.len());
             for call in calls {
                 if self.cancellation.is_cancelled() {
+                    committed.append(&mut unrecorded_systems);
                     return (TurnExitReason::Cancelled, committed);
                 }
                 let Some(result) = self.execute_tool_call(tools, &call).await else {
+                    committed.append(&mut unrecorded_systems);
                     return (TurnExitReason::Cancelled, committed);
                 };
                 results.push(Message::ToolResult(result));
             }
 
             if self.cancellation.is_cancelled() {
+                committed.append(&mut unrecorded_systems);
                 return (TurnExitReason::Cancelled, committed);
             }
 
             let assistant_message = Message::Assistant(assistant);
-            if committed.is_empty() {
+            if !user_committed {
                 committed.push(user_message.clone());
+                user_committed = true;
             }
+            committed.append(&mut unrecorded_systems);
             committed.push(assistant_message.clone());
             committed.extend(results.iter().cloned());
             history.push(assistant_message);
