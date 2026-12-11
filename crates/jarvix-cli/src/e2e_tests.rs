@@ -1,4 +1,5 @@
 mod agents_tests;
+mod skills_tests;
 
 use std::{
     env,
@@ -30,6 +31,7 @@ use crate::{
     run_prompt_with_io,
     session::{SessionStore, short_id},
     shell::{EXEC_COMMAND_TOOL, ShellRuntime, WRITE_STDIN_TOOL},
+    skills::{SkillsDirs, SkillsTracker},
     tui::{
         SessionRuntime,
         state::{Chat, KeyAction},
@@ -355,6 +357,7 @@ async fn e2e_single_shot_cli_streams_tool_output_to_stdout_and_thinking_to_stder
 
     let isolated = tempfile::tempdir().unwrap();
     let mut agents = AgentsTracker::new(isolated.path().to_path_buf(), AgentsDirs::default());
+    let mut skills = SkillsTracker::new(isolated.path().to_path_buf(), SkillsDirs::default());
     let stdout = SharedBuffer::default();
     let stderr = SharedBuffer::default();
     let reason = run_prompt_with_io(
@@ -364,6 +367,7 @@ async fn e2e_single_shot_cli_streams_tool_output_to_stdout_and_thinking_to_stder
             prompt: "Run echo".into(),
         },
         &mut agents,
+        &mut skills,
         stdout.clone(),
         stderr.clone(),
         false,
@@ -429,6 +433,7 @@ async fn e2e_single_shot_cli_cancels_in_flight_command_on_interrupt() {
 
     let isolated = tempfile::tempdir().unwrap();
     let mut agents = AgentsTracker::new(isolated.path().to_path_buf(), AgentsDirs::default());
+    let mut skills = SkillsTracker::new(isolated.path().to_path_buf(), SkillsDirs::default());
     let started = Instant::now();
     let stdout = SharedBuffer::default();
     let stderr = SharedBuffer::default();
@@ -439,6 +444,7 @@ async fn e2e_single_shot_cli_cancels_in_flight_command_on_interrupt() {
             prompt: "Sleep".into(),
         },
         &mut agents,
+        &mut skills,
         stdout.clone(),
         stderr.clone(),
         false,
@@ -483,6 +489,7 @@ async fn e2e_single_shot_cli_applies_patch_and_reports_summary() {
     let core = build_core(endpoint);
 
     let mut agents = AgentsTracker::new(dir.path().to_path_buf(), AgentsDirs::default());
+    let mut skills = SkillsTracker::new(dir.path().to_path_buf(), SkillsDirs::default());
     let stdout = SharedBuffer::default();
     let stderr = SharedBuffer::default();
     let reason = run_prompt_with_io(
@@ -492,6 +499,7 @@ async fn e2e_single_shot_cli_applies_patch_and_reports_summary() {
             prompt: "Update note".into(),
         },
         &mut agents,
+        &mut skills,
         stdout.clone(),
         stderr.clone(),
         false,
@@ -564,6 +572,7 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
         cwd: ws_current.path().to_path_buf(),
         session: session_b,
         agents: AgentsTracker::new(ws_current.path().to_path_buf(), AgentsDirs::default()),
+        skills: SkillsTracker::new(ws_current.path().to_path_buf(), SkillsDirs::default()),
         initial_history: Vec::new(),
     };
     let mut chat = Chat::from_history("deepseek::deepseek-chat".into(), &runtime.initial_history);

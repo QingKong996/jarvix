@@ -10,12 +10,13 @@ use ratatui::{
 
 use super::{
     composer,
-    state::{Activity, Chat, SlashCompletion, Status, ViewState},
+    state::{Activity, Chat, CompletionMenu, Status, ViewState},
     theme,
 };
 use crate::session::{format_local_time, short_id};
 
 const LANDING_COMPOSER_MAX_WIDTH: u16 = 76;
+const MAX_SLASH_POPUP_ROWS: u16 = 8;
 const WORDMARK_FULL_WIDTH: u16 = 47;
 const WORDMARK_COMPACT_WIDTH: u16 = 11;
 const WORDMARK_LINES: [&str; 5] = [
@@ -40,7 +41,9 @@ pub(crate) fn render(frame: &mut Frame, chat: &mut Chat, dt: Duration) {
         return;
     }
 
-    if chat.view.sessions.is_some() {
+    if chat.view.skills.is_some() {
+        render_skills_picker(frame, inner, &mut chat.view, dt);
+    } else if chat.view.sessions.is_some() {
         render_session_picker(frame, inner, &mut chat.view, dt);
     } else if chat.view.is_landing() {
         render_landing(frame, inner, &mut chat.view, dt);
@@ -111,8 +114,8 @@ fn render_landing(frame: &mut Frame, inner: Rect, view: &mut ViewState, dt: Dura
     let composer_area = center_horizontally(composer_row, composer_width);
     composer::render(frame, composer_area, &view.input, false);
 
-    if let Some(completion) = view.slash_completion(false) {
-        render_slash_popup(frame, stage, composer_area, &completion, true);
+    if let Some(completion) = view.completion(false) {
+        render_completion_popup(frame, stage, composer_area, &completion, true);
     }
 
     view.motion.record_landing();
@@ -153,20 +156,20 @@ fn render_conversation(
     view.motion.process_transcript_enter(frame, transcript, dt);
 
     composer::render(frame, composer_area, &view.input, activity.is_some());
-    if let Some(completion) = view.slash_completion(activity.is_some()) {
-        render_slash_popup(frame, inner, composer_area, &completion, false);
+    if let Some(completion) = view.completion(activity.is_some()) {
+        render_completion_popup(frame, inner, composer_area, &completion, false);
     }
     render_status(frame, status, view, activity, dt);
 }
 
-fn render_slash_popup(
+fn render_completion_popup(
     frame: &mut Frame,
     bounds: Rect,
     composer_area: Rect,
-    completion: &SlashCompletion,
+    completion: &CompletionMenu,
     prefer_below: bool,
 ) {
-    let count = completion.items.len() as u16;
+    let count = (completion.items.len() as u16).min(MAX_SLASH_POPUP_ROWS);
     if count == 0 || bounds.is_empty() || composer_area.width < 4 {
         return;
     }
@@ -222,7 +225,15 @@ fn render_slash_popup(
     let name_col = completion
         .items
         .iter()
-        .map(|item| Span::raw(item.name).width())
+        .map(|item| Span::raw(item.name.as_str()).width())
+        .max()
+        .unwrap_or(0)
+        .min(width / 3);
+    let tag_col = completion
+        .items
+        .iter()
+        .filter_map(|item| item.tag)
+        .map(|tag| Span::raw(tag).width())
         .max()
         .unwrap_or(0);
     for (index, item) in completion
@@ -245,7 +256,7 @@ fn render_slash_popup(
                 },
             ),
             Span::styled(
-                item.name,
+                item.name.as_str(),
                 if selected {
                     theme::brand()
                 } else {
@@ -253,15 +264,35 @@ fn render_slash_popup(
                 },
             ),
         ];
-        let pad = name_col
-            .saturating_sub(Span::raw(item.name).width())
+        let name_pad = name_col
+            .saturating_sub(Span::raw(item.name.as_str()).width())
             .saturating_add(2);
-        let used: usize = spans.iter().map(Span::width).sum();
-        if !item.summary.is_empty() && used + pad < width {
-            let remaining = width - used - pad;
-            spans.push(Span::raw(" ".repeat(pad)));
+        let mut used: usize = spans.iter().map(Span::width).sum();
+        let (show_summary, summary_pad) = if tag_col > 0 {
+            if let Some(tag) = item.tag {
+                let tag_width = Span::raw(tag).width();
+                if used + name_pad + tag_width <= width {
+                    spans.push(Span::raw(" ".repeat(name_pad)));
+                    spans.push(Span::styled(
+                        tag,
+                        theme::skill_tag(true, selected || tag == "[manual]"),
+                    ));
+                    used += name_pad + tag_width;
+                    (true, tag_col.saturating_sub(tag_width).saturating_add(2))
+                } else {
+                    (false, 0)
+                }
+            } else {
+                (true, name_pad.saturating_add(tag_col).saturating_add(2))
+            }
+        } else {
+            (true, name_pad)
+        };
+        if show_summary && !item.summary.is_empty() && used + summary_pad < width {
+            let remaining = width - used - summary_pad;
+            spans.push(Span::raw(" ".repeat(summary_pad)));
             spans.push(Span::styled(
-                truncate_preview(item.summary, remaining),
+                truncate_preview(&item.summary, remaining),
                 theme::dim(),
             ));
         }
@@ -352,6 +383,122 @@ fn render_session_picker(frame: &mut Frame, inner: Rect, view: &mut ViewState, d
                             } else {
                                 theme::muted()
                             },
+                        ));
+                    }
+                    Line::from(spans)
+                })
+                .collect();
+            frame.render_widget(Paragraph::new(lines), list_area);
+        }
+    }
+
+    render_status(frame, status, view, None, dt);
+}
+
+fn render_skills_picker(frame: &mut Frame, inner: Rect, view: &mut ViewState, dt: Duration) {
+    view.transcript.clear_area();
+
+    let top_pad = u16::from(inner.height >= 14);
+    let status_height = u16::from(inner.height >= 4);
+    let header_height = u16::from(inner.height >= 3);
+    let gap_height = u16::from(inner.height >= 6);
+    let [_, header, _, list_area, status] = Layout::vertical([
+        Constraint::Length(top_pad),
+        Constraint::Length(header_height),
+        Constraint::Length(gap_height),
+        Constraint::Min(1),
+        Constraint::Length(status_height),
+    ])
+    .areas(inner);
+
+    if header_height > 0 {
+        frame.render_widget(Line::styled("Skills", theme::brand()), header);
+    }
+
+    if let Some(picker) = &view.skills {
+        if picker.entries.is_empty() {
+            frame.render_widget(Line::styled("No skills", theme::muted()), list_area);
+        } else {
+            let visible_rows = list_area.height as usize;
+            let start = picker
+                .selected
+                .saturating_add(1)
+                .saturating_sub(visible_rows);
+            let width = list_area.width as usize;
+            let name_col = picker
+                .entries
+                .iter()
+                .map(|entry| Span::raw(entry.name.as_str()).width())
+                .max()
+                .unwrap_or(0)
+                .min(width / 3);
+            let tag_col = picker
+                .entries
+                .iter()
+                .map(|entry| Span::raw(entry.invocation.tag()).width())
+                .max()
+                .unwrap_or(0);
+            let lines: Vec<Line<'_>> = picker
+                .entries
+                .iter()
+                .enumerate()
+                .skip(start)
+                .take(visible_rows)
+                .map(|(index, entry)| {
+                    let selected = index == picker.selected;
+                    let prefix = if selected { "▸ " } else { "  " };
+                    let check = if entry.enabled { "[x] " } else { "[ ] " };
+                    let tag = entry.invocation.tag();
+                    let name_style = match (selected, entry.enabled) {
+                        (true, true) => theme::brand(),
+                        (true, false) => theme::user_line(),
+                        (false, true) => theme::muted(),
+                        (false, false) => theme::dim(),
+                    };
+                    let mut spans = vec![
+                        Span::styled(
+                            prefix,
+                            if selected {
+                                theme::brand()
+                            } else {
+                                theme::dim()
+                            },
+                        ),
+                        Span::styled(
+                            check,
+                            if entry.enabled {
+                                theme::brand()
+                            } else {
+                                theme::dim()
+                            },
+                        ),
+                        Span::styled(entry.name.as_str(), name_style),
+                    ];
+                    let name_pad = name_col
+                        .saturating_sub(Span::raw(entry.name.as_str()).width())
+                        .saturating_add(2);
+                    let mut used: usize = spans.iter().map(Span::width).sum();
+                    let tag_width = Span::raw(tag).width();
+                    let showed_tag = if used + name_pad + tag_width <= width {
+                        let manual_only =
+                            !entry.invocation.allows_model() && entry.invocation.allows_user();
+                        spans.push(Span::raw(" ".repeat(name_pad)));
+                        spans.push(Span::styled(
+                            tag,
+                            theme::skill_tag(entry.enabled, selected || manual_only),
+                        ));
+                        used += name_pad + tag_width;
+                        true
+                    } else {
+                        false
+                    };
+                    let desc_pad = tag_col.saturating_sub(tag_width).saturating_add(2);
+                    if showed_tag && !entry.description.is_empty() && used + desc_pad < width {
+                        let remaining = width - used - desc_pad;
+                        spans.push(Span::raw(" ".repeat(desc_pad)));
+                        spans.push(Span::styled(
+                            truncate_preview(&entry.description, remaining),
+                            theme::dim(),
                         ));
                     }
                     Line::from(spans)

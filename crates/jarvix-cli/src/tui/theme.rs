@@ -43,6 +43,16 @@ pub(super) fn dim() -> Style {
     Style::new().fg(INK_DIM)
 }
 
+pub(super) fn skill_tag(enabled: bool, emphasized: bool) -> Style {
+    if !enabled {
+        dim()
+    } else if emphasized {
+        body()
+    } else {
+        muted()
+    }
+}
+
 pub(super) fn notice() -> Style {
     Style::new().fg(INK_STRONG).add_modifier(Modifier::BOLD)
 }

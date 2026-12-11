@@ -16,7 +16,10 @@ use super::{
     },
     PendingAdapter, row_text,
 };
-use crate::session::SessionSummary;
+use crate::{
+    session::SessionSummary,
+    skills::{SkillEntry, SkillInvocation},
+};
 
 fn render_text(chat: &mut Chat, width: u16, height: u16) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -164,8 +167,19 @@ async fn slash_completion_aligns_filters_accepts_and_ignores_non_commands() {
     chat.handle_key(KeyCode::Tab.into(), &core);
     let after_tab = render_text(&mut chat, 80, 20);
     assert!(
-        !after_tab.contains('\t') && after_tab.contains("▸ /sessions"),
-        "Tab should keep completion active without inserting tab:\n{after_tab}"
+        !after_tab.contains('\t') && after_tab.contains("▸ /skills"),
+        "Tab should cycle completion to /skills:\n{after_tab}"
+    );
+    assert!(
+        after_tab.contains("Enable or disable skills"),
+        "screen:\n{after_tab}"
+    );
+
+    chat.handle_key(KeyCode::BackTab.into(), &core);
+    let after_backtab = render_text(&mut chat, 80, 20);
+    assert!(
+        after_backtab.contains("▸ /sessions"),
+        "BackTab should cycle back to /sessions:\n{after_backtab}"
     );
 
     chat.handle_key(KeyCode::Char(' ').into(), &core);
@@ -181,10 +195,21 @@ async fn slash_completion_aligns_filters_accepts_and_ignores_non_commands() {
         KeyAction::ResumeSession(ref id) if id == "abc123"
     ));
 
+    chat.view.paste("/sk");
+    let filtered_skill = render_text(&mut chat, 80, 20);
+    assert!(
+        filtered_skill.contains("▸ /skills") && !filtered_skill.contains("/sessions"),
+        "screen:\n{filtered_skill}"
+    );
+    assert!(matches!(
+        chat.handle_key(KeyCode::Enter.into(), &core),
+        KeyAction::OpenSkills
+    ));
+
     chat.view.paste("/zzz");
     let no_match = render_text(&mut chat, 80, 20);
     assert!(
-        !no_match.contains("▸ /sessions"),
+        !no_match.contains("▸ /sessions") && !no_match.contains("▸ /skills"),
         "unknown slash prefix must not show completion:\n{no_match}"
     );
     assert!(matches!(
@@ -197,16 +222,170 @@ async fn slash_completion_aligns_filters_accepts_and_ignores_non_commands() {
     );
 
     let mut fresh = Chat::new("test-model".into());
-    fresh.view.paste("/s");
+    fresh.view.paste("/se");
     fresh.handle_key(KeyCode::Escape.into(), &core);
     let dismissed = render_text(&mut fresh, 80, 20);
     assert!(!dismissed.contains("▸ /sessions"), "screen:\n{dismissed}");
 
-    fresh.handle_key(KeyCode::Char('e').into(), &core);
+    fresh.handle_key(KeyCode::Char('s').into(), &core);
     let reopened = render_text(&mut fresh, 80, 20);
     assert!(reopened.contains("▸ /sessions"), "screen:\n{reopened}");
     assert!(matches!(
         fresh.handle_key(KeyCode::Enter.into(), &core),
         KeyAction::OpenSessions
     ));
+}
+
+#[test]
+fn skills_management_page_toggles_multiple_skills_and_applies_on_escape() {
+    let core = Core::new(PendingAdapter);
+    let mut chat = Chat::new("test-model".into());
+
+    chat.open_skills(vec![
+        SkillEntry {
+            name: "alpha".into(),
+            description: "First skill".into(),
+            argument_hint: None,
+            invocation: SkillInvocation::AutoAndManual,
+            enabled: true,
+        },
+        SkillEntry {
+            name: "beta".into(),
+            description: "Second skill".into(),
+            argument_hint: Some("<target>".into()),
+            invocation: SkillInvocation::ManualOnly,
+            enabled: false,
+        },
+        SkillEntry {
+            name: "gamma".into(),
+            description: "Background skill".into(),
+            argument_hint: None,
+            invocation: SkillInvocation::AutoOnly,
+            enabled: true,
+        },
+    ]);
+
+    let initial = render_text(&mut chat, 88, 16);
+    assert!(initial.contains("Skills"), "screen:\n{initial}");
+    assert!(initial.contains("▸ [x] alpha"), "screen:\n{initial}");
+    assert!(initial.contains("[auto+manual]"), "screen:\n{initial}");
+    assert!(initial.contains("  [ ] beta"), "screen:\n{initial}");
+    assert!(initial.contains("[manual]"), "screen:\n{initial}");
+    assert!(initial.contains("  [x] gamma"), "screen:\n{initial}");
+    assert!(initial.contains("[auto]"), "screen:\n{initial}");
+    assert!(initial.contains("First skill"), "screen:\n{initial}");
+
+    assert!(matches!(
+        chat.handle_key(KeyCode::Escape.into(), &core),
+        KeyAction::Continue
+    ));
+
+    chat.open_skills(vec![
+        SkillEntry {
+            name: "alpha".into(),
+            description: "First skill".into(),
+            argument_hint: None,
+            invocation: SkillInvocation::AutoAndManual,
+            enabled: true,
+        },
+        SkillEntry {
+            name: "beta".into(),
+            description: "Second skill".into(),
+            argument_hint: None,
+            invocation: SkillInvocation::ManualOnly,
+            enabled: false,
+        },
+    ]);
+    chat.handle_key(KeyCode::Char(' ').into(), &core);
+    chat.handle_key(KeyCode::Down.into(), &core);
+    chat.handle_key(KeyCode::Enter.into(), &core);
+    let toggled = render_text(&mut chat, 80, 16);
+    assert!(toggled.contains("  [ ] alpha"), "screen:\n{toggled}");
+    assert!(toggled.contains("▸ [x] beta"), "screen:\n{toggled}");
+
+    let KeyAction::ApplySkills(applied) = chat.handle_key(KeyCode::Escape.into(), &core) else {
+        panic!("expected ApplySkills after toggling");
+    };
+    assert_eq!(applied.len(), 2);
+    assert!(!applied[0].enabled);
+    assert!(applied[1].enabled);
+
+    chat.open_skills(Vec::new());
+    let empty = render_text(&mut chat, 80, 16);
+    assert!(empty.contains("No skills"), "screen:\n{empty}");
+}
+
+#[test]
+fn dollar_completion_tags_user_invocable_skills_and_replaces_inline() {
+    let core = Core::new(PendingAdapter);
+    let mut chat = Chat::new("test-model".into());
+    chat.set_skills(vec![
+        SkillEntry {
+            name: "deploy".into(),
+            description: "Deploy service".into(),
+            argument_hint: Some("<env>".into()),
+            invocation: SkillInvocation::ManualOnly,
+            enabled: true,
+        },
+        SkillEntry {
+            name: "tdd".into(),
+            description: "Test-driven loop".into(),
+            argument_hint: None,
+            invocation: SkillInvocation::AutoAndManual,
+            enabled: true,
+        },
+        SkillEntry {
+            name: "internal".into(),
+            description: "Hidden from dollar menu".into(),
+            argument_hint: None,
+            invocation: SkillInvocation::AutoOnly,
+            enabled: true,
+        },
+        SkillEntry {
+            name: "off".into(),
+            description: "Disabled skill".into(),
+            argument_hint: None,
+            invocation: SkillInvocation::ManualOnly,
+            enabled: false,
+        },
+    ]);
+
+    chat.handle_key(KeyCode::Char('/').into(), &core);
+    let slash_screen = render_text(&mut chat, 96, 20);
+    assert!(
+        slash_screen.contains("/sessions"),
+        "screen:\n{slash_screen}"
+    );
+    assert!(slash_screen.contains("/skills"), "screen:\n{slash_screen}");
+    assert!(!slash_screen.contains("deploy"), "screen:\n{slash_screen}");
+    assert!(!slash_screen.contains("tdd"), "screen:\n{slash_screen}");
+    chat.handle_key(KeyCode::Backspace.into(), &core);
+
+    chat.handle_key(KeyCode::Char('$').into(), &core);
+    let screen = render_text(&mut chat, 96, 20);
+    assert!(screen.contains("$deploy"), "screen:\n{screen}");
+    assert!(screen.contains("[manual]"), "screen:\n{screen}");
+    assert!(screen.contains("<env>"), "screen:\n{screen}");
+    assert!(screen.contains("$tdd"), "screen:\n{screen}");
+    assert!(screen.contains("[auto+manual]"), "screen:\n{screen}");
+    assert!(!screen.contains("$internal"), "screen:\n{screen}");
+    assert!(!screen.contains("$off"), "screen:\n{screen}");
+    chat.handle_key(KeyCode::Backspace.into(), &core);
+
+    chat.view.paste("use $td");
+    let mid_screen = render_text(&mut chat, 96, 20);
+    assert!(mid_screen.contains("▸ $tdd"), "screen:\n{mid_screen}");
+    assert!(chat.pending_submit_prompt(KeyCode::Enter.into()).is_none());
+    chat.handle_key(KeyCode::Enter.into(), &core);
+    let after_first = render_text(&mut chat, 96, 20);
+    assert!(after_first.contains("use $tdd "), "screen:\n{after_first}");
+    assert!(!after_first.contains("▸ $tdd"), "screen:\n{after_first}");
+
+    chat.view.paste("and $de");
+    chat.handle_key(KeyCode::Char(' ').into(), &core);
+    chat.view.paste("prod");
+    assert_eq!(
+        chat.pending_submit_prompt(KeyCode::Enter.into()).as_deref(),
+        Some("use $tdd and $deploy prod")
+    );
 }

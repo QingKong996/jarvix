@@ -16,6 +16,7 @@ use crate::{
     run_prompt_with_io,
     session::SessionStore,
     shell::ShellRuntime,
+    skills::{SkillsDirs, SkillsTracker},
     tui::{state::Chat, view},
 };
 
@@ -81,6 +82,7 @@ async fn e2e_agents_loads_hierarchy_lazy_injects_on_patch_and_updates_on_resume(
     let mut session = store.create(repo.path(), "deepseek::deepseek-chat");
     let core = build_repo_core(endpoint.clone());
     let mut agents = AgentsTracker::new(repo.path().to_path_buf(), dirs.clone());
+    let mut skills = SkillsTracker::new(repo.path().to_path_buf(), SkillsDirs::default());
 
     let reason = run_prompt_with_io(
         &core,
@@ -89,6 +91,7 @@ async fn e2e_agents_loads_hierarchy_lazy_injects_on_patch_and_updates_on_resume(
             prompt: "edit sub note".into(),
         },
         &mut agents,
+        &mut skills,
         SharedBuffer::default(),
         SharedBuffer::default(),
         false,
@@ -105,6 +108,11 @@ async fn e2e_agents_loads_hierarchy_lazy_injects_on_patch_and_updates_on_resume(
     let resumed_core = build_repo_core(endpoint).with_history(restored_history.clone());
     let mut resumed_agents =
         AgentsTracker::from_history(repo.path().to_path_buf(), dirs, &restored_history);
+    let mut resumed_skills = SkillsTracker::from_history(
+        repo.path().to_path_buf(),
+        SkillsDirs::default(),
+        &restored_history,
+    );
     let reason = run_prompt_with_io(
         &resumed_core,
         TurnRequest {
@@ -112,6 +120,7 @@ async fn e2e_agents_loads_hierarchy_lazy_injects_on_patch_and_updates_on_resume(
             prompt: "check updated rule".into(),
         },
         &mut resumed_agents,
+        &mut resumed_skills,
         SharedBuffer::default(),
         SharedBuffer::default(),
         false,

@@ -2,6 +2,7 @@ mod agents;
 mod apply_patch;
 mod session;
 mod shell;
+mod skills;
 mod tui;
 
 #[cfg(test)]
@@ -29,6 +30,7 @@ use crate::{
     apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
     session::SessionStore,
     shell::{EXEC_COMMAND_TOOL, ShellRuntime, WRITE_STDIN_TOOL},
+    skills::{SkillsDirs, SkillsTracker},
     tui::SessionRuntime,
 };
 
@@ -107,6 +109,7 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
     let cwd = env::current_dir()?;
     let store = SessionStore::default_location()?;
     let agents_dirs = AgentsDirs::default_locations();
+    let skills_dirs = SkillsDirs::default_locations();
     let shell = ShellRuntime::new();
 
     match args.command {
@@ -117,6 +120,7 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
             };
             let model = args.model.unwrap_or_else(|| session.model().to_owned());
             let agents = AgentsTracker::from_history(cwd.clone(), agents_dirs, &history);
+            let skills = SkillsTracker::from_history(cwd.clone(), skills_dirs, &history);
             let core = Core::new(GenaiAdapter::new()?)
                 .with_system(shell.system_prompt())
                 .with_tools(shell.tools())
@@ -130,6 +134,7 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
                     cwd,
                     session,
                     agents,
+                    skills,
                     initial_history: history,
                 },
             )
@@ -141,12 +146,19 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
             let model = args.model.unwrap_or_else(|| DEFAULT_MODEL.to_owned());
             let mut session = store.create(&cwd, &model);
             let mut agents = AgentsTracker::new(cwd.clone(), agents_dirs);
+            let mut skills = SkillsTracker::new(cwd.clone(), skills_dirs);
             let core = Core::new(GenaiAdapter::new()?)
                 .with_system(shell.system_prompt())
                 .with_tools(shell.tools())
                 .with_tool(ApplyPatchTool::from_current_dir());
             if let Some(prompt) = prompt {
-                let exit = run_prompt(&core, TurnRequest { model, prompt }, &mut agents).await?;
+                let exit = run_prompt(
+                    &core,
+                    TurnRequest { model, prompt },
+                    &mut agents,
+                    &mut skills,
+                )
+                .await?;
                 if let Err(error) = session.sync(&core.history()) {
                     warn!("failed to save session: {error}");
                 }
@@ -160,6 +172,7 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
                     cwd,
                     session,
                     agents,
+                    skills,
                     initial_history: Vec::new(),
                 },
             )
@@ -173,6 +186,7 @@ async fn run_prompt(
     core: &Core,
     request: TurnRequest,
     agents: &mut AgentsTracker,
+    skills: &mut SkillsTracker,
 ) -> Result<TurnExitReason, Box<dyn Error>> {
     let stdout = io::stdout();
     let stderr = anstream::stderr();
@@ -181,6 +195,7 @@ async fn run_prompt(
         core,
         request,
         agents,
+        skills,
         stdout,
         stderr,
         shared_terminal,
@@ -189,16 +204,20 @@ async fn run_prompt(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_prompt_with_io(
     core: &Core,
     request: TurnRequest,
     agents: &mut AgentsTracker,
+    skills: &mut SkillsTracker,
     stdout: impl Write,
     stderr: impl Write,
     shared_terminal: bool,
     interrupt: impl Future<Output = io::Result<()>>,
 ) -> Result<TurnExitReason, Box<dyn Error>> {
     agents.sync_changes(core);
+    skills.sync_changes(core);
+    skills.inject_prompt_invocations(core, &request.prompt)?;
     let mut events = core.subscribe();
     let turn_id = core.take_turn(request)?;
 
@@ -234,6 +253,7 @@ async fn run_prompt_with_io(
                     name, arguments, ..
                 } => {
                     agents.observe_tool_call(core, &name, &arguments);
+                    skills.observe_tool_call(core, &name, &arguments);
                     thinking.finish_line()?;
                     answer.finish_line()?;
                     let header = format_tool_header(&name, &arguments);
@@ -245,6 +265,7 @@ async fn run_prompt_with_io(
                 }
                 TurnEventKind::ToolCallFinished { summary, .. } => {
                     agents.sync_changes(core);
+                    skills.sync_changes(core);
                     answer.finish_line()?;
                     answer.write(&format!("[{summary}]\n"))?;
                 }
