@@ -1,3 +1,6 @@
+mod markdown;
+mod tool_card;
+
 use std::{borrow::Cow, ops::Range};
 
 use jarvix_core::TurnExitReason;
@@ -10,14 +13,14 @@ use ratatui::{
     widgets::{Paragraph, ScrollDirection, Scrollbar, ScrollbarOrientation, ScrollbarState},
 };
 
+use self::{markdown::MarkdownCache, tool_card::push_tool_card};
 use super::{
-    state::{Exchange, ExchangeItem, ToolCard, ToolCardKind, ToolCardStatus},
+    state::{Exchange, ExchangeItem, ToolCard},
     theme,
 };
 
 const RAIL_WIDTH: usize = 2;
 const MIN_CARD_WIDTH: usize = 8;
-const MAX_TOOL_OUTPUT_LINES: usize = 10;
 
 #[derive(Default)]
 pub(super) struct TranscriptViewport {
@@ -27,9 +30,10 @@ pub(super) struct TranscriptViewport {
     body: Rect,
     visible: Vec<VisibleRow>,
     selection: Option<Selection>,
+    markdown_cache: MarkdownCache,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum BlockSlot {
     Prompt,
     Item(usize),
@@ -38,7 +42,7 @@ enum BlockSlot {
     Error,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct BlockId {
     exchange: usize,
     slot: BlockSlot,
@@ -188,6 +192,7 @@ impl TranscriptViewport {
             return None;
         }
         let Range { start, end } = range;
+        let width = usize::from(self.body.width);
         let mut selected = String::new();
         for block in transcript_blocks(exchanges, submit_error)
             .into_iter()
@@ -196,18 +201,20 @@ impl TranscriptViewport {
             if block.id != start.block {
                 selected.push_str("\n\n");
             }
+            let text = block.text(width, &self.markdown_cache);
             let from = if block.id == start.block {
-                start.byte
+                text.floor_char_boundary(start.byte.min(text.len()))
             } else {
                 0
             };
-            let text = block.text();
             let to = if block.id == end.block {
-                end.byte
+                text.ceil_char_boundary(end.byte.min(text.len()))
             } else {
                 text.len()
             };
-            selected.push_str(text.get(from..to)?);
+            if from <= to {
+                selected.push_str(text.get(from..to)?);
+            }
         }
         (!selected.is_empty()).then_some(selected)
     }
@@ -235,7 +242,12 @@ impl TranscriptViewport {
         .areas(area);
 
         self.body = body;
-        let lines = transcript_lines(exchanges, submit_error, usize::from(body.width));
+        let lines = transcript_lines(
+            exchanges,
+            submit_error,
+            usize::from(body.width),
+            &mut self.markdown_cache,
+        );
         let page = usize::from(body.height);
         self.max_offset = lines.len().saturating_sub(page);
         self.offset = self.offset.filter(|&offset| offset < self.max_offset);
@@ -347,7 +359,7 @@ impl TranscriptViewport {
 struct TranscriptRow<'a> {
     line: Line<'a>,
     text: Option<TextPosition>,
-    selectable_span: Option<usize>,
+    selectable_spans: Option<Range<usize>>,
 }
 
 impl TranscriptRow<'_> {
@@ -361,8 +373,13 @@ impl TranscriptRow<'_> {
         }
 
         let mut column = 0_u16;
-        let target_span = self.selectable_span.unwrap_or(self.line.spans.len() - 1);
+        let mut selectable_byte = 0_usize;
+        let target_spans = self
+            .selectable_spans
+            .clone()
+            .unwrap_or(self.line.spans.len() - 1..self.line.spans.len());
         for (index, span) in self.line.spans.iter().enumerate() {
+            let is_target = target_spans.contains(&index);
             for grapheme in span.styled_graphemes(Style::default()) {
                 let symbol = grapheme.symbol;
                 let cells = symbol.cell_width();
@@ -373,14 +390,18 @@ impl TranscriptRow<'_> {
                 if next > width {
                     return row;
                 }
-                if index == target_span {
-                    let byte = symbol.as_ptr() as usize - span.content.as_ptr() as usize;
+                if is_target {
+                    let byte = selectable_byte
+                        + (symbol.as_ptr() as usize - span.content.as_ptr() as usize);
                     row.targets.push(MouseTarget {
                         columns: column..next,
                         bytes: byte..byte + symbol.len(),
                     });
                 }
                 column = next;
+            }
+            if is_target {
+                selectable_byte += span.content.len();
             }
         }
         row
@@ -403,15 +424,96 @@ struct TranscriptBlock<'a> {
 }
 
 impl<'a> TranscriptBlock<'a> {
-    fn text(&self) -> &'a str {
+    fn text(&self, width: usize, cache: &MarkdownCache) -> Cow<'a, str> {
         match self.content {
             BlockContent::Prompt(text)
             | BlockContent::Thinking(text)
-            | BlockContent::Reply(text)
             | BlockContent::Notice(text)
             | BlockContent::Cancelled(text)
-            | BlockContent::Error(text) => text,
-            BlockContent::ToolCard(card) => &card.output,
+            | BlockContent::Error(text) => Cow::Borrowed(text),
+            BlockContent::Reply(text) => Cow::Owned(cache.plain_text(self.id, text, width)),
+            BlockContent::ToolCard(card) => Cow::Borrowed(&card.output),
+        }
+    }
+
+    fn push_rows(self, rows: &mut Vec<TranscriptRow<'a>>, width: usize, cache: &mut MarkdownCache) {
+        match self.content {
+            BlockContent::ToolCard(card) => {
+                push_tool_card(self.id, card, rows, width);
+                return;
+            }
+            BlockContent::Reply(markdown) => {
+                cache.push_rows(self.id, markdown, rows, width);
+                return;
+            }
+            _ => {}
+        }
+
+        let (text, rail, label, style, unwrap_single) = match self.content {
+            BlockContent::Prompt(text) => (
+                text,
+                Some(Span::styled("┃ ", theme::user_rail())),
+                None,
+                theme::user_line(),
+                false,
+            ),
+            BlockContent::Thinking(text) => (
+                text,
+                Some(Span::styled("│ ", theme::thinking_rail())),
+                Some(Span::styled("Thinking", theme::dim())),
+                theme::muted(),
+                false,
+            ),
+            BlockContent::Error(text) => (
+                text,
+                Some(Span::styled("┃ ", theme::error_rail())),
+                Some(Span::styled("Error", theme::error_title())),
+                theme::body(),
+                false,
+            ),
+            BlockContent::Notice(text) => (text, None, None, theme::dim(), false),
+            BlockContent::Cancelled(text) => (text, None, None, theme::dim(), true),
+            BlockContent::Reply(_) | BlockContent::ToolCard(_) => unreachable!(),
+        };
+        let rail = rail.filter(|_| width > RAIL_WIDTH);
+        let content_width = width - rail.as_ref().map_or(0, |_| RAIL_WIDTH);
+        let line = |content| Line::from_iter(rail.iter().cloned().chain([content]));
+        if let Some(label) = label {
+            rows.push(TranscriptRow {
+                line: line(label),
+                text: None,
+                selectable_spans: None,
+            });
+        }
+
+        let mut push = |segment, byte| {
+            rows.push(TranscriptRow {
+                line: line(Span::styled(segment, style)),
+                text: Some(TextPosition {
+                    block: self.id,
+                    byte,
+                }),
+                selectable_spans: None,
+            });
+        };
+        if unwrap_single {
+            push(text.into(), 0);
+            return;
+        }
+
+        let mut paragraph_start = 0;
+        for paragraph in text.split('\n') {
+            let mut byte = paragraph_start;
+            for segment in textwrap::wrap(paragraph, content_width) {
+                // Default wrapping borrows the source text for nonempty rows.
+                if !segment.is_empty() {
+                    byte = segment.as_ptr() as usize - text.as_ptr() as usize;
+                }
+                let end = byte + segment.len();
+                push(segment, byte);
+                byte = end;
+            }
+            paragraph_start += paragraph.len() + 1;
         }
     }
 }
@@ -490,314 +592,16 @@ fn transcript_lines<'a>(
     exchanges: &'a [Exchange],
     submit_error: Option<&'a str>,
     width: usize,
+    cache: &mut MarkdownCache,
 ) -> Vec<TranscriptRow<'a>> {
     let mut rows = Vec::new();
     for block in transcript_blocks(exchanges, submit_error) {
         if !rows.is_empty() {
             rows.push(TranscriptRow::default());
         }
-        block.push_rows(&mut rows, width);
+        block.push_rows(&mut rows, width, cache);
     }
     rows
-}
-
-impl<'a> TranscriptBlock<'a> {
-    fn push_rows(self, rows: &mut Vec<TranscriptRow<'a>>, width: usize) {
-        if let BlockContent::ToolCard(card) = self.content {
-            push_tool_card(self.id, card, rows, width);
-            return;
-        }
-
-        let text = self.text();
-        let (rail, label, style, unwrap_single) = match self.content {
-            BlockContent::Prompt(_) => (
-                Some(Span::styled("┃ ", theme::user_rail())),
-                None,
-                theme::user_line(),
-                false,
-            ),
-            BlockContent::Thinking(_) => (
-                Some(Span::styled("│ ", theme::thinking_rail())),
-                Some(Span::styled("Thinking", theme::dim())),
-                theme::muted(),
-                false,
-            ),
-            BlockContent::Error(_) => (
-                Some(Span::styled("┃ ", theme::error_rail())),
-                Some(Span::styled("Error", theme::error_title())),
-                theme::body(),
-                false,
-            ),
-            BlockContent::Reply(_) => (None, None, theme::body(), false),
-            BlockContent::Notice(_) => (None, None, theme::dim(), false),
-            BlockContent::Cancelled(_) => (None, None, theme::dim(), true),
-            BlockContent::ToolCard(_) => unreachable!(),
-        };
-        let rail = rail.filter(|_| width > RAIL_WIDTH);
-        let content_width = width - rail.as_ref().map_or(0, |_| RAIL_WIDTH);
-        let line = |content| Line::from_iter(rail.iter().cloned().chain([content]));
-        if let Some(label) = label {
-            rows.push(TranscriptRow {
-                line: line(label),
-                text: None,
-                selectable_span: None,
-            });
-        }
-
-        let mut push = |segment, byte| {
-            rows.push(TranscriptRow {
-                line: line(Span::styled(segment, style)),
-                text: Some(TextPosition {
-                    block: self.id,
-                    byte,
-                }),
-                selectable_span: None,
-            });
-        };
-        if unwrap_single {
-            push(text.into(), 0);
-            return;
-        }
-
-        let mut paragraph_start = 0;
-        for paragraph in text.split('\n') {
-            let mut byte = paragraph_start;
-            for segment in textwrap::wrap(paragraph, content_width) {
-                // Default wrapping borrows the source text for nonempty rows.
-                if !segment.is_empty() {
-                    byte = segment.as_ptr() as usize - text.as_ptr() as usize;
-                }
-                let end = byte + segment.len();
-                push(segment, byte);
-                byte = end;
-            }
-            paragraph_start += paragraph.len() + 1;
-        }
-    }
-}
-
-fn push_tool_card<'a>(
-    id: BlockId,
-    card: &'a ToolCard,
-    rows: &mut Vec<TranscriptRow<'a>>,
-    width: usize,
-) {
-    let (corners, badge): ([&str; 4], String) = match &card.kind {
-        ToolCardKind::ExecCommand { .. } => (["╭", "╮", "╰", "╯"], "$ shell".into()),
-        ToolCardKind::WriteStdin { session_id, .. } => {
-            (["┌", "┐", "└", "┘"], format!("↪ session #{session_id}"))
-        }
-        ToolCardKind::Other { name, .. } => (["╭", "╮", "╰", "╯"], format!("⚙ {name}")),
-    };
-    let status_text = match &card.status {
-        ToolCardStatus::Running => "running…",
-        ToolCardStatus::Finished { summary, .. } => summary.as_str(),
-    };
-    let border = theme::card_border(card.is_error());
-    let badge_style = theme::card_badge(card.is_error());
-    let status_style = theme::card_status(card.is_running(), card.is_error());
-
-    if width < MIN_CARD_WIDTH {
-        rows.push(TranscriptRow {
-            line: Line::styled(truncate_to_width(&badge, width), badge_style),
-            text: None,
-            selectable_span: None,
-        });
-        return;
-    }
-
-    let inner_width = width - 4;
-    rows.push(TranscriptRow {
-        line: card_top_border(
-            corners[0],
-            corners[1],
-            &badge,
-            status_text,
-            width,
-            border,
-            badge_style,
-            status_style,
-        ),
-        text: None,
-        selectable_span: None,
-    });
-
-    match &card.kind {
-        ToolCardKind::ExecCommand {
-            command,
-            working_dir,
-        } => {
-            for line in textwrap::wrap(command, inner_width) {
-                push_card_row(
-                    rows,
-                    Span::styled(line, theme::user_line()),
-                    inner_width,
-                    border,
-                    None,
-                );
-            }
-            if !working_dir.is_empty() {
-                let cwd = truncate_to_width(&format!("in {working_dir}"), inner_width);
-                push_card_row(
-                    rows,
-                    Span::styled(cwd, theme::dim()),
-                    inner_width,
-                    border,
-                    None,
-                );
-            }
-        }
-        ToolCardKind::WriteStdin { input, .. } => {
-            let (label, style) = if input.is_empty() {
-                ("poll output".to_owned(), theme::dim())
-            } else if input == "\x03" {
-                ("^C".to_owned(), theme::user_line())
-            } else {
-                (
-                    truncate_to_width(&format!("> {}", format_inline_input(input)), inner_width),
-                    theme::user_line(),
-                )
-            };
-            push_card_row(rows, Span::styled(label, style), inner_width, border, None);
-        }
-        ToolCardKind::Other { arguments, .. } => {
-            for line in textwrap::wrap(arguments, inner_width).into_iter().take(3) {
-                push_card_row(
-                    rows,
-                    Span::styled(line, theme::muted()),
-                    inner_width,
-                    border,
-                    None,
-                );
-            }
-        }
-    }
-
-    if !card.output.is_empty() {
-        rows.push(TranscriptRow {
-            line: Line::from(vec![
-                Span::styled("├", border),
-                Span::styled("─".repeat(width - 2), theme::card_divider()),
-                Span::styled("┤", border),
-            ]),
-            text: None,
-            selectable_span: None,
-        });
-
-        let source = card.output.strip_suffix('\n').unwrap_or(&card.output);
-        let mut wrapped: Vec<(Cow<'a, str>, usize)> = Vec::new();
-        let mut paragraph_start = 0;
-        for paragraph in source.split('\n') {
-            let mut byte = paragraph_start;
-            for segment in textwrap::wrap(paragraph, inner_width) {
-                if !segment.is_empty() {
-                    byte = segment.as_ptr() as usize - card.output.as_ptr() as usize;
-                }
-                let end = byte + segment.len();
-                wrapped.push((segment, byte));
-                byte = end;
-            }
-            paragraph_start += paragraph.len() + 1;
-        }
-
-        let start = if wrapped.len() > MAX_TOOL_OUTPUT_LINES {
-            let omitted = wrapped.len() - MAX_TOOL_OUTPUT_LINES;
-            let notice = if omitted == 1 {
-                "… 1 line omitted".to_owned()
-            } else {
-                format!("… {omitted} lines omitted")
-            };
-            push_card_row(
-                rows,
-                Span::styled(truncate_to_width(&notice, inner_width), theme::dim()),
-                inner_width,
-                border,
-                None,
-            );
-            wrapped.len() - MAX_TOOL_OUTPUT_LINES
-        } else {
-            0
-        };
-
-        for (segment, byte) in wrapped.into_iter().skip(start) {
-            push_card_row(
-                rows,
-                Span::styled(segment, theme::body()),
-                inner_width,
-                border,
-                Some(TextPosition { block: id, byte }),
-            );
-        }
-    }
-
-    rows.push(TranscriptRow {
-        line: Line::styled(
-            format!("{}{}{}", corners[2], "─".repeat(width - 2), corners[3]),
-            border,
-        ),
-        text: None,
-        selectable_span: None,
-    });
-}
-
-#[allow(clippy::too_many_arguments)]
-fn card_top_border<'a>(
-    left: &'a str,
-    right: &'a str,
-    badge: &str,
-    status: &str,
-    width: usize,
-    border: Style,
-    badge_style: Style,
-    status_style: Style,
-) -> Line<'a> {
-    let badge_w = Span::raw(badge).width();
-    let status_w = Span::raw(status).width();
-    if width >= 9 + badge_w + status_w {
-        let fill = width - 8 - badge_w - status_w;
-        Line::from(vec![
-            Span::styled(format!("{left}─ "), border),
-            Span::styled(badge.to_owned(), badge_style),
-            Span::styled(format!(" {} ", "─".repeat(fill)), border),
-            Span::styled(status.to_owned(), status_style),
-            Span::styled(format!(" ─{right}"), border),
-        ])
-    } else if width >= 6 + badge_w {
-        let fill = width - 5 - badge_w;
-        Line::from(vec![
-            Span::styled(format!("{left}─ "), border),
-            Span::styled(badge.to_owned(), badge_style),
-            Span::styled(format!(" {}{right}", "─".repeat(fill)), border),
-        ])
-    } else {
-        let trimmed = truncate_to_width(badge, width.saturating_sub(5));
-        let fill = width.saturating_sub(5 + Span::raw(trimmed.as_str()).width());
-        Line::from(vec![
-            Span::styled(format!("{left}─ "), border),
-            Span::styled(trimmed, badge_style),
-            Span::styled(format!(" {}{right}", "─".repeat(fill)), border),
-        ])
-    }
-}
-
-fn push_card_row<'a>(
-    rows: &mut Vec<TranscriptRow<'a>>,
-    content: Span<'a>,
-    inner_width: usize,
-    border: Style,
-    text: Option<TextPosition>,
-) {
-    let pad = inner_width.saturating_sub(content.width());
-    rows.push(TranscriptRow {
-        line: Line::from(vec![
-            Span::styled("│ ", border),
-            content,
-            Span::raw(" ".repeat(pad)),
-            Span::styled(" │", border),
-        ]),
-        selectable_span: text.map(|_| 1),
-        text,
-    });
 }
 
 pub(super) fn truncate_to_width(text: &str, max_width: usize) -> String {
@@ -822,20 +626,5 @@ pub(super) fn truncate_to_width(text: &str, max_width: usize) -> String {
         used += w;
     }
     out.push('…');
-    out
-}
-
-fn format_inline_input(input: &str) -> String {
-    let mut out = String::new();
-    for ch in input.chars() {
-        match ch {
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\x03' => out.push_str("^C"),
-            c if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
-            c => out.push(c),
-        }
-    }
     out
 }

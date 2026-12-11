@@ -1,3 +1,4 @@
+mod apply_patch;
 mod shell;
 mod tui;
 
@@ -20,7 +21,10 @@ use tokio::sync::broadcast::error::RecvError;
 use tracing::error;
 use tracing_subscriber::EnvFilter;
 
-use crate::shell::{EXEC_COMMAND_TOOL, ShellRuntime, WRITE_STDIN_TOOL};
+use crate::{
+    apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
+    shell::{EXEC_COMMAND_TOOL, ShellRuntime, WRITE_STDIN_TOOL},
+};
 
 #[derive(Parser)]
 #[command(
@@ -78,7 +82,8 @@ async fn run(model: String, prompt: Option<String>) -> Result<TurnExitReason, Bo
     let shell = ShellRuntime::new();
     let core = Core::new(GenaiAdapter::new()?)
         .with_system(shell.system_prompt())
-        .with_tools(shell.tools());
+        .with_tools(shell.tools())
+        .with_tool(ApplyPatchTool::from_current_dir());
     if let Some(prompt) = prompt {
         return run_prompt(&core, TurnRequest { model, prompt }).await;
     }
@@ -225,6 +230,7 @@ fn format_tool_header(name: &str, arguments: &Value) -> String {
                 format!("[session #{session_id} stdin: {:?}]", input)
             }
         }
+        APPLY_PATCH_TOOL => "± apply_patch".into(),
         _ => format!("[{name}] {arguments}"),
     }
 }

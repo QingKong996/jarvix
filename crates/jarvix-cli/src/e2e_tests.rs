@@ -20,6 +20,7 @@ use termina::event::KeyCode;
 use tokio::sync::Notify;
 
 use crate::{
+    apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
     run_prompt_with_io,
     shell::{EXEC_COMMAND_TOOL, ShellRuntime, WRITE_STDIN_TOOL},
     tui::{state::Chat, view},
@@ -126,6 +127,7 @@ fn build_core(endpoint: Endpoint) -> Core {
     Core::new(GenaiAdapter::from(client))
         .with_system(shell.system_prompt())
         .with_tools(shell.tools())
+        .with_tool(ApplyPatchTool::from_current_dir())
 }
 
 fn buffer_rows(buffer: &Buffer) -> Vec<String> {
@@ -266,7 +268,7 @@ async fn e2e_tui_runs_real_pty_background_session_and_multi_turn_history() {
     assert!(system_msg.contains(&format!("OS: {}", env::consts::OS)));
     assert!(system_msg.contains("Initial working directory:"));
     let tools = requests[0]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 2);
+    assert_eq!(tools.len(), 3);
     assert_eq!(tools[0]["function"]["name"], EXEC_COMMAND_TOOL);
     assert_eq!(
         tools[0]["function"]["parameters"]["required"],
@@ -276,6 +278,11 @@ async fn e2e_tui_runs_real_pty_background_session_and_multi_turn_history() {
     assert_eq!(
         tools[1]["function"]["parameters"]["required"],
         json!(["session_id", "input", "timeout_ms"]),
+    );
+    assert_eq!(tools[2]["function"]["name"], APPLY_PATCH_TOOL);
+    assert_eq!(
+        tools[2]["function"]["parameters"]["required"],
+        json!(["input"]),
     );
 
     // Request 2 carries background session handle from PTY.
@@ -434,4 +441,66 @@ async fn e2e_single_shot_cli_cancels_in_flight_command_on_interrupt() {
     assert!(stdout.text().contains("$ "));
     let requests = server.join().unwrap().unwrap();
     assert_eq!(requests.len(), 1);
+}
+
+#[tokio::test]
+async fn e2e_single_shot_cli_applies_patch_and_reports_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("note.txt");
+    std::fs::write(&target, "before\n").unwrap();
+
+    let patch = format!(
+        "*** Begin Patch\n*** Update File: {}\n@@\n-before\n+after\n*** End Patch",
+        target.display()
+    );
+    let responses = vec![
+        sse_tool_call(
+            None,
+            "call_patch",
+            APPLY_PATCH_TOOL,
+            &json!({ "input": patch }),
+        ),
+        sse_text(None, "Updated note.txt"),
+    ];
+    let (endpoint, server) = spawn_sse_server(responses);
+    let core = build_core(endpoint);
+
+    let stdout = SharedBuffer::default();
+    let stderr = SharedBuffer::default();
+    let reason = run_prompt_with_io(
+        &core,
+        TurnRequest {
+            model: "deepseek::deepseek-chat".into(),
+            prompt: "Update note".into(),
+        },
+        stdout.clone(),
+        stderr.clone(),
+        false,
+        pending(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(reason, TurnExitReason::Completed);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "after\n");
+    let out = stdout.text();
+    assert!(out.contains("± apply_patch"), "stdout: {out:?}");
+    assert!(
+        out.contains(&format!("M {}", target.display())),
+        "stdout: {out:?}"
+    );
+    assert!(out.contains("[1 file]"), "stdout: {out:?}");
+    assert!(out.contains("Updated note.txt"), "stdout: {out:?}");
+
+    let requests = server.join().unwrap().unwrap();
+    assert_eq!(requests.len(), 2);
+    let tool_msg = requests[1]["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(tool_msg["role"], "tool");
+    assert_eq!(tool_msg["tool_call_id"], "call_patch");
+    assert!(
+        tool_msg["content"]
+            .as_str()
+            .unwrap()
+            .contains("Success. Updated the following files:")
+    );
 }

@@ -15,7 +15,10 @@ use termina::event::{
 use tokio::time::Instant;
 
 use super::{composer, motion::Motion, transcript::TranscriptViewport};
-use crate::shell::{EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL};
+use crate::{
+    apply_patch::{APPLY_PATCH_TOOL, preview_patch_operations},
+    shell::{EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL},
+};
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 const MOUSE_SCROLL_LINES: isize = 3;
@@ -72,6 +75,9 @@ pub(super) enum ToolCardKind {
         session_id: u64,
         input: String,
     },
+    ApplyPatch {
+        operations: Vec<String>,
+    },
     Other {
         name: String,
         arguments: String,
@@ -110,6 +116,15 @@ impl ToolCard {
                     .unwrap_or_default()
                     .to_owned(),
             },
+            APPLY_PATCH_TOOL => {
+                let input = arguments
+                    .get("input")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                ToolCardKind::ApplyPatch {
+                    operations: preview_patch_operations(input),
+                }
+            }
             _ => ToolCardKind::Other {
                 name: name.to_owned(),
                 arguments: arguments.to_string(),
