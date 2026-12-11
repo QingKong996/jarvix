@@ -1,3 +1,4 @@
+mod agents;
 mod apply_patch;
 mod session;
 mod shell;
@@ -24,6 +25,7 @@ use tracing::{error, warn};
 use tracing_subscriber::EnvFilter;
 
 use crate::{
+    agents::{AgentsDirs, AgentsTracker},
     apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
     session::SessionStore,
     shell::{EXEC_COMMAND_TOOL, ShellRuntime, WRITE_STDIN_TOOL},
@@ -104,6 +106,7 @@ fn init_logging() {
 async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
     let cwd = env::current_dir()?;
     let store = SessionStore::default_location()?;
+    let agents_dirs = AgentsDirs::default_locations();
     let shell = ShellRuntime::new();
 
     match args.command {
@@ -113,6 +116,7 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
                 None => store.open_latest_for_workspace(&cwd)?,
             };
             let model = args.model.unwrap_or_else(|| session.model().to_owned());
+            let agents = AgentsTracker::from_history(cwd.clone(), agents_dirs, &history);
             let core = Core::new(GenaiAdapter::new()?)
                 .with_system(shell.system_prompt())
                 .with_tools(shell.tools())
@@ -125,6 +129,7 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
                     store,
                     cwd,
                     session,
+                    agents,
                     initial_history: history,
                 },
             )
@@ -135,12 +140,13 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
             let prompt = args.prompt.filter(|text| !text.trim().is_empty());
             let model = args.model.unwrap_or_else(|| DEFAULT_MODEL.to_owned());
             let mut session = store.create(&cwd, &model);
+            let mut agents = AgentsTracker::new(cwd.clone(), agents_dirs);
             let core = Core::new(GenaiAdapter::new()?)
                 .with_system(shell.system_prompt())
                 .with_tools(shell.tools())
                 .with_tool(ApplyPatchTool::from_current_dir());
             if let Some(prompt) = prompt {
-                let exit = run_prompt(&core, TurnRequest { model, prompt }).await?;
+                let exit = run_prompt(&core, TurnRequest { model, prompt }, &mut agents).await?;
                 if let Err(error) = session.sync(&core.history()) {
                     warn!("failed to save session: {error}");
                 }
@@ -153,6 +159,7 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
                     store,
                     cwd,
                     session,
+                    agents,
                     initial_history: Vec::new(),
                 },
             )
@@ -162,13 +169,18 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
     }
 }
 
-async fn run_prompt(core: &Core, request: TurnRequest) -> Result<TurnExitReason, Box<dyn Error>> {
+async fn run_prompt(
+    core: &Core,
+    request: TurnRequest,
+    agents: &mut AgentsTracker,
+) -> Result<TurnExitReason, Box<dyn Error>> {
     let stdout = io::stdout();
     let stderr = anstream::stderr();
     let shared_terminal = stdout.is_terminal() && stderr.is_terminal();
     run_prompt_with_io(
         core,
         request,
+        agents,
         stdout,
         stderr,
         shared_terminal,
@@ -180,11 +192,13 @@ async fn run_prompt(core: &Core, request: TurnRequest) -> Result<TurnExitReason,
 async fn run_prompt_with_io(
     core: &Core,
     request: TurnRequest,
+    agents: &mut AgentsTracker,
     stdout: impl Write,
     stderr: impl Write,
     shared_terminal: bool,
     interrupt: impl Future<Output = io::Result<()>>,
 ) -> Result<TurnExitReason, Box<dyn Error>> {
+    agents.sync_changes(core);
     let mut events = core.subscribe();
     let turn_id = core.take_turn(request)?;
 
@@ -219,6 +233,7 @@ async fn run_prompt_with_io(
                 TurnEventKind::ToolCallStarted {
                     name, arguments, ..
                 } => {
+                    agents.observe_tool_call(core, &name, &arguments);
                     thinking.finish_line()?;
                     answer.finish_line()?;
                     let header = format_tool_header(&name, &arguments);
@@ -229,6 +244,7 @@ async fn run_prompt_with_io(
                     answer.write(&delta)?;
                 }
                 TurnEventKind::ToolCallFinished { summary, .. } => {
+                    agents.sync_changes(core);
                     answer.finish_line()?;
                     answer.write(&format!("[{summary}]\n"))?;
                 }

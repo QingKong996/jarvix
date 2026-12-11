@@ -25,7 +25,9 @@ use self::{
     parser::{Hunk, ParseError, UpdateFileChunk, parse_patch},
 };
 
-pub(crate) use self::tool::{APPLY_PATCH_TOOL, ApplyPatchTool, preview_patch_operations};
+pub(crate) use self::tool::{
+    APPLY_PATCH_TOOL, ApplyPatchTool, patch_target_paths, preview_patch_operations,
+};
 
 #[derive(Debug, Error)]
 pub(crate) enum ApplyPatchError {
