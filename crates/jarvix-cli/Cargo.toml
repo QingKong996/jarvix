@@ -28,10 +28,16 @@ strip-ansi-escapes = "0.2"
 tachyonfx = { version = "0.25", default-features = false, features = ["std", "std-duration"] }
 termina = { version = "0.3.3", features = ["event-stream"] }
 textwrap = { version = "0.16", default-features = false, features = ["unicode-linebreak", "unicode-width"] }
+thiserror = "2"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tui-markdown = "0.3.15"
 
 [dev-dependencies]
 genai = "0.7.7"
 proptest = { workspace = true }
+tempfile = "3"
+
+[lints]
+workspace = true

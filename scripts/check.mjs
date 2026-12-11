@@ -3,13 +3,15 @@ import { fileURLToPath } from 'node:url';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const checks = [
-    ['fmt', '--all', '--', '--check'],
-    ['clippy', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings'],
-    ['test', '--workspace', '--locked'],
+    [process.execPath, ['scripts/check-comments.mjs']],
+    [process.execPath, ['scripts/check-arch.mjs']],
+    ['cargo', ['fmt', '--all', '--', '--check']],
+    ['cargo', ['clippy', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings']],
+    ['cargo', ['test', '--workspace', '--locked']],
 ];
 
-for (const args of checks) {
-    const { error, status } = spawnSync('cargo', args, { cwd: repoRoot, stdio: 'inherit' });
+for (const [command, args] of checks) {
+    const { error, status } = spawnSync(command, args, { cwd: repoRoot, stdio: 'inherit' });
     if (error) {
         throw error;
     }

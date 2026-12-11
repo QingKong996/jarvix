@@ -1,4 +1,5 @@
 use ratatui::style::{Color, Modifier, Style};
+use tui_markdown::{AlertKind, StyleSheet};
 
 pub(super) const RULE: Color = Color::Rgb(56, 56, 62);
 pub(super) const BORDER: Color = Color::Rgb(74, 74, 82);
@@ -114,5 +115,109 @@ pub(super) fn card_status(running: bool, is_error: bool) -> Style {
         muted()
     } else {
         dim()
+    }
+}
+
+pub(super) const CODE_FENCE_SENTINEL: &str = "\u{E000}\u{E001}";
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct MarkdownStyleSheet;
+
+impl StyleSheet for MarkdownStyleSheet {
+    fn heading(&self, level: u8) -> Style {
+        match level {
+            1 => Style::new()
+                .fg(INK_STRONG)
+                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+            2 => Style::new().fg(INK_STRONG).add_modifier(Modifier::BOLD),
+            3 => Style::new().fg(INK_STRONG),
+            _ => Style::new().fg(INK).add_modifier(Modifier::BOLD),
+        }
+    }
+
+    fn heading_marker(&self, _level: u8) -> &str {
+        ""
+    }
+
+    fn code_block_fence(&self) -> &str {
+        CODE_FENCE_SENTINEL
+    }
+
+    fn code(&self) -> Style {
+        Style::new().fg(INK_STRONG)
+    }
+
+    fn link(&self) -> Style {
+        Style::new()
+            .fg(INK_STRONG)
+            .add_modifier(Modifier::UNDERLINED)
+    }
+
+    fn blockquote(&self) -> Style {
+        Style::new().fg(INK_MUTED).add_modifier(Modifier::ITALIC)
+    }
+
+    fn heading_meta(&self) -> Style {
+        dim()
+    }
+
+    fn metadata_block(&self) -> Style {
+        dim()
+    }
+
+    fn html(&self) -> Style {
+        dim()
+    }
+
+    fn math_inline(&self) -> Style {
+        Style::new().fg(INK_STRONG).add_modifier(Modifier::ITALIC)
+    }
+
+    fn math_display(&self) -> Style {
+        Style::new().fg(INK_STRONG)
+    }
+
+    fn footnote_ref(&self) -> Style {
+        Style::new().fg(INK_MUTED).add_modifier(Modifier::ITALIC)
+    }
+
+    fn footnote_def(&self) -> Style {
+        muted()
+    }
+
+    fn definition_term(&self) -> Style {
+        Style::new().fg(INK_STRONG).add_modifier(Modifier::BOLD)
+    }
+
+    fn definition_description(&self) -> Style {
+        body()
+    }
+
+    fn alert(&self, _kind: AlertKind) -> Style {
+        muted()
+    }
+
+    fn alert_icon(&self, _kind: AlertKind) -> &str {
+        ""
+    }
+
+    fn table_header(&self) -> Style {
+        Style::new().fg(INK_STRONG).add_modifier(Modifier::BOLD)
+    }
+
+    fn table_cell(&self) -> Style {
+        Style::default()
+    }
+
+    fn table_border(&self) -> Style {
+        Style::new().fg(BORDER)
+    }
+
+    fn list_marker(&self) -> Style {
+        muted()
+    }
+
+    fn image_alt(&self) -> Style {
+        Style::new().fg(INK_MUTED).add_modifier(Modifier::ITALIC)
     }
 }

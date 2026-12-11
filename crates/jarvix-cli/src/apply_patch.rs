@@ -1,0 +1,224 @@
+// Derived from OpenAI Codex (`codex-rs/apply-patch/src/lib.rs`)
+// Source: https://github.com/openai/codex/blob/3ce49efb2151da65cd03d45b6ba46441b7edcfcd/codex-rs/apply-patch/src/lib.rs
+// Copyright 2025 OpenAI. Licensed under the Apache License, Version 2.0.
+// Adapted for Jarvix: operates directly on local `std::fs` paths.
+
+mod file_update;
+mod parser;
+mod seek_sequence;
+mod streaming_parser;
+mod text_file;
+mod tool;
+
+#[cfg(test)]
+mod tests;
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use thiserror::Error;
+
+use self::{
+    file_update::derive_new_contents_from_chunks,
+    parser::{Hunk, ParseError, UpdateFileChunk, parse_patch},
+};
+
+pub(crate) use self::tool::{APPLY_PATCH_TOOL, ApplyPatchTool, preview_patch_operations};
+
+#[derive(Debug, Error)]
+pub(crate) enum ApplyPatchError {
+    #[error(transparent)]
+    ParseError(#[from] ParseError),
+    #[error(transparent)]
+    IoError(#[from] IoError),
+    #[error("{0}")]
+    ComputeReplacements(String),
+    #[error("No files were modified.")]
+    EmptyPatch,
+}
+
+impl From<io::Error> for ApplyPatchError {
+    fn from(source: io::Error) -> Self {
+        ApplyPatchError::IoError(IoError {
+            context: "I/O error".to_string(),
+            source,
+        })
+    }
+}
+
+#[derive(Debug, Error)]
+#[error("{context}: {source}")]
+pub(crate) struct IoError {
+    context: String,
+    #[source]
+    source: io::Error,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct ApplyPatchArgs {
+    pub(crate) hunks: Vec<Hunk>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct AffectedPaths {
+    pub(crate) added: Vec<PathBuf>,
+    pub(crate) modified: Vec<PathBuf>,
+    pub(crate) deleted: Vec<PathBuf>,
+}
+
+impl AffectedPaths {
+    pub(crate) fn len(&self) -> usize {
+        self.added.len() + self.modified.len() + self.deleted.len()
+    }
+}
+
+pub(crate) fn apply_patch(
+    patch: &str,
+    cwd: &Path,
+    stdout: &mut impl io::Write,
+    stderr: &mut impl io::Write,
+) -> Result<AffectedPaths, ApplyPatchError> {
+    let hunks = match parse_patch(patch) {
+        Ok(source) => source.hunks,
+        Err(error) => {
+            match &error {
+                ParseError::InvalidPatchError(message) => {
+                    writeln!(stderr, "Invalid patch: {message}")?;
+                }
+                ParseError::InvalidHunkError {
+                    message,
+                    line_number,
+                } => {
+                    writeln!(
+                        stderr,
+                        "Invalid patch hunk on line {line_number}: {message}"
+                    )?;
+                }
+            }
+            return Err(ApplyPatchError::ParseError(error));
+        }
+    };
+
+    apply_hunks(&hunks, cwd, stdout, stderr)
+}
+
+fn apply_hunks(
+    hunks: &[Hunk],
+    cwd: &Path,
+    stdout: &mut impl io::Write,
+    stderr: &mut impl io::Write,
+) -> Result<AffectedPaths, ApplyPatchError> {
+    match apply_hunks_to_files(hunks, cwd) {
+        Ok(affected) => {
+            print_summary(&affected, stdout)?;
+            Ok(affected)
+        }
+        Err(error) => {
+            writeln!(stderr, "{error}")?;
+            Err(error)
+        }
+    }
+}
+
+fn apply_hunks_to_files(hunks: &[Hunk], cwd: &Path) -> Result<AffectedPaths, ApplyPatchError> {
+    if hunks.is_empty() {
+        return Err(ApplyPatchError::EmptyPatch);
+    }
+
+    let mut added = Vec::new();
+    let mut modified = Vec::new();
+    let mut deleted = Vec::new();
+
+    for hunk in hunks {
+        let affected_path = hunk.path().to_path_buf();
+        let path = hunk.resolve_path(cwd);
+        match hunk {
+            Hunk::AddFile { contents, .. } => {
+                write_file_with_parent_dirs(&path, contents.as_bytes())?;
+                added.push(affected_path);
+            }
+            Hunk::DeleteFile { .. } => {
+                if fs::metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+                    return Err(ApplyPatchError::IoError(IoError {
+                        context: format!("Failed to delete file {}", path.display()),
+                        source: io::Error::new(io::ErrorKind::InvalidInput, "path is a directory"),
+                    }));
+                }
+                fs::remove_file(&path).map_err(|source| {
+                    ApplyPatchError::IoError(IoError {
+                        context: format!("Failed to delete file {}", path.display()),
+                        source,
+                    })
+                })?;
+                deleted.push(affected_path);
+            }
+            Hunk::UpdateFile {
+                move_path, chunks, ..
+            } => {
+                let new_contents = derive_new_contents_from_chunks(&path, chunks)?;
+                if let Some(dest) = move_path {
+                    let dest_path = cwd.join(dest);
+                    write_file_with_parent_dirs(&dest_path, new_contents.as_bytes())?;
+                    if dest_path != path {
+                        fs::remove_file(&path).map_err(|source| {
+                            ApplyPatchError::IoError(IoError {
+                                context: format!("Failed to remove original {}", path.display()),
+                                source,
+                            })
+                        })?;
+                    }
+                    modified.push(affected_path);
+                } else {
+                    fs::write(&path, new_contents.as_bytes()).map_err(|source| {
+                        ApplyPatchError::IoError(IoError {
+                            context: format!("Failed to write file {}", path.display()),
+                            source,
+                        })
+                    })?;
+                    modified.push(affected_path);
+                }
+            }
+        }
+    }
+
+    Ok(AffectedPaths {
+        added,
+        modified,
+        deleted,
+    })
+}
+
+fn write_file_with_parent_dirs(path: &Path, contents: &[u8]) -> Result<(), ApplyPatchError> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|source| {
+            ApplyPatchError::IoError(IoError {
+                context: format!("Failed to create parent directories for {}", path.display()),
+                source,
+            })
+        })?;
+    }
+    fs::write(path, contents).map_err(|source| {
+        ApplyPatchError::IoError(IoError {
+            context: format!("Failed to write file {}", path.display()),
+            source,
+        })
+    })
+}
+
+fn print_summary(affected: &AffectedPaths, out: &mut impl io::Write) -> io::Result<()> {
+    writeln!(out, "Success. Updated the following files:")?;
+    for path in &affected.added {
+        writeln!(out, "A {}", path.display())?;
+    }
+    for path in &affected.modified {
+        writeln!(out, "M {}", path.display())?;
+    }
+    for path in &affected.deleted {
+        writeln!(out, "D {}", path.display())?;
+    }
+    Ok(())
+}

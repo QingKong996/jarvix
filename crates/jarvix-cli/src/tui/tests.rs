@@ -1,3 +1,5 @@
+mod markdown;
+
 use std::time::Duration;
 
 use jarvix_core::{Core, ModelAdapter, ModelRequest, ModelStream, TurnEventKind, TurnExitReason};
@@ -19,7 +21,10 @@ use super::{
     state::{Activity, Chat, Exchange, ExchangeItem, KeyAction, Status, ToolCard, ToolCardStatus},
     transcript, view,
 };
-use crate::shell::{EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL};
+use crate::{
+    apply_patch::APPLY_PATCH_TOOL,
+    shell::{EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL},
+};
 
 const SETTLE: Duration = Duration::from_secs(1);
 
@@ -493,6 +498,84 @@ fn tool_cards_differentiate_tools_cap_output_and_copy_clean_text() {
         .map(|y| row_text(narrow, y))
         .collect();
     assert!(narrow_rows.iter().any(|r| r.contains("…")));
+}
+
+#[test]
+fn apply_patch_tool_card_renders_operations_and_copies_output() {
+    let core = Core::new(PendingAdapter);
+    let mut chat = Chat::new("test-model".into());
+
+    let running_card = ToolCard::from_call(
+        "p1".into(),
+        APPLY_PATCH_TOOL,
+        &json!({
+            "input": "*** Begin Patch\n*** Add File: src/new.rs\n+fn main() {}\n*** End Patch"
+        }),
+    );
+
+    let mut done_card = ToolCard::from_call(
+        "p2".into(),
+        APPLY_PATCH_TOOL,
+        &json!({
+            "input": "*** Begin Patch\n*** Update File: Cargo.toml\n@@\n-a\n+b\n*** End Patch"
+        }),
+    );
+    done_card.output = "M Cargo.toml\n".into();
+    done_card.status = ToolCardStatus::Finished {
+        summary: "1 file".into(),
+        is_error: false,
+    };
+
+    chat.view.exchanges.push(Exchange {
+        prompt: "Edit files".into(),
+        items: vec![
+            ExchangeItem::ToolCall(running_card),
+            ExchangeItem::ToolCall(done_card),
+        ],
+        ..Exchange::default()
+    });
+
+    let mut terminal = Terminal::new(TestBackend::new(64, 24)).unwrap();
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let rows: Vec<_> = (0..buffer.area.bottom())
+        .map(|y| row_text(buffer, y))
+        .collect();
+
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("╭─ ± apply_patch") && r.contains("running…"))
+    );
+    assert!(rows.iter().any(|r| r.contains("A src/new.rs")));
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("╭─ ± apply_patch") && r.contains("1 file"))
+    );
+    assert!(!rows.iter().any(|r| r.contains("├")));
+
+    let file_row = find_row(buffer, "M Cargo.toml").unwrap();
+    let start_col = (buffer.area.left()..buffer.area.right())
+        .find(|&x| buffer[(x, file_row)].symbol() == "M")
+        .unwrap();
+    let end_col = start_col + "M Cargo.toml".len() as u16 - 1;
+    for (kind, column) in [
+        (MouseEventKind::Down(MouseButton::Left), start_col),
+        (MouseEventKind::Drag(MouseButton::Left), end_col),
+        (MouseEventKind::Up(MouseButton::Left), end_col),
+    ] {
+        assert!(chat.view.handle_mouse(MouseEvent {
+            kind,
+            column,
+            row: file_row,
+            modifiers: Modifiers::NONE,
+        }));
+    }
+    let copy = KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL);
+    assert!(
+        matches!(chat.handle_key(copy, &core), KeyAction::Copy(text) if text == "M Cargo.toml")
+    );
 }
 
 fn printable_text() -> impl Strategy<Value = String> {
