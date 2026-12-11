@@ -3,15 +3,17 @@ use std::time::Duration;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Margin, Rect},
+    style::Style,
     text::{Line, Span},
-    widgets::Paragraph,
+    widgets::{Clear, Paragraph},
 };
 
 use super::{
     composer,
-    state::{Activity, Chat, Status, ViewState},
+    state::{Activity, Chat, SlashCompletion, Status, ViewState},
     theme,
 };
+use crate::session::{format_local_time, short_id};
 
 const LANDING_COMPOSER_MAX_WIDTH: u16 = 76;
 const WORDMARK_FULL_WIDTH: u16 = 47;
@@ -38,7 +40,9 @@ pub(crate) fn render(frame: &mut Frame, chat: &mut Chat, dt: Duration) {
         return;
     }
 
-    if chat.view.is_landing() {
+    if chat.view.sessions.is_some() {
+        render_session_picker(frame, inner, &mut chat.view, dt);
+    } else if chat.view.is_landing() {
         render_landing(frame, inner, &mut chat.view, dt);
     } else {
         let activity = chat.activity();
@@ -107,6 +111,10 @@ fn render_landing(frame: &mut Frame, inner: Rect, view: &mut ViewState, dt: Dura
     let composer_area = center_horizontally(composer_row, composer_width);
     composer::render(frame, composer_area, &view.input, false);
 
+    if let Some(completion) = view.slash_completion(false) {
+        render_slash_popup(frame, stage, composer_area, &completion, true);
+    }
+
     view.motion.record_landing();
     render_status(frame, status, view, None, dt);
 }
@@ -145,7 +153,242 @@ fn render_conversation(
     view.motion.process_transcript_enter(frame, transcript, dt);
 
     composer::render(frame, composer_area, &view.input, activity.is_some());
+    if let Some(completion) = view.slash_completion(activity.is_some()) {
+        render_slash_popup(frame, inner, composer_area, &completion, false);
+    }
     render_status(frame, status, view, activity, dt);
+}
+
+fn render_slash_popup(
+    frame: &mut Frame,
+    bounds: Rect,
+    composer_area: Rect,
+    completion: &SlashCompletion,
+    prefer_below: bool,
+) {
+    let count = completion.items.len() as u16;
+    if count == 0 || bounds.is_empty() || composer_area.width < 4 {
+        return;
+    }
+
+    let below_space = bounds.bottom().saturating_sub(composer_area.bottom());
+    let above_space = composer_area.top().saturating_sub(bounds.top());
+    let place_below = if prefer_below {
+        below_space >= count || below_space >= above_space
+    } else {
+        above_space < count && below_space > above_space
+    };
+
+    let available = if place_below {
+        below_space
+    } else {
+        above_space
+    };
+    if available == 0 {
+        return;
+    }
+
+    let show_rule = !place_below && available > count;
+    let height = count.saturating_add(u16::from(show_rule)).min(available);
+    let visible_rows = height.saturating_sub(u16::from(show_rule)) as usize;
+    if visible_rows == 0 {
+        return;
+    }
+
+    let y = if place_below {
+        composer_area.bottom()
+    } else {
+        composer_area.top().saturating_sub(height)
+    };
+    let area = Rect::new(composer_area.x, y, composer_area.width, height);
+    let indent = if composer_area.height >= 3 && composer_area.width >= 6 {
+        "  "
+    } else {
+        ""
+    };
+
+    let start = completion
+        .selected
+        .saturating_add(1)
+        .saturating_sub(visible_rows);
+    let mut lines: Vec<Line<'_>> = Vec::with_capacity(height as usize);
+    if show_rule {
+        lines.push(Line::styled(
+            "─".repeat(composer_area.width as usize),
+            Style::new().fg(theme::RULE),
+        ));
+    }
+    let width = composer_area.width as usize;
+    let name_col = completion
+        .items
+        .iter()
+        .map(|item| Span::raw(item.name).width())
+        .max()
+        .unwrap_or(0);
+    for (index, item) in completion
+        .items
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(visible_rows)
+    {
+        let selected = index == completion.selected;
+        let marker = if selected { "▸ " } else { "  " };
+        let mut spans = vec![
+            Span::raw(indent),
+            Span::styled(
+                marker,
+                if selected {
+                    theme::brand()
+                } else {
+                    theme::dim()
+                },
+            ),
+            Span::styled(
+                item.name,
+                if selected {
+                    theme::brand()
+                } else {
+                    theme::muted()
+                },
+            ),
+        ];
+        let pad = name_col
+            .saturating_sub(Span::raw(item.name).width())
+            .saturating_add(2);
+        let used: usize = spans.iter().map(Span::width).sum();
+        if !item.summary.is_empty() && used + pad < width {
+            let remaining = width - used - pad;
+            spans.push(Span::raw(" ".repeat(pad)));
+            spans.push(Span::styled(
+                truncate_preview(item.summary, remaining),
+                theme::dim(),
+            ));
+        }
+        lines.push(Line::from(spans));
+    }
+
+    frame.render_widget(Clear, area);
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn render_session_picker(frame: &mut Frame, inner: Rect, view: &mut ViewState, dt: Duration) {
+    view.transcript.clear_area();
+
+    let top_pad = u16::from(inner.height >= 14);
+    let status_height = u16::from(inner.height >= 4);
+    let header_height = u16::from(inner.height >= 3);
+    let gap_height = u16::from(inner.height >= 6);
+    let [_, header, _, list_area, status] = Layout::vertical([
+        Constraint::Length(top_pad),
+        Constraint::Length(header_height),
+        Constraint::Length(gap_height),
+        Constraint::Min(1),
+        Constraint::Length(status_height),
+    ])
+    .areas(inner);
+
+    if header_height > 0 {
+        frame.render_widget(Line::styled("Sessions", theme::brand()), header);
+    }
+
+    if let Some(picker) = &view.sessions {
+        if picker.entries.is_empty() {
+            frame.render_widget(Line::styled("No sessions", theme::muted()), list_area);
+        } else {
+            let visible_rows = list_area.height as usize;
+            let start = picker
+                .selected
+                .saturating_add(1)
+                .saturating_sub(visible_rows);
+            let width = list_area.width as usize;
+            let lines: Vec<Line<'_>> = picker
+                .entries
+                .iter()
+                .enumerate()
+                .skip(start)
+                .take(visible_rows)
+                .map(|(index, entry)| {
+                    let selected = index == picker.selected;
+                    let current = entry.id == picker.current_id;
+                    let prefix = if selected { "▸ " } else { "  " };
+                    let id = short_id(&entry.id);
+                    let time = format_local_time(entry.updated_at);
+                    let turns = format!("{}t", entry.turns);
+                    let marker = if current { " ●" } else { "" };
+                    let mut spans = vec![
+                        Span::styled(
+                            prefix,
+                            if selected {
+                                theme::brand()
+                            } else {
+                                theme::dim()
+                            },
+                        ),
+                        Span::styled(
+                            id,
+                            if selected {
+                                theme::user_line()
+                            } else {
+                                theme::muted()
+                            },
+                        ),
+                        Span::raw("  "),
+                        Span::styled(time, theme::dim()),
+                        Span::raw("  "),
+                        Span::styled(turns, theme::dim()),
+                    ];
+                    if !marker.is_empty() {
+                        spans.push(Span::styled(marker, theme::notice()));
+                    }
+                    let used: usize = spans.iter().map(Span::width).sum();
+                    if !entry.preview.is_empty() && used + 2 < width {
+                        let remaining = width - used - 2;
+                        spans.push(Span::raw("  "));
+                        spans.push(Span::styled(
+                            truncate_preview(&entry.preview, remaining),
+                            if selected {
+                                theme::user_line()
+                            } else {
+                                theme::muted()
+                            },
+                        ));
+                    }
+                    Line::from(spans)
+                })
+                .collect();
+            frame.render_widget(Paragraph::new(lines), list_area);
+        }
+    }
+
+    render_status(frame, status, view, None, dt);
+}
+
+fn truncate_preview(text: &str, max_width: usize) -> String {
+    if Span::raw(text).width() <= max_width {
+        return text.to_owned();
+    }
+    if max_width == 0 {
+        return String::new();
+    }
+    if max_width == 1 {
+        return "…".into();
+    }
+    let limit = max_width - 1;
+    let mut out = String::new();
+    let mut width = 0;
+    for ch in text.chars() {
+        let mut buf = [0u8; 4];
+        let slice: &str = ch.encode_utf8(&mut buf);
+        let ch_width = Span::raw(slice).width();
+        if width + ch_width > limit {
+            break;
+        }
+        out.push(ch);
+        width += ch_width;
+    }
+    out.push('…');
+    out
 }
 
 fn render_wordmark(frame: &mut Frame, area: Rect, full: bool) {

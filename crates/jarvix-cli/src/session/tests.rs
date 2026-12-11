@@ -1,0 +1,211 @@
+use std::{fs, thread, time::Duration};
+
+use clap::Parser;
+use jarvix_core::{
+    AssistantContent, AssistantMessage, Message, SystemMessage, TextContent, UserMessage,
+};
+use tempfile::tempdir;
+
+use super::{SessionError, SessionMeta, SessionStore, short_id};
+use crate::{Args, Command};
+
+#[test]
+fn writes_meta_header_on_first_line_and_appends_messages_lazily() {
+    let dir = tempdir().unwrap();
+    let workspace = tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf());
+    let mut session = store.create(workspace.path(), "deepseek::deepseek-flash");
+
+    session.sync(&[]).unwrap();
+    assert!(!session.path.exists());
+
+    let first_turn = vec![
+        Message::User(UserMessage::text("hello")),
+        Message::Assistant(AssistantMessage {
+            content: vec![AssistantContent::Text(TextContent { text: "hi".into() })],
+        }),
+    ];
+    session.sync(&first_turn).unwrap();
+    assert!(session.path.exists());
+
+    let content = fs::read_to_string(&session.path).unwrap();
+    let lines: Vec<&str> = content.lines().collect();
+    assert_eq!(lines.len(), 3);
+    let header: SessionMeta = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(header.version, 1);
+    assert_eq!(header.id, session.id());
+    assert_eq!(header.model, "deepseek::deepseek-flash");
+    assert_eq!(
+        serde_json::from_str::<Message>(lines[1]).unwrap(),
+        first_turn[0]
+    );
+    assert_eq!(
+        serde_json::from_str::<Message>(lines[2]).unwrap(),
+        first_turn[1]
+    );
+
+    let mut two_turns = first_turn;
+    two_turns.push(Message::System(SystemMessage::text("rule")));
+    two_turns.push(Message::User(UserMessage::text("second")));
+    session.sync(&two_turns).unwrap();
+
+    let updated = fs::read_to_string(&session.path).unwrap();
+    let lines: Vec<&str> = updated.lines().collect();
+    assert_eq!(lines.len(), 5);
+    assert_eq!(lines[0], content.lines().next().unwrap());
+
+    let (reopened, messages) = store.open(short_id(session.id())).unwrap();
+    assert_eq!(reopened.id(), session.id());
+    assert_eq!(messages, two_turns);
+}
+
+#[test]
+fn lists_and_opens_latest_sessions_scoped_to_workspace() {
+    let dir = tempdir().unwrap();
+    let ws_a = tempdir().unwrap();
+    let ws_b = tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf());
+
+    let mut older = store.create(ws_a.path(), "model-a");
+    older
+        .sync(&[Message::User(UserMessage::text("older prompt\nline 2"))])
+        .unwrap();
+
+    thread::sleep(Duration::from_millis(20));
+
+    let mut other_ws = store.create(ws_b.path(), "model-b");
+    other_ws
+        .sync(&[Message::User(UserMessage::text("other workspace"))])
+        .unwrap();
+
+    thread::sleep(Duration::from_millis(20));
+
+    let mut newer = store.create(ws_a.path(), "model-a");
+    newer
+        .sync(&[
+            Message::User(UserMessage::text("first")),
+            Message::Assistant(AssistantMessage {
+                content: vec![AssistantContent::Text(TextContent { text: "ok".into() })],
+            }),
+            Message::User(UserMessage::text("second")),
+        ])
+        .unwrap();
+
+    fs::write(dir.path().join("broken.jsonl"), "not-json\n").unwrap();
+
+    let listed = store.list_for_workspace(ws_a.path()).unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].id, newer.id());
+    assert_eq!(listed[0].turns, 2);
+    assert_eq!(listed[0].preview, "first");
+    assert_eq!(listed[1].id, older.id());
+    assert_eq!(listed[1].turns, 1);
+    assert_eq!(listed[1].preview, "older prompt line 2");
+
+    let (latest, messages) = store.open_latest_for_workspace(ws_a.path()).unwrap();
+    assert_eq!(latest.id(), newer.id());
+    assert_eq!(messages.len(), 3);
+}
+
+#[test]
+fn rejects_unknown_ambiguous_traversal_and_unsupported_version_sessions() {
+    let dir = tempdir().unwrap();
+    let empty_ws = tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf());
+
+    assert!(matches!(
+        store.open_latest_for_workspace(empty_ws.path()),
+        Err(SessionError::NoWorkspaceSessions)
+    ));
+    assert!(matches!(
+        store.open("../escape"),
+        Err(SessionError::NotFound(_))
+    ));
+    assert!(matches!(
+        store.open("missing"),
+        Err(SessionError::NotFound(_))
+    ));
+
+    let meta_a = SessionMeta {
+        version: 1,
+        id: "aaaa1111".into(),
+        cwd: empty_ws.path().display().to_string(),
+        model: "m".into(),
+        created_at: "2026-12-11T00:00:00Z".into(),
+    };
+    let meta_b = SessionMeta {
+        id: "aaaa2222".into(),
+        ..meta_a.clone()
+    };
+    let meta_v2 = SessionMeta {
+        version: 2,
+        id: "bbbb1111".into(),
+        ..meta_a.clone()
+    };
+    fs::write(
+        dir.path().join("aaaa1111.jsonl"),
+        format!("{}\n", serde_json::to_string(&meta_a).unwrap()),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("aaaa2222.jsonl"),
+        format!("{}\n", serde_json::to_string(&meta_b).unwrap()),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("bbbb1111.jsonl"),
+        format!("{}\n", serde_json::to_string(&meta_v2).unwrap()),
+    )
+    .unwrap();
+
+    assert!(matches!(
+        store.open("aaaa"),
+        Err(SessionError::AmbiguousId(_))
+    ));
+    assert!(matches!(
+        store.open("bbbb1111"),
+        Err(SessionError::UnsupportedVersion(2))
+    ));
+}
+
+#[test]
+fn parses_prompt_and_resume_cli_arguments() {
+    let interactive = Args::try_parse_from(["jarvix"]).unwrap();
+    assert!(interactive.command.is_none());
+    assert!(interactive.prompt.is_none());
+    assert!(interactive.model.is_none());
+
+    let single = Args::try_parse_from(["jarvix", "--model", "m", "hello"]).unwrap();
+    assert!(single.command.is_none());
+    assert_eq!(single.model.as_deref(), Some("m"));
+    assert_eq!(single.prompt.as_deref(), Some("hello"));
+
+    let resume_latest = Args::try_parse_from(["jarvix", "resume"]).unwrap();
+    assert!(matches!(
+        resume_latest.command,
+        Some(Command::Resume { session_id: None })
+    ));
+
+    let resume_id = Args::try_parse_from(["jarvix", "--model", "m", "resume", "abc123"]).unwrap();
+    assert_eq!(resume_id.model.as_deref(), Some("m"));
+    assert!(matches!(
+        resume_id.command,
+        Some(Command::Resume {
+            session_id: Some(ref id),
+        }) if id == "abc123"
+    ));
+
+    let resume_after =
+        Args::try_parse_from(["jarvix", "resume", "abc123", "--model", "m2"]).unwrap();
+    assert_eq!(resume_after.model.as_deref(), Some("m2"));
+    assert!(matches!(
+        resume_after.command,
+        Some(Command::Resume {
+            session_id: Some(ref id),
+        }) if id == "abc123"
+    ));
+
+    let literal = Args::try_parse_from(["jarvix", "--", "resume"]).unwrap();
+    assert!(literal.command.is_none());
+    assert_eq!(literal.prompt.as_deref(), Some("resume"));
+}

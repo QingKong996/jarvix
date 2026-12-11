@@ -13,7 +13,10 @@ use genai::{
     resolver::{AuthData, Endpoint},
 };
 use jarvix_adapter::GenaiAdapter;
-use jarvix_core::{Core, TurnEventKind, TurnExitReason, TurnRequest};
+use jarvix_core::{
+    AssistantContent, AssistantMessage, Core, Message, TextContent, TurnEventKind, TurnExitReason,
+    TurnRequest, UserMessage,
+};
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 use serde_json::{Value, json};
 use termina::event::KeyCode;
@@ -22,8 +25,13 @@ use tokio::sync::Notify;
 use crate::{
     apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
     run_prompt_with_io,
+    session::{SessionStore, short_id},
     shell::{EXEC_COMMAND_TOOL, ShellRuntime, WRITE_STDIN_TOOL},
-    tui::{state::Chat, view},
+    tui::{
+        SessionRuntime,
+        state::{Chat, KeyAction},
+        view,
+    },
 };
 
 fn spawn_sse_server(
@@ -502,5 +510,220 @@ async fn e2e_single_shot_cli_applies_patch_and_reports_summary() {
             .as_str()
             .unwrap()
             .contains("Success. Updated the following files:")
+    );
+}
+
+#[tokio::test]
+async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_http() {
+    let store_dir = tempfile::tempdir().unwrap();
+    let ws_current = tempfile::tempdir().unwrap();
+    let ws_other = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(store_dir.path().to_path_buf());
+
+    let mut session_a = store.create(ws_current.path(), "deepseek::deepseek-chat");
+    let session_a_id = session_a.id().to_owned();
+    session_a
+        .sync(&[
+            Message::User(UserMessage::text("session A turn 1")),
+            Message::Assistant(AssistantMessage {
+                content: vec![AssistantContent::Text(TextContent {
+                    text: "A1 reply".into(),
+                })],
+            }),
+        ])
+        .unwrap();
+
+    let mut session_other = store.create(ws_other.path(), "deepseek::deepseek-chat");
+    session_other
+        .sync(&[Message::User(UserMessage::text("other workspace prompt"))])
+        .unwrap();
+
+    thread::sleep(Duration::from_millis(20));
+
+    let (endpoint, server) = spawn_sse_server(vec![
+        sse_text(Some("thinking B"), "B1 reply"),
+        sse_text(None, "A2 reply"),
+    ]);
+    let core = build_core(endpoint);
+    let mut events = core.subscribe();
+    let session_b = store.create(ws_current.path(), "deepseek::deepseek-chat");
+    let session_b_id = session_b.id().to_owned();
+    let mut runtime = SessionRuntime {
+        store: store.clone(),
+        cwd: ws_current.path().to_path_buf(),
+        session: session_b,
+        initial_history: Vec::new(),
+    };
+    let mut chat = Chat::from_history("deepseek::deepseek-chat".into(), &runtime.initial_history);
+    let mut terminal = Terminal::new(TestBackend::new(84, 24)).unwrap();
+
+    chat.view.paste("session B turn 1");
+    assert!(matches!(
+        chat.handle_key(KeyCode::Enter.into(), &core),
+        KeyAction::Continue
+    ));
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let exited = matches!(event.kind, TurnEventKind::Exited(_));
+        chat.handle_turn_event(event);
+        if exited {
+            runtime.sync(&core);
+            break;
+        }
+    }
+
+    let b_file = store_dir.path().join(format!("{session_b_id}.jsonl"));
+    let b_lines: Vec<String> = std::fs::read_to_string(&b_file)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(b_lines.len(), 3);
+
+    chat.handle_key(KeyCode::Char('/').into(), &core);
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, Duration::ZERO))
+        .unwrap();
+    let completion_screen = buffer_rows(terminal.backend().buffer()).join("\n");
+    assert!(
+        completion_screen.contains("▸ /sessions"),
+        "screen:\n{completion_screen}"
+    );
+    assert!(
+        completion_screen.contains("Resume workspace sessions"),
+        "screen:\n{completion_screen}"
+    );
+
+    assert!(matches!(
+        chat.handle_key(KeyCode::Enter.into(), &core),
+        KeyAction::OpenSessions
+    ));
+    runtime.open_sessions(&mut chat, &core);
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, Duration::ZERO))
+        .unwrap();
+    let picker_screen = buffer_rows(terminal.backend().buffer()).join("\n");
+    assert!(
+        picker_screen.contains(short_id(&session_b_id)),
+        "screen:\n{picker_screen}"
+    );
+    assert!(
+        picker_screen.contains(short_id(&session_a_id)),
+        "screen:\n{picker_screen}"
+    );
+    assert!(
+        !picker_screen.contains("other workspace prompt"),
+        "other workspace leaked into picker:\n{picker_screen}"
+    );
+
+    chat.handle_key(KeyCode::Down.into(), &core);
+    let KeyAction::ResumeSession(chosen_id) = chat.handle_key(KeyCode::Enter.into(), &core) else {
+        panic!("expected ResumeSession from picker");
+    };
+    assert_eq!(chosen_id, session_a_id);
+    runtime.resume_session(&mut chat, &core, &chosen_id);
+
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, Duration::ZERO))
+        .unwrap();
+    let resumed_screen = buffer_rows(terminal.backend().buffer()).join("\n");
+    assert!(
+        resumed_screen.contains("session A turn 1"),
+        "screen:\n{resumed_screen}"
+    );
+    assert!(
+        resumed_screen.contains("A1 reply"),
+        "screen:\n{resumed_screen}"
+    );
+    assert!(
+        !resumed_screen.contains("session B turn 1"),
+        "screen:\n{resumed_screen}"
+    );
+
+    let a_file = store_dir.path().join(format!("{session_a_id}.jsonl"));
+    let a_header_before = std::fs::read_to_string(&a_file)
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .to_owned();
+
+    thread::sleep(Duration::from_millis(20));
+
+    chat.view.paste("follow up on A");
+    assert!(matches!(
+        chat.handle_key(KeyCode::Enter.into(), &core),
+        KeyAction::Continue
+    ));
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let exited = matches!(event.kind, TurnEventKind::Exited(_));
+        chat.handle_turn_event(event);
+        if exited {
+            runtime.sync(&core);
+            break;
+        }
+    }
+
+    let a_lines: Vec<String> = std::fs::read_to_string(&a_file)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(a_lines.len(), 5);
+    assert_eq!(a_lines[0], a_header_before);
+
+    chat.handle_key(KeyCode::Char('/').into(), &core);
+    chat.handle_key(KeyCode::Char(' ').into(), &core);
+    chat.view.paste(short_id(&session_b_id));
+    let KeyAction::ResumeSession(prefix) = chat.handle_key(KeyCode::Enter.into(), &core) else {
+        panic!("expected ResumeSession from Space completion + prefix");
+    };
+    runtime.resume_session(&mut chat, &core, &prefix);
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, Duration::ZERO))
+        .unwrap();
+    let back_to_b = buffer_rows(terminal.backend().buffer()).join("\n");
+    assert!(
+        back_to_b.contains("session B turn 1"),
+        "screen:\n{back_to_b}"
+    );
+    assert!(back_to_b.contains("B1 reply"), "screen:\n{back_to_b}");
+    assert!(
+        !back_to_b.contains("follow up on A"),
+        "screen:\n{back_to_b}"
+    );
+
+    let (latest_session, latest_messages) =
+        store.open_latest_for_workspace(ws_current.path()).unwrap();
+    assert_eq!(latest_session.id(), session_a_id);
+    assert_eq!(latest_messages.len(), 4);
+
+    let requests = server.join().unwrap().unwrap();
+    assert_eq!(requests.len(), 2);
+    let second_messages = requests[1]["messages"].as_array().unwrap();
+    assert!(
+        second_messages
+            .iter()
+            .any(|msg| msg["content"] == "session A turn 1"),
+        "expected session A history in followup request: {second_messages:?}",
+    );
+    assert!(
+        second_messages
+            .iter()
+            .any(|msg| msg["content"] == "follow up on A"),
+        "expected followup prompt in request: {second_messages:?}",
+    );
+    assert!(
+        !second_messages
+            .iter()
+            .any(|msg| msg["content"] == "session B turn 1"),
+        "session B history leaked into session A request: {second_messages:?}",
     );
 }

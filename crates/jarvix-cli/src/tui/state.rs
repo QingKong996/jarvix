@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use jarvix_core::{Core, TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest};
+use jarvix_core::{
+    AssistantContent, Core, Message, TextContent, TurnEvent, TurnEventKind, TurnExitReason, TurnId,
+    TurnRequest, UserContent,
+};
 use ratatui::{layout::Position, widgets::ScrollDirection};
 use ratatui_textarea::{Input, Key, TextArea};
 use serde_json::Value;
@@ -17,11 +20,16 @@ use tokio::time::Instant;
 use super::{composer, motion::Motion, transcript::TranscriptViewport};
 use crate::{
     apply_patch::{APPLY_PATCH_TOOL, preview_patch_operations},
+    session::SessionSummary,
     shell::{EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL},
 };
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 const MOUSE_SCROLL_LINES: isize = 3;
+const SLASH_COMMANDS: [SlashCommand; 1] = [SlashCommand {
+    name: "/sessions",
+    summary: "Resume workspace sessions",
+}];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Status {
@@ -35,6 +43,25 @@ pub(crate) enum KeyAction {
     Continue,
     Quit,
     Copy(String),
+    OpenSessions,
+    ResumeSession(String),
+}
+
+pub(super) struct SessionPicker {
+    pub(super) entries: Vec<SessionSummary>,
+    pub(super) selected: usize,
+    pub(super) current_id: String,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SlashCommand {
+    pub(super) name: &'static str,
+    pub(super) summary: &'static str,
+}
+
+pub(super) struct SlashCompletion {
+    pub(super) items: Vec<SlashCommand>,
+    pub(super) selected: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -180,6 +207,9 @@ pub(crate) struct Chat {
 pub(crate) struct ViewState {
     pub(super) input: TextArea<'static>,
     pub(super) exchanges: Vec<Exchange>,
+    pub(super) sessions: Option<SessionPicker>,
+    slash_selected: usize,
+    slash_dismissed: bool,
     status: Option<(Status, Instant)>,
     pub(super) submit_error: Option<String>,
     pub(super) transcript: TranscriptViewport,
@@ -193,12 +223,55 @@ impl Chat {
             view: ViewState {
                 input: composer::new_editor(),
                 exchanges: Vec::new(),
+                sessions: None,
+                slash_selected: 0,
+                slash_dismissed: false,
                 status: None,
                 submit_error: None,
                 transcript: TranscriptViewport::default(),
                 motion: Motion::default(),
             },
         }
+    }
+
+    pub(crate) fn from_history(model: String, history: &[Message]) -> Self {
+        let mut chat = Self::new(model);
+        chat.view.exchanges = exchanges_from_history(history);
+        chat.view.transcript.follow_latest();
+        chat
+    }
+
+    pub(crate) fn open_sessions(&mut self, entries: Vec<SessionSummary>, current_id: String) {
+        let selected = entries
+            .iter()
+            .position(|entry| entry.id == current_id)
+            .unwrap_or(0);
+        self.view.transcript.clear_selection();
+        self.view.submit_error = None;
+        self.view.sessions = Some(SessionPicker {
+            entries,
+            selected,
+            current_id,
+        });
+    }
+
+    pub(crate) fn close_sessions(&mut self) {
+        self.view.sessions = None;
+    }
+
+    pub(crate) fn load_session(&mut self, model: String, history: &[Message]) {
+        self.turns = Turns { model }.state_machine();
+        self.view.sessions = None;
+        self.view.submit_error = None;
+        self.view.exchanges = exchanges_from_history(history);
+        self.view.transcript.clear_area();
+        self.view.transcript.follow_latest();
+    }
+
+    pub(crate) fn show_error(&mut self, message: String) {
+        self.view.sessions = None;
+        self.view.transcript.clear_selection();
+        self.view.submit_error = Some(message);
     }
 
     fn is_running(&self) -> bool {
@@ -268,8 +341,79 @@ impl Chat {
         }
 
         view.clear_status();
+        if let Some(picker) = view.sessions.as_mut() {
+            match shortcut {
+                (KeyCode::Escape, Modifiers::NONE) => {
+                    view.sessions = None;
+                }
+                (KeyCode::Up, Modifiers::NONE) | (KeyCode::Char('k' | 'K'), Modifiers::NONE) => {
+                    picker.selected = picker.selected.saturating_sub(1);
+                }
+                (KeyCode::Down, Modifiers::NONE) | (KeyCode::Char('j' | 'J'), Modifiers::NONE) => {
+                    if picker.selected + 1 < picker.entries.len() {
+                        picker.selected += 1;
+                    }
+                }
+                (KeyCode::Enter, Modifiers::NONE) => {
+                    if let Some(entry) = picker.entries.get(picker.selected) {
+                        let id = entry.id.clone();
+                        view.sessions = None;
+                        return KeyAction::ResumeSession(id);
+                    }
+                    view.sessions = None;
+                }
+                _ => {}
+            }
+            return KeyAction::Continue;
+        }
+        if let Some(completion) = view.slash_completion(running) {
+            match shortcut {
+                (KeyCode::Tab, Modifiers::NONE) | (KeyCode::Down, Modifiers::NONE) => {
+                    view.slash_selected = (completion.selected + 1) % completion.items.len();
+                    return KeyAction::Continue;
+                }
+                (KeyCode::BackTab, _)
+                | (KeyCode::Tab, Modifiers::SHIFT)
+                | (KeyCode::Up, Modifiers::NONE) => {
+                    view.slash_selected = if completion.selected == 0 {
+                        completion.items.len() - 1
+                    } else {
+                        completion.selected - 1
+                    };
+                    return KeyAction::Continue;
+                }
+                (KeyCode::Escape, Modifiers::NONE) => {
+                    view.slash_dismissed = true;
+                    return KeyAction::Continue;
+                }
+                (KeyCode::Char(' '), Modifiers::NONE) => {
+                    let command = completion.items[completion.selected].name;
+                    view.set_input(&format!("{command} "));
+                    return KeyAction::Continue;
+                }
+                (KeyCode::Enter, Modifiers::NONE)
+                | (KeyCode::Char('s' | 'S'), Modifiers::CONTROL) => {
+                    let command = completion.items[completion.selected].name;
+                    view.clear_input();
+                    view.submit_error = None;
+                    if let Some(action) = resolve_slash_command(command) {
+                        return action;
+                    }
+                    return KeyAction::Continue;
+                }
+                _ => {}
+            }
+        }
         match shortcut {
             (KeyCode::Enter, Modifiers::NONE) | (KeyCode::Char('s' | 'S'), Modifiers::CONTROL) => {
+                if !running {
+                    let prompt = view.input.lines().join("\n");
+                    if let Some(action) = resolve_slash_command(&prompt) {
+                        view.clear_input();
+                        view.submit_error = None;
+                        return action;
+                    }
+                }
                 self.turns
                     .handle_with_context(&TurnInput::Submit(core), view);
             }
@@ -277,6 +421,7 @@ impl Chat {
             | (KeyCode::Enter, Modifiers::ALT)
             | (KeyCode::Char('j' | 'J'), Modifiers::CONTROL) => {
                 view.input.insert_newline();
+                view.reset_slash();
             }
             (KeyCode::PageUp, Modifiers::NONE) => {
                 view.transcript.scroll_page(ScrollDirection::Backward);
@@ -286,7 +431,9 @@ impl Chat {
             }
             _ => {
                 view.transcript.clear_selection();
-                view.input.input(editor_input(key));
+                if view.input.input(editor_input(key)) {
+                    view.reset_slash();
+                }
             }
         }
         KeyAction::Continue
@@ -296,6 +443,45 @@ impl Chat {
 impl ViewState {
     pub(super) fn is_landing(&self) -> bool {
         self.exchanges.is_empty() && self.submit_error.is_none()
+    }
+
+    pub(super) fn slash_completion(&self, running: bool) -> Option<SlashCompletion> {
+        if running || self.sessions.is_some() || self.slash_dismissed {
+            return None;
+        }
+        let lines = self.input.lines();
+        if lines.len() != 1 {
+            return None;
+        }
+        let line = lines[0].as_str();
+        if !line.starts_with('/') || line.chars().any(char::is_whitespace) {
+            return None;
+        }
+        let query = line.to_ascii_lowercase();
+        let items: Vec<SlashCommand> = SLASH_COMMANDS
+            .into_iter()
+            .filter(|command| command.name.starts_with(&query))
+            .collect();
+        if items.is_empty() {
+            return None;
+        }
+        let selected = self.slash_selected.min(items.len() - 1);
+        Some(SlashCompletion { items, selected })
+    }
+
+    fn reset_slash(&mut self) {
+        self.slash_selected = 0;
+        self.slash_dismissed = false;
+    }
+
+    fn clear_input(&mut self) {
+        self.input = composer::new_editor();
+        self.reset_slash();
+    }
+
+    fn set_input(&mut self, text: &str) {
+        self.clear_input();
+        self.input.insert_str(text);
     }
 
     pub(super) fn status(&self) -> Option<Status> {
@@ -323,9 +509,13 @@ impl ViewState {
         self.transcript.clear_selection();
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
         self.input.insert_str(normalized);
+        self.reset_slash();
     }
 
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent) -> bool {
+        if self.sessions.is_some() {
+            return false;
+        }
         let position = Position::new(mouse.column, mouse.row);
         match mouse.kind {
             MouseEventKind::ScrollUp => self.transcript.scroll_at(position, -MOUSE_SCROLL_LINES),
@@ -469,6 +659,93 @@ impl Turns {
             context.clear_status();
         }
     }
+}
+
+fn resolve_slash_command(prompt: &str) -> Option<KeyAction> {
+    let trimmed = prompt.trim();
+    if trimmed == "/sessions" {
+        return Some(KeyAction::OpenSessions);
+    }
+    if let Some(id) = trimmed.strip_prefix("/sessions ").map(str::trim)
+        && !id.is_empty()
+    {
+        return Some(KeyAction::ResumeSession(id.to_owned()));
+    }
+    None
+}
+
+fn exchanges_from_history(history: &[Message]) -> Vec<Exchange> {
+    let mut exchanges: Vec<Exchange> = Vec::new();
+    for message in history {
+        match message {
+            Message::System(_) => {}
+            Message::User(user) => {
+                let mut prompt = String::new();
+                for part in &user.content {
+                    match part {
+                        UserContent::Text(TextContent { text }) => {
+                            if !prompt.is_empty() && !text.is_empty() {
+                                prompt.push('\n');
+                            }
+                            prompt.push_str(text);
+                        }
+                    }
+                }
+                exchanges.push(Exchange {
+                    prompt,
+                    items: Vec::new(),
+                    exit: Some(TurnExitReason::Completed),
+                    skipped_output: false,
+                });
+            }
+            Message::Assistant(assistant) => {
+                let Some(exchange) = exchanges.last_mut() else {
+                    continue;
+                };
+                for part in &assistant.content {
+                    match part {
+                        AssistantContent::Thinking(thinking) => {
+                            if let Some(text) = thinking.text.as_deref()
+                                && !text.is_empty()
+                            {
+                                exchange.append_thinking(text);
+                            }
+                        }
+                        AssistantContent::Text(TextContent { text }) if !text.is_empty() => {
+                            exchange.append_reply(text);
+                        }
+                        AssistantContent::Text(_) => {}
+                        AssistantContent::ToolCall(call) => {
+                            exchange
+                                .items
+                                .push(ExchangeItem::ToolCall(ToolCard::from_call(
+                                    call.call_id.clone(),
+                                    &call.name,
+                                    &call.arguments,
+                                )));
+                        }
+                    }
+                }
+            }
+            Message::ToolResult(result) => {
+                let Some(exchange) = exchanges.last_mut() else {
+                    continue;
+                };
+                if let Some(card) = exchange.tool_card_mut(&result.call_id) {
+                    card.output = result.text_body();
+                    card.status = ToolCardStatus::Finished {
+                        summary: if result.is_error {
+                            "error".into()
+                        } else {
+                            "done".into()
+                        },
+                        is_error: result.is_error,
+                    };
+                }
+            }
+        }
+    }
+    exchanges
 }
 
 fn editor_input(
