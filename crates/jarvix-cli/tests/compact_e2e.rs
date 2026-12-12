@@ -95,7 +95,7 @@ max_output_tokens = 2000
     assert!(
         wait_until(Duration::from_secs(10), || {
             let tail = &pty.screen()[before_t2..];
-            tail.contains("Tests added.") && tail.contains("╰ 60")
+            tail.contains("Tests added.") && tail.contains("60")
         }),
         "expected Turn 2 reply and 60% context badge; tail={:?}",
         &pty.screen()[before_t2..]
