@@ -1,4 +1,6 @@
-use jarvix_core::{AssistantContent, Message, TextContent, TurnExitReason, UserContent};
+use jarvix_core::{
+    AssistantContent, Message, TURN_CANCELLED_NOTICE, TextContent, TurnExitReason, UserContent,
+};
 
 use super::{Exchange, ExchangeItem, KeyAction, ToolCard, ToolCardStatus};
 use crate::{
@@ -154,7 +156,13 @@ pub(super) fn exchanges_from_history(history: &[Message]) -> Vec<Exchange> {
     let mut exchanges: Vec<Exchange> = Vec::new();
     for message in history {
         match message {
-            Message::System(_) => {}
+            Message::System(system) => {
+                if system.text == TURN_CANCELLED_NOTICE
+                    && let Some(exchange) = exchanges.last_mut()
+                {
+                    exchange.exit = Some(TurnExitReason::Cancelled);
+                }
+            }
             Message::User(user) => {
                 let mut prompt = String::new();
                 for part in &user.content {

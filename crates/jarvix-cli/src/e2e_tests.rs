@@ -17,8 +17,8 @@ use genai::{
 };
 use jarvix_adapter::GenaiAdapter;
 use jarvix_core::{
-    AssistantContent, AssistantMessage, Core, Message, TextContent, TurnEventKind, TurnExitReason,
-    TurnRequest, UserMessage,
+    AssistantContent, AssistantMessage, Core, Message, SystemMessage, TURN_CANCELLED_NOTICE,
+    TextContent, TurnEventKind, TurnExitReason, TurnRequest, UserMessage,
 };
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 use serde_json::{Value, json};
@@ -458,6 +458,28 @@ async fn e2e_single_shot_cli_cancels_in_flight_command_on_interrupt() {
         "interrupt should cancel in-flight PTY command promptly",
     );
     assert!(stdout.text().contains("$ "));
+    assert_eq!(
+        core.history(),
+        vec![
+            Message::User(UserMessage::text("Sleep")),
+            Message::System(SystemMessage::text(TURN_CANCELLED_NOTICE)),
+        ],
+    );
+    let store = SessionStore::new(isolated.path().join("sessions"));
+    let mut session = store.create(isolated.path(), "deepseek::deepseek-chat");
+    session.sync(&core.history()).unwrap();
+    let (_, resumed) = store.open(session.id()).unwrap();
+    assert_eq!(resumed, core.history());
+    let mut restored_chat = Chat::from_history("deepseek::deepseek-chat".into(), &resumed);
+    let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
+    terminal
+        .draw(|frame| view::render(frame, &mut restored_chat, Duration::ZERO))
+        .unwrap();
+    let screen = buffer_rows(terminal.backend().buffer()).join("\n");
+    assert!(
+        screen.contains("Sleep") && screen.contains("· Cancelled"),
+        "expected cancelled turn to persist and restore cleanly:\n{screen}"
+    );
     let requests = server.join().unwrap().unwrap();
     assert_eq!(requests.len(), 1);
 }

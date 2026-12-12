@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use chrono::Utc;
 use jarvix_core::{
-    AssistantContent, AssistantMessage, Core, Message, SystemMessage, TextContent, ThinkingContent,
-    ToolCallContent, ToolResultMessage, UserMessage,
+    AssistantContent, AssistantMessage, Core, Message, SystemMessage, TURN_CANCELLED_NOTICE,
+    TextContent, ThinkingContent, ToolCallContent, ToolResultMessage, UserMessage,
 };
 use ratatui::{Terminal, backend::TestBackend};
 use serde_json::json;
@@ -73,17 +73,22 @@ fn restores_history_into_exchanges_while_hiding_system_messages() {
                 text: "Working tree is **clean**.".into(),
             })],
         }),
+        Message::User(UserMessage::text("aborted task")),
+        Message::System(SystemMessage::text(TURN_CANCELLED_NOTICE)),
     ];
 
     let mut chat = Chat::from_history("test-model".into(), &history);
     let rendered = render_text(&mut chat, 80, 30);
     assert!(!rendered.contains("hidden policy"));
+    assert!(!rendered.contains(TURN_CANCELLED_NOTICE));
     assert!(rendered.contains("check status"));
     assert!(rendered.contains("running git status"));
     assert!(rendered.contains("nothing to commit"));
     assert!(rendered.contains("exit status 1"));
     assert!(rendered.contains("error"));
     assert!(rendered.contains("Working tree is clean."));
+    assert!(rendered.contains("aborted task"));
+    assert!(rendered.contains("· Cancelled"));
 }
 
 #[test]
