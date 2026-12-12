@@ -11,6 +11,8 @@ use super::{buffer_rows, spawn_sse_server, sse_text, sse_tool_call};
 use crate::{
     agents::{AgentsDirs, AgentsTracker},
     apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
+    config::ConfigPaths,
+    models::ModelManager,
     session::SessionStore,
     shell::ShellRuntime,
     skills::{SkillsDirs, SkillsTracker},
@@ -104,6 +106,7 @@ async fn e2e_tui_skills_discovery_lazy_load_and_batched_toggle_injection() {
         session,
         agents: AgentsTracker::new(repo.path().to_path_buf(), AgentsDirs::default()),
         skills: SkillsTracker::new(repo.path().to_path_buf(), skills_dirs.clone()),
+        models: ModelManager::load(repo.path(), ConfigPaths::default()),
         initial_history: Vec::new(),
     };
     let mut chat = Chat::new("deepseek::deepseek-chat".into());
@@ -130,6 +133,8 @@ async fn e2e_tui_skills_discovery_lazy_load_and_batched_toggle_injection() {
     runtime.sync_chat_skills(&mut chat);
 
     chat.handle_key(KeyCode::Char('/').into(), &core);
+    chat.handle_key(KeyCode::Tab.into(), &core);
+    chat.handle_key(KeyCode::Tab.into(), &core);
     chat.handle_key(KeyCode::Tab.into(), &core);
     assert!(matches!(
         chat.handle_key(KeyCode::Enter.into(), &core),

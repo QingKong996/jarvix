@@ -1,0 +1,658 @@
+pub(crate) mod catalog;
+mod format;
+pub(crate) mod openai;
+
+#[cfg(test)]
+mod tests;
+
+pub(crate) use self::format::{format_cost, format_modalities, format_token_count, format_usd};
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
+
+use jarvix_adapter::{ProviderProtocol, ProviderRoute, ProviderRouter};
+use jarvix_core::{ModelOptions, ReasoningEffort};
+
+use self::{
+    catalog::{
+        CatalogProvider, DEFAULT_MODELS_DEV_URL, ModelsCatalog, fetch_and_cache_catalog,
+        load_cached_catalog,
+    },
+    openai::fetch_openai_models,
+};
+use crate::config::{ConfigPaths, ConfigStore, Modality, ModelConfig, ModelCost, ProviderConfig};
+
+pub(crate) const FALLBACK_DEFAULT_MODEL: &str = "deepseek::deepseek-flash";
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ModelChoice {
+    pub(crate) provider_id: String,
+    pub(crate) provider_name: String,
+    pub(crate) model_id: String,
+    pub(crate) display_name: String,
+    pub(crate) spec: String,
+    pub(crate) context_window: Option<u64>,
+    pub(crate) max_output_tokens: Option<u64>,
+    pub(crate) reasoning: bool,
+    pub(crate) reasoning_efforts: Vec<ReasoningEffort>,
+    pub(crate) input_modalities: Vec<Modality>,
+    pub(crate) cost: Option<ModelCost>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProviderListItem {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) protocol: ProviderProtocol,
+    pub(crate) base_url: Option<String>,
+    pub(crate) api_key: Option<String>,
+    pub(crate) api_key_env: Option<String>,
+    pub(crate) configured: bool,
+    pub(crate) has_credentials: bool,
+    pub(crate) model_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProviderDraft {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) protocol: ProviderProtocol,
+    pub(crate) base_url: String,
+    pub(crate) api_key: String,
+    pub(crate) api_key_env: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ModelsSnapshot {
+    pub(crate) models: Vec<ModelChoice>,
+    pub(crate) providers: Vec<ProviderListItem>,
+    pub(crate) catalog_stale: bool,
+}
+
+pub(crate) struct CatalogRefreshJob {
+    client: reqwest::Client,
+    url: String,
+    cache_file: Option<PathBuf>,
+}
+
+impl CatalogRefreshJob {
+    pub(crate) async fn run(self) -> Result<ModelsCatalog, String> {
+        fetch_and_cache_catalog(&self.client, &self.url, self.cache_file.as_deref()).await
+    }
+}
+
+pub(crate) struct ProviderSyncJob {
+    client: reqwest::Client,
+    provider_id: String,
+    base_url: String,
+    api_key: Option<String>,
+    headers: BTreeMap<String, String>,
+    catalog: ModelsCatalog,
+}
+
+impl ProviderSyncJob {
+    pub(crate) fn provider_id(&self) -> &str {
+        &self.provider_id
+    }
+
+    pub(crate) async fn run(self) -> Result<(String, Vec<(String, ModelConfig)>), String> {
+        let models = fetch_openai_models(
+            &self.client,
+            &self.base_url,
+            self.api_key.as_deref(),
+            &self.headers,
+            &self.catalog,
+            &self.provider_id,
+        )
+        .await?;
+        Ok((self.provider_id, models))
+    }
+}
+
+pub(crate) struct ModelManager {
+    config: ConfigStore,
+    catalog: ModelsCatalog,
+    catalog_stale: bool,
+    router: ProviderRouter,
+    http: reqwest::Client,
+    models_dev_url: String,
+}
+
+impl ModelManager {
+    pub(crate) fn load(cwd: &Path, paths: ConfigPaths) -> Self {
+        let models_dev_url = paths
+            .models_dev_url
+            .clone()
+            .unwrap_or_else(|| DEFAULT_MODELS_DEV_URL.to_owned());
+        let config = ConfigStore::load(cwd, paths);
+        let (catalog, catalog_stale) =
+            load_cached_catalog(config.paths().models_dev_cache_file().as_deref());
+        let http = reqwest::Client::builder()
+            .user_agent(concat!("jarvix/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .unwrap_or_default();
+        let mut manager = Self {
+            config,
+            catalog,
+            catalog_stale,
+            router: ProviderRouter::default(),
+            http,
+            models_dev_url,
+        };
+        manager.refresh_router();
+        manager
+    }
+
+    pub(crate) fn router(&self) -> ProviderRouter {
+        self.router.clone()
+    }
+
+    pub(crate) fn default_model(&self, cli_override: Option<&str>) -> String {
+        cli_override
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                self.config
+                    .effective()
+                    .model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+            })
+            .unwrap_or(FALLBACK_DEFAULT_MODEL)
+            .to_owned()
+    }
+
+    pub(crate) fn default_reasoning_effort(
+        &self,
+        cli_override: Option<ReasoningEffort>,
+    ) -> Option<ReasoningEffort> {
+        cli_override.or(self.config.effective().reasoning_effort)
+    }
+
+    pub(crate) fn model_options(
+        &self,
+        model_spec: &str,
+        effort: Option<ReasoningEffort>,
+    ) -> ModelOptions {
+        let Some((provider_id, model_id)) = split_model_spec(model_spec) else {
+            return ModelOptions {
+                reasoning_effort: effort,
+                ..ModelOptions::default()
+            };
+        };
+        let cfg = self
+            .config
+            .effective()
+            .providers
+            .get(provider_id)
+            .and_then(|provider| provider.models.get(model_id));
+        let max_output_tokens = cfg
+            .and_then(|model| model.max_output_tokens)
+            .and_then(|value| u32::try_from(value).ok());
+        ModelOptions {
+            reasoning_effort: effort,
+            max_output_tokens,
+        }
+    }
+
+    pub(crate) fn model_display_name(&self, model_spec: &str) -> String {
+        let Some((provider_id, model_id)) = split_model_spec(model_spec) else {
+            return model_spec.to_owned();
+        };
+        let cfg_name = self
+            .config
+            .effective()
+            .providers
+            .get(provider_id)
+            .and_then(|provider| provider.models.get(model_id))
+            .and_then(|model| model.name.as_deref())
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        if let Some(name) = cfg_name {
+            return name.to_owned();
+        }
+        let cat_name = self
+            .catalog
+            .providers
+            .get(provider_id)
+            .and_then(|entry| entry.models.get(model_id))
+            .or_else(|| self.catalog.find_model_metadata(provider_id, model_id))
+            .map(|model| model.name.trim())
+            .filter(|name| !name.is_empty());
+        cat_name.unwrap_or(model_id).to_owned()
+    }
+
+    pub(crate) fn snapshot(&self, active_model: &str) -> ModelsSnapshot {
+        let effective = self.config.effective();
+        let active_provider = split_model_spec(active_model).map(|(provider, _)| provider);
+
+        let mut provider_ids = BTreeSet::new();
+        for id in effective.providers.keys() {
+            provider_ids.insert(id.clone());
+        }
+        for id in self.catalog.providers.keys() {
+            provider_ids.insert(id.clone());
+        }
+
+        let mut configured_providers = Vec::new();
+        let mut catalog_providers = Vec::new();
+        let mut models = Vec::new();
+
+        for id in provider_ids {
+            let configured = effective.providers.get(&id);
+            let catalog_entry = self.catalog.providers.get(&id);
+            let env_fallbacks = catalog_entry
+                .map(|entry| entry.env.as_slice())
+                .unwrap_or(&[]);
+            let has_credentials = self.config.resolve_api_key(&id, env_fallbacks).is_some();
+            let is_configured = configured.is_some();
+            let provider_name = configured
+                .and_then(|cfg| cfg.name.clone())
+                .or_else(|| catalog_entry.map(|entry| entry.name.clone()))
+                .unwrap_or_else(|| id.clone());
+            let protocol = configured
+                .map(|cfg| cfg.protocol)
+                .filter(|protocol| *protocol != ProviderProtocol::Auto)
+                .or_else(|| catalog_entry.map(|entry| entry.protocol))
+                .unwrap_or(ProviderProtocol::Auto);
+            let base_url = configured
+                .and_then(|cfg| cfg.base_url.clone())
+                .or_else(|| catalog_entry.and_then(|entry| entry.base_url.clone()));
+            let api_key = configured.and_then(|cfg| cfg.api_key.clone());
+            let api_key_env = configured
+                .and_then(|cfg| cfg.api_key_env.clone())
+                .or_else(|| catalog_entry.and_then(|entry| entry.env.first().cloned()));
+
+            let include_models =
+                is_configured || has_credentials || active_provider == Some(id.as_str());
+            let provider_models = self.collect_provider_models(
+                &id,
+                &provider_name,
+                configured,
+                catalog_entry,
+                include_models,
+            );
+            let model_count = if include_models {
+                provider_models.len()
+            } else {
+                catalog_entry.map_or(0, |entry| entry.models.len())
+            };
+            if include_models {
+                models.extend(provider_models);
+            }
+
+            let item = ProviderListItem {
+                id,
+                name: provider_name,
+                protocol,
+                base_url,
+                api_key,
+                api_key_env,
+                configured: is_configured,
+                has_credentials,
+                model_count,
+            };
+            if is_configured || has_credentials {
+                configured_providers.push(item);
+            } else {
+                catalog_providers.push(item);
+            }
+        }
+
+        if let Some((provider_id, model_id)) = split_model_spec(active_model)
+            && !models.iter().any(|item| item.spec == active_model)
+        {
+            models.insert(
+                0,
+                ModelChoice {
+                    provider_id: provider_id.to_owned(),
+                    provider_name: provider_id.to_owned(),
+                    model_id: model_id.to_owned(),
+                    display_name: model_id.to_owned(),
+                    spec: active_model.to_owned(),
+                    context_window: None,
+                    max_output_tokens: None,
+                    reasoning: false,
+                    reasoning_efforts: Vec::new(),
+                    input_modalities: Vec::new(),
+                    cost: None,
+                },
+            );
+        }
+
+        configured_providers.extend(catalog_providers);
+        ModelsSnapshot {
+            models,
+            providers: configured_providers,
+            catalog_stale: self.catalog_stale,
+        }
+    }
+
+    pub(crate) fn provider_models(&self, provider_id: &str) -> Vec<ModelChoice> {
+        let effective = self.config.effective();
+        let configured = effective.providers.get(provider_id);
+        let catalog_entry = self.catalog.providers.get(provider_id);
+        let provider_name = configured
+            .and_then(|cfg| cfg.name.clone())
+            .or_else(|| catalog_entry.map(|entry| entry.name.clone()))
+            .unwrap_or_else(|| provider_id.to_owned());
+        self.collect_provider_models(provider_id, &provider_name, configured, catalog_entry, true)
+    }
+
+    fn collect_provider_models(
+        &self,
+        provider_id: &str,
+        provider_name: &str,
+        configured: Option<&ProviderConfig>,
+        catalog_entry: Option<&CatalogProvider>,
+        include: bool,
+    ) -> Vec<ModelChoice> {
+        if !include {
+            return Vec::new();
+        }
+        let mut model_ids = BTreeSet::new();
+        if let Some(cfg) = configured {
+            for id in cfg.models.keys() {
+                model_ids.insert(id.clone());
+            }
+        }
+        if let Some(entry) = catalog_entry {
+            for (id, model) in &entry.models {
+                if !model.deprecated || configured.is_some_and(|cfg| cfg.models.contains_key(id)) {
+                    model_ids.insert(id.clone());
+                }
+            }
+        }
+
+        let mut choices = Vec::with_capacity(model_ids.len());
+        for model_id in model_ids {
+            let cfg_model = configured.and_then(|cfg| cfg.models.get(&model_id));
+            let cat_model = catalog_entry
+                .and_then(|entry| entry.models.get(&model_id))
+                .or_else(|| self.catalog.find_model_metadata(provider_id, &model_id));
+            let display_name = cfg_model
+                .and_then(|model| model.name.clone())
+                .or_else(|| cat_model.map(|model| model.name.clone()))
+                .unwrap_or_else(|| model_id.clone());
+            let context_window = cfg_model
+                .and_then(|model| model.context_window)
+                .or_else(|| cat_model.and_then(|model| model.context_window));
+            let max_output_tokens = cfg_model
+                .and_then(|model| model.max_output_tokens)
+                .or_else(|| cat_model.and_then(|model| model.max_output_tokens));
+            let reasoning_efforts = cfg_model
+                .and_then(|model| model.reasoning_efforts.clone())
+                .or_else(|| {
+                    cat_model
+                        .filter(|model| !model.reasoning_efforts.is_empty())
+                        .map(|model| model.reasoning_efforts.clone())
+                })
+                .unwrap_or_default();
+            let reasoning = cfg_model
+                .and_then(|model| model.reasoning)
+                .or_else(|| cat_model.map(|model| model.reasoning))
+                .unwrap_or(!reasoning_efforts.is_empty());
+            let reasoning_efforts = if reasoning && reasoning_efforts.is_empty() {
+                vec![
+                    ReasoningEffort::Off,
+                    ReasoningEffort::Low,
+                    ReasoningEffort::Medium,
+                    ReasoningEffort::High,
+                ]
+            } else {
+                reasoning_efforts
+            };
+            let input_modalities = cfg_model
+                .and_then(|model| model.input_modalities.clone())
+                .or_else(|| {
+                    cat_model
+                        .filter(|model| !model.input_modalities.is_empty())
+                        .map(|model| model.input_modalities.clone())
+                })
+                .unwrap_or_default();
+            let cost = match (
+                cfg_model.and_then(|model| model.cost.clone()),
+                cat_model.and_then(|model| model.cost.clone()),
+            ) {
+                (Some(mut cfg_cost), Some(cat_cost)) => {
+                    cfg_cost.merge_discovered(cat_cost);
+                    (!cfg_cost.is_empty()).then_some(cfg_cost)
+                }
+                (Some(cfg_cost), None) => (!cfg_cost.is_empty()).then_some(cfg_cost),
+                (None, Some(cat_cost)) => (!cat_cost.is_empty()).then_some(cat_cost),
+                (None, None) => None,
+            };
+            choices.push(ModelChoice {
+                provider_id: provider_id.to_owned(),
+                provider_name: provider_name.to_owned(),
+                spec: format!("{provider_id}::{model_id}"),
+                model_id,
+                display_name,
+                context_window,
+                max_output_tokens,
+                reasoning,
+                reasoning_efforts,
+                input_modalities,
+                cost,
+            });
+        }
+        choices
+    }
+
+    pub(crate) fn select_model(
+        &mut self,
+        spec: &str,
+        effort: Option<ReasoningEffort>,
+    ) -> Result<(), String> {
+        let trimmed = spec.trim();
+        if trimmed.is_empty() {
+            return Err("model cannot be empty".into());
+        }
+        self.config.update_global(|config| {
+            config.model = Some(trimmed.to_owned());
+            config.reasoning_effort = effort;
+        })?;
+        self.refresh_router();
+        Ok(())
+    }
+
+    pub(crate) fn save_provider(&mut self, draft: ProviderDraft) -> Result<String, String> {
+        let id = draft.id.trim().to_ascii_lowercase();
+        if id.is_empty()
+            || !id
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+        {
+            return Err("provider ID must use letters, digits, '-' or '_'".into());
+        }
+        let name = clean_opt(&draft.name);
+        let base_url = clean_opt(&draft.base_url);
+        let api_key = clean_opt(&draft.api_key);
+        let api_key_env = clean_opt(&draft.api_key_env);
+        let protocol = draft.protocol;
+
+        self.config.update_global(|config| {
+            let entry = config.providers.entry(id.clone()).or_default();
+            entry.name = name;
+            entry.protocol = protocol;
+            entry.base_url = base_url;
+            entry.api_key = api_key;
+            entry.api_key_env = api_key_env;
+        })?;
+        self.refresh_router();
+        Ok(id)
+    }
+
+    pub(crate) fn save_model_detail(
+        &mut self,
+        provider_id: &str,
+        original_model_id: Option<&str>,
+        model_id: &str,
+        detail: ModelConfig,
+    ) -> Result<(), String> {
+        let provider_id = provider_id.trim().to_owned();
+        let model_id = model_id.trim().to_owned();
+        if provider_id.is_empty() || model_id.is_empty() {
+            return Err("provider and model ID cannot be empty".into());
+        }
+        let renamed_from = original_model_id
+            .map(str::trim)
+            .filter(|old| !old.is_empty() && *old != model_id)
+            .map(ToOwned::to_owned);
+        self.config.update_global(|config| {
+            if let Some(old_id) = &renamed_from {
+                let old_spec = format!("{provider_id}::{old_id}");
+                if config.model.as_deref() == Some(old_spec.as_str()) {
+                    config.model = Some(format!("{provider_id}::{model_id}"));
+                }
+            }
+            let provider = config.providers.entry(provider_id).or_default();
+            if let Some(old_id) = &renamed_from {
+                provider.models.remove(old_id);
+            }
+            provider.models.insert(model_id, detail);
+        })?;
+        self.refresh_router();
+        Ok(())
+    }
+
+    pub(crate) fn apply_fetched_provider_models(
+        &mut self,
+        provider_id: &str,
+        fetched: Vec<(String, ModelConfig)>,
+    ) -> Result<usize, String> {
+        let count = fetched.len();
+        let id = provider_id.to_owned();
+        self.config.update_global(|config| {
+            let provider = config.providers.entry(id).or_default();
+            for (model_id, model_cfg) in fetched {
+                provider.merge_discovered_model(model_id, model_cfg);
+            }
+        })?;
+        self.refresh_router();
+        Ok(count)
+    }
+
+    pub(crate) fn apply_refreshed_catalog(&mut self, catalog: ModelsCatalog) {
+        self.catalog = catalog;
+        self.catalog_stale = false;
+        self.refresh_router();
+    }
+
+    pub(crate) fn prepare_catalog_refresh(&self) -> CatalogRefreshJob {
+        CatalogRefreshJob {
+            client: self.http.clone(),
+            url: self.models_dev_url.clone(),
+            cache_file: self.config.paths().models_dev_cache_file(),
+        }
+    }
+
+    pub(crate) fn prepare_provider_sync(
+        &self,
+        provider_id: &str,
+    ) -> Result<ProviderSyncJob, String> {
+        let configured = self.config.effective().providers.get(provider_id);
+        let catalog_entry = self.catalog.providers.get(provider_id);
+        let base_url = configured
+            .and_then(|cfg| cfg.base_url.clone())
+            .or_else(|| catalog_entry.and_then(|entry| entry.base_url.clone()))
+            .or_else(|| default_openai_sync_url(provider_id))
+            .ok_or_else(|| format!("provider `{provider_id}` has no base_url configured"))?;
+        let env_fallbacks = catalog_entry
+            .map(|entry| entry.env.as_slice())
+            .unwrap_or(&[]);
+        let api_key = self.config.resolve_api_key(provider_id, env_fallbacks);
+        let headers = configured
+            .map(|cfg| cfg.headers.clone())
+            .unwrap_or_default();
+        Ok(ProviderSyncJob {
+            client: self.http.clone(),
+            provider_id: provider_id.to_owned(),
+            base_url,
+            api_key,
+            headers,
+            catalog: self.catalog.clone(),
+        })
+    }
+
+    fn refresh_router(&mut self) {
+        let effective = self.config.effective();
+        let mut ids = BTreeSet::new();
+        for id in effective.providers.keys() {
+            ids.insert(id.clone());
+        }
+        for id in self.catalog.providers.keys() {
+            ids.insert(id.clone());
+        }
+
+        let mut routes = Vec::with_capacity(ids.len());
+        for id in ids {
+            let configured = effective.providers.get(&id);
+            let catalog_entry = self.catalog.providers.get(&id);
+            let protocol = configured
+                .map(|cfg| cfg.protocol)
+                .filter(|protocol| *protocol != ProviderProtocol::Auto)
+                .or_else(|| catalog_entry.map(|entry| entry.protocol))
+                .unwrap_or(ProviderProtocol::Auto);
+            let base_url = configured
+                .and_then(|cfg| cfg.base_url.clone())
+                .or_else(|| catalog_entry.and_then(|entry| entry.base_url.clone()));
+            let api_key = configured.and_then(|cfg| cfg.api_key.clone());
+            let api_key_env = configured.and_then(|cfg| cfg.api_key_env.clone());
+            let env_fallbacks = catalog_entry
+                .map(|entry| entry.env.clone())
+                .unwrap_or_default();
+            let headers = configured
+                .map(|cfg| {
+                    cfg.headers
+                        .iter()
+                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            routes.push(ProviderRoute {
+                id,
+                protocol,
+                base_url,
+                api_key,
+                api_key_env,
+                env_fallbacks,
+                headers,
+            });
+        }
+        self.router.replace(routes);
+    }
+}
+
+pub(crate) fn split_model_spec(spec: &str) -> Option<(&str, &str)> {
+    let (provider, model) = spec.trim().split_once("::")?;
+    let provider = provider.trim();
+    let model = model.trim();
+    if provider.is_empty() || model.is_empty() {
+        None
+    } else {
+        Some((provider, model))
+    }
+}
+
+fn clean_opt(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn default_openai_sync_url(provider_id: &str) -> Option<String> {
+    match provider_id.to_ascii_lowercase().as_str() {
+        "openai" => Some("https://api.openai.com/v1".into()),
+        "deepseek" => Some("https://api.deepseek.com".into()),
+        "openrouter" => Some("https://openrouter.ai/api/v1".into()),
+        "groq" => Some("https://api.groq.com/openai/v1".into()),
+        "xai" => Some("https://api.x.ai/v1".into()),
+        "mistral" => Some("https://api.mistral.ai/v1".into()),
+        "together" | "togetherai" => Some("https://api.together.xyz/v1".into()),
+        "ollama" => Some("http://localhost:11434/v1".into()),
+        _ => None,
+    }
+}

@@ -1,0 +1,297 @@
+use std::{collections::BTreeMap, fs};
+
+use jarvix_adapter::ProviderProtocol;
+use jarvix_core::ReasoningEffort;
+use proptest::prelude::*;
+use tempfile::tempdir;
+
+use super::{
+    AppConfig, ConfigPaths, ConfigStore, Modality, ModelConfig, ModelCost, ProviderConfig,
+};
+
+#[test]
+fn loads_merges_project_overrides_and_persists_global_config() {
+    let jarvix_home = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+    let sub = repo.path().join("packages").join("app");
+    fs::create_dir(repo.path().join(".git")).unwrap();
+    fs::create_dir_all(&sub).unwrap();
+
+    fs::write(
+        jarvix_home.path().join("config.toml"),
+        r#"
+model = "deepseek::deepseek-chat"
+reasoning_effort = "low"
+
+[providers.relay]
+name = "Global Relay"
+protocol = "openai"
+base_url = "https://global.example.com/v1"
+api_key = "global-secret"
+
+[providers.relay.models."gpt-5"]
+context_window = 128000
+max_output_tokens = 16384
+reasoning = true
+"#,
+    )
+    .unwrap();
+
+    let project_cfg_dir = repo.path().join(".jarvix");
+    fs::create_dir_all(&project_cfg_dir).unwrap();
+    fs::write(
+        project_cfg_dir.join("config.toml"),
+        r#"
+model = "relay::gpt-5"
+reasoning_effort = "high"
+
+[providers.relay.headers]
+X-Project = "jarvix"
+
+[providers.relay.models."gpt-5"]
+max_output_tokens = 32768
+"#,
+    )
+    .unwrap();
+
+    let paths = ConfigPaths {
+        jarvix_home: Some(jarvix_home.path().to_path_buf()),
+        models_dev_url: None,
+    };
+    let mut store = ConfigStore::load(&sub, paths.clone());
+    assert_eq!(store.effective().model.as_deref(), Some("relay::gpt-5"));
+    assert_eq!(
+        store.effective().reasoning_effort,
+        Some(ReasoningEffort::High)
+    );
+    let relay = store.effective().providers.get("relay").unwrap();
+    assert_eq!(relay.name.as_deref(), Some("Global Relay"));
+    assert_eq!(relay.protocol, ProviderProtocol::OpenAi);
+    assert_eq!(
+        relay.headers.get("X-Project").map(String::as_str),
+        Some("jarvix")
+    );
+    let model = relay.models.get("gpt-5").unwrap();
+    assert_eq!(model.context_window, Some(128_000));
+    assert_eq!(model.max_output_tokens, Some(32_768));
+    assert_eq!(
+        store.resolve_api_key("relay", &[]).as_deref(),
+        Some("global-secret")
+    );
+
+    store
+        .update_global(|cfg| {
+            cfg.providers.insert(
+                "local".into(),
+                ProviderConfig {
+                    name: Some("Local".into()),
+                    protocol: ProviderProtocol::OpenAi,
+                    base_url: Some("http://127.0.0.1:8080/v1".into()),
+                    api_key: None,
+                    api_key_env: None,
+                    headers: BTreeMap::new(),
+                    models: BTreeMap::new(),
+                },
+            );
+        })
+        .unwrap();
+
+    let reloaded = ConfigStore::load(&sub, paths);
+    assert!(reloaded.effective().providers.contains_key("local"));
+    assert_eq!(reloaded.effective().model.as_deref(), Some("relay::gpt-5"));
+}
+
+fn arb_ident() -> impl Strategy<Value = String> {
+    "[a-z][a-z0-9_-]{0,7}"
+}
+
+fn arb_text() -> impl Strategy<Value = String> {
+    "[A-Za-z0-9 ._:/-]{1,20}"
+}
+
+fn arb_protocol() -> impl Strategy<Value = ProviderProtocol> {
+    prop::sample::select(ProviderProtocol::ALL.to_vec())
+}
+
+fn arb_effort() -> impl Strategy<Value = ReasoningEffort> {
+    prop::sample::select(ReasoningEffort::ALL.to_vec())
+}
+
+fn arb_modality() -> impl Strategy<Value = Modality> {
+    prop::sample::select(Modality::ALL.to_vec())
+}
+
+fn arb_price() -> impl Strategy<Value = f64> {
+    (0u32..=100_000u32).prop_map(|units| f64::from(units) / 1000.0)
+}
+
+fn arb_cost() -> impl Strategy<Value = ModelCost> {
+    (
+        prop::option::of(arb_price()),
+        prop::option::of(arb_price()),
+        prop::option::of(arb_price()),
+    )
+        .prop_map(|(input, output, cache_read)| ModelCost {
+            input,
+            output,
+            cache_read,
+        })
+}
+
+fn arb_model_config() -> impl Strategy<Value = ModelConfig> {
+    (
+        prop::option::of(arb_text()),
+        prop::option::of(1u64..=10_000_000u64),
+        prop::option::of(1u64..=2_000_000u64),
+        prop::option::of(any::<bool>()),
+        prop::option::of(prop::collection::vec(arb_effort(), 0..=4)),
+        prop::option::of(prop::collection::vec(arb_modality(), 0..=4)),
+        prop::option::of(arb_cost()),
+    )
+        .prop_map(
+            |(
+                name,
+                context_window,
+                max_output_tokens,
+                reasoning,
+                reasoning_efforts,
+                input_modalities,
+                cost,
+            )| ModelConfig {
+                name,
+                context_window,
+                max_output_tokens,
+                reasoning,
+                reasoning_efforts,
+                input_modalities,
+                cost,
+            },
+        )
+}
+
+fn arb_provider_config() -> impl Strategy<Value = ProviderConfig> {
+    (
+        prop::option::of(arb_text()),
+        arb_protocol(),
+        prop::option::of(arb_text()),
+        prop::option::of(arb_text()),
+        prop::option::of(arb_ident()),
+        prop::collection::btree_map(arb_ident(), arb_text(), 0..=2),
+        prop::collection::btree_map(arb_ident(), arb_model_config(), 0..=2),
+    )
+        .prop_map(
+            |(name, protocol, base_url, api_key, api_key_env, headers, models)| ProviderConfig {
+                name,
+                protocol,
+                base_url,
+                api_key,
+                api_key_env,
+                headers,
+                models,
+            },
+        )
+}
+
+fn arb_app_config() -> impl Strategy<Value = AppConfig> {
+    (
+        prop::option::of((arb_ident(), arb_ident()).prop_map(|(p, m)| format!("{p}::{m}"))),
+        prop::option::of(arb_effort()),
+        prop::collection::btree_map(arb_ident(), arb_provider_config(), 0..=2),
+    )
+        .prop_map(|(model, reasoning_effort, providers)| AppConfig {
+            model,
+            reasoning_effort,
+            providers,
+        })
+}
+
+proptest! {
+    #[test]
+    fn app_config_toml_roundtrips_arbitrary_providers_and_models(config in arb_app_config()) {
+        let encoded = toml::to_string_pretty(&config).unwrap();
+        let decoded: AppConfig = toml::from_str(&encoded).unwrap();
+        prop_assert_eq!(decoded, config);
+    }
+
+    #[test]
+    fn merge_discovered_model_never_overwrites_user_overrides_and_fills_missing_fields(
+        manual in arb_model_config(),
+        discovered in arb_model_config(),
+    ) {
+        let mut provider = ProviderConfig::default();
+        provider.models.insert("m".into(), manual.clone());
+        provider.merge_discovered_model("m".into(), discovered.clone());
+        let merged = provider.models.get("m").unwrap();
+
+        prop_assert_eq!(&merged.name, &manual.name.or(discovered.name));
+        prop_assert_eq!(merged.context_window, manual.context_window.or(discovered.context_window));
+        prop_assert_eq!(
+            merged.max_output_tokens,
+            manual.max_output_tokens.or(discovered.max_output_tokens)
+        );
+        prop_assert_eq!(merged.reasoning, manual.reasoning.or(discovered.reasoning));
+        prop_assert_eq!(
+            &merged.reasoning_efforts,
+            &manual.reasoning_efforts.or(discovered.reasoning_efforts)
+        );
+        prop_assert_eq!(
+            &merged.input_modalities,
+            &manual.input_modalities.or(discovered.input_modalities)
+        );
+        match (&manual.cost, &discovered.cost) {
+            (None, None) => prop_assert_eq!(&merged.cost, &None),
+            (Some(m), None) => prop_assert_eq!(merged.cost.as_ref(), Some(m)),
+            (None, Some(d)) => prop_assert_eq!(merged.cost.as_ref(), Some(d)),
+            (Some(m), Some(d)) => {
+                let got = merged.cost.as_ref().unwrap();
+                prop_assert_eq!(got.input, m.input.or(d.input));
+                prop_assert_eq!(got.output, m.output.or(d.output));
+                prop_assert_eq!(got.cache_read, m.cache_read.or(d.cache_read));
+            }
+        }
+    }
+
+    #[test]
+    fn merge_from_overlay_precedence_preserves_untouched_global_fields(
+        base in arb_app_config(),
+        overlay in arb_app_config(),
+    ) {
+        let mut merged = base.clone();
+        merged.merge_from(overlay.clone());
+
+        prop_assert_eq!(&merged.model, &overlay.model.clone().or(base.model.clone()));
+        prop_assert_eq!(
+            merged.reasoning_effort,
+            overlay.reasoning_effort.or(base.reasoning_effort)
+        );
+
+        for (id, base_provider) in &base.providers {
+            let got = merged.providers.get(id).unwrap();
+            let over = overlay.providers.get(id);
+            let expected_protocol = over
+                .map(|p| p.protocol)
+                .filter(|p| *p != ProviderProtocol::Auto)
+                .unwrap_or(base_provider.protocol);
+            prop_assert_eq!(got.protocol, expected_protocol);
+            prop_assert_eq!(
+                &got.name,
+                &over.and_then(|p| p.name.clone()).or_else(|| base_provider.name.clone())
+            );
+            for (hkey, hval) in &base_provider.headers {
+                let expected_hval = over
+                    .and_then(|p| p.headers.get(hkey))
+                    .unwrap_or(hval);
+                prop_assert_eq!(got.headers.get(hkey), Some(expected_hval));
+            }
+        }
+        for (id, over_provider) in &overlay.providers {
+            let got = merged.providers.get(id).unwrap();
+            for (hkey, hval) in &over_provider.headers {
+                prop_assert_eq!(got.headers.get(hkey), Some(hval));
+            }
+            for model_id in over_provider.models.keys() {
+                prop_assert!(got.models.contains_key(model_id));
+            }
+        }
+    }
+}

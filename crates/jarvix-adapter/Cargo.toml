@@ -10,6 +10,7 @@ publish.workspace = true
 futures-util = { workspace = true }
 genai = "0.7.7"
 jarvix-core = { path = "../jarvix-core" }
+serde = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

@@ -3,44 +3,59 @@ use ::genai::{
     adapter::AdapterKind,
     chat::{
         ChatMessage, ChatOptions, ChatRequest, ChatRole, ChatStreamEvent, ContentPart,
-        MessageContent, StopReason, StreamEnd, Tool, ToolCall, ToolResponse,
+        MessageContent, ReasoningEffort as GenaiReasoningEffort, StopReason, StreamEnd, Tool,
+        ToolCall, ToolResponse,
     },
 };
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use jarvix_core::{
     AssistantContent, AssistantMessage, Message, ModelAdapter, ModelError, ModelEvent,
-    ModelRequest, ModelStream, TextContent, ThinkingContent, ToolCallContent, ToolDefinition,
-    UserContent,
+    ModelRequest, ModelStream, ReasoningEffort, TextContent, ThinkingContent, ToolCallContent,
+    ToolDefinition, UserContent,
 };
+
+use crate::routing::ProviderRouter;
 
 #[cfg(test)]
 mod tests;
 
 pub struct GenaiAdapter {
     client: genai::Client,
+    router: ProviderRouter,
 }
 
 impl GenaiAdapter {
     pub fn new() -> Result<Self, ModelError> {
+        Self::with_router(ProviderRouter::default())
+    }
+
+    pub fn with_router(router: ProviderRouter) -> Result<Self, ModelError> {
         let client = genai::Client::builder()
             .build()
             .map_err(|_| ModelError("could not initialize the model client".into()))?;
-        Ok(Self { client })
+        Ok(Self { client, router })
+    }
+
+    pub fn from_client_with_router(client: genai::Client, router: ProviderRouter) -> Self {
+        Self { client, router }
     }
 }
 
 impl From<genai::Client> for GenaiAdapter {
     fn from(client: genai::Client) -> Self {
-        Self { client }
+        Self {
+            client,
+            router: ProviderRouter::default(),
+        }
     }
 }
 
 impl ModelAdapter for GenaiAdapter {
     fn stream(&self, request: ModelRequest) -> ModelStream<'_> {
         stream::once(async move {
-            let target = self
-                .client
-                .resolve_service_target(request.model.trim())
+            let (target, extra_headers) = self
+                .router
+                .resolve_target(&self.client, request.model.trim())
                 .await
                 .map_err(model_error)?;
             let inline_system = supports_inline_system(&target.model);
@@ -52,10 +67,19 @@ impl ModelAdapter for GenaiAdapter {
             if !request.tools.is_empty() {
                 chat = chat.with_tools(request.tools.into_iter().map(to_genai_tool));
             }
-            let options = ChatOptions::default()
+            let mut options = ChatOptions::default()
                 .with_capture_content(true)
                 .with_capture_reasoning_content(true)
                 .with_capture_tool_calls(true);
+            if let Some(effort) = request.options.reasoning_effort {
+                options = options.with_reasoning_effort(to_genai_reasoning_effort(effort));
+            }
+            if let Some(max_tokens) = request.options.max_output_tokens {
+                options = options.with_max_tokens(max_tokens);
+            }
+            if !extra_headers.is_empty() {
+                options = options.with_extra_headers(extra_headers);
+            }
             let response = self
                 .client
                 .exec_chat_stream(target, chat, Some(&options))
@@ -65,6 +89,17 @@ impl ModelAdapter for GenaiAdapter {
         })
         .try_flatten()
         .boxed()
+    }
+}
+
+fn to_genai_reasoning_effort(effort: ReasoningEffort) -> GenaiReasoningEffort {
+    match effort {
+        ReasoningEffort::Off => GenaiReasoningEffort::Zero,
+        ReasoningEffort::Low => GenaiReasoningEffort::Low,
+        ReasoningEffort::Medium => GenaiReasoningEffort::Medium,
+        ReasoningEffort::High => GenaiReasoningEffort::High,
+        ReasoningEffort::XHigh => GenaiReasoningEffort::XHigh,
+        ReasoningEffort::Max => GenaiReasoningEffort::Max,
     }
 }
 

@@ -1,0 +1,423 @@
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{Read, Write},
+    net::TcpListener,
+    thread,
+};
+
+use jarvix_adapter::ProviderProtocol;
+use jarvix_core::ReasoningEffort;
+use proptest::prelude::*;
+use tempfile::tempdir;
+
+use super::{
+    ModelManager, ProviderDraft,
+    catalog::{load_cached_catalog, parse_models_dev_json},
+    format_cost, format_modalities, format_token_count, format_usd,
+    openai::{candidate_models_urls, parse_openai_models_json},
+};
+use crate::config::{ConfigPaths, Modality, ModelConfig, ModelCost};
+
+const SAMPLE_MODELS_DEV: &str = r#"{
+  "deepseek": {
+    "id": "deepseek",
+    "name": "DeepSeek",
+    "npm": "@ai-sdk/openai-compatible",
+    "api": "https://api.deepseek.com",
+    "env": ["DEEPSEEK_API_KEY"],
+    "models": {
+      "deepseek-reasoner": {
+        "id": "deepseek-reasoner",
+        "name": "DeepSeek Reasoner",
+        "reasoning": true,
+        "reasoning_options": [
+          {"type": "toggle"},
+          {"type": "effort", "values": ["low", "high", "max"]}
+        ],
+        "tool_call": true,
+        "modalities": {"input": ["text", "image"]},
+        "cost": {"input": 0.28, "output": 0.42, "cache_read": 0.028},
+        "limit": {"context": 131072, "output": 65536}
+      },
+      "deepseek-old": {
+        "id": "deepseek-old",
+        "name": "Deprecated",
+        "status": "deprecated",
+        "limit": {"context": 32768, "output": 4096}
+      }
+    }
+  },
+  "acme": {
+    "id": "acme",
+    "name": "Acme Cloud",
+    "npm": "@ai-sdk/anthropic",
+    "api": "https://acme.example.com/v1",
+    "env": ["ACME_API_KEY"],
+    "models": {
+      "acme-1": {
+        "id": "acme-1",
+        "name": "Acme One",
+        "reasoning": false,
+        "tool_call": true,
+        "limit": {"context": 200000, "output": 16384}
+      }
+    }
+  }
+}"#;
+
+#[test]
+fn parses_models_dev_catalog_efforts_protocols_and_enriches_openai_models() {
+    let catalog = parse_models_dev_json(SAMPLE_MODELS_DEV).unwrap();
+    let ds = catalog.providers.get("deepseek").unwrap();
+    assert_eq!(ds.protocol, ProviderProtocol::Auto);
+    assert_eq!(ds.base_url.as_deref(), Some("https://api.deepseek.com"));
+    assert_eq!(ds.env, vec!["DEEPSEEK_API_KEY"]);
+    let reasoner = ds.models.get("deepseek-reasoner").unwrap();
+    assert!(reasoner.reasoning);
+    assert_eq!(
+        reasoner.reasoning_efforts,
+        vec![
+            ReasoningEffort::Off,
+            ReasoningEffort::Low,
+            ReasoningEffort::High,
+            ReasoningEffort::Max
+        ]
+    );
+    assert_eq!(reasoner.context_window, Some(131_072));
+    assert_eq!(reasoner.max_output_tokens, Some(65_536));
+    assert_eq!(
+        reasoner.input_modalities,
+        vec![Modality::Text, Modality::Image]
+    );
+    assert_eq!(
+        reasoner.cost,
+        Some(ModelCost {
+            input: Some(0.28),
+            output: Some(0.42),
+            cache_read: Some(0.028),
+        })
+    );
+    assert!(ds.models.get("deepseek-old").unwrap().deprecated);
+
+    let acme = catalog.providers.get("acme").unwrap();
+    assert_eq!(acme.protocol, ProviderProtocol::Anthropic);
+
+    let openai_payload = r#"{
+      "object": "list",
+      "data": [
+        {
+          "id": "deepseek-reasoner",
+          "object": "model"
+        },
+        {
+          "id": "custom-vllm",
+          "display_name": "Custom vLLM",
+          "max_model_len": 65536,
+          "max_completion_tokens": 8192,
+          "input_modalities": ["text", "image", "pdf"],
+          "cost": {"input": 1.25, "output": 5.0},
+          "supported_parameters": ["tools", "reasoning_effort"]
+        }
+      ]
+    }"#;
+    let parsed: BTreeMap<String, ModelConfig> =
+        parse_openai_models_json(openai_payload, &catalog, "deepseek")
+            .unwrap()
+            .into_iter()
+            .collect();
+    let enriched = parsed.get("deepseek-reasoner").unwrap();
+    assert_eq!(enriched.context_window, Some(131_072));
+    assert_eq!(enriched.max_output_tokens, Some(65_536));
+    assert_eq!(enriched.reasoning, Some(true));
+    assert_eq!(
+        enriched.input_modalities,
+        Some(vec![Modality::Text, Modality::Image])
+    );
+    assert_eq!(
+        enriched.cost,
+        Some(ModelCost {
+            input: Some(0.28),
+            output: Some(0.42),
+            cache_read: Some(0.028),
+        })
+    );
+
+    let custom = parsed.get("custom-vllm").unwrap();
+    assert_eq!(custom.name.as_deref(), Some("Custom vLLM"));
+    assert_eq!(custom.context_window, Some(65_536));
+    assert_eq!(custom.max_output_tokens, Some(8_192));
+    assert_eq!(custom.reasoning, Some(true));
+    assert_eq!(
+        custom.input_modalities,
+        Some(vec![Modality::Text, Modality::Image, Modality::Pdf])
+    );
+    assert_eq!(
+        custom.cost,
+        Some(ModelCost {
+            input: Some(1.25),
+            output: Some(5.0),
+            cache_read: None,
+        })
+    );
+
+    assert_eq!(
+        candidate_models_urls("https://relay.example.com"),
+        vec![
+            "https://relay.example.com/v1/models",
+            "https://relay.example.com/models"
+        ]
+    );
+    assert_eq!(
+        candidate_models_urls("https://relay.example.com/v1/"),
+        vec!["https://relay.example.com/v1/models"]
+    );
+    assert_eq!(
+        candidate_models_urls("https://relay.example.com/v1/models"),
+        vec!["https://relay.example.com/v1/models"]
+    );
+}
+
+#[tokio::test]
+async fn caches_models_dev_fetches_openai_models_and_updates_router() {
+    let jarvix_home = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+    fs::create_dir(repo.path().join(".git")).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let first_line = req.lines().next().unwrap_or_default();
+            let body = if first_line.starts_with("GET /api.json ") {
+                SAMPLE_MODELS_DEV
+            } else if first_line.starts_with("GET /v1/models ") {
+                assert!(
+                    req.to_ascii_lowercase()
+                        .contains("authorization: bearer sk-live"),
+                    "missing bearer auth:\n{req}"
+                );
+                r#"{"data":[{"id":"relay-pro","context_length":200000,"max_output_tokens":32768,"reasoning":true}]}"#
+            } else {
+                panic!("unexpected request: {first_line}");
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+    });
+
+    let paths = ConfigPaths {
+        jarvix_home: Some(jarvix_home.path().to_path_buf()),
+        models_dev_url: Some(format!("http://{addr}/api.json")),
+    };
+    let mut manager = ModelManager::load(repo.path(), paths.clone());
+
+    let catalog = manager.prepare_catalog_refresh().run().await.unwrap();
+    manager.apply_refreshed_catalog(catalog);
+    let cache_file = paths.models_dev_cache_file().unwrap();
+    assert!(cache_file.is_file());
+    let (cached, stale) = load_cached_catalog(Some(&cache_file));
+    assert!(!stale);
+    assert!(cached.providers.contains_key("deepseek"));
+
+    let saved_id = manager
+        .save_provider(ProviderDraft {
+            id: "my-relay".into(),
+            name: "My Relay".into(),
+            protocol: ProviderProtocol::OpenAi,
+            base_url: format!("http://{addr}/v1"),
+            api_key: "sk-live".into(),
+            api_key_env: String::new(),
+        })
+        .unwrap();
+    assert_eq!(saved_id, "my-relay");
+
+    let (_, fetched) = manager
+        .prepare_provider_sync("my-relay")
+        .unwrap()
+        .run()
+        .await
+        .unwrap();
+    let count = manager
+        .apply_fetched_provider_models("my-relay", fetched)
+        .unwrap();
+    assert_eq!(count, 1);
+
+    manager
+        .select_model("my-relay::relay-pro", Some(ReasoningEffort::High))
+        .unwrap();
+    let options = manager.model_options("my-relay::relay-pro", Some(ReasoningEffort::High));
+    assert_eq!(options.reasoning_effort, Some(ReasoningEffort::High));
+    assert_eq!(options.max_output_tokens, Some(32_768));
+
+    let route = manager.router().get("my-relay").unwrap();
+    assert_eq!(route.protocol, ProviderProtocol::OpenAi);
+    assert_eq!(route.api_key.as_deref(), Some("sk-live"));
+
+    handle.join().unwrap();
+}
+
+#[test]
+fn model_display_name_and_rename_updates_active_model_and_config() {
+    let jarvix_home = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+    fs::create_dir(repo.path().join(".git")).unwrap();
+
+    let paths = ConfigPaths {
+        jarvix_home: Some(jarvix_home.path().to_path_buf()),
+        models_dev_url: None,
+    };
+    let mut manager = ModelManager::load(repo.path(), paths);
+    let catalog = parse_models_dev_json(SAMPLE_MODELS_DEV).unwrap();
+    manager.apply_refreshed_catalog(catalog);
+
+    assert_eq!(
+        manager.model_display_name("deepseek::deepseek-reasoner"),
+        "DeepSeek Reasoner"
+    );
+    assert_eq!(manager.model_display_name("custom::my-model"), "my-model");
+    assert_eq!(manager.model_display_name("bare-model"), "bare-model");
+
+    assert!(
+        manager
+            .save_provider(ProviderDraft {
+                id: "bad id".into(),
+                name: String::new(),
+                protocol: ProviderProtocol::Auto,
+                base_url: String::new(),
+                api_key: String::new(),
+                api_key_env: String::new(),
+            })
+            .is_err()
+    );
+    let normalized = manager
+        .save_provider(ProviderDraft {
+            id: "DeepSeek".into(),
+            name: "DeepSeek".into(),
+            protocol: ProviderProtocol::Auto,
+            base_url: String::new(),
+            api_key: "sk-ds".into(),
+            api_key_env: String::new(),
+        })
+        .unwrap();
+    assert_eq!(normalized, "deepseek");
+
+    manager
+        .select_model("deepseek::deepseek-reasoner", Some(ReasoningEffort::High))
+        .unwrap();
+    manager
+        .save_model_detail(
+            "deepseek",
+            Some("deepseek-reasoner"),
+            "deepseek-r2",
+            ModelConfig {
+                name: Some("DS Custom".into()),
+                context_window: Some(256_000),
+                max_output_tokens: Some(32_768),
+                reasoning: Some(true),
+                reasoning_efforts: Some(vec![ReasoningEffort::Low, ReasoningEffort::High]),
+                input_modalities: Some(vec![Modality::Text, Modality::Image]),
+                cost: Some(ModelCost {
+                    input: Some(0.5),
+                    output: Some(1.5),
+                    cache_read: Some(0.05),
+                }),
+            },
+        )
+        .unwrap();
+
+    assert_eq!(manager.default_model(None), "deepseek::deepseek-r2");
+    assert_eq!(
+        manager.model_display_name("deepseek::deepseek-r2"),
+        "DS Custom"
+    );
+    let ds_models = &manager.snapshot("deepseek::deepseek-r2").models;
+    let renamed = ds_models
+        .iter()
+        .find(|m| m.spec == "deepseek::deepseek-r2")
+        .unwrap();
+    assert_eq!(renamed.display_name, "DS Custom");
+    assert_eq!(
+        renamed.input_modalities,
+        vec![Modality::Text, Modality::Image]
+    );
+    assert!(
+        manager
+            .save_model_detail("deepseek", None, "   ", ModelConfig::default())
+            .is_err()
+    );
+}
+
+#[test]
+fn format_helpers_cover_boundaries() {
+    assert_eq!(format_token_count(0), "0");
+    assert_eq!(format_token_count(999), "999");
+    assert_eq!(format_token_count(1_000), "1k");
+    assert_eq!(format_token_count(128_000), "128k");
+    assert_eq!(format_token_count(999_999), "999k");
+    assert_eq!(format_token_count(1_000_000), "1.0M");
+    assert_eq!(format_token_count(1_500_000), "1.5M");
+
+    assert_eq!(format_modalities(&[]), None);
+    assert_eq!(format_modalities(&[Modality::Text]), Some("[text]".into()));
+    assert_eq!(
+        format_modalities(&[Modality::Text, Modality::Image, Modality::Pdf]),
+        Some("[text,image,pdf]".into())
+    );
+
+    assert_eq!(format_cost(&ModelCost::default()), None);
+    assert_eq!(
+        format_cost(&ModelCost {
+            input: Some(0.28),
+            output: Some(0.42),
+            cache_read: None,
+        }),
+        Some("$0.28/$0.42".into())
+    );
+    assert_eq!(
+        format_cost(&ModelCost {
+            input: Some(1.0),
+            output: None,
+            cache_read: None,
+        }),
+        Some("$1/-".into())
+    );
+    assert_eq!(
+        format_cost(&ModelCost {
+            input: None,
+            output: Some(2.5),
+            cache_read: None,
+        }),
+        Some("-/$2.5".into())
+    );
+    assert_eq!(
+        format_cost(&ModelCost {
+            input: Some(0.0),
+            output: Some(0.0050),
+            cache_read: None,
+        }),
+        Some("$0/$0.005".into())
+    );
+}
+
+proptest! {
+    #[test]
+    fn format_usd_maintains_clean_decimal_roundtrip(ten_thousandths in 0u32..=100_000_000u32) {
+        let value = f64::from(ten_thousandths) / 10_000.0;
+        let formatted = format_usd(value);
+        prop_assert!(!formatted.is_empty());
+        prop_assert!(!formatted.ends_with('.'));
+        if formatted.contains('.') {
+            prop_assert!(!formatted.ends_with('0'));
+        }
+        let parsed: f64 = formatted.parse().unwrap();
+        prop_assert!((parsed - value).abs() <= 1e-4 + 1e-9);
+    }
+}

@@ -1,5 +1,10 @@
+mod model_form;
+mod model_popup;
+mod provider;
+
 use std::time::Duration;
 
+use jarvix_core::ReasoningEffort;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Margin, Rect},
@@ -41,19 +46,46 @@ pub(crate) fn render(frame: &mut Frame, chat: &mut Chat, dt: Duration) {
         return;
     }
 
-    if chat.view.skills.is_some() {
+    let active_model = chat.active_model_label().to_owned();
+    let active_effort = chat.active_effort();
+    if let Some(picker) = &chat.view.providers {
+        chat.view.transcript.clear_area();
+        provider::render(frame, inner, picker);
+    } else if chat.view.skills.is_some() {
         render_skills_picker(frame, inner, &mut chat.view, dt);
     } else if chat.view.sessions.is_some() {
         render_session_picker(frame, inner, &mut chat.view, dt);
     } else if chat.view.is_landing() {
-        render_landing(frame, inner, &mut chat.view, dt);
+        render_landing(
+            frame,
+            inner,
+            &mut chat.view,
+            &active_model,
+            active_effort,
+            dt,
+        );
     } else {
         let activity = chat.activity();
-        render_conversation(frame, inner, &mut chat.view, activity, dt);
+        render_conversation(
+            frame,
+            inner,
+            &mut chat.view,
+            activity,
+            &active_model,
+            active_effort,
+            dt,
+        );
     }
 }
 
-fn render_landing(frame: &mut Frame, inner: Rect, view: &mut ViewState, dt: Duration) {
+fn render_landing(
+    frame: &mut Frame,
+    inner: Rect,
+    view: &mut ViewState,
+    active_model: &str,
+    active_effort: Option<ReasoningEffort>,
+    dt: Duration,
+) {
     view.transcript.clear_area();
 
     let status_height = u16::from(inner.height >= 4);
@@ -112,9 +144,18 @@ fn render_landing(frame: &mut Frame, inner: Rect, view: &mut ViewState, dt: Dura
     }
 
     let composer_area = center_horizontally(composer_row, composer_width);
-    composer::render(frame, composer_area, &view.input, false);
+    composer::render(
+        frame,
+        composer_area,
+        &view.input,
+        false,
+        active_model,
+        active_effort,
+    );
 
-    if let Some(completion) = view.completion(false) {
+    if let Some(popup) = &view.model_popup {
+        model_popup::render(frame, stage, composer_area, popup, true);
+    } else if let Some(completion) = view.completion(false) {
         render_completion_popup(frame, stage, composer_area, &completion, true);
     }
 
@@ -127,6 +168,8 @@ fn render_conversation(
     inner: Rect,
     view: &mut ViewState,
     activity: Option<Activity>,
+    active_model: &str,
+    active_effort: Option<ReasoningEffort>,
     dt: Duration,
 ) {
     let top_pad = u16::from(inner.height >= 14);
@@ -155,8 +198,17 @@ fn render_conversation(
 
     view.motion.process_transcript_enter(frame, transcript, dt);
 
-    composer::render(frame, composer_area, &view.input, activity.is_some());
-    if let Some(completion) = view.completion(activity.is_some()) {
+    composer::render(
+        frame,
+        composer_area,
+        &view.input,
+        activity.is_some(),
+        active_model,
+        active_effort,
+    );
+    if let Some(popup) = &view.model_popup {
+        model_popup::render(frame, inner, composer_area, popup, false);
+    } else if let Some(completion) = view.completion(activity.is_some()) {
         render_completion_popup(frame, inner, composer_area, &completion, false);
     }
     render_status(frame, status, view, activity, dt);
@@ -511,7 +563,7 @@ fn render_skills_picker(frame: &mut Frame, inner: Rect, view: &mut ViewState, dt
     render_status(frame, status, view, None, dt);
 }
 
-fn truncate_preview(text: &str, max_width: usize) -> String {
+pub(super) fn truncate_preview(text: &str, max_width: usize) -> String {
     if Span::raw(text).width() <= max_width {
         return text.to_owned();
     }

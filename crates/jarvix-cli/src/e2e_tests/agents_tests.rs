@@ -86,10 +86,7 @@ async fn e2e_agents_loads_hierarchy_lazy_injects_on_patch_and_updates_on_resume(
 
     let reason = run_prompt_with_io(
         &core,
-        TurnRequest {
-            model: "deepseek::deepseek-chat".into(),
-            prompt: "edit sub note".into(),
-        },
+        TurnRequest::new("deepseek::deepseek-chat", "edit sub note"),
         &mut agents,
         &mut skills,
         SharedBuffer::default(),
@@ -115,10 +112,7 @@ async fn e2e_agents_loads_hierarchy_lazy_injects_on_patch_and_updates_on_resume(
     );
     let reason = run_prompt_with_io(
         &resumed_core,
-        TurnRequest {
-            model: "deepseek::deepseek-chat".into(),
-            prompt: "check updated rule".into(),
-        },
+        TurnRequest::new("deepseek::deepseek-chat", "check updated rule"),
         &mut resumed_agents,
         &mut resumed_skills,
         SharedBuffer::default(),

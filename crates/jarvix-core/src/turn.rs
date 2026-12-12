@@ -7,8 +7,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     model::{
-        AssistantMessage, Message, ModelAdapter, ModelEvent, ModelRequest, SystemMessage,
-        ToolCallContent, ToolResultMessage,
+        AssistantMessage, Message, ModelAdapter, ModelEvent, ModelOptions, ModelRequest,
+        SystemMessage, ToolCallContent, ToolResultMessage,
     },
     tool::{Tool, ToolContext, ToolDefinition, ToolExecution},
 };
@@ -16,10 +16,26 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TurnId(pub(crate) u64);
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct TurnRequest {
     pub model: String,
     pub prompt: String,
+    pub options: ModelOptions,
+}
+
+impl TurnRequest {
+    pub fn new(model: impl Into<String>, prompt: impl Into<String>) -> Self {
+        Self {
+            model: model.into(),
+            prompt: prompt.into(),
+            options: ModelOptions::default(),
+        }
+    }
+
+    pub fn with_options(mut self, options: ModelOptions) -> Self {
+        self.options = options;
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +75,7 @@ pub struct TurnEvent {
 
 pub(crate) struct TurnRun {
     pub(crate) model: String,
+    pub(crate) options: ModelOptions,
     pub(crate) system: Option<String>,
     pub(crate) history: Vec<Message>,
     pub(crate) user_message: Message,
@@ -92,6 +109,7 @@ impl Turn {
     ) -> (TurnExitReason, Vec<Message>) {
         let TurnRun {
             model,
+            options,
             system,
             mut history,
             user_message,
@@ -117,6 +135,7 @@ impl Turn {
 
             let request = ModelRequest {
                 model: model.clone(),
+                options: options.clone(),
                 system: system.clone(),
                 messages: history.clone(),
                 tools: definitions.clone(),

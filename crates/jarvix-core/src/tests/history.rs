@@ -114,11 +114,8 @@ async fn seeds_exports_and_replaces_history_for_subsequent_turns() {
 
     let mut events = core.subscribe();
     let run_turn = |prompt: &str| {
-        core.take_turn(TurnRequest {
-            model: "test-model".into(),
-            prompt: prompt.into(),
-        })
-        .unwrap()
+        core.take_turn(TurnRequest::new("test-model", prompt))
+            .unwrap()
     };
 
     let t1 = run_turn("next");
@@ -169,10 +166,7 @@ async fn replace_history_rejects_while_turn_is_running() {
     });
     let mut events = core.subscribe();
     let id = core
-        .take_turn(TurnRequest {
-            model: "test-model".into(),
-            prompt: "wait".into(),
-        })
+        .take_turn(TurnRequest::new("test-model", "wait"))
         .unwrap();
     started.notified().await;
 

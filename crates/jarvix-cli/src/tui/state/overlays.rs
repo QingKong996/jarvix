@@ -6,7 +6,9 @@ use crate::{
     skills::{SkillEntry, is_dollar_blocker, is_skill_name_char},
 };
 
-const BUILTIN_SLASH_COMMANDS: [(&str, &str); 2] = [
+const BUILTIN_SLASH_COMMANDS: [(&str, &str); 4] = [
+    ("/models", "Switch model and reasoning effort"),
+    ("/provider", "Configure providers and sync models"),
     ("/sessions", "Resume workspace sessions"),
     ("/skills", "Enable or disable skills"),
 ];
@@ -128,6 +130,12 @@ pub(super) fn detect_completion(
 
 pub(super) fn resolve_slash_command(prompt: &str) -> Option<KeyAction> {
     let trimmed = prompt.trim();
+    if trimmed == "/models" {
+        return Some(KeyAction::OpenModels);
+    }
+    if trimmed == "/provider" {
+        return Some(KeyAction::OpenProvider);
+    }
     if trimmed == "/sessions" {
         return Some(KeyAction::OpenSessions);
     }
