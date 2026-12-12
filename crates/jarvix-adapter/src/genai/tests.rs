@@ -353,10 +353,9 @@ fn serve_reply(listener: &TcpListener) -> io::Result<Value> {
     serve_sse(listener, response)
 }
 
-fn serve_sse(listener: &TcpListener, response: &str) -> io::Result<Value> {
-    let (mut socket, _) = listener.accept()?;
+fn read_request_body(socket: &mut std::net::TcpStream) -> io::Result<Vec<u8>> {
     socket.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let mut reader = BufReader::new(&mut socket);
+    let mut reader = BufReader::new(socket);
     let mut content_length = 0;
     for line in (&mut reader).lines() {
         let line = line?;
@@ -371,6 +370,12 @@ fn serve_sse(listener: &TcpListener, response: &str) -> io::Result<Value> {
     }
     let mut request = vec![0; content_length];
     reader.read_exact(&mut request)?;
+    Ok(request)
+}
+
+fn serve_sse(listener: &TcpListener, response: &str) -> io::Result<Value> {
+    let (mut socket, _) = listener.accept()?;
+    let request = read_request_body(&mut socket)?;
 
     write!(
         socket,
@@ -382,22 +387,7 @@ fn serve_sse(listener: &TcpListener, response: &str) -> io::Result<Value> {
 
 fn serve_status_and_capture(listener: &TcpListener, status: &str) -> io::Result<Value> {
     let (mut socket, _) = listener.accept()?;
-    socket.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let mut reader = BufReader::new(&mut socket);
-    let mut content_length = 0;
-    for line in (&mut reader).lines() {
-        let line = line?;
-        if line.is_empty() {
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            content_length = value.trim().parse().expect("valid content length");
-        }
-    }
-    let mut request = vec![0; content_length];
-    reader.read_exact(&mut request)?;
+    let request = read_request_body(&mut socket)?;
 
     write!(
         socket,
@@ -652,6 +642,101 @@ async fn routes_custom_provider_with_reasoning_effort_max_tokens_and_headers() {
     assert_eq!(request["model"], "relay-reasoner");
     assert_eq!(request["reasoning_effort"], "high");
     assert_eq!(request["max_tokens"], 2048);
+}
+
+#[tokio::test]
+async fn sends_cancelled_turn_notice_inline_for_openai_and_merged_for_anthropic() {
+    use jarvix_core::TURN_CANCELLED_NOTICE;
+    use std::sync::mpsc;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = Endpoint::from_owned(format!("http://{}/", listener.local_addr().unwrap()));
+    let anthropic_sse = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-sonnet-4-5\"}}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Ack\"}}\n\n",
+        "event: content_block_stop\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: message_delta\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    );
+
+    let (seen_tx, mut seen_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let hold_once = |listener: &TcpListener| -> io::Result<()> {
+            let (mut stream, _) = listener.accept()?;
+            let _ = read_request_body(&mut stream)?;
+            let _ = seen_tx.send(());
+            let _ = release_rx.recv();
+            Ok(())
+        };
+        hold_once(&listener)?;
+        let openai_next = serve_reply(&listener)?;
+        hold_once(&listener)?;
+        let anthropic_next = serve_sse(&listener, anthropic_sse)?;
+        Ok::<_, io::Error>((openai_next, anthropic_next))
+    });
+
+    for model in ["deepseek::deepseek-chat", "anthropic::claude-sonnet-4-5"] {
+        let ep = endpoint.clone();
+        let client = ::genai::Client::builder()
+            .with_auth_resolver_fn(|_| Ok(Some(AuthData::from_single("test"))))
+            .with_service_target_resolver_fn(move |mut target: ServiceTarget| {
+                target.endpoint = ep.clone();
+                Ok(target)
+            })
+            .build()
+            .unwrap();
+        let core = Core::new(GenaiAdapter::from(client));
+        let mut events = core.subscribe();
+
+        let t1 = core.take_turn(TurnRequest::new(model, "aborted")).unwrap();
+        seen_rx.recv().await.unwrap();
+        assert!(core.cancel_turn(t1));
+        loop {
+            let event = events.recv().await.unwrap();
+            if event.turn_id == t1 && matches!(event.kind, TurnEventKind::Exited(_)) {
+                assert_eq!(event.kind, TurnEventKind::Exited(TurnExitReason::Cancelled));
+                break;
+            }
+        }
+        release_tx.send(()).unwrap();
+
+        let t2 = core
+            .take_turn(TurnRequest::new(model, "follow up"))
+            .unwrap();
+        loop {
+            let event = events.recv().await.unwrap();
+            if event.turn_id == t2 && matches!(event.kind, TurnEventKind::Exited(_)) {
+                assert_eq!(event.kind, TurnEventKind::Exited(TurnExitReason::Completed));
+                break;
+            }
+        }
+    }
+
+    let (openai_next, anthropic_next) = server.join().unwrap().unwrap();
+    assert_eq!(openai_next["messages"][0]["role"], "user");
+    assert_eq!(openai_next["messages"][0]["content"], "aborted");
+    assert_eq!(openai_next["messages"][1]["role"], "system");
+    assert_eq!(openai_next["messages"][1]["content"], TURN_CANCELLED_NOTICE);
+    assert_eq!(openai_next["messages"][2]["role"], "user");
+    assert_eq!(openai_next["messages"][2]["content"], "follow up");
+
+    let anthropic_msgs = anthropic_next["messages"].as_array().unwrap();
+    assert_eq!(anthropic_msgs.len(), 1);
+    assert_eq!(anthropic_msgs[0]["role"], "user");
+    assert_eq!(
+        anthropic_msgs[0]["content"],
+        format!(
+            "aborted\n\n<system-reminder>\n{TURN_CANCELLED_NOTICE}\n</system-reminder>\n\nfollow up"
+        ),
+    );
 }
 
 fn non_empty_string() -> impl Strategy<Value = String> {

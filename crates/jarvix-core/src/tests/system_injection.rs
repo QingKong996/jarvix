@@ -6,9 +6,9 @@ use tokio::sync::Notify;
 
 use crate::{
     AssistantContent, AssistantMessage, Core, InjectSystemError, Message, ModelAdapter, ModelError,
-    ModelEvent, ModelRequest, ModelStream, SystemMessage, TextContent, Tool, ToolCallContent,
-    ToolContext, ToolDefinition, ToolExecution, ToolResultMessage, TurnEventKind, TurnExitReason,
-    TurnRequest, UserMessage,
+    ModelEvent, ModelRequest, ModelStream, SystemMessage, TURN_CANCELLED_NOTICE, TextContent, Tool,
+    ToolCallContent, ToolContext, ToolDefinition, ToolExecution, ToolResultMessage, TurnEventKind,
+    TurnExitReason, TurnRequest, UserMessage,
 };
 
 type StepOutcome = Vec<Result<ModelEvent, ModelError>>;
@@ -351,7 +351,9 @@ async fn preserves_queued_system_injection_when_active_turn_is_cancelled() {
     assert_eq!(
         seen[1],
         vec![
+            Message::User(UserMessage::text("aborted")),
             Message::System(SystemMessage::text("survives cancel")),
+            Message::System(SystemMessage::text(TURN_CANCELLED_NOTICE)),
             Message::User(UserMessage::text("after cancel")),
         ],
     );

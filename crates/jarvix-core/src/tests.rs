@@ -67,6 +67,13 @@ async fn owns_the_active_turn_until_cancellation_finishes() {
         TurnEventKind::Exited(TurnExitReason::Cancelled)
     );
     assert!(!core.cancel_turn(id));
+    assert_eq!(
+        core.history(),
+        vec![
+            Message::User(UserMessage::text("hello")),
+            Message::System(SystemMessage::text(TURN_CANCELLED_NOTICE)),
+        ],
+    );
 }
 
 struct RecordingAdapter {
@@ -551,6 +558,7 @@ async fn cancelling_mid_tool_batch_keeps_prior_completed_steps_and_drops_unpaire
                 })],
             }),
             Message::ToolResult(ToolResultMessage::text("step1-call", "echo", "ok", false)),
+            Message::System(SystemMessage::text(TURN_CANCELLED_NOTICE)),
             Message::User(UserMessage::text("next")),
         ],
     );
@@ -561,8 +569,10 @@ enum TurnOutcomeScript {
     Reply(String),
     ThinkingOnly(String),
     ImmediateFailure,
+    ImmediateCancel,
     ToolThenReply { calls: Vec<String>, reply: String },
     ToolThenFailure { calls: Vec<String> },
+    ToolThenCancel { calls: Vec<String> },
 }
 
 fn non_empty_text() -> impl Strategy<Value = String> {
@@ -574,6 +584,7 @@ fn turn_script_strategy() -> impl Strategy<Value = (String, TurnOutcomeScript)> 
         non_empty_text().prop_map(TurnOutcomeScript::Reply),
         non_empty_text().prop_map(TurnOutcomeScript::ThinkingOnly),
         Just(TurnOutcomeScript::ImmediateFailure),
+        Just(TurnOutcomeScript::ImmediateCancel),
         (
             prop::collection::vec(non_empty_text(), 1..=3),
             non_empty_text(),
@@ -581,8 +592,40 @@ fn turn_script_strategy() -> impl Strategy<Value = (String, TurnOutcomeScript)> 
             .prop_map(|(calls, reply)| TurnOutcomeScript::ToolThenReply { calls, reply }),
         prop::collection::vec(non_empty_text(), 1..=3)
             .prop_map(|calls| TurnOutcomeScript::ToolThenFailure { calls }),
+        prop::collection::vec(non_empty_text(), 1..=3)
+            .prop_map(|calls| TurnOutcomeScript::ToolThenCancel { calls }),
     ];
     (non_empty_text(), outcome)
+}
+
+fn push_expected_tool_batch(
+    expected: &mut Vec<Message>,
+    call_seq: &mut usize,
+    prompt: &str,
+    calls: &[String],
+) {
+    expected.push(Message::User(UserMessage::text(prompt)));
+    let mut tool_calls = Vec::new();
+    let mut results = Vec::new();
+    for arg in calls {
+        *call_seq += 1;
+        let call_id = format!("c{}", *call_seq);
+        tool_calls.push(AssistantContent::ToolCall(ToolCallContent {
+            call_id: call_id.clone(),
+            name: "echo".into(),
+            arguments: json!({"text": arg}),
+        }));
+        results.push(Message::ToolResult(ToolResultMessage::text(
+            call_id,
+            "echo",
+            arg.clone(),
+            false,
+        )));
+    }
+    expected.push(Message::Assistant(AssistantMessage {
+        content: tool_calls,
+    }));
+    expected.extend(results);
 }
 
 proptest! {
@@ -597,6 +640,7 @@ proptest! {
             active: Mutex<Option<TurnOutcomeScript>>,
             seen: Arc<Mutex<Vec<Vec<Message>>>>,
             call_seq: Mutex<usize>,
+            cancel_ready: Arc<tokio::sync::Notify>,
         }
 
         impl ModelAdapter for ScriptedAdapter {
@@ -613,6 +657,21 @@ proptest! {
                         Some(turns.remove(0))
                     };
                 }
+
+                let make_calls = |calls: Vec<String>| {
+                    let mut seq = self.call_seq.lock().unwrap();
+                    calls
+                        .into_iter()
+                        .map(|arg| {
+                            *seq += 1;
+                            AssistantContent::ToolCall(ToolCallContent {
+                                call_id: format!("c{}", *seq),
+                                name: "echo".into(),
+                                arguments: json!({"text": arg}),
+                            })
+                        })
+                        .collect()
+                };
 
                 let events = match active.take() {
                     Some(TurnOutcomeScript::Reply(text)) => vec![
@@ -633,36 +692,26 @@ proptest! {
                     Some(TurnOutcomeScript::ImmediateFailure) => {
                         vec![Err(ModelError("boom".into()))]
                     }
+                    Some(TurnOutcomeScript::ImmediateCancel) => {
+                        let notify = Arc::clone(&self.cancel_ready);
+                        return Box::pin(futures_util::stream::once(async move {
+                            notify.notify_one();
+                            std::future::pending::<Result<ModelEvent, ModelError>>().await
+                        }));
+                    }
                     Some(TurnOutcomeScript::ToolThenReply { calls, reply }) => {
-                        let mut seq = self.call_seq.lock().unwrap();
-                        let content = calls
-                            .into_iter()
-                            .map(|arg| {
-                                *seq += 1;
-                                AssistantContent::ToolCall(ToolCallContent {
-                                    call_id: format!("c{}", *seq),
-                                    name: "echo".into(),
-                                    arguments: json!({"text": arg}),
-                                })
-                            })
-                            .collect();
+                        let content = make_calls(calls);
                         *active = Some(TurnOutcomeScript::Reply(reply));
                         vec![Ok(ModelEvent::Completed(AssistantMessage { content }))]
                     }
                     Some(TurnOutcomeScript::ToolThenFailure { calls }) => {
-                        let mut seq = self.call_seq.lock().unwrap();
-                        let content = calls
-                            .into_iter()
-                            .map(|arg| {
-                                *seq += 1;
-                                AssistantContent::ToolCall(ToolCallContent {
-                                    call_id: format!("c{}", *seq),
-                                    name: "echo".into(),
-                                    arguments: json!({"text": arg}),
-                                })
-                            })
-                            .collect();
+                        let content = make_calls(calls);
                         *active = Some(TurnOutcomeScript::ImmediateFailure);
+                        vec![Ok(ModelEvent::Completed(AssistantMessage { content }))]
+                    }
+                    Some(TurnOutcomeScript::ToolThenCancel { calls }) => {
+                        let content = make_calls(calls);
+                        *active = Some(TurnOutcomeScript::ImmediateCancel);
                         vec![Ok(ModelEvent::Completed(AssistantMessage { content }))]
                     }
                     None => vec![Ok(ModelEvent::Completed(AssistantMessage {
@@ -680,12 +729,14 @@ proptest! {
             .unwrap();
         let (final_history, expected_history) = runtime.block_on(async {
             let seen = Arc::new(Mutex::new(Vec::new()));
+            let cancel_ready = Arc::new(tokio::sync::Notify::new());
             let outcomes: Vec<_> = scripts.iter().map(|(_, outcome)| outcome.clone()).collect();
             let core = Core::new(ScriptedAdapter {
                 turns: Mutex::new(outcomes),
                 active: Mutex::new(None),
                 seen: Arc::clone(&seen),
                 call_seq: Mutex::new(0),
+                cancel_ready: Arc::clone(&cancel_ready),
             })
             .with_tool(EchoTool);
             let mut events = core.subscribe();
@@ -696,9 +747,21 @@ proptest! {
                 let id = core
                     .take_turn(TurnRequest::new("test-model", prompt.clone()))
                     .unwrap();
+                let should_cancel = matches!(
+                    outcome,
+                    TurnOutcomeScript::ImmediateCancel | TurnOutcomeScript::ToolThenCancel { .. }
+                );
+                let mut cancelled = false;
                 let mut turn_events = Vec::new();
                 loop {
-                    let event = events.recv().await.unwrap();
+                    let event = tokio::select! {
+                        _ = cancel_ready.notified(), if should_cancel && !cancelled => {
+                            assert!(core.cancel_turn(id));
+                            cancelled = true;
+                            continue;
+                        }
+                        event = events.recv() => event.unwrap(),
+                    };
                     if event.turn_id == id {
                         let done = matches!(event.kind, TurnEventKind::Exited(_));
                         turn_events.push(event.kind);
@@ -731,29 +794,16 @@ proptest! {
                         }));
                     }
                     TurnOutcomeScript::ThinkingOnly(_) | TurnOutcomeScript::ImmediateFailure => {}
-                    TurnOutcomeScript::ToolThenReply { calls, reply } => {
+                    TurnOutcomeScript::ImmediateCancel => {
+                        assert_eq!(
+                            turn_events.last(),
+                            Some(&TurnEventKind::Exited(TurnExitReason::Cancelled))
+                        );
                         expected.push(Message::User(UserMessage::text(prompt.clone())));
-                        let mut tool_calls = Vec::new();
-                        let mut results = Vec::new();
-                        for arg in calls {
-                            call_seq += 1;
-                            let call_id = format!("c{call_seq}");
-                            tool_calls.push(AssistantContent::ToolCall(ToolCallContent {
-                                call_id: call_id.clone(),
-                                name: "echo".into(),
-                                arguments: json!({"text": arg}),
-                            }));
-                            results.push(Message::ToolResult(ToolResultMessage::text(
-                                call_id,
-                                "echo",
-                                arg.clone(),
-                                false,
-                            )));
-                        }
-                        expected.push(Message::Assistant(AssistantMessage {
-                            content: tool_calls,
-                        }));
-                        expected.extend(results);
+                        expected.push(Message::System(SystemMessage::text(TURN_CANCELLED_NOTICE)));
+                    }
+                    TurnOutcomeScript::ToolThenReply { calls, reply } => {
+                        push_expected_tool_batch(&mut expected, &mut call_seq, prompt, calls);
                         expected.push(Message::Assistant(AssistantMessage {
                             content: vec![AssistantContent::Text(TextContent {
                                 text: reply.clone(),
@@ -761,28 +811,15 @@ proptest! {
                         }));
                     }
                     TurnOutcomeScript::ToolThenFailure { calls } => {
-                        expected.push(Message::User(UserMessage::text(prompt.clone())));
-                        let mut tool_calls = Vec::new();
-                        let mut results = Vec::new();
-                        for arg in calls {
-                            call_seq += 1;
-                            let call_id = format!("c{call_seq}");
-                            tool_calls.push(AssistantContent::ToolCall(ToolCallContent {
-                                call_id: call_id.clone(),
-                                name: "echo".into(),
-                                arguments: json!({"text": arg}),
-                            }));
-                            results.push(Message::ToolResult(ToolResultMessage::text(
-                                call_id,
-                                "echo",
-                                arg.clone(),
-                                false,
-                            )));
-                        }
-                        expected.push(Message::Assistant(AssistantMessage {
-                            content: tool_calls,
-                        }));
-                        expected.extend(results);
+                        push_expected_tool_batch(&mut expected, &mut call_seq, prompt, calls);
+                    }
+                    TurnOutcomeScript::ToolThenCancel { calls } => {
+                        assert_eq!(
+                            turn_events.last(),
+                            Some(&TurnEventKind::Exited(TurnExitReason::Cancelled))
+                        );
+                        push_expected_tool_batch(&mut expected, &mut call_seq, prompt, calls);
+                        expected.push(Message::System(SystemMessage::text(TURN_CANCELLED_NOTICE)));
                     }
                 }
             }

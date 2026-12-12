@@ -19,6 +19,7 @@ pub use turn::{TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest};
 use crate::turn::{Turn, TurnRun};
 
 const EVENT_CAPACITY: usize = 1024;
+pub const TURN_CANCELLED_NOTICE: &str = "<turn_aborted>\nThe user interrupted and stopped the previous turn on purpose. Any aborted tools or commands may have partially executed, and background processes may still be running.\n</turn_aborted>";
 
 #[derive(Debug, Error)]
 pub enum TakeTurnError {
@@ -144,12 +145,13 @@ impl Core {
             return Err(TakeTurnError::Busy);
         }
 
+        let user_message = Message::User(UserMessage::text(request.prompt));
         let turn_run = TurnRun {
             model: request.model,
             options: request.options,
             system: self.system.clone(),
             history: state.history.clone(),
-            user_message: Message::User(UserMessage::text(request.prompt)),
+            user_message: user_message.clone(),
         };
 
         state.last_turn_id += 1;
@@ -178,7 +180,7 @@ impl Core {
             };
             if reason == TurnExitReason::Completed {
                 state.history.extend(new_messages);
-            } else if !new_messages.is_empty() {
+            } else {
                 let keep = match new_messages.last() {
                     Some(Message::Assistant(assistant)) if !assistant.has_tool_calls() => {
                         new_messages.len() - 1
@@ -186,7 +188,21 @@ impl Core {
                     _ => new_messages.len(),
                 };
                 let kept = &new_messages[..keep];
-                if kept
+                if reason == TurnExitReason::Cancelled {
+                    if kept
+                        .iter()
+                        .any(|message| matches!(message, Message::User(_)))
+                    {
+                        state.history.extend_from_slice(kept);
+                    } else {
+                        state.history.push(user_message);
+                        state.history.extend(
+                            kept.iter()
+                                .filter(|message| matches!(message, Message::System(_)))
+                                .cloned(),
+                        );
+                    }
+                } else if kept
                     .iter()
                     .any(|message| matches!(message, Message::Assistant(_)))
                 {
@@ -202,6 +218,11 @@ impl Core {
             let pending = std::mem::take(&mut state.pending_systems);
             for system in pending {
                 state.history.push(Message::System(system));
+            }
+            if reason == TurnExitReason::Cancelled {
+                state
+                    .history
+                    .push(Message::System(SystemMessage::text(TURN_CANCELLED_NOTICE)));
             }
             state.active_turn = None;
             turn.finish(reason);
