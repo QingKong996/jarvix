@@ -16,6 +16,7 @@ tokio-util = "0.7"
 
 [dev-dependencies]
 proptest = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
 
 [lints]
 workspace = true

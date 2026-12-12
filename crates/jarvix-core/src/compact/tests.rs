@@ -40,6 +40,22 @@ impl Tool for BigOutputTool {
 #[test]
 fn thresholds_apply_output_reserve_and_caps_across_window_scales() {
     assert_eq!(CompactionConfig::default().thresholds(), None);
+    assert_eq!(
+        CompactionConfig {
+            context_window: Some(0),
+            max_output_tokens: Some(1_024),
+        }
+        .thresholds(),
+        None
+    );
+
+    let clamped_reserve = CompactionConfig {
+        context_window: Some(32_000),
+        max_output_tokens: Some(40_000),
+    }
+    .thresholds()
+    .unwrap();
+    assert_eq!(clamped_reserve.usable, 24_000);
 
     let small = CompactionConfig {
         context_window: Some(32_000),
@@ -51,6 +67,30 @@ fn thresholds_apply_output_reserve_and_caps_across_window_scales() {
     assert_eq!(small.prune_at, 16_800);
     assert_eq!(small.summary_at, 20_400);
     assert_eq!(small.tail_budget, 4_800);
+
+    assert!(is_compaction_summary(&format_compaction_summary("note")));
+    assert!(!is_compaction_summary("<compaction_summary>\nunclosed"));
+    assert_eq!(estimate_text_tokens("abcd"), 1);
+    assert_eq!(estimate_text_tokens("你好世界测试"), 4);
+    assert_eq!(estimate_tokens(Some("abcd"), &[]), 5);
+    assert_eq!(
+        estimate_message_tokens(&Message::Assistant(AssistantMessage {
+            content: vec![AssistantContent::ToolCall(ToolCallContent {
+                call_id: "c".into(),
+                name: "abcd".into(),
+                arguments: json!({"a": 1}),
+            })],
+        })),
+        1 + estimate_text_tokens(&json!({"a": 1}).to_string()) + 8 + 4
+    );
+    assert_eq!(
+        format_omitted_tool_output("cmd", 500),
+        "[omitted earlier cmd output (500 chars)]"
+    );
+    assert_eq!(
+        format_omitted_tool_output("cmd", 2_000),
+        "[omitted earlier cmd output (2.0k chars)]"
+    );
 
     let mid = CompactionConfig {
         context_window: Some(128_000),
@@ -222,19 +262,27 @@ async fn manual_compact_summarizes_prefix_distills_tail_and_preserves_systems() 
     let outcome = core.compact(req).await.unwrap();
     assert_eq!(outcome.kind, CompactionKind::Summary);
     assert!(outcome.after_tokens < outcome.before_tokens);
+    assert!(core.estimated_context_tokens() > 1);
+    assert_eq!(core.last_usage(), None);
 
-    let captured = seen.lock().unwrap();
-    assert_eq!(captured.len(), 1);
-    assert!(captured[0].tools.is_empty());
-    assert_eq!(captured[0].options.reasoning_effort, None);
-    assert!(
-        !captured[0]
-            .messages
-            .iter()
-            .any(|msg| matches!(msg, Message::Assistant(a) if a.content.iter().any(|p| matches!(p, AssistantContent::Thinking(_)))))
-    );
-    let last_prompt = format!("{:?}", captured[0].messages.last().unwrap());
-    assert!(last_prompt.contains("schema v2"));
+    {
+        let captured = seen.lock().unwrap();
+        assert_eq!(captured.len(), 1);
+        assert!(captured[0].tools.is_empty());
+        assert_eq!(captured[0].options.reasoning_effort, None);
+        assert!(
+            !captured[0]
+                .messages
+                .iter()
+                .any(|msg| matches!(msg, Message::Assistant(a) if a.content.iter().any(|p| matches!(p, AssistantContent::Thinking(_)))))
+        );
+        let last_prompt = format!("{:?}", captured[0].messages.last().unwrap());
+        assert!(last_prompt.contains("schema v2"));
+        assert!(
+            format!("{:?}", captured[0].messages).contains("Design database schema"),
+            "summarizer input must contain earlier turns"
+        );
+    }
 
     let history = core.history();
     assert_eq!(
@@ -262,6 +310,14 @@ async fn manual_compact_summarizes_prefix_distills_tail_and_preserves_systems() 
         })
     );
     assert_eq!(history.len(), 4);
+
+    let mut second_req = CompactRequest::new("test-model");
+    second_req.config = CompactionConfig {
+        context_window: Some(128_000),
+        max_output_tokens: Some(16_000),
+    };
+    assert!(core.compact(second_req).await.is_ok());
+    assert_eq!(seen.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -427,12 +483,273 @@ async fn auto_compaction_prunes_first_then_summarizes_mid_tool_loop_preserving_u
         "mid-turn compaction must preserve current turn user prompt: {user_texts:?}"
     );
     assert!(
+        final_req
+            .messages
+            .iter()
+            .any(|msg| matches!(msg, Message::ToolResult(r) if r.call_id == "call-6")),
+        "mid-turn compaction must keep latest tool step paired in tail: {:?}",
+        final_req.messages
+    );
+    assert!(
         !final_req.messages.iter().any(|msg| matches!(
             msg,
             Message::Assistant(a) if a.content.iter().any(|p| matches!(p, AssistantContent::Thinking(_)))
         )),
         "mid-turn compaction must strip Thinking blocks from retained steps"
     );
+}
+
+#[tokio::test]
+async fn compaction_splits_pinned_dedup_usage_busy_and_panic_recovery() {
+    let single_turn = vec![Message::User(UserMessage::text("x".repeat(400)))];
+    assert!(split_between_turns(&single_turn, 20).tail.is_empty());
+    assert_eq!(split_between_turns(&single_turn, 200).tail.len(), 1);
+
+    let multi_turn = vec![
+        Message::User(UserMessage::text("turn one")),
+        Message::Assistant(AssistantMessage {
+            content: vec![AssistantContent::Text(TextContent {
+                text: "reply one".into(),
+            })],
+        }),
+        Message::User(UserMessage::text("turn two")),
+        Message::Assistant(AssistantMessage {
+            content: vec![AssistantContent::Text(TextContent {
+                text: "reply two".into(),
+            })],
+        }),
+        Message::User(UserMessage::text("turn three")),
+        Message::Assistant(AssistantMessage {
+            content: vec![AssistantContent::Text(TextContent {
+                text: "reply three".into(),
+            })],
+        }),
+    ];
+    let kept_two = split_between_turns(&multi_turn, 60);
+    assert_eq!(kept_two.to_summarize.len(), 2);
+    assert_eq!(kept_two.tail.len(), 4);
+
+    let huge_last = vec![
+        Message::User(UserMessage::text("short")),
+        Message::User(UserMessage::text("z".repeat(800))),
+    ];
+    assert!(split_between_turns(&huge_last, 20).tail.is_empty());
+    assert_eq!(split_between_turns(&huge_last, 250).tail.len(), 1);
+
+    let prior = vec![
+        Message::User(UserMessage::text("a".repeat(200))),
+        Message::User(UserMessage::text("b".repeat(200))),
+    ];
+    let mut current = vec![Message::User(UserMessage::text("current goal"))];
+    for idx in 1..=3 {
+        let call_id = format!("m{idx}");
+        current.push(Message::Assistant(AssistantMessage {
+            content: vec![AssistantContent::ToolCall(ToolCallContent {
+                call_id: call_id.clone(),
+                name: "exec_command".into(),
+                arguments: json!({"i": idx}),
+            })],
+        }));
+        let body = if idx == 3 {
+            "w".repeat(1_600)
+        } else {
+            format!("ok-{idx}-{}", "v".repeat(320))
+        };
+        current.push(Message::ToolResult(ToolResultMessage::text(
+            call_id,
+            "exec_command",
+            body,
+            false,
+        )));
+    }
+    let tight_mid = split_mid_turn(&prior, &current, 210);
+    assert!(
+        tight_mid
+            .tail
+            .iter()
+            .any(|msg| matches!(msg, Message::ToolResult(r) if r.call_id == "m3" && r.text_body().starts_with("[omitted earlier exec_command"))),
+        "oversized latest tool step should be pruned to fit tail budget: {:?}",
+        tight_mid.tail
+    );
+    assert!(
+        tight_mid
+            .to_summarize
+            .iter()
+            .any(|msg| matches!(msg, Message::ToolResult(r) if r.call_id == "m1")),
+        "earlier steps before split_step must be sent to summarizer: {:?}",
+        tight_mid.to_summarize
+    );
+
+    let roomy_mid = split_mid_turn(&prior, &current, 900);
+    assert!(
+        roomy_mid
+            .tail
+            .iter()
+            .any(|msg| matches!(msg, Message::ToolResult(r) if r.call_id == "m2"))
+            && roomy_mid
+                .tail
+                .iter()
+                .any(|msg| matches!(msg, Message::ToolResult(r) if r.call_id == "m3")),
+        "roomy budget should keep multiple recent tool steps: {:?}",
+        roomy_mid.tail
+    );
+
+    let pinned = collect_pinned_systems(&[
+        Message::System(SystemMessage::text("rule-a")),
+        Message::System(SystemMessage::text(TURN_CANCELLED_NOTICE)),
+        Message::System(SystemMessage::text(format_compaction_summary("old"))),
+        Message::System(SystemMessage::text("rule-b")),
+        Message::System(SystemMessage::text("rule-a")),
+    ]);
+    assert_eq!(
+        pinned,
+        vec![SystemMessage::text("rule-b"), SystemMessage::text("rule-a")]
+    );
+
+    let distilled = distill_completed_turn(&[
+        Message::User(UserMessage::text("aborted")),
+        Message::System(SystemMessage::text("internal rule")),
+        Message::System(SystemMessage::text(TURN_CANCELLED_NOTICE)),
+    ]);
+    assert_eq!(
+        distilled,
+        vec![
+            Message::User(UserMessage::text("aborted")),
+            Message::System(SystemMessage::text(TURN_CANCELLED_NOTICE)),
+        ]
+    );
+
+    let three_users = vec![
+        Message::User(UserMessage::text("u1 ".repeat(12))),
+        Message::User(UserMessage::text("u2 ".repeat(12))),
+        Message::User(UserMessage::text("u3 ".repeat(12))),
+    ];
+    assert!(select_direction_users(&three_users, 0).is_empty());
+    let selected = select_direction_users(&three_users, 30);
+    assert_eq!(
+        selected,
+        vec![three_users[0].clone(), three_users[2].clone()]
+    );
+
+    let huge_body = format!(
+        "{}{}{}",
+        "H".repeat(12_000),
+        "M".repeat(1_000),
+        "T".repeat(12_000)
+    );
+    let sanitized = sanitize_for_summarizer(&[
+        Message::Assistant(AssistantMessage {
+            content: vec![AssistantContent::Thinking(ThinkingContent {
+                text: Some("only thought".into()),
+                signature: None,
+            })],
+        }),
+        Message::ToolResult(ToolResultMessage::text("big", "cmd", huge_body, false)),
+    ]);
+    assert_eq!(sanitized.len(), 1);
+    let Message::ToolResult(truncated) = &sanitized[0] else {
+        panic!("expected truncated tool result");
+    };
+    let truncated_body = truncated.text_body();
+    assert!(truncated_body.starts_with(&"H".repeat(12_000)));
+    assert!(truncated_body.ends_with(&"T".repeat(12_000)));
+    assert!(truncated_body.contains("[1000 chars omitted]"));
+
+    struct UsageAndPanicAdapter {
+        panic_next: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl ModelAdapter for UsageAndPanicAdapter {
+        fn stream(&self, _request: ModelRequest) -> ModelStream<'_> {
+            if self
+                .panic_next
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                panic!("simulated adapter panic");
+            }
+            Box::pin(futures_util::stream::iter([
+                Ok(ModelEvent::Usage(crate::TokenUsage {
+                    input_tokens: 120,
+                    output_tokens: 30,
+                    total_tokens: 150,
+                    cached_tokens: None,
+                })),
+                Ok(ModelEvent::Completed(AssistantMessage {
+                    content: vec![AssistantContent::Text(TextContent { text: "ok".into() })],
+                })),
+            ]))
+        }
+    }
+
+    let panic_flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let core = Core::new(UsageAndPanicAdapter {
+        panic_next: Arc::clone(&panic_flag),
+    });
+    let mut events = core.subscribe();
+
+    let t1 = core.take_turn(TurnRequest::new("m", "boom")).unwrap();
+    let t1_exit = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let ev = events.recv().await.unwrap();
+            if ev.turn_id == t1
+                && let TurnEventKind::Exited(reason) = ev.kind
+            {
+                break reason;
+            }
+        }
+    })
+    .await
+    .expect("panicked turn must emit Failed exit promptly");
+    assert!(matches!(t1_exit, TurnExitReason::Failed(_)));
+
+    let t2 = core.take_turn(TurnRequest::new("m", "recover")).unwrap();
+    assert_ne!(t1, t2);
+    loop {
+        let ev = events.recv().await.unwrap();
+        if ev.turn_id == t2
+            && let TurnEventKind::Exited(reason) = ev.kind
+        {
+            assert_eq!(reason, TurnExitReason::Completed);
+            break;
+        }
+    }
+    assert_eq!(
+        core.last_usage(),
+        Some(crate::TokenUsage {
+            input_tokens: 120,
+            output_tokens: 30,
+            total_tokens: 150,
+            cached_tokens: None,
+        })
+    );
+    assert!(core.estimated_context_tokens() >= 150);
+
+    struct HangingAdapter {
+        started: Arc<tokio::sync::Notify>,
+    }
+
+    impl ModelAdapter for HangingAdapter {
+        fn stream(&self, _request: ModelRequest) -> ModelStream<'_> {
+            self.started.notify_one();
+            Box::pin(futures_util::stream::pending())
+        }
+    }
+
+    let started = Arc::new(tokio::sync::Notify::new());
+    let busy_core = Core::new(HangingAdapter {
+        started: Arc::clone(&started),
+    })
+    .with_history(vec![Message::User(UserMessage::text("seed"))]);
+    let busy_turn = busy_core.take_turn(TurnRequest::new("m", "wait")).unwrap();
+    started.notified().await;
+    let busy_res = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        busy_core.compact(CompactRequest::new("m")),
+    )
+    .await
+    .expect("compact while turn is active must fail fast with Busy");
+    assert_eq!(busy_res, Err(CompactError::Busy));
+    assert!(busy_core.cancel_turn(busy_turn));
 }
 
 fn arb_tool_turn(turn_id: usize) -> impl Strategy<Value = Vec<Message>> {

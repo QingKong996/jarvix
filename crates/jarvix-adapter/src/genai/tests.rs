@@ -1,3 +1,5 @@
+mod edge_cases;
+
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::TcpListener,
@@ -26,52 +28,6 @@ use serde_json::{Value, json};
 use super::{
     GenaiAdapter, build_chat_messages, model_events, supports_inline_system, to_chat_message,
 };
-
-#[tokio::test]
-async fn keeps_transport_frames_and_provider_error_details_in_the_adapter() {
-    let events: Vec<_> = model_events(stream::iter([
-        Ok(ChatStreamEvent::Start),
-        Ok(ChatStreamEvent::Heartbeat),
-        Ok(ChatStreamEvent::ThoughtSignatureChunk(StreamChunk {
-            content: "opaque signature".into(),
-        })),
-    ]))
-    .collect()
-    .await;
-    assert!(events.is_empty());
-
-    for (stop_reason, expected) in [
-        (
-            Some(StopReason::MaxTokens("length".into())),
-            "output token limit reached",
-        ),
-        (
-            Some(StopReason::ContentFilter("safety".into())),
-            "response filtered by the model provider",
-        ),
-        (
-            Some(StopReason::Other("mystery".into())),
-            "model stopped for an unknown reason",
-        ),
-        (None, "model stream ended without a stop reason"),
-    ] {
-        let end = StreamEnd {
-            captured_stop_reason: stop_reason,
-            ..StreamEnd::default()
-        };
-        let events: Vec<_> = model_events(stream::iter([Ok(ChatStreamEvent::End(end))]))
-            .collect()
-            .await;
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].as_ref().unwrap_err().0, expected);
-    }
-
-    let error = super::model_error(::genai::Error::ChatResponse {
-        model_iden: ModelIden::new(AdapterKind::OpenAI, "fixture"),
-        body: json!({"error": "raw response body"}),
-    });
-    assert_eq!(error.0, "model provider returned an invalid response");
-}
 
 #[tokio::test]
 async fn preserves_signed_thinking_blocks_and_stream_fallbacks_across_adapter_boundaries() {
@@ -353,36 +309,55 @@ fn serve_reply(listener: &TcpListener) -> io::Result<Value> {
     serve_sse(listener, response)
 }
 
-fn read_request_body(socket: &mut std::net::TcpStream) -> io::Result<Vec<u8>> {
+type CapturedHeaders = Vec<(String, String)>;
+
+fn read_request(socket: &mut std::net::TcpStream) -> io::Result<(CapturedHeaders, Vec<u8>)> {
     socket.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(socket);
     let mut content_length = 0;
+    let mut headers = Vec::new();
     for line in (&mut reader).lines() {
         let line = line?;
         if line.is_empty() {
             break;
         }
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            content_length = value.trim().parse().expect("valid content length");
+        if let Some((name, value)) = line.split_once(':') {
+            let trimmed = value.trim();
+            if name.eq_ignore_ascii_case("content-length") {
+                content_length = trimmed.parse().expect("valid content length");
+            }
+            headers.push((name.trim().to_ascii_lowercase(), trimmed.to_owned()));
         }
     }
     let mut request = vec![0; content_length];
     reader.read_exact(&mut request)?;
-    Ok(request)
+    Ok((headers, request))
 }
 
-fn serve_sse(listener: &TcpListener, response: &str) -> io::Result<Value> {
+fn read_request_body(socket: &mut std::net::TcpStream) -> io::Result<Vec<u8>> {
+    read_request(socket).map(|(_, body)| body)
+}
+
+fn serve_sse_with_headers(
+    listener: &TcpListener,
+    response: &str,
+) -> io::Result<(Vec<(String, String)>, Value)> {
     let (mut socket, _) = listener.accept()?;
-    let request = read_request_body(&mut socket)?;
+    let (headers, request) = read_request(&mut socket)?;
 
     write!(
         socket,
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
         response.len(),
     )?;
-    Ok(serde_json::from_slice(&request).expect("valid request JSON"))
+    Ok((
+        headers,
+        serde_json::from_slice(&request).expect("valid request JSON"),
+    ))
+}
+
+fn serve_sse(listener: &TcpListener, response: &str) -> io::Result<Value> {
+    serve_sse_with_headers(listener, response).map(|(_, body)| body)
 }
 
 fn serve_status_and_capture(listener: &TcpListener, status: &str) -> io::Result<Value> {
@@ -611,7 +586,7 @@ async fn routes_custom_provider_with_reasoning_effort_max_tokens_and_headers() {
         "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":320,\"completion_tokens\":45,\"total_tokens\":365}}\n\n",
         "data: [DONE]\n\n",
     );
-    let server = thread::spawn(move || serve_sse(&listener, sse));
+    let server = thread::spawn(move || serve_sse_with_headers(&listener, sse));
     let router = ProviderRouter::new([ProviderRoute {
         id: "custom-relay".into(),
         protocol: ProviderProtocol::OpenAi,
@@ -632,19 +607,26 @@ async fn routes_custom_provider_with_reasoning_effort_max_tokens_and_headers() {
         )
         .unwrap();
     let mut seen_usage = None;
-    loop {
+    let exit_reason = loop {
         let event = events.recv().await.unwrap();
         if event.turn_id == turn_id {
             if let TurnEventKind::Usage(usage) = event.kind {
                 seen_usage = Some(usage);
             }
-            if matches!(event.kind, TurnEventKind::Exited(_)) {
-                break;
+            if let TurnEventKind::Exited(reason) = event.kind {
+                break reason;
             }
         }
-    }
+    };
+    assert_eq!(exit_reason, TurnExitReason::Completed);
 
-    let request = server.join().unwrap().unwrap();
+    let (headers, request) = server.join().unwrap().unwrap();
+    assert!(
+        headers
+            .iter()
+            .any(|(k, v)| k == "x-tenant" && v == "jarvix"),
+        "expected X-Tenant header on request: {headers:?}",
+    );
     assert_eq!(request["model"], "relay-reasoner");
     assert_eq!(request["reasoning_effort"], "high");
     assert_eq!(request["max_tokens"], 2048);

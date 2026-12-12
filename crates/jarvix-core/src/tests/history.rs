@@ -184,4 +184,57 @@ async fn replace_history_rejects_while_turn_is_running() {
     }
     core.replace_history(Vec::new()).unwrap();
     assert!(core.history().is_empty());
+
+    let drop_started = Arc::new(Notify::new());
+    let drop_core = Core::new(BlockingAdapter {
+        started: Arc::clone(&drop_started),
+    });
+    let mut drop_events = drop_core.subscribe();
+    let drop_id = drop_core
+        .take_turn(TurnRequest::new("test-model", "cancel on drop"))
+        .unwrap();
+    drop_started.notified().await;
+    drop(drop_core);
+
+    let exited = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let event = drop_events.recv().await.unwrap();
+            if event.turn_id == drop_id
+                && let TurnEventKind::Exited(reason) = event.kind
+            {
+                break reason;
+            }
+        }
+    })
+    .await
+    .expect("dropping Core should cancel the active turn");
+    assert_eq!(exited, TurnExitReason::Cancelled);
+
+    for (expected, canonical, aliases) in [
+        (
+            crate::ReasoningEffort::Off,
+            "off",
+            &["off", "none", "zero"][..],
+        ),
+        (crate::ReasoningEffort::Low, "low", &["low", "minimal"][..]),
+        (
+            crate::ReasoningEffort::Medium,
+            "medium",
+            &["medium", "med"][..],
+        ),
+        (crate::ReasoningEffort::High, "high", &["high"][..]),
+        (
+            crate::ReasoningEffort::XHigh,
+            "xhigh",
+            &["xhigh", "extra_high", "extra-high"][..],
+        ),
+        (crate::ReasoningEffort::Max, "max", &["max"][..]),
+    ] {
+        assert_eq!(expected.as_str(), canonical);
+        assert_eq!(expected.to_string(), canonical);
+        for &alias in aliases {
+            assert_eq!(crate::ReasoningEffort::parse(alias), Some(expected));
+        }
+    }
+    assert_eq!(crate::ReasoningEffort::parse("unknown"), None);
 }

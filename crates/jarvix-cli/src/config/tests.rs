@@ -99,6 +99,84 @@ max_output_tokens = 32768
     let reloaded = ConfigStore::load(&sub, paths);
     assert!(reloaded.effective().providers.contains_key("local"));
     assert_eq!(reloaded.effective().model.as_deref(), Some("relay::gpt-5"));
+
+    assert_eq!(Modality::parse("audio"), Some(Modality::Audio));
+    assert_eq!(Modality::parse("video"), Some(Modality::Video));
+    assert_eq!(Modality::parse("unknown"), None);
+
+    let mut cost = ModelCost::default();
+    assert!(cost.is_empty());
+    assert!(
+        !(ModelCost {
+            input: Some(1.0),
+            ..ModelCost::default()
+        })
+        .is_empty()
+    );
+    assert!(
+        !(ModelCost {
+            output: Some(2.0),
+            ..ModelCost::default()
+        })
+        .is_empty()
+    );
+    assert!(
+        !(ModelCost {
+            cache_read: Some(0.5),
+            ..ModelCost::default()
+        })
+        .is_empty()
+    );
+    cost.merge_from(ModelCost {
+        input: Some(1.5),
+        output: Some(3.0),
+        cache_read: Some(0.25),
+    });
+    assert_eq!(cost.input, Some(1.5));
+    assert_eq!(cost.output, Some(3.0));
+    assert_eq!(cost.cache_read, Some(0.25));
+
+    let auto_toml = toml::to_string(&ProviderConfig {
+        name: Some("Auto".into()),
+        protocol: ProviderProtocol::Auto,
+        ..ProviderConfig::default()
+    })
+    .unwrap();
+    assert!(
+        !auto_toml.contains("protocol ="),
+        "Auto protocol should be omitted from TOML:\n{auto_toml}"
+    );
+
+    let no_git = tempdir().unwrap();
+    assert_eq!(
+        super::find_project_root(no_git.path()),
+        no_git.path().to_path_buf()
+    );
+
+    let mut env_store = ConfigStore::load(
+        no_git.path(),
+        ConfigPaths {
+            jarvix_home: Some(jarvix_home.path().to_path_buf()),
+            models_dev_url: None,
+        },
+    );
+    env_store
+        .update_global(|cfg| {
+            cfg.providers.insert(
+                "envtest".into(),
+                ProviderConfig {
+                    api_key: Some("   ".into()),
+                    api_key_env: Some("PATH".into()),
+                    ..ProviderConfig::default()
+                },
+            );
+        })
+        .unwrap();
+    assert!(
+        env_store
+            .resolve_api_key("envtest", &[])
+            .is_some_and(|value| !value.is_empty())
+    );
 }
 
 fn arb_ident() -> impl Strategy<Value = String> {

@@ -523,21 +523,20 @@ fn select_direction_users(prior_history: &[Message], budget: u64) -> Vec<Message
 
 fn collect_tool_steps(messages: &[Message]) -> Vec<Vec<Message>> {
     let mut steps = Vec::new();
-    let mut i = 0;
-    while i < messages.len() {
-        match &messages[i] {
-            Message::Assistant(assistant) if assistant.has_tool_calls() => {
-                let stripped = strip_thinking(assistant);
-                let mut step = vec![Message::Assistant(stripped)];
-                i += 1;
-                while i < messages.len() && matches!(messages[i], Message::ToolResult(_)) {
-                    step.push(messages[i].clone());
-                    i += 1;
-                }
-                steps.push(step);
-            }
-            _ => i += 1,
+    let mut iter = messages.iter().peekable();
+    while let Some(message) = iter.next() {
+        let Message::Assistant(assistant) = message else {
+            continue;
+        };
+        if !assistant.has_tool_calls() {
+            continue;
         }
+        let stripped = strip_thinking(assistant);
+        let mut step = vec![Message::Assistant(stripped)];
+        while let Some(Message::ToolResult(_)) = iter.peek() {
+            step.push(iter.next().unwrap().clone());
+        }
+        steps.push(step);
     }
     steps
 }
