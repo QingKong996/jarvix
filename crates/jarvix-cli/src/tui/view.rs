@@ -144,6 +144,9 @@ fn render_landing(
     }
 
     let composer_area = center_horizontally(composer_row, composer_width);
+    let context_usage = view
+        .context_window
+        .map(|window| (view.context_tokens, window));
     composer::render(
         frame,
         composer_area,
@@ -151,6 +154,7 @@ fn render_landing(
         false,
         active_model,
         active_effort,
+        context_usage,
     );
 
     if let Some(popup) = &view.model_popup {
@@ -198,6 +202,9 @@ fn render_conversation(
 
     view.motion.process_transcript_enter(frame, transcript, dt);
 
+    let context_usage = view
+        .context_window
+        .map(|window| (view.context_tokens, window));
     composer::render(
         frame,
         composer_area,
@@ -205,6 +212,7 @@ fn render_conversation(
         activity.is_some(),
         active_model,
         active_effort,
+        context_usage,
     );
     if let Some(popup) = &view.model_popup {
         model_popup::render(frame, inner, composer_area, popup, false);
@@ -644,6 +652,7 @@ fn render_status(
                 Activity::Thinking => "· Thinking…",
                 Activity::RunningTool => "· Running…",
                 Activity::Streaming => "· Generating…",
+                Activity::Compacting => "· Compacting…",
             };
             Line::styled(label, theme::muted())
         });

@@ -623,6 +623,7 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
     chat.handle_key(KeyCode::Char('/').into(), &core);
     chat.handle_key(KeyCode::Tab.into(), &core);
     chat.handle_key(KeyCode::Tab.into(), &core);
+    chat.handle_key(KeyCode::Tab.into(), &core);
     terminal
         .draw(|frame| view::render(frame, &mut chat, Duration::ZERO))
         .unwrap();
@@ -719,6 +720,7 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
     assert_eq!(a_lines[0], a_header_before);
 
     chat.handle_key(KeyCode::Char('/').into(), &core);
+    chat.handle_key(KeyCode::Tab.into(), &core);
     chat.handle_key(KeyCode::Tab.into(), &core);
     chat.handle_key(KeyCode::Tab.into(), &core);
     chat.handle_key(KeyCode::Char(' ').into(), &core);

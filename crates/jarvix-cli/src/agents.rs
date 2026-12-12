@@ -7,7 +7,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use jarvix_core::{Core, Message};
+use jarvix_core::{Core, Message, SystemMessage};
 use serde_json::Value;
 use tracing::warn;
 
@@ -106,6 +106,37 @@ impl AgentsTracker {
 
     pub(crate) fn dirs(&self) -> &AgentsDirs {
         &self.dirs
+    }
+
+    pub(crate) fn snapshot_messages(&mut self) -> Vec<SystemMessage> {
+        let mut candidates = self.base_candidates();
+        let mut seen: HashSet<String> = candidates.iter().map(|path| path_key(path)).collect();
+        for tracked in &self.tracked {
+            if seen.insert(tracked.key.clone()) {
+                candidates.push(tracked.path.clone());
+            }
+        }
+        let mut reserved_contents = HashSet::new();
+        let mut desired = Vec::new();
+        for path in candidates {
+            let Some(content) = read_agents_file(&path) else {
+                continue;
+            };
+            let normalized = normalize_content(&content);
+            if reserved_contents.insert(normalized) {
+                desired.push(TrackedAgent {
+                    key: path_key(&path),
+                    path,
+                    content,
+                });
+            }
+        }
+        let messages = desired
+            .iter()
+            .map(|item| SystemMessage::text(format_loaded(&item.path, &item.content)))
+            .collect();
+        self.tracked = desired;
+        messages
     }
 
     pub(crate) fn sync_changes(&mut self, core: &Core) {

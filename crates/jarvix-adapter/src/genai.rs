@@ -4,14 +4,14 @@ use ::genai::{
     chat::{
         ChatMessage, ChatOptions, ChatRequest, ChatRole, ChatStreamEvent, ContentPart,
         MessageContent, ReasoningEffort as GenaiReasoningEffort, StopReason, StreamEnd, Tool,
-        ToolCall, ToolResponse,
+        ToolCall, ToolResponse, Usage,
     },
 };
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use jarvix_core::{
     AssistantContent, AssistantMessage, Message, ModelAdapter, ModelError, ModelEvent,
-    ModelRequest, ModelStream, ReasoningEffort, TextContent, ThinkingContent, ToolCallContent,
-    ToolDefinition, UserContent,
+    ModelRequest, ModelStream, ReasoningEffort, TextContent, ThinkingContent, TokenUsage,
+    ToolCallContent, ToolDefinition, UserContent,
 };
 
 use crate::routing::ProviderRouter;
@@ -68,6 +68,7 @@ impl ModelAdapter for GenaiAdapter {
                 chat = chat.with_tools(request.tools.into_iter().map(to_genai_tool));
             }
             let mut options = ChatOptions::default()
+                .with_capture_usage(true)
                 .with_capture_content(true)
                 .with_capture_reasoning_content(true)
                 .with_capture_tool_calls(true);
@@ -265,6 +266,9 @@ fn model_events(
                     streamed_thinking.push_str(remaining);
                     out.push(Ok(ModelEvent::ThinkingDelta(remaining.to_owned())));
                 }
+                if let Some(usage) = end.captured_usage.as_ref().and_then(to_token_usage) {
+                    out.push(Ok(ModelEvent::Usage(usage)));
+                }
                 out.push(model_end(end, &streamed_thinking, &streamed_text));
             }
             Ok(
@@ -386,6 +390,35 @@ fn assistant_message(
     }
 
     AssistantMessage { content }
+}
+
+fn to_token_usage(usage: &Usage) -> Option<TokenUsage> {
+    let input_tokens = usage
+        .prompt_tokens
+        .and_then(|value| u64::try_from(value).ok())
+        .unwrap_or(0);
+    let output_tokens = usage
+        .completion_tokens
+        .and_then(|value| u64::try_from(value).ok())
+        .unwrap_or(0);
+    let total_tokens = usage
+        .total_tokens
+        .and_then(|value| u64::try_from(value).ok())
+        .unwrap_or_else(|| input_tokens.saturating_add(output_tokens));
+    if input_tokens == 0 && output_tokens == 0 && total_tokens == 0 {
+        return None;
+    }
+    let cached_tokens = usage
+        .prompt_tokens_details
+        .as_ref()
+        .and_then(|details| details.cached_tokens)
+        .and_then(|value| u64::try_from(value).ok());
+    Some(TokenUsage {
+        input_tokens,
+        output_tokens,
+        total_tokens,
+        cached_tokens,
+    })
 }
 
 fn model_end(

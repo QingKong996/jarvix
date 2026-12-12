@@ -18,6 +18,7 @@ pub(crate) enum ExchangeItem {
     Thinking(String),
     Reply(String),
     ToolCall(ToolCard),
+    Notice(String),
 }
 
 pub(crate) struct ToolCard {

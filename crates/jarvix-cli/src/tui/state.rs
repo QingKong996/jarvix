@@ -8,7 +8,10 @@ mod turns;
 
 use std::time::Duration;
 
-use jarvix_core::{Core, Message, ModelOptions, ReasoningEffort, TurnEvent, TurnRequest};
+use jarvix_core::{
+    CompactionConfig, CompactionOutcome, Core, Message, ModelOptions, ReasoningEffort, TurnEvent,
+    TurnRequest,
+};
 use ratatui::{layout::Position, widgets::ScrollDirection};
 use ratatui_textarea::{CursorMove, Input, Key, TextArea};
 use statig::blocking::{IntoStateMachineExt as _, StateMachine};
@@ -27,7 +30,7 @@ pub(super) use self::{
 };
 use self::{
     overlays::{CompletionKind, detect_completion, exchanges_from_history, resolve_slash_command},
-    turns::{TurnInput, TurnState, Turns},
+    turns::{TurnInput, TurnState, Turns, format_compaction_notice},
 };
 use super::{composer, motion::Motion, transcript::TranscriptViewport};
 use crate::{
@@ -52,6 +55,7 @@ pub(crate) enum KeyAction {
     Continue,
     Quit,
     Copy(String),
+    Compact(Option<String>),
     OpenSessions,
     ResumeSession(String),
     OpenSkills,
@@ -85,12 +89,15 @@ pub(crate) enum Activity {
     Thinking,
     RunningTool,
     Streaming,
+    Compacting,
 }
 
 pub(crate) struct Chat {
     model: String,
     model_label: String,
     model_options: ModelOptions,
+    compaction_config: CompactionConfig,
+    compacting: bool,
     turns: StateMachine<Turns>,
     pub(crate) view: ViewState,
 }
@@ -107,6 +114,8 @@ pub(crate) struct ViewState {
     slash_dismissed: bool,
     status: Option<(Status, Instant)>,
     pub(super) submit_error: Option<String>,
+    pub(super) context_tokens: u64,
+    pub(super) context_window: Option<u64>,
     pub(super) transcript: TranscriptViewport,
     pub(super) motion: Motion,
 }
@@ -118,6 +127,8 @@ impl Chat {
             model,
             model_label,
             model_options: ModelOptions::default(),
+            compaction_config: CompactionConfig::default(),
+            compacting: false,
             turns: Turns.state_machine(),
             view: ViewState {
                 input: composer::new_editor(),
@@ -131,6 +142,8 @@ impl Chat {
                 slash_dismissed: false,
                 status: None,
                 submit_error: None,
+                context_tokens: 0,
+                context_window: None,
                 transcript: TranscriptViewport::default(),
                 motion: Motion::default(),
             },
@@ -168,6 +181,53 @@ impl Chat {
 
     pub(crate) fn set_model_options(&mut self, options: ModelOptions) {
         self.model_options = options;
+    }
+
+    pub(crate) fn active_model_options(&self) -> ModelOptions {
+        self.model_options.clone()
+    }
+
+    pub(crate) fn set_compaction_config(&mut self, config: CompactionConfig) {
+        self.compaction_config = config;
+        self.view.context_window = config.context_window;
+    }
+
+    pub(crate) fn active_compaction_config(&self) -> CompactionConfig {
+        self.compaction_config
+    }
+
+    pub(crate) fn set_context_tokens(&mut self, tokens: u64) {
+        self.view.context_tokens = tokens;
+    }
+
+    pub(crate) fn begin_compaction(&mut self) {
+        self.compacting = true;
+        self.view.submit_error = None;
+        self.view.motion.start_activity();
+    }
+
+    pub(crate) fn finish_compaction(&mut self, outcome: CompactionOutcome) {
+        self.compacting = false;
+        self.view.motion.stop_activity();
+        self.view.context_tokens = outcome.after_tokens;
+        let notice = ExchangeItem::Notice(format_compaction_notice(&outcome));
+        if let Some(exchange) = self.view.exchanges.last_mut() {
+            exchange.items.push(notice);
+        } else {
+            self.view.exchanges.push(Exchange {
+                prompt: String::new(),
+                items: vec![notice],
+                exit: None,
+                skipped_output: false,
+            });
+        }
+        self.view.transcript.follow_latest();
+    }
+
+    pub(crate) fn fail_compaction(&mut self, error: String) {
+        self.compacting = false;
+        self.view.motion.stop_activity();
+        self.view.submit_error = Some(error);
     }
 
     pub(crate) fn open_sessions(&mut self, entries: Vec<SessionSummary>, current_id: String) {
@@ -309,8 +369,12 @@ impl Chat {
         matches!(self.turns.state(), TurnState::Running { .. })
     }
 
+    fn is_busy(&self) -> bool {
+        self.is_running() || self.compacting
+    }
+
     pub(crate) fn pending_submit_prompt(&self, key: KeyEvent) -> Option<String> {
-        if self.is_running()
+        if self.is_busy()
             || self.view.sessions.is_some()
             || self.view.skills.is_some()
             || self.view.model_popup.is_some()
@@ -333,6 +397,9 @@ impl Chat {
     }
 
     pub(crate) fn activity(&self) -> Option<Activity> {
+        if self.compacting {
+            return Some(Activity::Compacting);
+        }
         if !self.is_running() {
             return None;
         }
@@ -342,7 +409,7 @@ impl Chat {
             Some(ExchangeItem::ToolCall(_)) => Some(Activity::Waiting),
             Some(ExchangeItem::Reply(_)) => Some(Activity::Streaming),
             Some(ExchangeItem::Thinking(_)) => Some(Activity::Thinking),
-            None => Some(Activity::Waiting),
+            Some(ExchangeItem::Notice(_)) | None => Some(Activity::Waiting),
         }
     }
 
@@ -358,6 +425,7 @@ impl Chat {
 
     pub(crate) fn handle_key(&mut self, key: KeyEvent, core: &Core) -> KeyAction {
         let running = self.is_running();
+        let busy = self.is_busy();
         let view = &mut self.view;
         let shortcut = (key.code, key.modifiers);
         match shortcut {
@@ -460,7 +528,7 @@ impl Chat {
             }
             return KeyAction::Continue;
         }
-        if let Some(completion) = view.completion(running) {
+        if let Some(completion) = view.completion(busy) {
             match shortcut {
                 (KeyCode::Tab, Modifiers::NONE) | (KeyCode::Down, Modifiers::NONE) => {
                     view.slash_selected = (completion.selected + 1) % completion.items.len();
@@ -514,7 +582,7 @@ impl Chat {
         }
         match shortcut {
             (KeyCode::Enter, Modifiers::NONE) | (KeyCode::Char('s' | 'S'), Modifiers::CONTROL) => {
-                if !running {
+                if !busy {
                     let prompt = view.input.lines().join("\n");
                     if let Some(action) = resolve_slash_command(&prompt) {
                         view.clear_input();
@@ -525,6 +593,7 @@ impl Chat {
                         model: self.model.clone(),
                         prompt,
                         options: self.model_options.clone(),
+                        compaction: Some(self.compaction_config),
                     };
                     self.turns
                         .handle_with_context(&TurnInput::Submit(core, request), view);

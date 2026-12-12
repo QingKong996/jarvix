@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use jarvix_core::{Core, Message};
+use jarvix_core::{Core, Message, SystemMessage};
 use serde_json::Value;
 
 use self::io::{
@@ -229,6 +229,36 @@ impl SkillsTracker {
 
     pub(crate) fn dirs(&self) -> &SkillsDirs {
         &self.dirs
+    }
+
+    pub(crate) fn snapshot_messages(&mut self) -> Vec<SystemMessage> {
+        let discovered = self.discover_skills();
+        let mut desired: BTreeMap<String, TrackedSkill> = BTreeMap::new();
+        let mut changes = Vec::new();
+        for (name, skill) in discovered {
+            if !self.disabled.contains(&name) && skill.invocation.allows_model() {
+                changes.push(SkillChange::Enabled {
+                    name: skill.name.clone(),
+                    path: skill.path.clone(),
+                    description: skill.description.clone(),
+                });
+                desired.insert(
+                    name,
+                    TrackedSkill {
+                        name: skill.name,
+                        path: skill.path,
+                        path_key: skill.path_key,
+                        description: skill.description,
+                    },
+                );
+            }
+        }
+        self.tracked = desired;
+        if changes.is_empty() {
+            Vec::new()
+        } else {
+            vec![SystemMessage::text(format_skills_update(&changes))]
+        }
     }
 
     pub(crate) fn list_entries(&self) -> Vec<SkillEntry> {

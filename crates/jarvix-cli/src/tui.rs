@@ -17,7 +17,9 @@ use std::{
 
 use arboard::Clipboard;
 use futures_util::StreamExt;
-use jarvix_core::{Core, Message, ReasoningEffort, TurnEventKind};
+use jarvix_core::{
+    CompactError, CompactRequest, CompactionOutcome, Core, Message, ReasoningEffort, TurnEventKind,
+};
 use ratatui::{Terminal, backend::TerminaBackend};
 use termina::{
     Event, EventStream, PlatformTerminal, Terminal as _,
@@ -25,7 +27,7 @@ use termina::{
     event::KeyEventKind,
 };
 use tokio::{
-    sync::{broadcast::error::RecvError, mpsc},
+    sync::{broadcast::error::RecvError, mpsc, oneshot},
     time::{self, Instant, MissedTickBehavior},
 };
 use tracing::warn;
@@ -57,6 +59,7 @@ enum AsyncModelEvent {
         provider_id: String,
         result: Result<Vec<(String, ModelConfig)>, String>,
     },
+    Compacted(Result<CompactionOutcome, CompactError>),
 }
 
 impl SessionRuntime {
@@ -78,6 +81,7 @@ impl SessionRuntime {
                 self.agents.sync_changes(core);
                 self.skills.sync_changes(core);
             }
+            TurnEventKind::Compacted(outcome) => self.session.mark_compacted(outcome.kind),
             TurnEventKind::Exited(_) => self.sync(core),
             _ => {}
         }
@@ -148,6 +152,53 @@ impl SessionRuntime {
         let options = self.models.model_options(spec, effort);
         chat.set_model_config(spec.to_owned(), options);
         chat.set_model_label(self.models.model_display_name(spec));
+        chat.set_compaction_config(self.models.compaction_config(spec));
+    }
+
+    pub(crate) fn start_compact(
+        &mut self,
+        chat: &mut Chat,
+        core: &Core,
+        focus: Option<String>,
+    ) -> Option<oneshot::Receiver<Result<CompactionOutcome, CompactError>>> {
+        let mut preserved_systems = self.agents.snapshot_messages();
+        preserved_systems.extend(self.skills.snapshot_messages());
+        let request = CompactRequest {
+            model: chat.active_model().to_owned(),
+            options: chat.active_model_options(),
+            config: chat.active_compaction_config(),
+            focus,
+            preserved_systems,
+        };
+        match core.spawn_compact(request) {
+            Ok(rx) => {
+                chat.begin_compaction();
+                Some(rx)
+            }
+            Err(error) => {
+                chat.show_error(error.to_string());
+                None
+            }
+        }
+    }
+
+    pub(crate) fn apply_compact_result(
+        &mut self,
+        chat: &mut Chat,
+        core: &Core,
+        result: Result<CompactionOutcome, CompactError>,
+    ) {
+        match result {
+            Ok(outcome) => {
+                let history = core.history();
+                if let Err(error) = self.session.record_compaction(outcome.kind, &history) {
+                    warn!("failed to save compaction checkpoint: {error}");
+                }
+                chat.finish_compaction(outcome);
+                chat.set_context_tokens(core.estimated_context_tokens());
+            }
+            Err(error) => chat.fail_compaction(error.to_string()),
+        }
     }
 
     pub(crate) fn save_provider(&mut self, chat: &mut Chat, draft: ProviderDraft) {
@@ -208,8 +259,10 @@ impl SessionRuntime {
                 if chat.active_model() == spec || old_spec.as_deref() == Some(chat.active_model()) {
                     let options = self.models.model_options(&spec, chat.active_effort());
                     let label = self.models.model_display_name(&spec);
+                    let compaction = self.models.compaction_config(&spec);
                     chat.set_model_config(spec, options);
                     chat.set_model_label(label);
+                    chat.set_compaction_config(compaction);
                 }
                 chat.update_models_snapshot(self.models.snapshot(chat.active_model()));
                 let models = self.models.provider_models(provider_id);
@@ -252,6 +305,7 @@ impl SessionRuntime {
                 let count = catalog.providers.len();
                 self.models.apply_refreshed_catalog(catalog);
                 chat.set_model_label(self.models.model_display_name(chat.active_model()));
+                chat.set_compaction_config(self.models.compaction_config(chat.active_model()));
                 chat.update_models_snapshot(self.models.snapshot(chat.active_model()));
                 chat.set_models_notice(format!("Loaded {count} providers"));
             }
@@ -272,6 +326,7 @@ impl SessionRuntime {
             {
                 Ok(count) => {
                     chat.set_model_label(self.models.model_display_name(chat.active_model()));
+                    chat.set_compaction_config(self.models.compaction_config(chat.active_model()));
                     chat.update_models_snapshot(self.models.snapshot(chat.active_model()));
                     if chat.active_provider_models_id() == Some(provider_id) {
                         let models = self.models.provider_models(provider_id);
@@ -308,9 +363,12 @@ impl SessionRuntime {
                     );
                     self.session = session;
                     let label = self.models.model_display_name(&model);
+                    let compaction = self.models.compaction_config(&model);
                     chat.load_session(model, &history);
                     chat.set_model_label(label);
                     chat.set_model_options(options);
+                    chat.set_compaction_config(compaction);
+                    chat.set_context_tokens(core.estimated_context_tokens());
                     self.sync_chat_skills(chat);
                 }
                 Err(error) => chat.show_error(error.to_string()),
@@ -351,10 +409,13 @@ pub(crate) async fn run(
     let reader = output.event_reader();
     let mut terminal = Terminal::new(TerminaBackend::new(output))?;
     let options = runtime.models.model_options(&model, reasoning_effort);
+    let compaction = runtime.models.compaction_config(&model);
     let label = runtime.models.model_display_name(&model);
     let mut chat = Chat::from_history(model, &runtime.initial_history);
     chat.set_model_label(label);
     chat.set_model_options(options);
+    chat.set_compaction_config(compaction);
+    chat.set_context_tokens(core.estimated_context_tokens());
     runtime.sync_chat_skills(&mut chat);
 
     let result = match enable_terminal(terminal.backend_mut()) {
@@ -450,6 +511,11 @@ async fn event_loop(
                             KeyAction::Copy(text) => {
                                 chat.view.show_copy_result(copy_text(&mut clipboard, text).is_ok());
                             }
+                            KeyAction::Compact(focus) => {
+                                if let Some(rx) = runtime.start_compact(chat, core, focus) {
+                                    spawn_compact_forwarder(&async_tx, rx);
+                                }
+                            }
                             KeyAction::OpenSessions => {
                                 runtime.open_sessions(chat, core);
                             }
@@ -530,6 +596,9 @@ async fn event_loop(
                     } => {
                         runtime.apply_provider_sync_result(chat, &provider_id, result);
                     }
+                    AsyncModelEvent::Compacted(result) => {
+                        runtime.apply_compact_result(chat, core, result);
+                    }
                 }
                 redraw = true;
             }
@@ -573,6 +642,18 @@ fn spawn_provider_sync(tx: &mpsc::UnboundedSender<AsyncModelEvent>, job: Provide
             provider_id,
             result,
         });
+    });
+}
+
+fn spawn_compact_forwarder(
+    tx: &mpsc::UnboundedSender<AsyncModelEvent>,
+    rx: oneshot::Receiver<Result<CompactionOutcome, CompactError>>,
+) {
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        if let Ok(result) = rx.await {
+            let _ = tx.send(AsyncModelEvent::Compacted(result));
+        }
     });
 }
 

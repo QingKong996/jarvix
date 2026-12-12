@@ -56,6 +56,7 @@ pub(super) fn render(
     busy: bool,
     model: &str,
     effort: Option<ReasoningEffort>,
+    context_usage: Option<(u64, u64)>,
 ) {
     if area.is_empty() {
         return;
@@ -67,12 +68,18 @@ pub(super) fn render(
             .border_type(BorderType::Rounded)
             .padding(Padding::horizontal(1))
             .border_style(theme::composer_border(busy));
-        if let Some(badge) = model_badge(
-            model,
-            effort,
-            busy,
-            usize::from(area.width.saturating_sub(4)),
-        ) {
+        let border_budget = usize::from(area.width.saturating_sub(4));
+        let left_badge = context_usage
+            .and_then(|(tokens, window)| context_badge(tokens, window, busy))
+            .filter(|badge| badge.width() + 8 <= border_budget);
+        let right_budget = match &left_badge {
+            Some(badge) => border_budget.saturating_sub(badge.width() + 2),
+            None => border_budget,
+        };
+        if let Some(badge) = left_badge {
+            block = block.title_bottom(badge.left_aligned());
+        }
+        if let Some(badge) = model_badge(model, effort, busy, right_budget) {
             block = block.title_bottom(badge.right_aligned());
         }
         let inner = block.inner(area);
@@ -97,6 +104,23 @@ pub(super) fn render(
     } else {
         frame.render_widget(input, inner);
     }
+}
+
+fn context_badge(tokens: u64, window: u64, busy: bool) -> Option<Line<'static>> {
+    if tokens == 0 || window == 0 {
+        return None;
+    }
+    let percent = ((tokens.saturating_mul(100)) / window).min(999);
+    let style = if !busy && percent >= 70 {
+        theme::notice()
+    } else {
+        theme::dim()
+    };
+    Some(Line::from(vec![
+        Span::raw(" "),
+        Span::styled(format!("{percent}%"), style),
+        Span::raw(" "),
+    ]))
 }
 
 fn model_badge(

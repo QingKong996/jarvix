@@ -13,7 +13,7 @@ use std::{
 };
 
 use jarvix_adapter::{ProviderProtocol, ProviderRoute, ProviderRouter};
-use jarvix_core::{ModelOptions, ReasoningEffort};
+use jarvix_core::{CompactionConfig, ModelOptions, ReasoningEffort};
 
 use self::{
     catalog::{
@@ -194,6 +194,35 @@ impl ModelManager {
             .and_then(|value| u32::try_from(value).ok());
         ModelOptions {
             reasoning_effort: effort,
+            max_output_tokens,
+        }
+    }
+
+    pub(crate) fn compaction_config(&self, model_spec: &str) -> CompactionConfig {
+        let Some((provider_id, model_id)) = split_model_spec(model_spec) else {
+            return CompactionConfig::default();
+        };
+        let cfg = self
+            .config
+            .effective()
+            .providers
+            .get(provider_id)
+            .and_then(|provider| provider.models.get(model_id));
+        let cat = self
+            .catalog
+            .providers
+            .get(provider_id)
+            .and_then(|entry| entry.models.get(model_id))
+            .or_else(|| self.catalog.find_model_metadata(provider_id, model_id));
+        let context_window = cfg
+            .and_then(|model| model.context_window)
+            .or_else(|| cat.and_then(|model| model.context_window));
+        let max_output_tokens = cfg
+            .and_then(|model| model.max_output_tokens)
+            .or_else(|| cat.and_then(|model| model.max_output_tokens))
+            .and_then(|value| u32::try_from(value).ok());
+        CompactionConfig {
+            context_window,
             max_output_tokens,
         }
     }

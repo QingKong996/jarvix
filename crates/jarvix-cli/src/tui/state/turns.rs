@@ -1,10 +1,25 @@
-use jarvix_core::{Core, TurnEvent, TurnEventKind, TurnId, TurnRequest};
+use jarvix_core::{
+    CompactionKind, CompactionOutcome, Core, TurnEvent, TurnEventKind, TurnId, TurnRequest,
+};
 use statig::{
     Outcome::{self, Handled, Transition},
     state_machine,
 };
 
 use super::{Exchange, ExchangeItem, Status, ToolCard, ToolCardStatus, ViewState};
+use crate::models::format_token_count;
+
+pub(super) fn format_compaction_notice(outcome: &CompactionOutcome) -> String {
+    let label = match outcome.kind {
+        CompactionKind::Prune => "Compacted tool outputs",
+        CompactionKind::Summary => "Compacted context",
+    };
+    format!(
+        "· {label} ({} → {})",
+        format_token_count(outcome.before_tokens),
+        format_token_count(outcome.after_tokens),
+    )
+}
 
 pub(super) struct Turns;
 
@@ -84,6 +99,15 @@ impl Turns {
                             is_error: *is_error,
                         };
                     }
+                }
+                TurnEventKind::Usage(usage) => {
+                    context.context_tokens = usage.input_tokens.saturating_add(usage.output_tokens);
+                }
+                TurnEventKind::Compacted(outcome) => {
+                    context.context_tokens = outcome.after_tokens;
+                    exchange
+                        .items
+                        .push(ExchangeItem::Notice(format_compaction_notice(outcome)));
                 }
                 TurnEventKind::Exited(reason) => {
                     exchange.exit = Some(reason.clone());
