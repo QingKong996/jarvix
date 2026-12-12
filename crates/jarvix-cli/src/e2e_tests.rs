@@ -28,6 +28,8 @@ use tokio::sync::Notify;
 use crate::{
     agents::{AgentsDirs, AgentsTracker},
     apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
+    config::ConfigPaths,
+    models::ModelManager,
     run_prompt_with_io,
     session::{SessionStore, short_id},
     shell::{EXEC_COMMAND_TOOL, ShellRuntime, WRITE_STDIN_TOOL},
@@ -362,10 +364,7 @@ async fn e2e_single_shot_cli_streams_tool_output_to_stdout_and_thinking_to_stder
     let stderr = SharedBuffer::default();
     let reason = run_prompt_with_io(
         &core,
-        TurnRequest {
-            model: "deepseek::deepseek-chat".into(),
-            prompt: "Run echo".into(),
-        },
+        TurnRequest::new("deepseek::deepseek-chat", "Run echo"),
         &mut agents,
         &mut skills,
         stdout.clone(),
@@ -439,10 +438,7 @@ async fn e2e_single_shot_cli_cancels_in_flight_command_on_interrupt() {
     let stderr = SharedBuffer::default();
     let reason = run_prompt_with_io(
         &core,
-        TurnRequest {
-            model: "deepseek::deepseek-chat".into(),
-            prompt: "Sleep".into(),
-        },
+        TurnRequest::new("deepseek::deepseek-chat", "Sleep"),
         &mut agents,
         &mut skills,
         stdout.clone(),
@@ -494,10 +490,7 @@ async fn e2e_single_shot_cli_applies_patch_and_reports_summary() {
     let stderr = SharedBuffer::default();
     let reason = run_prompt_with_io(
         &core,
-        TurnRequest {
-            model: "deepseek::deepseek-chat".into(),
-            prompt: "Update note".into(),
-        },
+        TurnRequest::new("deepseek::deepseek-chat", "Update note"),
         &mut agents,
         &mut skills,
         stdout.clone(),
@@ -573,6 +566,7 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
         session: session_b,
         agents: AgentsTracker::new(ws_current.path().to_path_buf(), AgentsDirs::default()),
         skills: SkillsTracker::new(ws_current.path().to_path_buf(), SkillsDirs::default()),
+        models: ModelManager::load(ws_current.path(), ConfigPaths::default()),
         initial_history: Vec::new(),
     };
     let mut chat = Chat::from_history("deepseek::deepseek-chat".into(), &runtime.initial_history);
@@ -605,6 +599,8 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
     assert_eq!(b_lines.len(), 3);
 
     chat.handle_key(KeyCode::Char('/').into(), &core);
+    chat.handle_key(KeyCode::Tab.into(), &core);
+    chat.handle_key(KeyCode::Tab.into(), &core);
     terminal
         .draw(|frame| view::render(frame, &mut chat, Duration::ZERO))
         .unwrap();
@@ -701,6 +697,8 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
     assert_eq!(a_lines[0], a_header_before);
 
     chat.handle_key(KeyCode::Char('/').into(), &core);
+    chat.handle_key(KeyCode::Tab.into(), &core);
+    chat.handle_key(KeyCode::Tab.into(), &core);
     chat.handle_key(KeyCode::Char(' ').into(), &core);
     chat.view.paste(short_id(&session_b_id));
     let KeyAction::ResumeSession(prefix) = chat.handle_key(KeyCode::Enter.into(), &core) else {

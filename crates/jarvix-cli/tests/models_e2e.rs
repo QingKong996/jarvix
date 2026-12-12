@@ -1,0 +1,730 @@
+mod common;
+
+use std::{
+    fs,
+    io::Write,
+    net::TcpListener,
+    process::Command,
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
+
+use common::{PtySession, Socks5Proxy, gzip_bytes, read_http_request, sse_reply, wait_until};
+use serde_json::Value;
+
+#[test]
+fn cli_e2e_config_layers_custom_provider_and_reasoning_override_via_socks5() {
+    let bin = env!("CARGO_BIN_EXE_jarvix");
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    fs::create_dir(repo.path().join(".git")).unwrap();
+
+    let socks = Socks5Proxy::start();
+    let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let api_addr = api_listener.local_addr().unwrap();
+    let api_server = thread::spawn(move || {
+        let mut captured = Vec::new();
+        for reply in ["Reply 1", "Reply 2"] {
+            let (mut stream, _) = api_listener.accept().unwrap();
+            let raw = read_http_request(&mut stream);
+            let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+            let payload: Value = serde_json::from_str(body).unwrap();
+            captured.push((head.to_owned(), payload));
+
+            let sse = sse_reply(reply);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                sse.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+        captured
+    });
+
+    fs::write(
+        home.path().join("config.toml"),
+        format!(
+            r#"
+model = "relay::relay-reasoner"
+reasoning_effort = "low"
+
+[providers.relay]
+name = "Relay"
+protocol = "openai"
+base_url = "http://{api_addr}/v1"
+api_key = "sk-e2e-relay"
+
+[providers.relay.headers]
+X-Trace = "cli-e2e"
+
+[providers.relay.models."relay-reasoner"]
+context_window = 128000
+max_output_tokens = 2048
+reasoning = true
+"#
+        ),
+    )
+    .unwrap();
+
+    let project_cfg = repo.path().join(".jarvix");
+    fs::create_dir_all(&project_cfg).unwrap();
+    fs::write(
+        project_cfg.join("config.toml"),
+        "reasoning_effort = \"high\"\n",
+    )
+    .unwrap();
+
+    let run1 = Command::new(bin)
+        .current_dir(repo.path())
+        .env("JARVIX_HOME", home.path())
+        .env("ALL_PROXY", socks.url())
+        .env_remove("HTTP_PROXY")
+        .env_remove("HTTPS_PROXY")
+        .env_remove("NO_PROXY")
+        .arg("hello via config")
+        .output()
+        .expect("failed to run jarvix with config.toml");
+    assert!(
+        run1.status.success(),
+        "run1 failed: stderr={:?}",
+        String::from_utf8_lossy(&run1.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&run1.stdout).contains("Reply 1"),
+        "stdout={:?}",
+        String::from_utf8_lossy(&run1.stdout)
+    );
+
+    let run2 = Command::new(bin)
+        .current_dir(repo.path())
+        .env("JARVIX_HOME", home.path())
+        .env("ALL_PROXY", socks.url())
+        .env_remove("HTTP_PROXY")
+        .env_remove("HTTPS_PROXY")
+        .env_remove("NO_PROXY")
+        .args(["--reasoning-effort", "medium", "override effort"])
+        .output()
+        .expect("failed to run jarvix with --reasoning-effort");
+    assert!(
+        run2.status.success(),
+        "run2 failed: stderr={:?}",
+        String::from_utf8_lossy(&run2.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&run2.stdout).contains("Reply 2"),
+        "stdout={:?}",
+        String::from_utf8_lossy(&run2.stdout)
+    );
+
+    let bad = Command::new(bin)
+        .current_dir(repo.path())
+        .env("JARVIX_HOME", home.path())
+        .args(["--reasoning-effort", "invalid-level", "hi"])
+        .output()
+        .expect("failed to run jarvix with invalid reasoning effort");
+    assert!(!bad.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("invalid reasoning effort"),
+        "stderr={:?}",
+        String::from_utf8_lossy(&bad.stderr)
+    );
+
+    let captured = api_server.join().unwrap();
+    assert_eq!(captured.len(), 2);
+    assert!(
+        socks.count() >= 2,
+        "expected requests to traverse SOCKS5 proxy, got {} connections",
+        socks.count()
+    );
+    let head1 = captured[0].0.to_ascii_lowercase();
+    assert!(
+        head1.contains("authorization: bearer sk-e2e-relay"),
+        "head1:\n{head1}"
+    );
+    assert!(head1.contains("x-trace: cli-e2e"), "head1:\n{head1}");
+    assert_eq!(captured[0].1["model"], "relay-reasoner");
+    assert_eq!(captured[0].1["reasoning_effort"], "high");
+    assert_eq!(captured[0].1["max_tokens"], 2048);
+    assert_eq!(captured[1].1["reasoning_effort"], "medium");
+}
+
+#[test]
+fn cli_e2e_tui_models_fetches_gzipped_models_dev_and_syncs_openai_provider_via_socks5() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    fs::create_dir(repo.path().join(".git")).unwrap();
+
+    let socks = Socks5Proxy::start();
+    let models_dev_json = r#"{
+      "deepseek": {
+        "id": "deepseek",
+        "name": "DeepSeek",
+        "npm": "@ai-sdk/openai-compatible",
+        "api": "https://api.deepseek.com",
+        "env": ["DEEPSEEK_API_KEY"],
+        "models": {
+          "deepseek-chat": {
+            "id": "deepseek-chat",
+            "name": "DeepSeek Chat",
+            "reasoning": false,
+            "tool_call": true,
+            "limit": {"context": 131072, "output": 8192}
+          }
+        }
+      },
+      "openrouter": {
+        "id": "openrouter",
+        "name": "OpenRouter",
+        "npm": "@openrouter/ai-sdk-provider",
+        "api": "https://openrouter.ai/api/v1",
+        "env": ["OPENROUTER_API_KEY"],
+        "models": {
+          "openrouter/auto": {
+            "id": "openrouter/auto",
+            "name": "Auto",
+            "reasoning": true,
+            "limit": {"context": 200000, "output": 16384}
+          }
+        }
+      }
+    }"#;
+    let openai_models_json = r#"{
+      "object": "list",
+      "data": [
+        {
+          "id": "relay-pro",
+          "context_length": 256000,
+          "max_output_tokens": 16384,
+          "reasoning": true,
+          "reasoning_efforts": ["low", "high"],
+          "input_modalities": ["text", "image"],
+          "cost": {"input": 2.0, "output": 8.0}
+        }
+      ]
+    }"#;
+
+    let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let api_addr = api_listener.local_addr().unwrap();
+    let recorded_heads = Arc::new(Mutex::new(Vec::<String>::new()));
+    let heads_clone = Arc::clone(&recorded_heads);
+    let api_server = thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = api_listener.accept().unwrap();
+            let raw = read_http_request(&mut stream);
+            let (head, _) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+            heads_clone.lock().unwrap().push(head.to_owned());
+            let first_line = head.lines().next().unwrap_or_default();
+            if first_line.starts_with("GET /api.json ") {
+                let gz = gzip_bytes(models_dev_json);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    gz.len()
+                );
+                stream.write_all(header.as_bytes()).unwrap();
+                stream.write_all(&gz).unwrap();
+            } else if first_line.starts_with("GET /v1/models ") {
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{openai_models_json}",
+                    openai_models_json.len()
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            } else {
+                panic!("unexpected HTTP request: {first_line}");
+            }
+        }
+    });
+
+    let models_dev_url = format!("http://{api_addr}/api.json");
+    let mut pty = PtySession::spawn(
+        repo.path(),
+        home.path(),
+        &models_dev_url,
+        Some(&socks.url()),
+        Some("sk-env-deepseek"),
+    );
+
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            let text = pty.screen();
+            text.contains("›") || text.contains("JARVIX") || text.contains("Jarvix")
+        }),
+        "TUI did not render landing screen: {:?}",
+        pty.screen()
+    );
+
+    pty.send(b"/provider\r");
+
+    let cache_file = home.path().join("cache").join("models-dev.json");
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            let text = pty.screen();
+            cache_file.is_file()
+                && text.contains("Configured")
+                && text.contains("Available")
+                && text.contains("openrouter")
+                && text.contains("+ Custom provider")
+        }),
+        "expected /provider to fetch gzipped models.dev over SOCKS5 and show Configured/Available sections; screen={:?}",
+        pty.screen()
+    );
+
+    pty.send(b"\x1b[B\r");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let text = pty.screen();
+            text.contains("Base URL") && text.contains("[Save]") && text.contains("[Models (0)]")
+        }),
+        "expected Provider form with Save and Models action rows; screen={:?}",
+        pty.screen()
+    );
+
+    let before_models = pty.screen().len();
+    let form_input = format!("relay\tRelay\t\thttp://{api_addr}/v1\tsk-pty-key\t\t\t\r");
+    pty.send(form_input.as_bytes());
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let tail = &pty.screen()[before_models..];
+            tail.contains("+ Add model") && tail.contains("[Fetch /models]")
+        }),
+        "expected [Models (0)] to save provider and open Models · relay with Fetch button; tail={:?}",
+        &pty.screen()[before_models..]
+    );
+
+    let before_fetch = pty.screen().len();
+    pty.send(b"\x1b[B\r");
+    let config_file = home.path().join("config.toml");
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            let tail = &pty.screen()[before_fetch..];
+            fs::read_to_string(&config_file)
+                .map(|text| text.contains("relay-pro") && text.contains("256000"))
+                .unwrap_or(false)
+                && tail.contains("relay-pro")
+                && tail.contains("256k ctx")
+                && tail.contains("[text,image]")
+                && tail.contains("$2/$8")
+        }),
+        "expected [Fetch /models] on Models page to sync OpenAI /v1/models over SOCKS5; tail={:?}",
+        &pty.screen()[before_fetch..]
+    );
+
+    let before_edit = pty.screen().len();
+    pty.send(b"\x1b[B\r");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let tail = &pty.screen()[before_edit..];
+            tail.contains("::relay-pro") && tail.contains("[x] low") && tail.contains("[ ] medium")
+        }),
+        "expected Enter on relay-pro to open model detail editor with efforts selector; tail={:?}",
+        &pty.screen()[before_edit..]
+    );
+
+    pty.send(b"\tRelay Pro\t\t\x7f\x7f\x7f\x7f\x7f8192\t\x1b[C\x1b[C \t\t\t\t\x1b[C \r");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            fs::read_to_string(&config_file)
+                .map(|text| {
+                    text.contains("name = \"Relay Pro\"")
+                        && text.contains("max_output_tokens = 8192")
+                        && text.contains("\"pdf\"")
+                        && text.contains("\"medium\"")
+                        && text.contains("input = 2.0")
+                        && text.contains("output = 8.0")
+                })
+                .unwrap_or(false)
+        }),
+        "expected model detail edit to persist name, max_output_tokens, pdf modality, cost, and medium effort; config={:?}",
+        fs::read_to_string(&config_file)
+    );
+
+    let before_add = pty.screen().len();
+    pty.send(b"\x1b[A\x1b[A\r");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            pty.screen()[before_add..].contains("Model ID")
+        }),
+        "expected + Add model to open manual Add model form; tail={:?}",
+        &pty.screen()[before_add..]
+    );
+
+    pty.send(b"relay-manual\tRelay Manual\t32000\r");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            fs::read_to_string(&config_file)
+                .map(|text| {
+                    text.contains("relay-manual")
+                        && text.contains("name = \"Relay Manual\"")
+                        && text.contains("32000")
+                })
+                .unwrap_or(false)
+        }),
+        "expected manual model creation to persist in config.toml; config={:?}",
+        fs::read_to_string(&config_file)
+    );
+
+    let before_back_form = pty.screen().len();
+    pty.send(b"\x1b");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            pty.screen()[before_back_form..].contains("Base URL")
+        }),
+        "expected first Esc to return to Provider · relay; tail={:?}",
+        &pty.screen()[before_back_form..]
+    );
+    let before_back_browse = pty.screen().len();
+    pty.send(b"\x1b");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            pty.screen()[before_back_browse..].contains("Configured")
+        }),
+        "expected second Esc to return to Providers list; tail={:?}",
+        &pty.screen()[before_back_browse..]
+    );
+    let before_close = pty.screen().len();
+    pty.send(b"\x1b");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            pty.screen()[before_close..].contains("╭")
+        }),
+        "expected third Esc to close /provider; tail={:?}",
+        &pty.screen()[before_close..]
+    );
+    pty.send(b"/models\r");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let text = pty.screen();
+            text.contains("[relay]") && text.contains("relay-pro") && text.contains("256k ctx")
+        }),
+        "expected synced model in /models inline popup; screen={:?}",
+        pty.screen()
+    );
+
+    let before_effort = pty.screen().len();
+    pty.send(b"relay-pro\r");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let tail = &pty.screen()[before_effort..];
+            tail.contains("effort") && tail.contains("high")
+        }),
+        "expected Enter on reasoning model to open effort step; tail={:?}",
+        &pty.screen()[before_effort..]
+    );
+
+    let before_apply = pty.screen().len();
+    pty.send(b"\x1b[B\x1b[B\x1b[B\r");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            fs::read_to_string(&config_file)
+                .map(|text| {
+                    text.contains("model = \"relay::relay-pro\"")
+                        && text.contains("reasoning_effort = \"high\"")
+                })
+                .unwrap_or(false)
+                && pty.screen()[before_apply..].contains("Relay Pro [high]")
+        }),
+        "expected Enter to persist selected model + high effort and update composer badge; config={:?}; tail={:?}",
+        fs::read_to_string(&config_file),
+        &pty.screen()[before_apply..]
+    );
+
+    pty.exit();
+    api_server.join().unwrap();
+
+    assert!(
+        socks.count() >= 2,
+        "expected catalog and OpenAI /v1/models sync to traverse SOCKS5, got {}",
+        socks.count()
+    );
+    let heads = recorded_heads.lock().unwrap();
+    assert_eq!(heads.len(), 2);
+    let catalog_head = heads[0].to_ascii_lowercase();
+    assert!(
+        catalog_head.contains("accept-encoding:") && catalog_head.contains("gzip"),
+        "expected gzip Accept-Encoding header:\n{catalog_head}"
+    );
+    assert!(
+        catalog_head.contains("user-agent: jarvix/"),
+        "expected jarvix User-Agent header:\n{catalog_head}"
+    );
+    let models_head = heads[1].to_ascii_lowercase();
+    assert!(
+        models_head.contains("authorization: bearer sk-pty-key"),
+        "expected bearer auth on /v1/models:\n{models_head}"
+    );
+}
+
+#[test]
+fn cli_e2e_tui_model_rename_and_live_chat_turn_via_hot_routed_provider() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    fs::create_dir(repo.path().join(".git")).unwrap();
+
+    let models_dev_json = r#"{
+      "openrouter": {
+        "id": "openrouter",
+        "name": "OpenRouter",
+        "npm": "@openrouter/ai-sdk-provider",
+        "api": "https://openrouter.ai/api/v1",
+        "env": ["OPENROUTER_API_KEY"],
+        "models": {}
+      }
+    }"#;
+    let openai_models_json = r#"{
+      "object": "list",
+      "data": [
+        {
+          "id": "live-v1",
+          "context_length": 128000,
+          "max_output_tokens": 8192,
+          "reasoning": true,
+          "reasoning_efforts": ["low", "high"],
+          "input_modalities": ["text", "image"],
+          "cost": {"input": 1.0, "output": 4.0}
+        }
+      ]
+    }"#;
+
+    let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let api_addr = api_listener.local_addr().unwrap();
+    let api_server = thread::spawn(move || {
+        let mut chat_capture: Option<(String, Value)> = None;
+        for _ in 0..3 {
+            let (mut stream, _) = api_listener.accept().unwrap();
+            let raw = read_http_request(&mut stream);
+            let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+            let first_line = head.lines().next().unwrap_or_default();
+            if first_line.starts_with("GET /api.json ") {
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{models_dev_json}",
+                    models_dev_json.len()
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            } else if first_line.starts_with("GET /v1/models ") {
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{openai_models_json}",
+                    openai_models_json.len()
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            } else if first_line.starts_with("POST /v1/chat/completions ") {
+                let payload: Value = serde_json::from_str(body).unwrap();
+                chat_capture = Some((head.to_owned(), payload));
+                let sse = sse_reply("Live hot reply");
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                    sse.len()
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            } else {
+                panic!("unexpected HTTP request: {first_line}");
+            }
+        }
+        chat_capture.expect("expected live POST /v1/chat/completions")
+    });
+
+    let models_dev_url = format!("http://{api_addr}/api.json");
+    let mut pty = PtySession::spawn(repo.path(), home.path(), &models_dev_url, None, None);
+
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            let text = pty.screen();
+            text.contains("›") || text.contains("JARVIX") || text.contains("Jarvix")
+        }),
+        "TUI did not render landing screen: {:?}",
+        pty.screen()
+    );
+
+    pty.send(b"/provider\r");
+    let cache_file = home.path().join("cache").join("models-dev.json");
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            let text = pty.screen();
+            cache_file.is_file()
+                && text.contains("Configured")
+                && text.contains("(none)")
+                && text.contains("+ Custom provider")
+                && text.contains("openrouter")
+        }),
+        "expected empty Configured section with (none) on cold start; screen={:?}",
+        pty.screen()
+    );
+
+    pty.send(b"\r");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let text = pty.screen();
+            text.contains("Base URL") && text.contains("[Models (0)]")
+        }),
+        "expected New provider form; screen={:?}",
+        pty.screen()
+    );
+
+    let before_models = pty.screen().len();
+    let form_input = format!("live\tLive\t\thttp://{api_addr}/v1\tsk-live-pty\t\t\t\r");
+    pty.send(form_input.as_bytes());
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let tail = &pty.screen()[before_models..];
+            tail.contains("+ Add model") && tail.contains("[Fetch /models]")
+        }),
+        "expected Models · live view; tail={:?}",
+        &pty.screen()[before_models..]
+    );
+
+    let before_fetch = pty.screen().len();
+    pty.send(b"\x1b[B\r");
+    let config_file = home.path().join("config.toml");
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            fs::read_to_string(&config_file)
+                .map(|text| text.contains("live-v1"))
+                .unwrap_or(false)
+                && pty.screen()[before_fetch..].contains("live-v1")
+        }),
+        "expected Fetch /models to sync live-v1; tail={:?}",
+        &pty.screen()[before_fetch..]
+    );
+
+    let before_edit = pty.screen().len();
+    pty.send(b"\x1b[B\r");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let tail = &pty.screen()[before_edit..];
+            tail.contains("::live-v1") && tail.contains("Model ID")
+        }),
+        "expected model editor for live-v1; tail={:?}",
+        &pty.screen()[before_edit..]
+    );
+
+    let before_rename = pty.screen().len();
+    pty.send(b"\x7f2\tLive Two\r");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            fs::read_to_string(&config_file)
+                .map(|text| {
+                    text.contains("live-v2")
+                        && !text.contains("live-v1")
+                        && text.contains("name = \"Live Two\"")
+                })
+                .unwrap_or(false)
+                && pty.screen()[before_rename..].contains("live-v2")
+        }),
+        "expected model rename to replace live-v1 with live-v2; config={:?}",
+        fs::read_to_string(&config_file)
+    );
+
+    let before_back_form = pty.screen().len();
+    pty.send(b"\x1b");
+    assert!(wait_until(Duration::from_secs(5), || {
+        pty.screen()[before_back_form..].contains("Base URL")
+    }));
+    let before_back_browse = pty.screen().len();
+    pty.send(b"\x1b");
+    assert!(wait_until(Duration::from_secs(5), || {
+        pty.screen()[before_back_browse..].contains("Configured")
+    }));
+    let before_close = pty.screen().len();
+    pty.send(b"\x1b");
+    assert!(wait_until(Duration::from_secs(5), || {
+        pty.screen()[before_close..].contains("╭")
+    }));
+
+    let before_popup = pty.screen().len();
+    pty.send(b"/models\r");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let tail = &pty.screen()[before_popup..];
+            tail.contains("[live]") && tail.contains("live-v2")
+        }),
+        "expected renamed live-v2 in /models; tail={:?}",
+        &pty.screen()[before_popup..]
+    );
+
+    let before_effort = pty.screen().len();
+    pty.send(b"live-v2\r");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let tail = &pty.screen()[before_effort..];
+            tail.contains("effort") && tail.contains("low")
+        }),
+        "expected effort step for live-v2; tail={:?}",
+        &pty.screen()[before_effort..]
+    );
+
+    let before_apply = pty.screen().len();
+    pty.send(b"\x1b[B\r");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            fs::read_to_string(&config_file)
+                .map(|text| {
+                    text.contains("model = \"live::live-v2\"")
+                        && text.contains("reasoning_effort = \"low\"")
+                })
+                .unwrap_or(false)
+                && pty.screen()[before_apply..].contains("Live Two [low]")
+        }),
+        "expected Live Two [low] on composer; tail={:?}",
+        &pty.screen()[before_apply..]
+    );
+
+    let before_chat = pty.screen().len();
+    pty.send(b"hello live\r");
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            pty.screen()[before_chat..].contains("Live hot reply")
+        }),
+        "expected hot-routed live SSE reply in TUI; tail={:?}",
+        &pty.screen()[before_chat..]
+    );
+
+    pty.exit();
+    let (head, payload) = api_server.join().unwrap();
+    let head_lower = head.to_ascii_lowercase();
+    assert!(
+        head_lower.contains("authorization: bearer sk-live-pty"),
+        "expected bearer auth on live chat request:\n{head_lower}"
+    );
+    assert_eq!(payload["model"], "live-v2");
+    assert_eq!(payload["reasoning_effort"], "low");
+    assert_eq!(payload["max_tokens"], 8192);
+    assert!(
+        payload["messages"].to_string().contains("hello live"),
+        "payload={payload}"
+    );
+}
+
+#[test]
+fn cli_e2e_tui_models_surfaces_underlying_network_cause_on_failure() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    fs::create_dir(repo.path().join(".git")).unwrap();
+
+    let dead_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead_addr = dead_listener.local_addr().unwrap();
+    drop(dead_listener);
+
+    let dead_url = format!("http://{dead_addr}/api.json");
+    let mut pty = PtySession::spawn(repo.path(), home.path(), &dead_url, None, None);
+
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            let text = pty.screen();
+            text.contains("›") || text.contains("JARVIX") || text.contains("Jarvix")
+        }),
+        "TUI did not render landing screen: {:?}",
+        pty.screen()
+    );
+
+    pty.send(b"/models\r");
+
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            let text = pty.screen().to_ascii_lowercase();
+            text.contains("models.dev request failed:") && text.contains("connect")
+        }),
+        "expected root cause chain in /models error banner; screen={:?}",
+        pty.screen()
+    );
+
+    pty.exit();
+}

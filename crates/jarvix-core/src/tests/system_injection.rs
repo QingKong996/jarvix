@@ -81,10 +81,7 @@ async fn injects_system_between_turns_and_preserves_it_across_failed_turns() {
 
     core.inject_system("dir rule").unwrap();
     let t1 = core
-        .take_turn(TurnRequest {
-            model: "test-model".into(),
-            prompt: "first".into(),
-        })
+        .take_turn(TurnRequest::new("test-model", "first"))
         .unwrap();
     assert_eq!(
         wait_for_exit(&mut events, t1).await,
@@ -93,10 +90,7 @@ async fn injects_system_between_turns_and_preserves_it_across_failed_turns() {
 
     core.inject_system("second rule").unwrap();
     let t2 = core
-        .take_turn(TurnRequest {
-            model: "test-model".into(),
-            prompt: "will fail".into(),
-        })
+        .take_turn(TurnRequest::new("test-model", "will fail"))
         .unwrap();
     assert_eq!(
         wait_for_exit(&mut events, t2).await,
@@ -104,10 +98,7 @@ async fn injects_system_between_turns_and_preserves_it_across_failed_turns() {
     );
 
     let t3 = core
-        .take_turn(TurnRequest {
-            model: "test-model".into(),
-            prompt: "recover".into(),
-        })
+        .take_turn(TurnRequest::new("test-model", "recover"))
         .unwrap();
     assert_eq!(
         wait_for_exit(&mut events, t3).await,
@@ -234,10 +225,7 @@ async fn queues_system_injection_during_active_turn_for_next_step_and_next_turn(
     let mut events = core.subscribe();
 
     let t1 = core
-        .take_turn(TurnRequest {
-            model: "test-model".into(),
-            prompt: "run".into(),
-        })
+        .take_turn(TurnRequest::new("test-model", "run"))
         .unwrap();
 
     tool_entered.notified().await;
@@ -254,10 +242,7 @@ async fn queues_system_injection_during_active_turn_for_next_step_and_next_turn(
     );
 
     let t2 = core
-        .take_turn(TurnRequest {
-            model: "test-model".into(),
-            prompt: "follow-up".into(),
-        })
+        .take_turn(TurnRequest::new("test-model", "follow-up"))
         .unwrap();
     assert_eq!(
         wait_for_exit(&mut events, t2).await,
@@ -344,10 +329,7 @@ async fn preserves_queued_system_injection_when_active_turn_is_cancelled() {
     let mut events = core.subscribe();
 
     let t1 = core
-        .take_turn(TurnRequest {
-            model: "test-model".into(),
-            prompt: "aborted".into(),
-        })
+        .take_turn(TurnRequest::new("test-model", "aborted"))
         .unwrap();
     started.notified().await;
     core.inject_system("survives cancel").unwrap();
@@ -358,10 +340,7 @@ async fn preserves_queued_system_injection_when_active_turn_is_cancelled() {
     );
 
     let t2 = core
-        .take_turn(TurnRequest {
-            model: "test-model".into(),
-            prompt: "after cancel".into(),
-        })
+        .take_turn(TurnRequest::new("test-model", "after cancel"))
         .unwrap();
     assert_eq!(
         wait_for_exit(&mut events, t2).await,

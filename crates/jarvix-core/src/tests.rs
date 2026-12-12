@@ -31,10 +31,7 @@ async fn publishes_model_deltas_without_keeping_failed_turns_in_history() {
     let mut events = core.subscribe();
     for prompt in ["hello", "try again"] {
         let id = core
-            .take_turn(TurnRequest {
-                prompt: prompt.into(),
-                model: "test-model".into(),
-            })
+            .take_turn(TurnRequest::new("test-model", prompt))
             .unwrap();
 
         let expected = [
@@ -55,10 +52,7 @@ async fn publishes_model_deltas_without_keeping_failed_turns_in_history() {
 async fn owns_the_active_turn_until_cancellation_finishes() {
     let core = Core::new(InterruptedAdapter);
     let mut events = core.subscribe();
-    let request = TurnRequest {
-        prompt: "hello".into(),
-        model: "test-model".into(),
-    };
+    let request = TurnRequest::new("test-model", "hello");
 
     let id = core.take_turn(request.clone()).unwrap();
     assert!(matches!(core.take_turn(request), Err(TakeTurnError::Busy)));
@@ -132,10 +126,7 @@ async fn keeps_thinking_and_signatures_in_conversation_history() {
 
     for prompt in ["one", "two", "three"] {
         let id = core
-            .take_turn(TurnRequest {
-                prompt: prompt.into(),
-                model: "test-model".into(),
-            })
+            .take_turn(TurnRequest::new("test-model", prompt))
             .unwrap();
         loop {
             let event = events.recv().await.unwrap();
@@ -269,10 +260,7 @@ async fn runs_tool_calls_streams_output_and_keeps_completed_steps_on_failure() {
     let mut events = core.subscribe();
 
     let first_id = core
-        .take_turn(TurnRequest {
-            prompt: "run echo".into(),
-            model: "test-model".into(),
-        })
+        .take_turn(TurnRequest::new("test-model", "run echo"))
         .unwrap();
 
     let mut received = Vec::new();
@@ -320,10 +308,7 @@ async fn runs_tool_calls_streams_output_and_keeps_completed_steps_on_failure() {
     );
 
     let second_id = core
-        .take_turn(TurnRequest {
-            prompt: "continue".into(),
-            model: "test-model".into(),
-        })
+        .take_turn(TurnRequest::new("test-model", "continue"))
         .unwrap();
     loop {
         let event = events.recv().await.unwrap();
@@ -394,27 +379,18 @@ async fn rejects_empty_requests_and_skips_history_for_textless_replies() {
         seen: Arc::clone(&seen),
     });
     assert!(matches!(
-        core.take_turn(TurnRequest {
-            prompt: "   ".into(),
-            model: "test-model".into(),
-        }),
+        core.take_turn(TurnRequest::new("test-model", "   ")),
         Err(TakeTurnError::EmptyPrompt),
     ));
     assert!(matches!(
-        core.take_turn(TurnRequest {
-            prompt: "hello".into(),
-            model: " \t ".into(),
-        }),
+        core.take_turn(TurnRequest::new(" \t ", "hello")),
         Err(TakeTurnError::EmptyModel),
     ));
 
     let mut events = core.subscribe();
     for prompt in ["first", "second"] {
         let id = core
-            .take_turn(TurnRequest {
-                prompt: prompt.into(),
-                model: "test-model".into(),
-            })
+            .take_turn(TurnRequest::new("test-model", prompt))
             .unwrap();
         loop {
             let event = events.recv().await.unwrap();
@@ -524,10 +500,7 @@ async fn cancelling_mid_tool_batch_keeps_prior_completed_steps_and_drops_unpaire
     let mut events = core.subscribe();
 
     let first_id = core
-        .take_turn(TurnRequest {
-            prompt: "start".into(),
-            model: "test-model".into(),
-        })
+        .take_turn(TurnRequest::new("test-model", "start"))
         .unwrap();
     block_started.notified().await;
     assert!(core.cancel_turn(first_id));
@@ -554,10 +527,7 @@ async fn cancelling_mid_tool_batch_keeps_prior_completed_steps_and_drops_unpaire
     )));
 
     let second_id = core
-        .take_turn(TurnRequest {
-            prompt: "next".into(),
-            model: "test-model".into(),
-        })
+        .take_turn(TurnRequest::new("test-model", "next"))
         .unwrap();
     loop {
         let event = events.recv().await.unwrap();
@@ -724,10 +694,7 @@ proptest! {
             let mut call_seq = 0_usize;
             for (prompt, outcome) in &scripts {
                 let id = core
-                    .take_turn(TurnRequest {
-                        prompt: prompt.clone(),
-                        model: "test-model".into(),
-                    })
+                    .take_turn(TurnRequest::new("test-model", prompt.clone()))
                     .unwrap();
                 let mut turn_events = Vec::new();
                 loop {
@@ -821,10 +788,7 @@ proptest! {
             }
 
             let probe_id = core
-                .take_turn(TurnRequest {
-                    prompt: "probe".into(),
-                    model: "test-model".into(),
-                })
+                .take_turn(TurnRequest::new("test-model", "probe"))
                 .unwrap();
             loop {
                 let event = events.recv().await.unwrap();

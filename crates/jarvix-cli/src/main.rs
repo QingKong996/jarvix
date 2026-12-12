@@ -1,5 +1,7 @@
 mod agents;
 mod apply_patch;
+mod config;
+mod models;
 mod session;
 mod shell;
 mod skills;
@@ -19,7 +21,7 @@ use std::{
 use anstyle::{AnsiColor, Style};
 use clap::{Parser, Subcommand};
 use jarvix_adapter::GenaiAdapter;
-use jarvix_core::{Core, TurnEventKind, TurnExitReason, TurnRequest};
+use jarvix_core::{Core, ReasoningEffort, TurnEventKind, TurnExitReason, TurnRequest};
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 use tracing::{error, warn};
@@ -28,13 +30,13 @@ use tracing_subscriber::EnvFilter;
 use crate::{
     agents::{AgentsDirs, AgentsTracker},
     apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
+    config::ConfigPaths,
+    models::ModelManager,
     session::SessionStore,
     shell::{EXEC_COMMAND_TOOL, ShellRuntime, WRITE_STDIN_TOOL},
     skills::{SkillsDirs, SkillsTracker},
     tui::SessionRuntime,
 };
-
-const DEFAULT_MODEL: &str = "deepseek::deepseek-flash";
 
 #[derive(Parser)]
 #[command(
@@ -46,10 +48,18 @@ const DEFAULT_MODEL: &str = "deepseek::deepseek-flash";
 struct Args {
     #[arg(long, global = true)]
     model: Option<String>,
+    #[arg(long, global = true, value_parser = parse_reasoning_effort)]
+    reasoning_effort: Option<ReasoningEffort>,
     #[command(subcommand)]
     command: Option<Command>,
     #[arg(help = "Prompt to run once. Omit it to open the interactive chat")]
     prompt: Option<String>,
+}
+
+fn parse_reasoning_effort(raw: &str) -> Result<ReasoningEffort, String> {
+    ReasoningEffort::parse(raw).ok_or_else(|| {
+        format!("invalid reasoning effort `{raw}` (expected off, low, medium, high, xhigh, max)")
+    })
 }
 
 #[derive(Subcommand)]
@@ -110,6 +120,8 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
     let store = SessionStore::default_location()?;
     let agents_dirs = AgentsDirs::default_locations();
     let skills_dirs = SkillsDirs::default_locations();
+    let models = ModelManager::load(&cwd, ConfigPaths::default_locations());
+    let reasoning_effort = models.default_reasoning_effort(args.reasoning_effort);
     let shell = ShellRuntime::new();
 
     match args.command {
@@ -121,7 +133,7 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
             let model = args.model.unwrap_or_else(|| session.model().to_owned());
             let agents = AgentsTracker::from_history(cwd.clone(), agents_dirs, &history);
             let skills = SkillsTracker::from_history(cwd.clone(), skills_dirs, &history);
-            let core = Core::new(GenaiAdapter::new()?)
+            let core = Core::new(GenaiAdapter::with_router(models.router())?)
                 .with_system(shell.system_prompt())
                 .with_tools(shell.tools())
                 .with_tool(ApplyPatchTool::from_current_dir())
@@ -129,12 +141,14 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
             tui::run(
                 &core,
                 model,
+                reasoning_effort,
                 SessionRuntime {
                     store,
                     cwd,
                     session,
                     agents,
                     skills,
+                    models,
                     initial_history: history,
                 },
             )
@@ -143,18 +157,19 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
         }
         None => {
             let prompt = args.prompt.filter(|text| !text.trim().is_empty());
-            let model = args.model.unwrap_or_else(|| DEFAULT_MODEL.to_owned());
+            let model = models.default_model(args.model.as_deref());
             let mut session = store.create(&cwd, &model);
             let mut agents = AgentsTracker::new(cwd.clone(), agents_dirs);
             let mut skills = SkillsTracker::new(cwd.clone(), skills_dirs);
-            let core = Core::new(GenaiAdapter::new()?)
+            let core = Core::new(GenaiAdapter::with_router(models.router())?)
                 .with_system(shell.system_prompt())
                 .with_tools(shell.tools())
                 .with_tool(ApplyPatchTool::from_current_dir());
             if let Some(prompt) = prompt {
+                let options = models.model_options(&model, reasoning_effort);
                 let exit = run_prompt(
                     &core,
-                    TurnRequest { model, prompt },
+                    TurnRequest::new(model, prompt).with_options(options),
                     &mut agents,
                     &mut skills,
                 )
@@ -167,12 +182,14 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
             tui::run(
                 &core,
                 model,
+                reasoning_effort,
                 SessionRuntime {
                     store,
                     cwd,
                     session,
                     agents,
                     skills,
+                    models,
                     initial_history: Vec::new(),
                 },
             )

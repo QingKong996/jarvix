@@ -1,30 +1,39 @@
+mod items;
+pub(super) mod model_form;
+mod model_popup;
 mod overlays;
+mod provider_models;
+mod provider_picker;
+mod turns;
 
 use std::time::Duration;
 
-use jarvix_core::{Core, Message, TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest};
+use jarvix_core::{Core, Message, ModelOptions, ReasoningEffort, TurnEvent, TurnRequest};
 use ratatui::{layout::Position, widgets::ScrollDirection};
 use ratatui_textarea::{CursorMove, Input, Key, TextArea};
-use serde_json::Value;
-use statig::{
-    Outcome::{self, Handled, Transition},
-    blocking::{IntoStateMachineExt as _, StateMachine},
-    state_machine,
-};
+use statig::blocking::{IntoStateMachineExt as _, StateMachine};
 use termina::event::{
     KeyCode, KeyEvent, KeyEventKind, Modifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use tokio::time::Instant;
 
-use self::overlays::{
-    CompletionKind, detect_completion, exchanges_from_history, resolve_slash_command,
+pub(super) use self::{
+    items::{Exchange, ExchangeItem, ToolCard, ToolCardKind, ToolCardStatus},
+    model_form::ModelFormState,
+    model_popup::{ModelPopup, ModelPopupStep},
+    overlays::{CompletionMenu, SessionPicker, SkillsPicker},
+    provider_models::{ProviderModelRow, ProviderModelsState},
+    provider_picker::{ProviderFormState, ProviderMode, ProviderPicker},
 };
-pub(super) use self::overlays::{CompletionMenu, SessionPicker, SkillsPicker};
+use self::{
+    overlays::{CompletionKind, detect_completion, exchanges_from_history, resolve_slash_command},
+    turns::{TurnInput, TurnState, Turns},
+};
 use super::{composer, motion::Motion, transcript::TranscriptViewport};
 use crate::{
-    apply_patch::{APPLY_PATCH_TOOL, preview_patch_operations},
+    config::ModelConfig,
+    models::{ModelChoice, ModelsSnapshot, ProviderDraft},
     session::SessionSummary,
-    shell::{EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL},
     skills::SkillEntry,
 };
 
@@ -47,6 +56,27 @@ pub(crate) enum KeyAction {
     ResumeSession(String),
     OpenSkills,
     ApplySkills(Vec<SkillEntry>),
+    OpenModels,
+    OpenProvider,
+    SelectModel {
+        spec: String,
+        reasoning_effort: Option<ReasoningEffort>,
+    },
+    SaveProvider {
+        draft: ProviderDraft,
+    },
+    OpenProviderModels {
+        draft: ProviderDraft,
+        save_first: bool,
+    },
+    SaveModelDetail {
+        provider_id: String,
+        original_model_id: Option<String>,
+        model_id: String,
+        detail: Box<ModelConfig>,
+    },
+    SyncProviderModels(String),
+    RefreshCatalog,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -57,134 +87,10 @@ pub(crate) enum Activity {
     Streaming,
 }
 
-#[derive(Default)]
-pub(super) struct Exchange {
-    pub(super) prompt: String,
-    pub(super) items: Vec<ExchangeItem>,
-    pub(super) exit: Option<TurnExitReason>,
-    pub(super) skipped_output: bool,
-}
-
-pub(super) enum ExchangeItem {
-    Thinking(String),
-    Reply(String),
-    ToolCall(ToolCard),
-}
-
-pub(super) struct ToolCard {
-    pub(super) call_id: String,
-    pub(super) kind: ToolCardKind,
-    pub(super) output: String,
-    pub(super) status: ToolCardStatus,
-}
-
-pub(super) enum ToolCardKind {
-    ExecCommand {
-        command: String,
-        working_dir: String,
-    },
-    WriteStdin {
-        session_id: u64,
-        input: String,
-    },
-    ApplyPatch {
-        operations: Vec<String>,
-    },
-    Other {
-        name: String,
-        arguments: String,
-    },
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub(super) enum ToolCardStatus {
-    Running,
-    Finished { summary: String, is_error: bool },
-}
-
-impl ToolCard {
-    pub(super) fn from_call(call_id: String, name: &str, arguments: &Value) -> Self {
-        let kind = match name {
-            EXEC_COMMAND_TOOL => ToolCardKind::ExecCommand {
-                command: arguments
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-                working_dir: arguments
-                    .get("working_dir")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-            },
-            WRITE_STDIN_TOOL => ToolCardKind::WriteStdin {
-                session_id: arguments
-                    .get("session_id")
-                    .and_then(Value::as_u64)
-                    .unwrap_or_default(),
-                input: arguments
-                    .get("input")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-            },
-            APPLY_PATCH_TOOL => {
-                let input = arguments
-                    .get("input")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                ToolCardKind::ApplyPatch {
-                    operations: preview_patch_operations(input),
-                }
-            }
-            _ => ToolCardKind::Other {
-                name: name.to_owned(),
-                arguments: arguments.to_string(),
-            },
-        };
-        Self {
-            call_id,
-            kind,
-            output: String::new(),
-            status: ToolCardStatus::Running,
-        }
-    }
-
-    pub(super) fn is_running(&self) -> bool {
-        matches!(self.status, ToolCardStatus::Running)
-    }
-
-    pub(super) fn is_error(&self) -> bool {
-        matches!(self.status, ToolCardStatus::Finished { is_error: true, .. })
-    }
-}
-
-impl Exchange {
-    fn append_thinking(&mut self, delta: &str) {
-        if let Some(ExchangeItem::Thinking(text)) = self.items.last_mut() {
-            text.push_str(delta);
-        } else {
-            self.items.push(ExchangeItem::Thinking(delta.to_owned()));
-        }
-    }
-
-    fn append_reply(&mut self, delta: &str) {
-        if let Some(ExchangeItem::Reply(text)) = self.items.last_mut() {
-            text.push_str(delta);
-        } else {
-            self.items.push(ExchangeItem::Reply(delta.to_owned()));
-        }
-    }
-
-    fn tool_card_mut(&mut self, call_id: &str) -> Option<&mut ToolCard> {
-        self.items.iter_mut().rev().find_map(|item| match item {
-            ExchangeItem::ToolCall(card) if card.call_id == call_id => Some(card),
-            _ => None,
-        })
-    }
-}
-
 pub(crate) struct Chat {
+    model: String,
+    model_label: String,
+    model_options: ModelOptions,
     turns: StateMachine<Turns>,
     pub(crate) view: ViewState,
 }
@@ -194,6 +100,8 @@ pub(crate) struct ViewState {
     pub(super) exchanges: Vec<Exchange>,
     pub(super) sessions: Option<SessionPicker>,
     pub(super) skills: Option<SkillsPicker>,
+    pub(super) model_popup: Option<ModelPopup>,
+    pub(super) providers: Option<ProviderPicker>,
     available_skills: Vec<SkillEntry>,
     slash_selected: usize,
     slash_dismissed: bool,
@@ -205,13 +113,19 @@ pub(crate) struct ViewState {
 
 impl Chat {
     pub(crate) fn new(model: String) -> Self {
+        let model_label = default_model_label(&model);
         Self {
-            turns: Turns { model }.state_machine(),
+            model,
+            model_label,
+            model_options: ModelOptions::default(),
+            turns: Turns.state_machine(),
             view: ViewState {
                 input: composer::new_editor(),
                 exchanges: Vec::new(),
                 sessions: None,
                 skills: None,
+                model_popup: None,
+                providers: None,
                 available_skills: Vec::new(),
                 slash_selected: 0,
                 slash_dismissed: false,
@@ -230,6 +144,32 @@ impl Chat {
         chat
     }
 
+    pub(crate) fn active_model(&self) -> &str {
+        &self.model
+    }
+
+    pub(crate) fn active_model_label(&self) -> &str {
+        &self.model_label
+    }
+
+    pub(crate) fn active_effort(&self) -> Option<ReasoningEffort> {
+        self.model_options.reasoning_effort
+    }
+
+    pub(crate) fn set_model_label(&mut self, label: String) {
+        self.model_label = label;
+    }
+
+    pub(crate) fn set_model_config(&mut self, model: String, options: ModelOptions) {
+        self.model_label = default_model_label(&model);
+        self.model = model;
+        self.model_options = options;
+    }
+
+    pub(crate) fn set_model_options(&mut self, options: ModelOptions) {
+        self.model_options = options;
+    }
+
     pub(crate) fn open_sessions(&mut self, entries: Vec<SessionSummary>, current_id: String) {
         let selected = entries
             .iter()
@@ -238,6 +178,8 @@ impl Chat {
         self.view.transcript.clear_selection();
         self.view.submit_error = None;
         self.view.skills = None;
+        self.view.model_popup = None;
+        self.view.providers = None;
         self.view.sessions = Some(SessionPicker {
             entries,
             selected,
@@ -258,6 +200,8 @@ impl Chat {
         self.view.transcript.clear_selection();
         self.view.submit_error = None;
         self.view.sessions = None;
+        self.view.model_popup = None;
+        self.view.providers = None;
         self.view.skills = Some(SkillsPicker {
             entries,
             selected: 0,
@@ -265,10 +209,87 @@ impl Chat {
         });
     }
 
-    pub(crate) fn load_session(&mut self, model: String, history: &[Message]) {
-        self.turns = Turns { model }.state_machine();
+    pub(crate) fn open_models(&mut self, snapshot: ModelsSnapshot) {
+        self.view.transcript.clear_selection();
+        self.view.submit_error = None;
         self.view.sessions = None;
         self.view.skills = None;
+        self.view.providers = None;
+        self.view.model_popup = Some(ModelPopup::new(
+            snapshot,
+            self.model.clone(),
+            self.model_options.reasoning_effort,
+        ));
+    }
+
+    pub(crate) fn open_provider(&mut self, snapshot: ModelsSnapshot) {
+        self.view.transcript.clear_selection();
+        self.view.submit_error = None;
+        self.view.sessions = None;
+        self.view.skills = None;
+        self.view.model_popup = None;
+        self.view.providers = Some(ProviderPicker::new(snapshot));
+    }
+
+    pub(crate) fn update_models_snapshot(&mut self, snapshot: ModelsSnapshot) {
+        if let Some(popup) = self.view.model_popup.as_mut() {
+            popup.update_snapshot(snapshot.clone(), self.model.clone());
+        }
+        if let Some(picker) = self.view.providers.as_mut() {
+            picker.update_snapshot(snapshot);
+        }
+    }
+
+    pub(crate) fn set_models_notice(&mut self, notice: impl Into<String>) {
+        let message = notice.into();
+        if let Some(popup) = self.view.model_popup.as_mut() {
+            popup.notice = Some(message.clone());
+        }
+        if let Some(picker) = self.view.providers.as_mut() {
+            picker.notice = Some(message);
+        }
+    }
+
+    pub(crate) fn select_saved_provider(&mut self, id: &str) {
+        if let Some(picker) = self.view.providers.as_mut() {
+            picker.return_to_browse();
+            picker.select_provider(id);
+        }
+    }
+
+    pub(crate) fn open_provider_models(&mut self, provider_id: String, models: Vec<ModelChoice>) {
+        if let Some(picker) = self.view.providers.as_mut() {
+            picker.open_provider_models(provider_id, models);
+        }
+    }
+
+    pub(crate) fn active_provider_models_id(&self) -> Option<&str> {
+        self.view.providers.as_ref()?.active_models_provider()
+    }
+
+    pub(crate) fn update_provider_models(&mut self, provider_id: &str, models: Vec<ModelChoice>) {
+        if let Some(picker) = self.view.providers.as_mut() {
+            picker.update_provider_models(provider_id, models);
+        }
+    }
+
+    pub(crate) fn finish_model_detail_save(&mut self, provider_id: &str, models: Vec<ModelChoice>) {
+        if let Some(popup) = self.view.model_popup.as_mut() {
+            popup.return_to_models();
+        }
+        if let Some(picker) = self.view.providers.as_mut() {
+            picker.finish_model_save(provider_id, models);
+        }
+    }
+
+    pub(crate) fn load_session(&mut self, model: String, history: &[Message]) {
+        self.model_label = default_model_label(&model);
+        self.model = model;
+        self.turns = Turns.state_machine();
+        self.view.sessions = None;
+        self.view.skills = None;
+        self.view.model_popup = None;
+        self.view.providers = None;
         self.view.submit_error = None;
         self.view.exchanges = exchanges_from_history(history);
         self.view.transcript.clear_area();
@@ -278,6 +299,8 @@ impl Chat {
     pub(crate) fn show_error(&mut self, message: String) {
         self.view.sessions = None;
         self.view.skills = None;
+        self.view.model_popup = None;
+        self.view.providers = None;
         self.view.transcript.clear_selection();
         self.view.submit_error = Some(message);
     }
@@ -287,7 +310,12 @@ impl Chat {
     }
 
     pub(crate) fn pending_submit_prompt(&self, key: KeyEvent) -> Option<String> {
-        if self.is_running() || self.view.sessions.is_some() || self.view.skills.is_some() {
+        if self.is_running()
+            || self.view.sessions.is_some()
+            || self.view.skills.is_some()
+            || self.view.model_popup.is_some()
+            || self.view.providers.is_some()
+        {
             return None;
         }
         let submit = matches!(
@@ -367,6 +395,20 @@ impl Chat {
         }
 
         view.clear_status();
+        if let Some(picker) = view.providers.as_mut() {
+            let (close, action) = picker.handle_key(shortcut);
+            if close {
+                view.providers = None;
+            }
+            return action;
+        }
+        if let Some(popup) = view.model_popup.as_mut() {
+            let (close, action) = popup.handle_key(shortcut);
+            if close {
+                view.model_popup = None;
+            }
+            return action;
+        }
         if let Some(picker) = view.skills.as_mut() {
             match shortcut {
                 (KeyCode::Escape, Modifiers::NONE) => {
@@ -479,8 +521,13 @@ impl Chat {
                         view.submit_error = None;
                         return action;
                     }
+                    let request = TurnRequest {
+                        model: self.model.clone(),
+                        prompt,
+                        options: self.model_options.clone(),
+                    };
                     self.turns
-                        .handle_with_context(&TurnInput::Submit(core, prompt), view);
+                        .handle_with_context(&TurnInput::Submit(core, request), view);
                 }
             }
             (KeyCode::Enter, Modifiers::SHIFT)
@@ -512,7 +559,13 @@ impl ViewState {
     }
 
     pub(super) fn completion(&self, running: bool) -> Option<CompletionMenu> {
-        if running || self.sessions.is_some() || self.skills.is_some() || self.slash_dismissed {
+        if running
+            || self.sessions.is_some()
+            || self.skills.is_some()
+            || self.model_popup.is_some()
+            || self.providers.is_some()
+            || self.slash_dismissed
+        {
             return None;
         }
         let cursor = self.input.cursor();
@@ -574,6 +627,14 @@ impl ViewState {
 
     pub(crate) fn paste(&mut self, text: &str) {
         self.clear_status();
+        if let Some(picker) = self.providers.as_mut() {
+            picker.paste(text);
+            return;
+        }
+        if let Some(popup) = self.model_popup.as_mut() {
+            popup.paste(text);
+            return;
+        }
         self.transcript.clear_selection();
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
         self.input.insert_str(normalized);
@@ -581,7 +642,11 @@ impl ViewState {
     }
 
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent) -> bool {
-        if self.sessions.is_some() || self.skills.is_some() {
+        if self.sessions.is_some()
+            || self.skills.is_some()
+            || self.model_popup.is_some()
+            || self.providers.is_some()
+        {
             return false;
         }
         let position = Position::new(mouse.column, mouse.row);
@@ -616,116 +681,10 @@ impl ViewState {
     }
 }
 
-struct Turns {
-    model: String,
-}
-
-enum TurnInput<'a> {
-    Submit(&'a Core, String),
-    Cancel(&'a Core),
-    Event(TurnEvent),
-    Lagged,
-}
-
-#[state_machine(initial = "TurnState::idle()", state(name = "TurnState"))]
-impl Turns {
-    #[state]
-    fn idle(&self, event: &TurnInput<'_>, context: &mut ViewState) -> Outcome<TurnState> {
-        let TurnInput::Submit(core, prompt) = event else {
-            return Handled;
-        };
-        if prompt.trim().is_empty() {
-            return Handled;
-        }
-        let request = TurnRequest {
-            model: self.model.clone(),
-            prompt: prompt.clone(),
-        };
-        let id = match core.take_turn(request) {
-            Ok(id) => id,
-            Err(error) => {
-                context.transcript.clear_selection();
-                context.submit_error = Some(error.to_string());
-                return Handled;
-            }
-        };
-        context.exchanges.push(Exchange {
-            prompt: prompt.clone(),
-            ..Exchange::default()
-        });
-        context.submit_error = None;
-        context.transcript.follow_latest();
-        context.clear_input();
-        Transition(TurnState::running(id))
-    }
-
-    #[state(entry_action = "start_activity", exit_action = "stop_activity")]
-    fn running(id: &TurnId, event: &TurnInput<'_>, context: &mut ViewState) -> Outcome<TurnState> {
-        let exchange = context
-            .exchanges
-            .last_mut()
-            .expect("running turn has a transcript entry");
-        match event {
-            TurnInput::Event(event) if event.turn_id == *id => match &event.kind {
-                TurnEventKind::Started => {}
-                TurnEventKind::ThinkingDelta(delta) => exchange.append_thinking(delta),
-                TurnEventKind::TextDelta(delta) => exchange.append_reply(delta),
-                TurnEventKind::ToolCallStarted {
-                    call_id,
-                    name,
-                    arguments,
-                } => {
-                    exchange
-                        .items
-                        .push(ExchangeItem::ToolCall(ToolCard::from_call(
-                            call_id.clone(),
-                            name,
-                            arguments,
-                        )));
-                }
-                TurnEventKind::ToolCallOutput { call_id, delta } => {
-                    if let Some(card) = exchange.tool_card_mut(call_id) {
-                        card.output.push_str(delta);
-                    }
-                }
-                TurnEventKind::ToolCallFinished {
-                    call_id,
-                    summary,
-                    is_error,
-                } => {
-                    if let Some(card) = exchange.tool_card_mut(call_id) {
-                        card.status = ToolCardStatus::Finished {
-                            summary: summary.clone(),
-                            is_error: *is_error,
-                        };
-                    }
-                }
-                TurnEventKind::Exited(reason) => {
-                    exchange.exit = Some(reason.clone());
-                    return Transition(TurnState::idle());
-                }
-            },
-            TurnInput::Cancel(core) => {
-                core.cancel_turn(*id);
-            }
-            TurnInput::Lagged => exchange.skipped_output = true,
-            _ => {}
-        }
-        Handled
-    }
-
-    #[action]
-    fn start_activity(context: &mut ViewState) {
-        context.motion.start_activity();
-    }
-
-    #[action]
-    fn stop_activity(context: &mut ViewState) {
-        context.motion.stop_activity();
-        if context.status() == Some(Status::Stop) {
-            context.clear_status();
-        }
-    }
+fn default_model_label(spec: &str) -> String {
+    spec.split_once("::")
+        .map_or(spec, |(_, model_id)| model_id)
+        .to_owned()
 }
 
 fn editor_input(

@@ -149,9 +149,9 @@ async fn slash_completion_aligns_filters_accepts_and_ignores_non_commands() {
 
     chat.handle_key(KeyCode::Char('/').into(), &core);
     let screen = render_text(&mut chat, 80, 20);
-    assert!(screen.contains("▸ /sessions"), "screen:\n{screen}");
+    assert!(screen.contains("▸ /models"), "screen:\n{screen}");
     assert!(
-        screen.contains("Resume workspace sessions"),
+        screen.contains("Switch model and reasoning effort"),
         "screen:\n{screen}"
     );
     let prompt_slash_col = screen
@@ -160,19 +160,41 @@ async fn slash_completion_aligns_filters_accepts_and_ignores_non_commands() {
         .and_then(|line| line.chars().position(|ch| ch == '/'));
     let item_slash_col = screen
         .lines()
-        .find(|line| line.contains("▸ /sessions"))
+        .find(|line| line.contains("▸ /models"))
         .and_then(|line| line.chars().position(|ch| ch == '/'));
     assert_eq!(prompt_slash_col, item_slash_col, "screen:\n{screen}");
 
     chat.handle_key(KeyCode::Tab.into(), &core);
-    let after_tab = render_text(&mut chat, 80, 20);
+    let after_first_tab = render_text(&mut chat, 80, 20);
     assert!(
-        !after_tab.contains('\t') && after_tab.contains("▸ /skills"),
-        "Tab should cycle completion to /skills:\n{after_tab}"
+        !after_first_tab.contains('\t') && after_first_tab.contains("▸ /provider"),
+        "First Tab should cycle completion to /provider:\n{after_first_tab}"
     );
     assert!(
-        after_tab.contains("Enable or disable skills"),
-        "screen:\n{after_tab}"
+        after_first_tab.contains("Configure providers and sync models"),
+        "screen:\n{after_first_tab}"
+    );
+
+    chat.handle_key(KeyCode::Tab.into(), &core);
+    let after_second_tab = render_text(&mut chat, 80, 20);
+    assert!(
+        after_second_tab.contains("▸ /sessions"),
+        "Second Tab should cycle completion to /sessions:\n{after_second_tab}"
+    );
+    assert!(
+        after_second_tab.contains("Resume workspace sessions"),
+        "screen:\n{after_second_tab}"
+    );
+
+    chat.handle_key(KeyCode::Tab.into(), &core);
+    let after_third_tab = render_text(&mut chat, 80, 20);
+    assert!(
+        after_third_tab.contains("▸ /skills"),
+        "Third Tab should cycle to /skills:\n{after_third_tab}"
+    );
+    assert!(
+        after_third_tab.contains("Enable or disable skills"),
+        "screen:\n{after_third_tab}"
     );
 
     chat.handle_key(KeyCode::BackTab.into(), &core);
@@ -193,6 +215,17 @@ async fn slash_completion_aligns_filters_accepts_and_ignores_non_commands() {
     assert!(matches!(
         chat.handle_key(KeyCode::Enter.into(), &core),
         KeyAction::ResumeSession(ref id) if id == "abc123"
+    ));
+
+    chat.view.paste("/pr");
+    let filtered_provider = render_text(&mut chat, 80, 20);
+    assert!(
+        filtered_provider.contains("▸ /provider") && !filtered_provider.contains("/models"),
+        "screen:\n{filtered_provider}"
+    );
+    assert!(matches!(
+        chat.handle_key(KeyCode::Enter.into(), &core),
+        KeyAction::OpenProvider
     ));
 
     chat.view.paste("/sk");

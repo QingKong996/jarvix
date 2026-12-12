@@ -122,10 +122,7 @@ async fn validates_arguments_and_reports_nonzero_exit_to_model() {
     let mut events = core.subscribe();
 
     let id = core
-        .take_turn(TurnRequest {
-            model: "test-model".into(),
-            prompt: "validate".into(),
-        })
+        .take_turn(TurnRequest::new("test-model", "validate"))
         .unwrap();
 
     let mut finished = Vec::new();
@@ -228,10 +225,7 @@ async fn writes_interactive_stdin_and_cleans_up_session_after_exit() {
     let mut events = core.subscribe();
 
     let id = core
-        .take_turn(TurnRequest {
-            model: "test-model".into(),
-            prompt: "interactive".into(),
-        })
+        .take_turn(TurnRequest::new("test-model", "interactive"))
         .unwrap();
 
     let mut streamed = String::new();
@@ -390,10 +384,7 @@ async fn cancelling_foreground_or_wait_preserves_existing_background_session_and
 
     // Turn 1: background session 1 starts and completes turn.
     let t1 = core
-        .take_turn(TurnRequest {
-            model: "test-model".into(),
-            prompt: "start bg".into(),
-        })
+        .take_turn(TurnRequest::new("test-model", "start bg"))
         .unwrap();
     loop {
         let event = events.recv().await.unwrap();
@@ -405,10 +396,7 @@ async fn cancelling_foreground_or_wait_preserves_existing_background_session_and
 
     // Turn 2: cancel while foreground exec_command is running.
     let t2 = core
-        .take_turn(TurnRequest {
-            model: "test-model".into(),
-            prompt: "run fg".into(),
-        })
+        .take_turn(TurnRequest::new("test-model", "run fg"))
         .unwrap();
     loop {
         let event = events.recv().await.unwrap();
@@ -429,10 +417,7 @@ async fn cancelling_foreground_or_wait_preserves_existing_background_session_and
 
     // Turn 3: cancel while write_stdin is waiting on session 1 (must NOT kill session 1).
     let t3 = core
-        .take_turn(TurnRequest {
-            model: "test-model".into(),
-            prompt: "wait bg".into(),
-        })
+        .take_turn(TurnRequest::new("test-model", "wait bg"))
         .unwrap();
     loop {
         let event = events.recv().await.unwrap();
@@ -454,10 +439,7 @@ async fn cancelling_foreground_or_wait_preserves_existing_background_session_and
     // Turn 4: session 1 must still be alive, and Ctrl+C exits it promptly.
     let ctrl_c_start = Instant::now();
     let t4 = core
-        .take_turn(TurnRequest {
-            model: "test-model".into(),
-            prompt: "stop bg".into(),
-        })
+        .take_turn(TurnRequest::new("test-model", "stop bg"))
         .unwrap();
     let mut t4_summary = None;
     loop {

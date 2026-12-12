@@ -233,10 +233,7 @@ async fn sends_system_tools_and_tool_results_in_followup_request() {
         .with_tool(TestEchoTool);
     let mut subscriber = core.subscribe();
     let id = core
-        .take_turn(TurnRequest {
-            model: "deepseek::deepseek-chat".into(),
-            prompt: "call echo".into(),
-        })
+        .take_turn(TurnRequest::new("deepseek::deepseek-chat", "call echo"))
         .unwrap();
 
     let mut received = Vec::new();
@@ -313,10 +310,7 @@ async fn streams_replies_and_sends_conversation_history_on_the_next_turn() {
     let mut subscriber = core.subscribe();
     for prompt in ["Say hello", "Say it again"] {
         let id = core
-            .take_turn(TurnRequest {
-                model: "deepseek::deepseek-chat".into(),
-                prompt: prompt.into(),
-            })
+            .take_turn(TurnRequest::new("deepseek::deepseek-chat", prompt))
             .unwrap();
 
         let expected = [
@@ -488,12 +482,7 @@ async fn sends_injected_system_inline_for_openai_and_falls_back_to_user_for_anth
             if idx == 1 {
                 core.inject_system("Mid-turn policy").unwrap();
             }
-            let id = core
-                .take_turn(TurnRequest {
-                    model: model.into(),
-                    prompt: prompt.into(),
-                })
-                .unwrap();
+            let id = core.take_turn(TurnRequest::new(model, prompt)).unwrap();
             loop {
                 let event = events.recv().await.unwrap();
                 if event.turn_id == id && matches!(event.kind, TurnEventKind::Exited(_)) {
@@ -618,6 +607,51 @@ async fn genai_inline_system_contract_matches_every_adapter_kind() {
             "supports_inline_system mismatch for {model:?}: {payload}",
         );
     }
+}
+
+#[tokio::test]
+async fn routes_custom_provider_with_reasoning_effort_max_tokens_and_headers() {
+    use crate::routing::{ProviderProtocol, ProviderRoute, ProviderRouter};
+    use jarvix_core::{ModelOptions, ReasoningEffort};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let server = thread::spawn(move || serve_sse(&listener, sse));
+    let router = ProviderRouter::new([ProviderRoute {
+        id: "custom-relay".into(),
+        protocol: ProviderProtocol::OpenAi,
+        base_url: Some(base_url),
+        api_key: Some("relay-key".into()),
+        api_key_env: None,
+        env_fallbacks: Vec::new(),
+        headers: vec![("X-Tenant".into(), "jarvix".into())],
+    }]);
+    let core = Core::new(GenaiAdapter::with_router(router).unwrap());
+    let mut events = core.subscribe();
+    let turn_id = core
+        .take_turn(
+            TurnRequest::new("custom-relay::relay-reasoner", "hello").with_options(ModelOptions {
+                reasoning_effort: Some(ReasoningEffort::High),
+                max_output_tokens: Some(2048),
+            }),
+        )
+        .unwrap();
+    loop {
+        let event = events.recv().await.unwrap();
+        if event.turn_id == turn_id && matches!(event.kind, TurnEventKind::Exited(_)) {
+            break;
+        }
+    }
+
+    let request = server.join().unwrap().unwrap();
+    assert_eq!(request["model"], "relay-reasoner");
+    assert_eq!(request["reasoning_effort"], "high");
+    assert_eq!(request["max_tokens"], 2048);
 }
 
 fn non_empty_string() -> impl Strategy<Value = String> {

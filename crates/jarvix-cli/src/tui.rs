@@ -17,7 +17,7 @@ use std::{
 
 use arboard::Clipboard;
 use futures_util::StreamExt;
-use jarvix_core::{Core, Message, TurnEventKind};
+use jarvix_core::{Core, Message, ReasoningEffort, TurnEventKind};
 use ratatui::{Terminal, backend::TerminaBackend};
 use termina::{
     Event, EventStream, PlatformTerminal, Terminal as _,
@@ -25,7 +25,7 @@ use termina::{
     event::KeyEventKind,
 };
 use tokio::{
-    sync::broadcast::error::RecvError,
+    sync::{broadcast::error::RecvError, mpsc},
     time::{self, Instant, MissedTickBehavior},
 };
 use tracing::warn;
@@ -33,6 +33,10 @@ use tracing::warn;
 use self::state::{Chat, KeyAction};
 use crate::{
     agents::AgentsTracker,
+    config::ModelConfig,
+    models::{
+        CatalogRefreshJob, ModelManager, ProviderDraft, ProviderSyncJob, catalog::ModelsCatalog,
+    },
     session::{Session, SessionStore},
     skills::{SkillEntry, SkillsTracker},
 };
@@ -43,7 +47,16 @@ pub(crate) struct SessionRuntime {
     pub(crate) session: Session,
     pub(crate) agents: AgentsTracker,
     pub(crate) skills: SkillsTracker,
+    pub(crate) models: ModelManager,
     pub(crate) initial_history: Vec<Message>,
+}
+
+enum AsyncModelEvent {
+    CatalogRefreshed(Result<ModelsCatalog, String>),
+    ProviderSynced {
+        provider_id: String,
+        result: Result<Vec<(String, ModelConfig)>, String>,
+    },
 }
 
 impl SessionRuntime {
@@ -98,6 +111,180 @@ impl SessionRuntime {
         self.sync(core);
     }
 
+    pub(crate) fn open_models(&self, chat: &mut Chat) -> Option<CatalogRefreshJob> {
+        let snapshot = self.models.snapshot(chat.active_model());
+        let stale = snapshot.catalog_stale;
+        chat.open_models(snapshot);
+        if stale {
+            chat.set_models_notice("· Syncing models.dev…");
+            Some(self.models.prepare_catalog_refresh())
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn open_provider(&self, chat: &mut Chat) -> Option<CatalogRefreshJob> {
+        let snapshot = self.models.snapshot(chat.active_model());
+        let stale = snapshot.catalog_stale;
+        chat.open_provider(snapshot);
+        if stale {
+            chat.set_models_notice("· Syncing models.dev…");
+            Some(self.models.prepare_catalog_refresh())
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn select_model(
+        &mut self,
+        chat: &mut Chat,
+        spec: &str,
+        effort: Option<ReasoningEffort>,
+    ) {
+        if let Err(error) = self.models.select_model(spec, effort) {
+            chat.show_error(error);
+            return;
+        }
+        let options = self.models.model_options(spec, effort);
+        chat.set_model_config(spec.to_owned(), options);
+        chat.set_model_label(self.models.model_display_name(spec));
+    }
+
+    pub(crate) fn save_provider(&mut self, chat: &mut Chat, draft: ProviderDraft) {
+        match self.models.save_provider(draft) {
+            Ok(id) => {
+                chat.update_models_snapshot(self.models.snapshot(chat.active_model()));
+                chat.select_saved_provider(&id);
+                chat.set_models_notice(format!("Saved {id}"));
+            }
+            Err(error) => chat.set_models_notice(error),
+        }
+    }
+
+    pub(crate) fn open_provider_models(
+        &mut self,
+        chat: &mut Chat,
+        draft: ProviderDraft,
+        save_first: bool,
+    ) {
+        let id = if save_first {
+            match self.models.save_provider(draft) {
+                Ok(id) => {
+                    chat.update_models_snapshot(self.models.snapshot(chat.active_model()));
+                    id
+                }
+                Err(error) => {
+                    chat.set_models_notice(error);
+                    return;
+                }
+            }
+        } else {
+            let trimmed = draft.id.trim().to_ascii_lowercase();
+            if trimmed.is_empty() {
+                chat.set_models_notice("provider ID cannot be empty");
+                return;
+            }
+            trimmed
+        };
+        let models = self.models.provider_models(&id);
+        chat.open_provider_models(id, models);
+    }
+
+    pub(crate) fn save_model_detail(
+        &mut self,
+        chat: &mut Chat,
+        provider_id: &str,
+        original_model_id: Option<&str>,
+        model_id: &str,
+        detail: ModelConfig,
+    ) {
+        match self
+            .models
+            .save_model_detail(provider_id, original_model_id, model_id, detail)
+        {
+            Ok(()) => {
+                let spec = format!("{provider_id}::{model_id}");
+                let old_spec = original_model_id.map(|old| format!("{provider_id}::{old}"));
+                if chat.active_model() == spec || old_spec.as_deref() == Some(chat.active_model()) {
+                    let options = self.models.model_options(&spec, chat.active_effort());
+                    let label = self.models.model_display_name(&spec);
+                    chat.set_model_config(spec, options);
+                    chat.set_model_label(label);
+                }
+                chat.update_models_snapshot(self.models.snapshot(chat.active_model()));
+                let models = self.models.provider_models(provider_id);
+                chat.finish_model_detail_save(provider_id, models);
+                chat.set_models_notice(format!("Saved {model_id}"));
+            }
+            Err(error) => chat.set_models_notice(error),
+        }
+    }
+
+    pub(crate) fn start_provider_sync(
+        &self,
+        chat: &mut Chat,
+        provider_id: &str,
+    ) -> Option<ProviderSyncJob> {
+        match self.models.prepare_provider_sync(provider_id) {
+            Ok(job) => {
+                chat.set_models_notice(format!("· Syncing {provider_id}…"));
+                Some(job)
+            }
+            Err(error) => {
+                chat.set_models_notice(error);
+                None
+            }
+        }
+    }
+
+    pub(crate) fn start_catalog_refresh(&self, chat: &mut Chat) -> CatalogRefreshJob {
+        chat.set_models_notice("· Syncing models.dev…");
+        self.models.prepare_catalog_refresh()
+    }
+
+    pub(crate) fn apply_catalog_result(
+        &mut self,
+        chat: &mut Chat,
+        result: Result<ModelsCatalog, String>,
+    ) {
+        match result {
+            Ok(catalog) => {
+                let count = catalog.providers.len();
+                self.models.apply_refreshed_catalog(catalog);
+                chat.set_model_label(self.models.model_display_name(chat.active_model()));
+                chat.update_models_snapshot(self.models.snapshot(chat.active_model()));
+                chat.set_models_notice(format!("Loaded {count} providers"));
+            }
+            Err(error) => chat.set_models_notice(error),
+        }
+    }
+
+    pub(crate) fn apply_provider_sync_result(
+        &mut self,
+        chat: &mut Chat,
+        provider_id: &str,
+        result: Result<Vec<(String, ModelConfig)>, String>,
+    ) {
+        match result {
+            Ok(fetched) => match self
+                .models
+                .apply_fetched_provider_models(provider_id, fetched)
+            {
+                Ok(count) => {
+                    chat.set_model_label(self.models.model_display_name(chat.active_model()));
+                    chat.update_models_snapshot(self.models.snapshot(chat.active_model()));
+                    if chat.active_provider_models_id() == Some(provider_id) {
+                        let models = self.models.provider_models(provider_id);
+                        chat.update_provider_models(provider_id, models);
+                    }
+                    chat.set_models_notice(format!("Synced {count} models from {provider_id}"));
+                }
+                Err(error) => chat.set_models_notice(error),
+            },
+            Err(error) => chat.set_models_notice(error),
+        }
+    }
+
     pub(crate) fn resume_session(&mut self, chat: &mut Chat, core: &Core, id: &str) {
         self.sync(core);
         if id == self.session.id() {
@@ -108,6 +295,7 @@ impl SessionRuntime {
             Ok((session, history)) => match core.replace_history(history.clone()) {
                 Ok(()) => {
                     let model = session.model().to_owned();
+                    let options = self.models.model_options(&model, chat.active_effort());
                     self.agents = AgentsTracker::from_history(
                         self.cwd.clone(),
                         self.agents.dirs().clone(),
@@ -119,7 +307,10 @@ impl SessionRuntime {
                         &history,
                     );
                     self.session = session;
+                    let label = self.models.model_display_name(&model);
                     chat.load_session(model, &history);
+                    chat.set_model_label(label);
+                    chat.set_model_options(options);
                     self.sync_chat_skills(chat);
                 }
                 Err(error) => chat.show_error(error.to_string()),
@@ -140,7 +331,12 @@ const TERMINAL_MODES: [DecPrivateModeCode; 4] = [
     DecPrivateModeCode::SGRMouse,
 ];
 
-pub(crate) async fn run(core: &Core, model: String, mut runtime: SessionRuntime) -> io::Result<()> {
+pub(crate) async fn run(
+    core: &Core,
+    model: String,
+    reasoning_effort: Option<ReasoningEffort>,
+    mut runtime: SessionRuntime,
+) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other(
             "interactive chat requires a terminal. Pass a prompt to run once",
@@ -154,7 +350,11 @@ pub(crate) async fn run(core: &Core, model: String, mut runtime: SessionRuntime)
     output.enter_raw_mode()?;
     let reader = output.event_reader();
     let mut terminal = Terminal::new(TerminaBackend::new(output))?;
+    let options = runtime.models.model_options(&model, reasoning_effort);
+    let label = runtime.models.model_display_name(&model);
     let mut chat = Chat::from_history(model, &runtime.initial_history);
+    chat.set_model_label(label);
+    chat.set_model_options(options);
     runtime.sync_chat_skills(&mut chat);
 
     let result = match enable_terminal(terminal.backend_mut()) {
@@ -202,6 +402,7 @@ async fn event_loop(
     runtime: &mut SessionRuntime,
 ) -> io::Result<()> {
     let mut turn_events = core.subscribe();
+    let (async_tx, mut async_rx) = mpsc::unbounded_channel::<AsyncModelEvent>();
     let mut clipboard = None;
     let mut frames = time::interval(FRAME_INTERVAL);
     frames.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -261,6 +462,51 @@ async fn event_loop(
                             KeyAction::ApplySkills(entries) => {
                                 runtime.apply_skills(chat, core, &entries);
                             }
+                            KeyAction::OpenModels => {
+                                if let Some(job) = runtime.open_models(chat) {
+                                    spawn_catalog_refresh(&async_tx, job);
+                                }
+                            }
+                            KeyAction::OpenProvider => {
+                                if let Some(job) = runtime.open_provider(chat) {
+                                    spawn_catalog_refresh(&async_tx, job);
+                                }
+                            }
+                            KeyAction::SelectModel {
+                                spec,
+                                reasoning_effort,
+                            } => {
+                                runtime.select_model(chat, &spec, reasoning_effort);
+                            }
+                            KeyAction::SaveProvider { draft } => {
+                                runtime.save_provider(chat, draft);
+                            }
+                            KeyAction::OpenProviderModels { draft, save_first } => {
+                                runtime.open_provider_models(chat, draft, save_first);
+                            }
+                            KeyAction::SaveModelDetail {
+                                provider_id,
+                                original_model_id,
+                                model_id,
+                                detail,
+                            } => {
+                                runtime.save_model_detail(
+                                    chat,
+                                    &provider_id,
+                                    original_model_id.as_deref(),
+                                    &model_id,
+                                    *detail,
+                                );
+                            }
+                            KeyAction::SyncProviderModels(provider_id) => {
+                                if let Some(job) = runtime.start_provider_sync(chat, &provider_id) {
+                                    spawn_provider_sync(&async_tx, job);
+                                }
+                            }
+                            KeyAction::RefreshCatalog => {
+                                let job = runtime.start_catalog_refresh(chat);
+                                spawn_catalog_refresh(&async_tx, job);
+                            }
                         }
                     }
                     Some(Event::Paste(text)) => chat.view.paste(&text),
@@ -270,6 +516,20 @@ async fn event_loop(
                     Some(Event::WindowResized(_)) => {}
                     Some(_) => continue,
                     None => return Ok(()),
+                }
+                redraw = true;
+            }
+            Some(model_event) = async_rx.recv() => {
+                match model_event {
+                    AsyncModelEvent::CatalogRefreshed(result) => {
+                        runtime.apply_catalog_result(chat, result);
+                    }
+                    AsyncModelEvent::ProviderSynced {
+                        provider_id,
+                        result,
+                    } => {
+                        runtime.apply_provider_sync_result(chat, &provider_id, result);
+                    }
                 }
                 redraw = true;
             }
@@ -295,6 +555,25 @@ async fn event_loop(
             }
         }
     }
+}
+
+fn spawn_catalog_refresh(tx: &mpsc::UnboundedSender<AsyncModelEvent>, job: CatalogRefreshJob) {
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let _ = tx.send(AsyncModelEvent::CatalogRefreshed(job.run().await));
+    });
+}
+
+fn spawn_provider_sync(tx: &mpsc::UnboundedSender<AsyncModelEvent>, job: ProviderSyncJob) {
+    let tx = tx.clone();
+    let provider_id = job.provider_id().to_owned();
+    tokio::spawn(async move {
+        let result = job.run().await.map(|(_, models)| models);
+        let _ = tx.send(AsyncModelEvent::ProviderSynced {
+            provider_id,
+            result,
+        });
+    });
 }
 
 fn copy_text(clipboard: &mut Option<Clipboard>, text: String) -> Result<(), arboard::Error> {

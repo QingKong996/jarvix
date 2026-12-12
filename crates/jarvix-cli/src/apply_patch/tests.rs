@@ -444,10 +444,7 @@ async fn apply_patch_tool_executes_and_reports_errors_through_core() {
     let mut events = core.subscribe();
 
     let id = core
-        .take_turn(TurnRequest {
-            model: "test-model".into(),
-            prompt: "patch files".into(),
-        })
+        .take_turn(TurnRequest::new("test-model", "patch files"))
         .unwrap();
 
     let mut finished = Vec::new();

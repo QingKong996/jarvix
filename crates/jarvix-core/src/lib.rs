@@ -9,8 +9,9 @@ use tokio::{runtime::Handle, sync::broadcast};
 
 pub use model::{
     AssistantContent, AssistantMessage, Message, ModelAdapter, ModelError, ModelEvent,
-    ModelRequest, ModelStream, SystemMessage, TextContent, ThinkingContent, ToolCallContent,
-    ToolResultContent, ToolResultMessage, UserContent, UserMessage,
+    ModelOptions, ModelRequest, ModelStream, ReasoningEffort, SystemMessage, TextContent,
+    ThinkingContent, ToolCallContent, ToolResultContent, ToolResultMessage, UserContent,
+    UserMessage,
 };
 pub use tool::{Tool, ToolContext, ToolDefinition, ToolExecution};
 pub use turn::{TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest};
@@ -145,6 +146,7 @@ impl Core {
 
         let turn_run = TurnRun {
             model: request.model,
+            options: request.options,
             system: self.system.clone(),
             history: state.history.clone(),
             user_message: Message::User(UserMessage::text(request.prompt)),

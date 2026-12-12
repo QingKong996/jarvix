@@ -1,3 +1,4 @@
+use jarvix_core::ReasoningEffort;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -48,17 +49,32 @@ pub(super) fn height(input: &TextArea<'_>, width: u16, max_height: u16) -> u16 {
     }
 }
 
-pub(super) fn render(frame: &mut Frame, area: Rect, input: &TextArea<'_>, busy: bool) {
+pub(super) fn render(
+    frame: &mut Frame,
+    area: Rect,
+    input: &TextArea<'_>,
+    busy: bool,
+    model: &str,
+    effort: Option<ReasoningEffort>,
+) {
     if area.is_empty() {
         return;
     }
 
     let bordered = area.height >= MIN_BORDERED_HEIGHT && area.width >= MIN_BORDERED_WIDTH;
     let inner = if bordered {
-        let block = Block::bordered()
+        let mut block = Block::bordered()
             .border_type(BorderType::Rounded)
             .padding(Padding::horizontal(1))
             .border_style(theme::composer_border(busy));
+        if let Some(badge) = model_badge(
+            model,
+            effort,
+            busy,
+            usize::from(area.width.saturating_sub(4)),
+        ) {
+            block = block.title_bottom(badge.right_aligned());
+        }
         let inner = block.inner(area);
         frame.render_widget(block, area);
         inner
@@ -81,6 +97,69 @@ pub(super) fn render(frame: &mut Frame, area: Rect, input: &TextArea<'_>, busy: 
     } else {
         frame.render_widget(input, inner);
     }
+}
+
+fn model_badge(
+    model: &str,
+    effort: Option<ReasoningEffort>,
+    busy: bool,
+    max_width: usize,
+) -> Option<Line<'static>> {
+    let trimmed = model.trim();
+    if trimmed.is_empty() || max_width < 6 {
+        return None;
+    }
+    let model_style = if busy { theme::dim() } else { theme::muted() };
+    let effort_style = if busy { theme::dim() } else { theme::body() };
+    let inner_budget = max_width.saturating_sub(2);
+    if let Some(effort) = effort {
+        let tag = format!("[{}]", effort.as_str());
+        let tag_width = Span::raw(tag.as_str()).width();
+        if tag_width + 2 < inner_budget {
+            let model_budget = inner_budget - tag_width - 1;
+            let fitted_model = truncate_right(trimmed, model_budget);
+            return Some(Line::from(vec![
+                Span::raw(" "),
+                Span::styled(fitted_model, model_style),
+                Span::raw(" "),
+                Span::styled(tag, effort_style),
+                Span::raw(" "),
+            ]));
+        }
+    }
+    let fitted_model = truncate_right(trimmed, inner_budget);
+    Some(Line::from(vec![
+        Span::raw(" "),
+        Span::styled(fitted_model, model_style),
+        Span::raw(" "),
+    ]))
+}
+
+fn truncate_right(text: &str, max_width: usize) -> String {
+    if Span::raw(text).width() <= max_width {
+        return text.to_owned();
+    }
+    if max_width == 0 {
+        return String::new();
+    }
+    if max_width == 1 {
+        return "…".into();
+    }
+    let limit = max_width - 1;
+    let mut out = String::new();
+    let mut width = 0;
+    for ch in text.chars() {
+        let mut buf = [0u8; 4];
+        let slice: &str = ch.encode_utf8(&mut buf);
+        let ch_width = Span::raw(slice).width();
+        if width + ch_width > limit {
+            break;
+        }
+        out.push(ch);
+        width += ch_width;
+    }
+    out.push('…');
+    out
 }
 
 fn wrapped_line_count(input: &TextArea<'_>, width: usize) -> u16 {
