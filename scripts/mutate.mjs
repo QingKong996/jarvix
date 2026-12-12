@@ -1,21 +1,34 @@
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+    appendFileSync,
+    existsSync,
+    mkdirSync,
+    readdirSync,
+    readFileSync,
+    writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
+const outcomeFiles = ['caught.txt', 'missed.txt', 'timeout.txt', 'unviable.txt'];
 const usage = `Usage: node scripts/mutate.mjs [options]
 
-Run cargo-mutants against changed Rust code in the git diff (or explicit files).
+Run cargo-mutants against changed Rust code in the git diff, explicit files, or the full workspace.
 
 Options:
   --base <ref>          Base git ref for diff (default: origin/master or master)
   --head <ref>          Head git ref for diff (default: working tree against merge-base)
   --file <glob>         Mutate matching file(s) instead of git diff (repeatable)
+  --all                 Mutate all workspace Rust production code
+  --shard <k/N>         Run only shard k of N (0-indexed, e.g. 0/16)
   --jobs <n>            Parallel cargo-mutants worker count
   --output <dir>        Output directory (default: target/mutants)
   --list                List matching mutants without running tests
+  --allow-missed        Exit 0 on missed/timeout mutants (still fails on baseline/usage errors)
+  --merge <dir>         Merge shard reports under <dir> and write combined summary into --output
+  --fail-on-missed      With --merge, exit 2 when missed or timed-out mutants exist
   --summary-file <path> Append markdown summary (default: $GITHUB_STEP_SUMMARY)
   -h, --help            Show this help message`;
 
@@ -86,31 +99,184 @@ function formatMutantSection(title, items) {
     return `\n#### ${title}\n\n${shown.join('\n')}\n`;
 }
 
-function writeRunSummary(summaryFile, outputDir, status) {
-    const resultsDir = existsSync(join(outputDir, 'mutants.out'))
-        ? join(outputDir, 'mutants.out')
-        : outputDir;
-    const caught = readNonEmptyLines(join(resultsDir, 'caught.txt'));
-    const missed = readNonEmptyLines(join(resultsDir, 'missed.txt'));
-    const timeout = readNonEmptyLines(join(resultsDir, 'timeout.txt'));
-    const unviable = readNonEmptyLines(join(resultsDir, 'unviable.txt'));
-    const tested = caught.length + missed.length + timeout.length;
-    const score = tested > 0 ? `${((caught.length / tested) * 100).toFixed(1)}%` : 'n/a';
-    const verdict = status === 0 ? 'passed' : `failed (exit ${status})`;
+function extractFilePath(mutantLine) {
+    const match = mutantLine.match(/^([^:]+\.rs):/);
+    return match ? match[1] : 'unknown';
+}
 
-    const body = [
+function extractCrateName(filePath) {
+    const match = filePath.match(/^crates\/([^/]+)\//);
+    return match ? match[1] : 'workspace';
+}
+
+function buildBreakdownTables(outcomes) {
+    const byCrate = new Map();
+    const byFile = new Map();
+
+    const record = (map, key, field) => {
+        const entry = map.get(key) ?? { caught: 0, missed: 0, timeout: 0, unviable: 0 };
+        entry[field] += 1;
+        map.set(key, entry);
+    };
+
+    for (const field of ['caught', 'missed', 'timeout', 'unviable']) {
+        for (const line of outcomes[field]) {
+            const file = extractFilePath(line);
+            const crate = extractCrateName(file);
+            record(byCrate, crate, field);
+            record(byFile, file, field);
+        }
+    }
+
+    const crateRows = [...byCrate.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([crate, c]) => {
+            const tested = c.caught + c.missed + c.timeout;
+            const score = tested > 0 ? `${((c.caught / tested) * 100).toFixed(1)}%` : 'n/a';
+            return `| \`${crate}\` | ${score} | ${c.caught} | ${c.missed} | ${c.timeout} | ${c.unviable} |`;
+        });
+
+    const fileRows = [...byFile.entries()]
+        .filter(([, c]) => c.missed + c.timeout > 0)
+        .sort(([, a], [, b]) => b.missed + b.timeout - (a.missed + a.timeout))
+        .slice(0, 30)
+        .map(([file, c]) => {
+            const tested = c.caught + c.missed + c.timeout;
+            const score = tested > 0 ? `${((c.caught / tested) * 100).toFixed(1)}%` : 'n/a';
+            return `| \`${file}\` | ${score} | ${c.caught} | ${c.missed} | ${c.timeout} |`;
+        });
+
+    const sections = [];
+    if (crateRows.length > 0) {
+        sections.push(
+            [
+                '',
+                '#### By Crate',
+                '',
+                '| Crate | Score | Caught | Missed | Timeout | Unviable |',
+                '| --- | ---: | ---: | ---: | ---: | ---: |',
+                ...crateRows,
+            ].join('\n'),
+        );
+    }
+    if (fileRows.length > 0) {
+        sections.push(
+            [
+                '',
+                '#### Top Files with Missed / Timed-out Mutants',
+                '',
+                '| File | Score | Caught | Missed | Timeout |',
+                '| --- | ---: | ---: | ---: | ---: |',
+                ...fileRows,
+            ].join('\n'),
+        );
+    }
+    return sections.join('\n');
+}
+
+function buildSummaryMarkdown(outcomes, verdict, includeBreakdowns) {
+    const tested = outcomes.caught.length + outcomes.missed.length + outcomes.timeout.length;
+    const score = tested > 0 ? `${((outcomes.caught.length / tested) * 100).toFixed(1)}%` : 'n/a';
+
+    return [
         '### Mutation Testing',
         '',
-        `Status: **${verdict}** | Score: **${score}**`,
+        `Status: **${verdict}** | Score: **${score}** (${outcomes.caught.length}/${tested} caught)`,
         '',
         '| Caught | Missed | Timeout | Unviable |',
         '| ---: | ---: | ---: | ---: |',
-        `| ${caught.length} | ${missed.length} | ${timeout.length} | ${unviable.length} |`,
-        formatMutantSection('Missed mutants', missed),
-        formatMutantSection('Timed-out mutants', timeout),
-    ].join('\n');
+        `| ${outcomes.caught.length} | ${outcomes.missed.length} | ${outcomes.timeout.length} | ${outcomes.unviable.length} |`,
+        includeBreakdowns ? buildBreakdownTables(outcomes) : '',
+        formatMutantSection('Missed mutants', outcomes.missed),
+        formatMutantSection('Timed-out mutants', outcomes.timeout),
+    ]
+        .filter((part, idx) => part !== '' || idx < 6)
+        .join('\n');
+}
 
-    appendSummary(summaryFile, body);
+function readOutcomesFromDir(dir) {
+    const resultsDir = existsSync(join(dir, 'mutants.out')) ? join(dir, 'mutants.out') : dir;
+    return {
+        caught: readNonEmptyLines(join(resultsDir, 'caught.txt')),
+        missed: readNonEmptyLines(join(resultsDir, 'missed.txt')),
+        timeout: readNonEmptyLines(join(resultsDir, 'timeout.txt')),
+        unviable: readNonEmptyLines(join(resultsDir, 'unviable.txt')),
+    };
+}
+
+function findResultDirs(rootDir, found = []) {
+    if (!existsSync(rootDir)) {
+        return found;
+    }
+    const entries = readdirSync(rootDir, { withFileTypes: true });
+    if (entries.some((entry) => entry.isFile() && outcomeFiles.includes(entry.name))) {
+        found.push(rootDir);
+        return found;
+    }
+    for (const entry of entries) {
+        if (entry.isDirectory() && entry.name !== 'mutants.out.old') {
+            findResultDirs(join(rootDir, entry.name), found);
+        }
+    }
+    return found;
+}
+
+function mergeReports(mergeRoot, outputDir, summaryFile, failOnMissed) {
+    const dirs = findResultDirs(resolve(repoRoot, mergeRoot)).sort();
+    if (dirs.length === 0) {
+        throw new Error(`No cargo-mutants result directories found under ${mergeRoot}`);
+    }
+    const sets = {
+        caught: new Set(),
+        missed: new Set(),
+        timeout: new Set(),
+        unviable: new Set(),
+    };
+    for (const dir of dirs) {
+        const current = readOutcomesFromDir(dir);
+        for (const key of Object.keys(sets)) {
+            for (const line of current[key]) {
+                sets[key].add(line);
+            }
+        }
+    }
+    const merged = {
+        caught: [...sets.caught],
+        missed: [...sets.missed],
+        timeout: [...sets.timeout],
+        unviable: [...sets.unviable],
+    };
+
+    mkdirSync(outputDir, { recursive: true });
+    for (const [key, lines] of Object.entries(merged)) {
+        writeFileSync(join(outputDir, `${key}.txt`), lines.length ? `${lines.join('\n')}\n` : '', 'utf8');
+    }
+
+    const failed = merged.missed.length > 0 || merged.timeout.length > 0;
+    const verdict = failed
+        ? `${dirs.length} shards merged (${merged.missed.length} missed, ${merged.timeout.length} timeout)`
+        : `${dirs.length} shards merged (all caught)`;
+    const markdown = buildSummaryMarkdown(merged, verdict, true);
+    writeFileSync(join(outputDir, 'summary.md'), `${markdown.trimEnd()}\n`, 'utf8');
+    console.log(markdown);
+    appendSummary(summaryFile, markdown);
+
+    if (failOnMissed && failed) {
+        process.exitCode = 2;
+    }
+}
+
+function parseShardSpec(raw) {
+    const match = raw.match(/^(\d+)\/(\d+)$/);
+    if (!match) {
+        throw new Error(`--shard must be formatted as k/N (e.g. 0/16), got: ${JSON.stringify(raw)}`);
+    }
+    const index = Number.parseInt(match[1], 10);
+    const total = Number.parseInt(match[2], 10);
+    if (total < 1 || index >= total) {
+        throw new Error(`--shard index must satisfy 0 <= k < N, got: ${raw}`);
+    }
+    return `${index}/${total}`;
 }
 
 function main() {
@@ -119,9 +285,14 @@ function main() {
             base: { type: 'string' },
             head: { type: 'string' },
             file: { type: 'string', multiple: true },
+            all: { type: 'boolean', default: false },
+            shard: { type: 'string' },
             jobs: { type: 'string' },
             output: { type: 'string', default: 'target/mutants' },
             list: { type: 'boolean', default: false },
+            'allow-missed': { type: 'boolean', default: false },
+            merge: { type: 'string' },
+            'fail-on-missed': { type: 'boolean', default: false },
             'summary-file': { type: 'string' },
             help: { type: 'boolean', short: 'h', default: false },
         },
@@ -129,6 +300,14 @@ function main() {
 
     if (values.help) {
         console.log(usage);
+        return;
+    }
+
+    const summaryFile = values['summary-file'] ?? process.env.GITHUB_STEP_SUMMARY;
+    const outputDir = resolve(repoRoot, values.output);
+
+    if (values.merge !== undefined) {
+        mergeReports(values.merge, outputDir, summaryFile, values['fail-on-missed']);
         return;
     }
 
@@ -146,22 +325,27 @@ function main() {
         }
     }
 
-    const summaryFile = values['summary-file'] ?? process.env.GITHUB_STEP_SUMMARY;
     const files = values.file ?? [];
-    const outputDir = resolve(repoRoot, values.output);
-    const scopeArgs = [];
+    if (values.all && files.length > 0) {
+        throw new Error('Specify either --all or --file, not both.');
+    }
 
+    const scopeArgs = [];
     if (files.length > 0) {
         for (const file of files) {
             scopeArgs.push('-f', file);
         }
-    } else {
+    } else if (!values.all) {
         const base = values.base ?? defaultBaseRef();
         const diff = buildDiff(base, values.head);
         const diffPath = join(repoRoot, 'target', 'mutants-diff.patch');
         mkdirSync(join(repoRoot, 'target'), { recursive: true });
         writeFileSync(diffPath, diff, 'utf8');
         scopeArgs.push('--in-diff', diffPath);
+    }
+
+    if (values.shard !== undefined) {
+        scopeArgs.push('--shard', parseShardSpec(values.shard));
     }
 
     if (values.list) {
@@ -188,10 +372,10 @@ function main() {
         throw new Error('Unexpected output from cargo mutants --list --json.');
     }
     if (mutants.length === 0) {
-        console.log('No mutants matched the target diff; skipping mutation run.');
+        console.log('No mutants matched the target scope; skipping mutation run.');
         appendSummary(
             summaryFile,
-            '### Mutation Testing\n\nNo Rust mutants matched the PR diff — skipped.',
+            '### Mutation Testing\n\nNo Rust mutants matched the target scope — skipped.',
         );
         return;
     }
@@ -215,8 +399,14 @@ function main() {
         throw runResult.error;
     }
     const status = runResult.status ?? 1;
-    writeRunSummary(summaryFile, outputDir, status);
-    process.exitCode = status;
+    const outcomes = readOutcomesFromDir(outputDir);
+    const verdict = status === 0 ? 'passed' : `exit ${status}`;
+    appendSummary(summaryFile, buildSummaryMarkdown(outcomes, verdict, false));
+    if (values['allow-missed'] && (status === 2 || status === 3)) {
+        process.exitCode = 0;
+    } else {
+        process.exitCode = status;
+    }
 }
 
 try {
