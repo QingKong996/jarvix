@@ -505,3 +505,99 @@ async fn apply_patch_tool_executes_and_reports_errors_through_core() {
         "hello jarvix\n"
     );
 }
+
+#[test]
+fn streaming_parser_context_eof_errors_and_multi_file_counts() {
+    let mut parser = StreamingPatchParser::default();
+    let patch = concat!(
+        "*** Begin Patch\n",
+        "*** Update File: demo.rs\n",
+        "@@ fn greet()\n",
+        " line1\n",
+        "-old\n",
+        "+new\n",
+        "*** End Patch",
+    );
+    let hunks = {
+        parser.push_delta(patch).unwrap();
+        parser.finish().unwrap()
+    };
+    let super::parser::Hunk::UpdateFile { chunks, .. } = &hunks[0] else {
+        panic!("expected UpdateFile");
+    };
+    assert_eq!(chunks[0].change_context.as_deref(), Some("fn greet()"));
+
+    for (bad, expected_substr, expected_line) in [
+        (
+            "*** Begin Patch\n*** Update File: a.txt\n@@\n*** End Patch",
+            "does not contain any lines",
+            Some(4),
+        ),
+        (
+            "*** Begin Patch\n*** Update File: a.txt\n@@\n*** End of File\n*** End Patch\n",
+            "does not contain any lines",
+            Some(4),
+        ),
+        (
+            "*** Begin Patch\n*** Update File: a.txt\n@@\n+ok\n*** End of File\nbad\n*** End Patch\n",
+            "Expected update hunk to start with a @@ context marker",
+            Some(6),
+        ),
+        (
+            "*** Begin Patch\n*** Update File: a.txt\n@@\n+ok\nbad\n*** End Patch\n",
+            "Expected update hunk to start with a @@ context marker",
+            Some(5),
+        ),
+        (
+            "*** Begin Patch\n*** Update File: a.txt\n@@\n@@\n+x\n*** End Patch\n",
+            "Unexpected line found in update hunk",
+            Some(4),
+        ),
+    ] {
+        let mut p = StreamingPatchParser::default();
+        let err = p.push_delta(bad).and_then(|_| p.finish()).unwrap_err();
+        match err {
+            super::parser::ParseError::InvalidHunkError {
+                message,
+                line_number,
+            } => {
+                assert!(
+                    message.contains(expected_substr),
+                    "expected {expected_substr:?} in {message:?}"
+                );
+                if let Some(expected_line) = expected_line {
+                    assert_eq!(line_number, expected_line, "bad={bad:?}");
+                }
+            }
+            other => panic!("expected InvalidHunkError for {bad:?}, got {other:?}"),
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    fs::write(
+        dir.path().join("keep.txt"),
+        "fn a()\nval = 1\nfn b()\nval = 1",
+    )
+    .unwrap();
+    fs::write(dir.path().join("drop.txt"), "bye\n").unwrap();
+    let multi = concat!(
+        "*** Begin Patch\n",
+        "*** Add File: added.txt\n",
+        "+hi\n",
+        "*** Update File: keep.txt\n",
+        "@@ fn b()\n",
+        "-val = 1\n",
+        "+val = 2\n",
+        " \n",
+        "*** Delete File: drop.txt\n",
+        "*** End Patch\n",
+    );
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let affected = apply_patch(multi, dir.path(), &mut out, &mut err).unwrap();
+    assert_eq!(affected.len(), 3);
+    assert_eq!(
+        fs::read_to_string(dir.path().join("keep.txt")).unwrap(),
+        "fn a()\nval = 1\nfn b()\nval = 2\n"
+    );
+}

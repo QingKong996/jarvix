@@ -17,6 +17,9 @@ fn writes_meta_header_on_first_line_and_appends_messages_lazily() {
     let mut session = store.create(workspace.path(), "deepseek::deepseek-flash");
 
     session.sync(&[]).unwrap();
+    session
+        .sync(&[Message::System(SystemMessage::text("pre-turn rule"))])
+        .unwrap();
     assert!(!session.path.exists());
 
     let first_turn = vec![
@@ -117,14 +120,35 @@ fn rejects_unknown_ambiguous_traversal_and_unsupported_version_sessions() {
         store.open_latest_for_workspace(empty_ws.path()),
         Err(SessionError::NoWorkspaceSessions)
     ));
-    assert!(matches!(
-        store.open("../escape"),
-        Err(SessionError::NotFound(_))
-    ));
-    assert!(matches!(
-        store.open("missing"),
-        Err(SessionError::NotFound(_))
-    ));
+    let outside = dir.path().parent().unwrap().join("escape-check.jsonl");
+    let nested = dir.path().join("sub");
+    fs::create_dir_all(&nested).unwrap();
+    let nested_file = nested.join("inside.jsonl");
+    let valid_meta = SessionMeta {
+        version: 1,
+        id: "inside".into(),
+        cwd: empty_ws.path().display().to_string(),
+        model: "m".into(),
+        created_at: "2026-12-11T00:00:00Z".into(),
+    };
+    let meta_line = format!("{}\n", serde_json::to_string(&valid_meta).unwrap());
+    fs::write(&outside, &meta_line).unwrap();
+    fs::write(&nested_file, &meta_line).unwrap();
+    for bad in [
+        "",
+        "   ",
+        "../escape-check",
+        "sub/inside",
+        "sub\\inside",
+        "..",
+        "missing",
+    ] {
+        assert!(
+            matches!(store.open(bad), Err(SessionError::NotFound(_))),
+            "expected NotFound for {bad:?}"
+        );
+    }
+    let _ = fs::remove_file(&outside);
 
     let meta_a = SessionMeta {
         version: 1,
@@ -263,4 +287,31 @@ fn compaction_checkpoint_appends_to_jsonl_preserves_preview_and_replays_cleanly(
     let summaries = store.list_for_workspace(ws.path()).unwrap();
     assert_eq!(summaries.len(), 1);
     assert_eq!(summaries[0].preview, "Original opening goal");
+
+    let mut compacted_only = store.create(ws.path(), "deepseek::deepseek-chat");
+    compacted_only
+        .record_compaction(
+            jarvix_core::CompactionKind::Summary,
+            &[
+                Message::System(SystemMessage::text(
+                    "<compaction_summary>\nSum\n</compaction_summary>",
+                )),
+                Message::User(UserMessage::text("   ")),
+                Message::User(UserMessage::text("  First   compacted\n   line  ")),
+            ],
+        )
+        .unwrap();
+    let all = store.list_for_workspace(ws.path()).unwrap();
+    let compact_summary = all
+        .iter()
+        .find(|item| item.id == compacted_only.id())
+        .unwrap();
+    assert_eq!(compact_summary.preview, "First compacted line");
+
+    let formatted = super::format_local_time(chrono::Utc::now());
+    assert_eq!(formatted.len(), 16);
+    assert_eq!(&formatted[4..5], "-");
+    assert_eq!(&formatted[7..8], "-");
+    assert_eq!(&formatted[10..11], " ");
+    assert_eq!(&formatted[13..14], ":");
 }

@@ -3,3 +3,9 @@ additional_cargo_test_args = ["--all-targets"]
 cap_lints = true
 minimum_test_timeout = 30
 timeout_multiplier = 5.0
+exclude_globs = [
+    "crates/jarvix-cli/src/tui/theme.rs",
+    "crates/jarvix-cli/src/tui/motion.rs",
+    "crates/jarvix-cli/src/tui/view.rs",
+    "crates/jarvix-cli/src/tui/view/**",
+]

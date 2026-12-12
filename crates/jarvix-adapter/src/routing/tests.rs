@@ -26,21 +26,34 @@ fn protocol_cycle_and_serde_aliases() {
         assert_eq!(current, expected);
     }
 
-    for (raw, expected) in [
-        ("\"auto\"", ProviderProtocol::Auto),
-        ("\"openai\"", ProviderProtocol::OpenAi),
-        ("\"open_ai\"", ProviderProtocol::OpenAi),
-        ("\"openai-compatible\"", ProviderProtocol::OpenAi),
-        ("\"openai_compatible\"", ProviderProtocol::OpenAi),
-        ("\"openai_responses\"", ProviderProtocol::OpenAiResponses),
-        ("\"open_ai_responses\"", ProviderProtocol::OpenAiResponses),
-        ("\"openai-responses\"", ProviderProtocol::OpenAiResponses),
-        ("\"anthropic\"", ProviderProtocol::Anthropic),
-        ("\"gemini\"", ProviderProtocol::Gemini),
+    for (raw, expected, canonical) in [
+        ("\"auto\"", ProviderProtocol::Auto, "auto"),
+        ("\"openai\"", ProviderProtocol::OpenAi, "openai"),
+        ("\"open_ai\"", ProviderProtocol::OpenAi, "openai"),
+        ("\"openai-compatible\"", ProviderProtocol::OpenAi, "openai"),
+        ("\"openai_compatible\"", ProviderProtocol::OpenAi, "openai"),
+        (
+            "\"openai_responses\"",
+            ProviderProtocol::OpenAiResponses,
+            "openai_responses",
+        ),
+        (
+            "\"open_ai_responses\"",
+            ProviderProtocol::OpenAiResponses,
+            "openai_responses",
+        ),
+        (
+            "\"openai-responses\"",
+            ProviderProtocol::OpenAiResponses,
+            "openai_responses",
+        ),
+        ("\"anthropic\"", ProviderProtocol::Anthropic, "anthropic"),
+        ("\"gemini\"", ProviderProtocol::Gemini, "gemini"),
     ] {
         let parsed: ProviderProtocol = serde_json::from_str(raw).unwrap();
         assert_eq!(parsed, expected);
-        assert_eq!(parsed.to_string(), parsed.as_str());
+        assert_eq!(parsed.as_str(), canonical);
+        assert_eq!(parsed.to_string(), canonical);
     }
 }
 
@@ -176,4 +189,78 @@ async fn router_hot_reloads_routes_normalizes_urls_and_maps_namespaces() {
 
     router.replace(Vec::new());
     assert!(router.get("relay").is_none());
+
+    router.replace([
+        ProviderRoute {
+            id: "anth-default".into(),
+            protocol: ProviderProtocol::Anthropic,
+            base_url: None,
+            api_key: None,
+            api_key_env: None,
+            env_fallbacks: Vec::new(),
+            headers: Vec::new(),
+        },
+        ProviderRoute {
+            id: "env-present".into(),
+            protocol: ProviderProtocol::OpenAi,
+            base_url: None,
+            api_key: None,
+            api_key_env: None,
+            env_fallbacks: vec!["JARVIX_NONEXISTENT_KEY_XYZ".into(), "PATH".into()],
+            headers: Vec::new(),
+        },
+    ]);
+    let (anth_default, _) = router
+        .resolve_target(&client, "anth-default::claude-sonnet-4")
+        .await
+        .unwrap();
+    assert_eq!(
+        anth_default.endpoint.base_url(),
+        "https://api.anthropic.com/v1/"
+    );
+    assert!(matches!(
+        anth_default.auth,
+        AuthData::FromEnv(ref name) if name == "ANTHROPIC_API_KEY"
+    ));
+
+    let (env_present, _) = router
+        .resolve_target(&client, "env-present::gpt-4o")
+        .await
+        .unwrap();
+    assert!(matches!(
+        env_present.auth,
+        AuthData::FromEnv(ref name) if name == "PATH"
+    ));
+
+    for (raw, expected) in [
+        ("openai", Some("openai")),
+        ("anthropic", Some("anthropic")),
+        ("deepseek", Some("deepseek")),
+        ("google", Some("gemini")),
+        ("gemini", Some("gemini")),
+        ("openrouter", Some("open_router")),
+        ("open_router", Some("open_router")),
+        ("groq", Some("groq")),
+        ("mistral", Some("mistral")),
+        ("xai", Some("xai")),
+        ("together", Some("together")),
+        ("togetherai", Some("together")),
+        ("fireworks", Some("fireworks")),
+        ("fireworks-ai", Some("fireworks")),
+        ("ollama", Some("ollama")),
+        ("moonshot", Some("moonshot")),
+        ("moonshotai", Some("moonshot")),
+        ("kimi", Some("kimi")),
+        ("zai", Some("zai")),
+        ("zhipuai", Some("zai")),
+        ("bigmodel", Some("bigmodel")),
+        ("aliyun", Some("aliyun")),
+        ("alibaba", Some("aliyun")),
+        ("baidu", Some("baidu")),
+        ("cohere", Some("cohere")),
+        ("nebius", Some("nebius")),
+        ("unknown-custom", None),
+    ] {
+        assert_eq!(super::genai_namespace_for(raw), expected, "provider={raw}");
+    }
 }

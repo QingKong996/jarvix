@@ -87,6 +87,28 @@ impl Drop for CompactGuard {
     }
 }
 
+struct ActiveTurnGuard {
+    state: Arc<Mutex<CoreState>>,
+    turn: Option<Arc<Turn>>,
+}
+
+impl ActiveTurnGuard {
+    fn disarm(&mut self) {
+        self.turn = None;
+    }
+}
+
+impl Drop for ActiveTurnGuard {
+    fn drop(&mut self) {
+        if let Some(turn) = self.turn.take() {
+            if let Ok(mut state) = self.state.lock() {
+                state.active_turn = None;
+            }
+            turn.finish(TurnExitReason::Failed("turn aborted unexpectedly".into()));
+        }
+    }
+}
+
 impl Core {
     pub fn new(adapter: impl ModelAdapter + 'static) -> Self {
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
@@ -288,6 +310,10 @@ impl Core {
         let tools = Arc::clone(&self.tools);
         let state = Arc::clone(&self.state);
         runtime.spawn(async move {
+            let mut turn_guard = ActiveTurnGuard {
+                state: Arc::clone(&state),
+                turn: Some(Arc::clone(&turn)),
+            };
             let drain_state = Arc::clone(&state);
             let outcome = turn
                 .run(adapter.as_ref(), &tools, turn_run, move || {
@@ -359,6 +385,7 @@ impl Core {
                 state.last_usage_history_len = state.history.len();
             }
             state.active_turn = None;
+            turn_guard.disarm();
             turn.finish(reason);
         });
 
