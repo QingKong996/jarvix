@@ -1,5 +1,7 @@
 # Rust build output
 /target/
+/mutants.out/
+/mutants.out.old/
 
 # code coverage
 coverage
