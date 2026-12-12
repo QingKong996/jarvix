@@ -1,0 +1,137 @@
+name: Full Mutation Audit
+
+on:
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: Number of parallel mutation shards
+        type: choice
+        default: '16'
+        options:
+          - '4'
+          - '8'
+          - '12'
+          - '16'
+      fail_on_missed:
+        description: Fail the summary job if any mutant escapes or times out
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan Shards
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - name: Build shard matrix
+        id: plan
+        env:
+          SHARDS: ${{ inputs.shards }}
+        run: |
+          node -e '
+            const n = Number.parseInt(process.env.SHARDS || "16", 10);
+            const list = Array.from({ length: n }, (_, i) => i);
+            const fs = require("node:fs");
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `shards=${n}\nmatrix=${JSON.stringify(list)}\n`);
+          '
+
+  shard:
+    name: Shard ${{ matrix.shard }}/${{ needs.plan.outputs.shards }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      RUSTUP_TOOLCHAIN: 1.94.0
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install mutation testing tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants,nextest
+
+      - name: Run shard mutation testing
+        env:
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ needs.plan.outputs.shards }}
+        run: node scripts/mutate.mjs --all --shard "$SHARD_INDEX/$SHARD_TOTAL" --jobs 2 --allow-missed
+
+      - name: Upload shard results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-shard-${{ matrix.shard }}
+          path: |
+            target/mutants/**/caught.txt
+            target/mutants/**/missed.txt
+            target/mutants/**/timeout.txt
+            target/mutants/**/unviable.txt
+            target/mutants/**/outcomes.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  report:
+    name: Merge Report
+    needs: [plan, shard]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Download shard artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: mutants-shard-*
+          path: target/mutants-shards
+
+      - name: Merge shard reports
+        env:
+          FAIL_ON_MISSED: ${{ inputs.fail_on_missed }}
+        run: |
+          args=(scripts/mutate.mjs --merge target/mutants-shards --output target/mutants-merged)
+          if [ "$FAIL_ON_MISSED" = "true" ]; then
+            args+=(--fail-on-missed)
+          fi
+          node "${args[@]}"
+
+      - name: Upload merged report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-full-report
+          path: target/mutants-merged
+          retention-days: 14
+
+      - name: Verify all shards succeeded
+        if: needs.shard.result != 'success'
+        run: |
+          echo "One or more shard jobs failed (status: ${{ needs.shard.result }})." >&2
+          exit 1
