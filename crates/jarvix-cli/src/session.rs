@@ -9,7 +9,7 @@ use std::{
 };
 
 use chrono::{DateTime, Local, SecondsFormat, Utc};
-use jarvix_core::{Message, UserContent};
+use jarvix_core::{CompactionKind, Message, UserContent};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracing::warn;
@@ -19,6 +19,26 @@ const SESSION_VERSION: u32 = 1;
 const SESSIONS_SUBDIR: &str = "sessions";
 const JARVIX_DIR: &str = ".jarvix";
 const JARVIX_HOME_ENV: &str = "JARVIX_HOME";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CompactionTag {
+    Compaction,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CompactionRecord {
+    role: CompactionTag,
+    kind: CompactionKind,
+    messages: Vec<Message>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum SessionRecord {
+    Compaction(CompactionRecord),
+    Message(Message),
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SessionMeta {
@@ -69,6 +89,7 @@ pub(crate) struct Session {
     path: PathBuf,
     header_written: bool,
     persisted_len: usize,
+    pending_compaction: Option<CompactionKind>,
 }
 
 impl SessionStore {
@@ -101,6 +122,7 @@ impl SessionStore {
             path,
             header_written: false,
             persisted_len: 0,
+            pending_compaction: None,
         }
     }
 
@@ -112,7 +134,7 @@ impl SessionStore {
 
         let exact = self.dir.join(format!("{query}.jsonl"));
         if exact.is_file() {
-            return read_session_file(&exact);
+            return read_session_file(&exact).map(|(session, messages, _)| (session, messages));
         }
 
         if !self.dir.exists() {
@@ -136,7 +158,7 @@ impl SessionStore {
 
         match matches.as_slice() {
             [] => Err(SessionError::NotFound(query.to_owned())),
-            [path] => read_session_file(path),
+            [path] => read_session_file(path).map(|(session, messages, _)| (session, messages)),
             _ => Err(SessionError::AmbiguousId(query.to_owned())),
         }
     }
@@ -167,11 +189,16 @@ impl SessionStore {
                 continue;
             }
             match read_session_file(&path) {
-                Ok((session, messages)) => {
+                Ok((session, messages, initial_preview)) => {
                     if workspace_key(Path::new(&session.meta.cwd)) != target {
                         continue;
                     }
-                    summaries.push(summarize(&session.meta, &messages, &path));
+                    summaries.push(summarize(
+                        &session.meta,
+                        &messages,
+                        initial_preview.as_deref(),
+                        &path,
+                    ));
                 }
                 Err(error) => {
                     warn!("skipping unreadable session {}: {error}", path.display());
@@ -199,7 +226,16 @@ impl Session {
         &self.meta.model
     }
 
+    pub(crate) fn mark_compacted(&mut self, kind: CompactionKind) {
+        if self.pending_compaction != Some(CompactionKind::Summary) {
+            self.pending_compaction = Some(kind);
+        }
+    }
+
     pub(crate) fn sync(&mut self, history: &[Message]) -> Result<(), SessionError> {
+        if let Some(kind) = self.pending_compaction.take() {
+            return self.record_compaction(kind, history);
+        }
         if history.len() <= self.persisted_len {
             return Ok(());
         }
@@ -235,6 +271,43 @@ impl Session {
         self.persisted_len = history.len();
         Ok(())
     }
+
+    pub(crate) fn record_compaction(
+        &mut self,
+        kind: CompactionKind,
+        history: &[Message],
+    ) -> Result<(), SessionError> {
+        if history.is_empty() {
+            return Ok(());
+        }
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut buffer = String::new();
+        if !self.header_written {
+            buffer.push_str(&serde_json::to_string(&self.meta)?);
+            buffer.push('\n');
+        }
+        let record = CompactionRecord {
+            role: CompactionTag::Compaction,
+            kind,
+            messages: history.to_vec(),
+        };
+        buffer.push_str(&serde_json::to_string(&record)?);
+        buffer.push('\n');
+
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)?;
+        file.write_all(buffer.as_bytes())?;
+        file.flush()?;
+
+        self.header_written = true;
+        self.persisted_len = history.len();
+        self.pending_compaction = None;
+        Ok(())
+    }
 }
 
 pub(crate) fn short_id(id: &str) -> &str {
@@ -251,7 +324,7 @@ pub(crate) fn format_local_time(dt: DateTime<Utc>) -> String {
         .to_string()
 }
 
-fn read_session_file(path: &Path) -> Result<(Session, Vec<Message>), SessionError> {
+fn read_session_file(path: &Path) -> Result<(Session, Vec<Message>, Option<String>), SessionError> {
     let file = File::open(path)?;
     let mut lines = BufReader::new(file).lines();
     let header_line = lines
@@ -271,17 +344,42 @@ fn read_session_file(path: &Path) -> Result<(Session, Vec<Message>), SessionErro
     }
 
     let mut messages = Vec::new();
+    let mut initial_preview: Option<String> = None;
     for (index, line) in lines.enumerate() {
         let line = line?;
         if line.trim().is_empty() {
             continue;
         }
-        let message: Message =
+        let record: SessionRecord =
             serde_json::from_str(&line).map_err(|error| SessionError::InvalidFile {
                 path: path.to_path_buf(),
                 reason: format!("invalid message at line {}: {error}", index + 2),
             })?;
-        messages.push(message);
+        match record {
+            SessionRecord::Compaction(compaction) => {
+                if initial_preview.is_none() {
+                    initial_preview = compaction.messages.iter().find_map(|msg| match msg {
+                        Message::User(user) => {
+                            let text = first_line_preview(user);
+                            (!text.is_empty()).then_some(text)
+                        }
+                        _ => None,
+                    });
+                }
+                messages = compaction.messages;
+            }
+            SessionRecord::Message(message) => {
+                if initial_preview.is_none()
+                    && let Message::User(user) = &message
+                {
+                    let text = first_line_preview(user);
+                    if !text.is_empty() {
+                        initial_preview = Some(text);
+                    }
+                }
+                messages.push(message);
+            }
+        }
     }
 
     let session = Session {
@@ -289,11 +387,17 @@ fn read_session_file(path: &Path) -> Result<(Session, Vec<Message>), SessionErro
         path: path.to_path_buf(),
         header_written: true,
         persisted_len: messages.len(),
+        pending_compaction: None,
     };
-    Ok((session, messages))
+    Ok((session, messages, initial_preview))
 }
 
-fn summarize(meta: &SessionMeta, messages: &[Message], path: &Path) -> SessionSummary {
+fn summarize(
+    meta: &SessionMeta,
+    messages: &[Message],
+    initial_preview: Option<&str>,
+    path: &Path,
+) -> SessionSummary {
     let created = DateTime::parse_from_rfc3339(&meta.created_at)
         .map(|dt| dt.with_timezone(&Utc))
         .unwrap_or(DateTime::UNIX_EPOCH);
@@ -303,7 +407,7 @@ fn summarize(meta: &SessionMeta, messages: &[Message], path: &Path) -> SessionSu
         .unwrap_or(created);
 
     let mut turns = 0;
-    let mut preview = String::new();
+    let mut preview = initial_preview.unwrap_or_default().to_owned();
     for message in messages {
         if let Message::User(user) = message {
             turns += 1;

@@ -6,9 +6,14 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    compact::{
+        CompactionConfig, CompactionKind, CompactionOutcome, assemble_compacted_history,
+        collect_pinned_systems, estimate_message_tokens, estimate_tokens, generate_summary,
+        prune_tool_outputs, split_between_turns, split_mid_turn,
+    },
     model::{
         AssistantMessage, Message, ModelAdapter, ModelEvent, ModelOptions, ModelRequest,
-        SystemMessage, ToolCallContent, ToolResultMessage,
+        SystemMessage, TokenUsage, ToolCallContent, ToolResultMessage,
     },
     tool::{Tool, ToolContext, ToolDefinition, ToolExecution},
 };
@@ -21,6 +26,7 @@ pub struct TurnRequest {
     pub model: String,
     pub prompt: String,
     pub options: ModelOptions,
+    pub compaction: Option<CompactionConfig>,
 }
 
 impl TurnRequest {
@@ -29,11 +35,17 @@ impl TurnRequest {
             model: model.into(),
             prompt: prompt.into(),
             options: ModelOptions::default(),
+            compaction: None,
         }
     }
 
     pub fn with_options(mut self, options: ModelOptions) -> Self {
         self.options = options;
+        self
+    }
+
+    pub fn with_compaction(mut self, compaction: CompactionConfig) -> Self {
+        self.compaction = Some(compaction);
         self
     }
 }
@@ -64,6 +76,8 @@ pub enum TurnEventKind {
         summary: String,
         is_error: bool,
     },
+    Usage(TokenUsage),
+    Compacted(CompactionOutcome),
     Exited(TurnExitReason),
 }
 
@@ -76,9 +90,19 @@ pub struct TurnEvent {
 pub(crate) struct TurnRun {
     pub(crate) model: String,
     pub(crate) options: ModelOptions,
+    pub(crate) compaction: Option<CompactionConfig>,
+    pub(crate) known_tokens_before_turn: Option<u64>,
     pub(crate) system: Option<String>,
     pub(crate) history: Vec<Message>,
     pub(crate) user_message: Message,
+}
+
+pub(crate) struct TurnOutcome {
+    pub(crate) reason: TurnExitReason,
+    pub(crate) replaced_history: Option<Vec<Message>>,
+    pub(crate) user_in_base: bool,
+    pub(crate) committed: Vec<Message>,
+    pub(crate) last_usage: Option<TokenUsage>,
 }
 
 pub(crate) struct Turn {
@@ -106,53 +130,301 @@ impl Turn {
         tools: &[Arc<dyn Tool>],
         run: TurnRun,
         mut drain_pending_systems: impl FnMut() -> Vec<SystemMessage>,
-    ) -> (TurnExitReason, Vec<Message>) {
+    ) -> TurnOutcome {
         let TurnRun {
             model,
             options,
+            compaction,
+            known_tokens_before_turn,
             system,
             mut history,
             user_message,
         } = run;
-        history.push(user_message.clone());
 
         let definitions: Vec<ToolDefinition> = tools.iter().map(|tool| tool.definition()).collect();
         let mut committed = Vec::new();
         let mut user_committed = false;
+        let mut history_replaced = false;
+        let mut user_in_base = false;
         let mut unrecorded_systems = Vec::new();
+        let mut last_usage: Option<TokenUsage> = None;
+        let mut known_input_tokens = known_tokens_before_turn;
+        let mut delta_since_usage = estimate_message_tokens(&user_message);
+
+        let build_request_messages = |prior: &[Message],
+                                      committed: &[Message],
+                                      unrecorded: &[Message],
+                                      user_committed: bool|
+         -> Vec<Message> {
+            let mut out = Vec::with_capacity(prior.len() + committed.len() + unrecorded.len() + 1);
+            out.extend(prior.iter().cloned());
+            if user_committed {
+                out.extend(committed.iter().cloned());
+            } else {
+                out.push(user_message.clone());
+            }
+            out.extend(unrecorded.iter().cloned());
+            out
+        };
+
+        let make_outcome =
+            |reason: TurnExitReason,
+             history: Vec<Message>,
+             history_replaced: bool,
+             user_in_base: bool,
+             committed: Vec<Message>,
+             last_usage: Option<TokenUsage>| TurnOutcome {
+                reason,
+                replaced_history: history_replaced.then_some(history),
+                user_in_base,
+                committed,
+                last_usage,
+            };
 
         loop {
             if self.cancellation.is_cancelled() {
                 committed.append(&mut unrecorded_systems);
-                return (TurnExitReason::Cancelled, committed);
+                return make_outcome(
+                    TurnExitReason::Cancelled,
+                    history,
+                    history_replaced,
+                    user_in_base,
+                    committed,
+                    last_usage,
+                );
             }
 
             for injected in drain_pending_systems() {
                 let message = Message::System(injected);
-                history.push(message.clone());
+                delta_since_usage =
+                    delta_since_usage.saturating_add(estimate_message_tokens(&message));
                 unrecorded_systems.push(message);
+            }
+
+            let mut request_messages =
+                build_request_messages(&history, &committed, &unrecorded_systems, user_committed);
+
+            if let Some(thresholds) = compaction.and_then(|cfg| cfg.thresholds()) {
+                let est_now = estimate_tokens(system.as_deref(), &request_messages);
+                let mut current_tokens = known_input_tokens
+                    .map_or(est_now, |base| base.saturating_add(delta_since_usage));
+
+                if current_tokens >= thresholds.prune_at {
+                    let prior_len = history.len();
+                    let mut work = Vec::with_capacity(prior_len + committed.len());
+                    work.append(&mut history);
+                    work.append(&mut committed);
+                    let pruned = prune_tool_outputs(&mut work);
+                    committed = work.split_off(prior_len);
+                    history = work;
+                    if pruned > 0 {
+                        history_replaced = true;
+                        request_messages = build_request_messages(
+                            &history,
+                            &committed,
+                            &unrecorded_systems,
+                            user_committed,
+                        );
+                        let after_est = estimate_tokens(system.as_deref(), &request_messages);
+                        let saved = est_now.saturating_sub(after_est);
+                        let after_tokens = current_tokens.saturating_sub(saved);
+                        self.emit(TurnEventKind::Compacted(CompactionOutcome {
+                            kind: CompactionKind::Prune,
+                            before_tokens: current_tokens,
+                            after_tokens,
+                        }));
+                        current_tokens = after_tokens;
+                        known_input_tokens = None;
+                        delta_since_usage = 0;
+                        last_usage = None;
+                    }
+                }
+
+                if current_tokens >= thresholds.summary_at {
+                    let before_tokens = current_tokens;
+                    if !user_committed {
+                        if !history.is_empty() {
+                            let split = split_between_turns(&history, thresholds.tail_budget);
+                            if !split.to_summarize.is_empty() {
+                                let pinned = collect_pinned_systems(&history);
+                                let summary = tokio::select! {
+                                    biased;
+                                    _ = self.cancellation.cancelled() => {
+                                        committed.append(&mut unrecorded_systems);
+                                        return make_outcome(
+                                            TurnExitReason::Cancelled,
+                                            history,
+                                            history_replaced,
+                                            user_in_base,
+                                            committed,
+                                            last_usage,
+                                        );
+                                    }
+                                    res = generate_summary(
+                                        adapter,
+                                        &model,
+                                        &options,
+                                        &split.to_summarize,
+                                        None,
+                                    ) => res,
+                                };
+                                match summary {
+                                    Ok(text) => {
+                                        history =
+                                            assemble_compacted_history(pinned, &text, split.tail);
+                                        history_replaced = true;
+                                        request_messages = build_request_messages(
+                                            &history,
+                                            &committed,
+                                            &unrecorded_systems,
+                                            user_committed,
+                                        );
+                                        let after_tokens =
+                                            estimate_tokens(system.as_deref(), &request_messages);
+                                        known_input_tokens = None;
+                                        delta_since_usage = 0;
+                                        last_usage = None;
+                                        self.emit(TurnEventKind::Compacted(CompactionOutcome {
+                                            kind: CompactionKind::Summary,
+                                            before_tokens,
+                                            after_tokens,
+                                        }));
+                                    }
+                                    Err(error) => {
+                                        committed.append(&mut unrecorded_systems);
+                                        return make_outcome(
+                                            TurnExitReason::Failed(error),
+                                            history,
+                                            history_replaced,
+                                            user_in_base,
+                                            committed,
+                                            last_usage,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        let mut all_msgs = Vec::with_capacity(
+                            history.len() + committed.len() + unrecorded_systems.len(),
+                        );
+                        all_msgs.extend(history.iter().cloned());
+                        all_msgs.extend(committed.iter().cloned());
+                        all_msgs.extend(unrecorded_systems.iter().cloned());
+                        if let Some(last_user_idx) = all_msgs
+                            .iter()
+                            .rposition(|message| matches!(message, Message::User(_)))
+                        {
+                            let split = split_mid_turn(
+                                &all_msgs[..last_user_idx],
+                                &all_msgs[last_user_idx..],
+                                thresholds.tail_budget,
+                            );
+                            if !split.to_summarize.is_empty() {
+                                let pinned = collect_pinned_systems(&all_msgs);
+                                let summary = tokio::select! {
+                                    biased;
+                                    _ = self.cancellation.cancelled() => {
+                                        committed.append(&mut unrecorded_systems);
+                                        return make_outcome(
+                                            TurnExitReason::Cancelled,
+                                            history,
+                                            history_replaced,
+                                            user_in_base,
+                                            committed,
+                                            last_usage,
+                                        );
+                                    }
+                                    res = generate_summary(
+                                        adapter,
+                                        &model,
+                                        &options,
+                                        &split.to_summarize,
+                                        None,
+                                    ) => res,
+                                };
+                                match summary {
+                                    Ok(text) => {
+                                        history =
+                                            assemble_compacted_history(pinned, &text, split.tail);
+                                        committed.clear();
+                                        unrecorded_systems.clear();
+                                        history_replaced = true;
+                                        user_in_base = true;
+                                        request_messages = build_request_messages(
+                                            &history,
+                                            &committed,
+                                            &unrecorded_systems,
+                                            user_committed,
+                                        );
+                                        let after_tokens =
+                                            estimate_tokens(system.as_deref(), &request_messages);
+                                        known_input_tokens = None;
+                                        delta_since_usage = 0;
+                                        last_usage = None;
+                                        self.emit(TurnEventKind::Compacted(CompactionOutcome {
+                                            kind: CompactionKind::Summary,
+                                            before_tokens,
+                                            after_tokens,
+                                        }));
+                                    }
+                                    Err(error) => {
+                                        committed.append(&mut unrecorded_systems);
+                                        return make_outcome(
+                                            TurnExitReason::Failed(error),
+                                            history,
+                                            history_replaced,
+                                            user_in_base,
+                                            committed,
+                                            last_usage,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             let request = ModelRequest {
                 model: model.clone(),
                 options: options.clone(),
                 system: system.clone(),
-                messages: history.clone(),
+                messages: request_messages,
                 tools: definitions.clone(),
             };
-            let (reason, assistant) = tokio::select! {
+            let (reason, assistant, step_usage) = tokio::select! {
                 biased;
-                _ = self.cancellation.cancelled() => (TurnExitReason::Cancelled, None),
+                _ = self.cancellation.cancelled() => (TurnExitReason::Cancelled, None, None),
                 outcome = self.consume_model_stream(adapter, request) => outcome,
             };
+            if let Some(usage) = step_usage {
+                last_usage = Some(usage);
+                known_input_tokens = Some(usage.input_tokens.saturating_add(usage.output_tokens));
+                delta_since_usage = 0;
+            }
 
             let Some(assistant) = assistant else {
                 committed.append(&mut unrecorded_systems);
-                return (reason, committed);
+                return make_outcome(
+                    reason,
+                    history,
+                    history_replaced,
+                    user_in_base,
+                    committed,
+                    last_usage,
+                );
             };
             if reason != TurnExitReason::Completed {
                 committed.append(&mut unrecorded_systems);
-                return (reason, committed);
+                return make_outcome(
+                    reason,
+                    history,
+                    history_replaced,
+                    user_in_base,
+                    committed,
+                    last_usage,
+                );
             }
 
             if !assistant.has_tool_calls() {
@@ -165,7 +437,14 @@ impl Turn {
                 } else {
                     committed.append(&mut unrecorded_systems);
                 }
-                return (TurnExitReason::Completed, committed);
+                return make_outcome(
+                    TurnExitReason::Completed,
+                    history,
+                    history_replaced,
+                    user_in_base,
+                    committed,
+                    last_usage,
+                );
             }
 
             let calls: Vec<ToolCallContent> = assistant.tool_calls().cloned().collect();
@@ -173,18 +452,39 @@ impl Turn {
             for call in calls {
                 if self.cancellation.is_cancelled() {
                     committed.append(&mut unrecorded_systems);
-                    return (TurnExitReason::Cancelled, committed);
+                    return make_outcome(
+                        TurnExitReason::Cancelled,
+                        history,
+                        history_replaced,
+                        user_in_base,
+                        committed,
+                        last_usage,
+                    );
                 }
                 let Some(result) = self.execute_tool_call(tools, &call).await else {
                     committed.append(&mut unrecorded_systems);
-                    return (TurnExitReason::Cancelled, committed);
+                    return make_outcome(
+                        TurnExitReason::Cancelled,
+                        history,
+                        history_replaced,
+                        user_in_base,
+                        committed,
+                        last_usage,
+                    );
                 };
                 results.push(Message::ToolResult(result));
             }
 
             if self.cancellation.is_cancelled() {
                 committed.append(&mut unrecorded_systems);
-                return (TurnExitReason::Cancelled, committed);
+                return make_outcome(
+                    TurnExitReason::Cancelled,
+                    history,
+                    history_replaced,
+                    user_in_base,
+                    committed,
+                    last_usage,
+                );
             }
 
             let assistant_message = Message::Assistant(assistant);
@@ -193,10 +493,12 @@ impl Turn {
                 user_committed = true;
             }
             committed.append(&mut unrecorded_systems);
-            committed.push(assistant_message.clone());
-            committed.extend(results.iter().cloned());
-            history.push(assistant_message);
-            history.extend(results);
+            committed.push(assistant_message);
+            for result in &results {
+                delta_since_usage =
+                    delta_since_usage.saturating_add(estimate_message_tokens(result));
+            }
+            committed.extend(results);
         }
     }
 
@@ -269,11 +571,12 @@ impl Turn {
         &self,
         adapter: &dyn ModelAdapter,
         request: ModelRequest,
-    ) -> (TurnExitReason, Option<AssistantMessage>) {
+    ) -> (TurnExitReason, Option<AssistantMessage>, Option<TokenUsage>) {
         let mut events = adapter.stream(request);
+        let mut usage = None;
         while let Some(event) = events.next().await {
             if self.cancellation.is_cancelled() {
-                return (TurnExitReason::Cancelled, None);
+                return (TurnExitReason::Cancelled, None, usage);
             }
             match event {
                 Ok(ModelEvent::ThinkingDelta(delta)) if !delta.is_empty() => {
@@ -283,16 +586,21 @@ impl Turn {
                     self.emit(TurnEventKind::TextDelta(delta));
                 }
                 Ok(ModelEvent::ThinkingDelta(_) | ModelEvent::TextDelta(_)) => {}
-                Ok(ModelEvent::Completed(message)) => {
-                    return (TurnExitReason::Completed, Some(message));
+                Ok(ModelEvent::Usage(reported)) => {
+                    usage = Some(reported);
+                    self.emit(TurnEventKind::Usage(reported));
                 }
-                Err(error) => return (TurnExitReason::Failed(error.to_string()), None),
+                Ok(ModelEvent::Completed(message)) => {
+                    return (TurnExitReason::Completed, Some(message), usage);
+                }
+                Err(error) => return (TurnExitReason::Failed(error.to_string()), None, usage),
             }
         }
 
         (
             TurnExitReason::Failed("model stream closed unexpectedly".into()),
             None,
+            usage,
         )
     }
 

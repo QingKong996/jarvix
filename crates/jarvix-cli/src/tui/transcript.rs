@@ -530,11 +530,13 @@ fn transcript_blocks<'a>(
         });
     };
     for (exchange, entry) in exchanges.iter().enumerate() {
-        push(
-            exchange,
-            BlockSlot::Prompt,
-            BlockContent::Prompt(&entry.prompt),
-        );
+        if !entry.prompt.is_empty() {
+            push(
+                exchange,
+                BlockSlot::Prompt,
+                BlockContent::Prompt(&entry.prompt),
+            );
+        }
         for (index, item) in entry.items.iter().enumerate() {
             match item {
                 ExchangeItem::Thinking(text) if !text.is_empty() => {
@@ -554,7 +556,10 @@ fn transcript_blocks<'a>(
                         BlockContent::ToolCard(card),
                     );
                 }
-                ExchangeItem::Thinking(_) | ExchangeItem::Reply(_) => {}
+                ExchangeItem::Notice(text) if !text.is_empty() => {
+                    push(exchange, BlockSlot::Item(index), BlockContent::Notice(text));
+                }
+                ExchangeItem::Thinking(_) | ExchangeItem::Reply(_) | ExchangeItem::Notice(_) => {}
             }
         }
         if entry.skipped_output {

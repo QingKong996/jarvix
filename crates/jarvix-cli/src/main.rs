@@ -167,9 +167,12 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
                 .with_tool(ApplyPatchTool::from_current_dir());
             if let Some(prompt) = prompt {
                 let options = models.model_options(&model, reasoning_effort);
+                let compaction = models.compaction_config(&model);
                 let exit = run_prompt(
                     &core,
-                    TurnRequest::new(model, prompt).with_options(options),
+                    TurnRequest::new(model, prompt)
+                        .with_options(options)
+                        .with_compaction(compaction),
                     &mut agents,
                     &mut skills,
                 )
@@ -287,7 +290,7 @@ async fn run_prompt_with_io(
                     answer.write(&format!("[{summary}]\n"))?;
                 }
                 TurnEventKind::Exited(reason) => break reason,
-                TurnEventKind::Started => {}
+                TurnEventKind::Started | TurnEventKind::Usage(_) | TurnEventKind::Compacted(_) => {}
             },
             Ok(_) => {}
             Err(RecvError::Lagged(_)) => return Err("core event stream lagged".into()),

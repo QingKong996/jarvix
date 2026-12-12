@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use std::{
     io::{self, Read, Write},
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
@@ -188,6 +190,16 @@ pub fn sse_reply(text: &str) -> String {
     )
 }
 
+pub fn sse_reply_with_usage(text: &str, prompt_tokens: u64, completion_tokens: u64) -> String {
+    let escaped = serde_json::to_string(text).unwrap();
+    let total_tokens = prompt_tokens + completion_tokens;
+    format!(
+        "data: {{\"choices\":[{{\"delta\":{{\"content\":{escaped}}}}}]}}\n\n\
+         data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":{prompt_tokens},\"completion_tokens\":{completion_tokens},\"total_tokens\":{total_tokens}}}}}\n\n\
+         data: [DONE]\n\n"
+    )
+}
+
 pub struct PtySession {
     _master: Box<dyn portable_pty::MasterPty + Send>,
     child: Box<dyn portable_pty::Child + Send + Sync>,
@@ -203,6 +215,17 @@ impl PtySession {
         socks_url: Option<&str>,
         deepseek_key: Option<&str>,
     ) -> Self {
+        Self::spawn_with_args(cwd, home, models_dev_url, socks_url, deepseek_key, &[])
+    }
+
+    pub fn spawn_with_args(
+        cwd: &Path,
+        home: &Path,
+        models_dev_url: &str,
+        socks_url: Option<&str>,
+        deepseek_key: Option<&str>,
+        args: &[&str],
+    ) -> Self {
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -213,8 +236,10 @@ impl PtySession {
             })
             .unwrap();
         let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_jarvix"));
+        cmd.args(args);
         cmd.cwd(cwd);
         cmd.env("JARVIX_HOME", home);
+        cmd.env("AGENTS_HOME", home.join("agents"));
         cmd.env("JARVIX_MODELS_DEV_URL", models_dev_url);
         for key in [
             "DEEPSEEK_API_KEY",

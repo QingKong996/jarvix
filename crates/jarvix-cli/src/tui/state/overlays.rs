@@ -1,5 +1,6 @@
 use jarvix_core::{
     AssistantContent, Message, TURN_CANCELLED_NOTICE, TextContent, TurnExitReason, UserContent,
+    is_compaction_summary,
 };
 
 use super::{Exchange, ExchangeItem, KeyAction, ToolCard, ToolCardStatus};
@@ -8,7 +9,8 @@ use crate::{
     skills::{SkillEntry, is_dollar_blocker, is_skill_name_char},
 };
 
-const BUILTIN_SLASH_COMMANDS: [(&str, &str); 4] = [
+const BUILTIN_SLASH_COMMANDS: [(&str, &str); 5] = [
+    ("/compact", "Compact conversation history"),
     ("/models", "Switch model and reasoning effort"),
     ("/provider", "Configure providers and sync models"),
     ("/sessions", "Resume workspace sessions"),
@@ -132,6 +134,14 @@ pub(super) fn detect_completion(
 
 pub(super) fn resolve_slash_command(prompt: &str) -> Option<KeyAction> {
     let trimmed = prompt.trim();
+    if trimmed == "/compact" {
+        return Some(KeyAction::Compact(None));
+    }
+    if let Some(focus) = trimmed.strip_prefix("/compact ").map(str::trim) {
+        return Some(KeyAction::Compact(
+            (!focus.is_empty()).then(|| focus.to_owned()),
+        ));
+    }
     if trimmed == "/models" {
         return Some(KeyAction::OpenModels);
     }
@@ -161,6 +171,18 @@ pub(super) fn exchanges_from_history(history: &[Message]) -> Vec<Exchange> {
                     && let Some(exchange) = exchanges.last_mut()
                 {
                     exchange.exit = Some(TurnExitReason::Cancelled);
+                } else if is_compaction_summary(&system.text) {
+                    let note = ExchangeItem::Notice("· Earlier context compacted".into());
+                    if let Some(exchange) = exchanges.last_mut() {
+                        exchange.items.push(note);
+                    } else {
+                        exchanges.push(Exchange {
+                            prompt: String::new(),
+                            items: vec![note],
+                            exit: None,
+                            skipped_output: false,
+                        });
+                    }
                 }
             }
             Message::User(user) => {

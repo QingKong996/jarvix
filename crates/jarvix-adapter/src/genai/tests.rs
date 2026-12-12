@@ -608,7 +608,7 @@ async fn routes_custom_provider_with_reasoning_effort_max_tokens_and_headers() {
     let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
     let sse = concat!(
         "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n",
-        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":320,\"completion_tokens\":45,\"total_tokens\":365}}\n\n",
         "data: [DONE]\n\n",
     );
     let server = thread::spawn(move || serve_sse(&listener, sse));
@@ -631,10 +631,16 @@ async fn routes_custom_provider_with_reasoning_effort_max_tokens_and_headers() {
             }),
         )
         .unwrap();
+    let mut seen_usage = None;
     loop {
         let event = events.recv().await.unwrap();
-        if event.turn_id == turn_id && matches!(event.kind, TurnEventKind::Exited(_)) {
-            break;
+        if event.turn_id == turn_id {
+            if let TurnEventKind::Usage(usage) = event.kind {
+                seen_usage = Some(usage);
+            }
+            if matches!(event.kind, TurnEventKind::Exited(_)) {
+                break;
+            }
         }
     }
 
@@ -642,6 +648,16 @@ async fn routes_custom_provider_with_reasoning_effort_max_tokens_and_headers() {
     assert_eq!(request["model"], "relay-reasoner");
     assert_eq!(request["reasoning_effort"], "high");
     assert_eq!(request["max_tokens"], 2048);
+    assert_eq!(
+        seen_usage,
+        Some(jarvix_core::TokenUsage {
+            input_tokens: 320,
+            output_tokens: 45,
+            total_tokens: 365,
+            cached_tokens: None,
+        }),
+    );
+    assert_eq!(core.last_usage(), seen_usage);
 }
 
 #[tokio::test]
@@ -849,6 +865,7 @@ proptest! {
             match event {
                 ModelEvent::ThinkingDelta(delta) => reassembled.push_str(&delta),
                 ModelEvent::Completed(message) => completed = Some(message),
+                ModelEvent::Usage(_) => {}
                 ModelEvent::TextDelta(_) => prop_assert!(false, "unexpected text delta"),
             }
         }

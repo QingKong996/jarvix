@@ -136,6 +136,7 @@ async fn e2e_tui_skills_discovery_lazy_load_and_batched_toggle_injection() {
     chat.handle_key(KeyCode::Tab.into(), &core);
     chat.handle_key(KeyCode::Tab.into(), &core);
     chat.handle_key(KeyCode::Tab.into(), &core);
+    chat.handle_key(KeyCode::Tab.into(), &core);
     assert!(matches!(
         chat.handle_key(KeyCode::Enter.into(), &core),
         KeyAction::OpenSkills

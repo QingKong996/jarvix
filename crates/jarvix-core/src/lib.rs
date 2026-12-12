@@ -1,3 +1,4 @@
+mod compact;
 mod model;
 mod tool;
 mod turn;
@@ -7,16 +8,26 @@ use std::sync::{Arc, Mutex};
 use thiserror::Error;
 use tokio::{runtime::Handle, sync::broadcast};
 
+pub use compact::{
+    COMPACTION_SUMMARY_PREFIX, CompactError, CompactRequest, CompactionConfig, CompactionKind,
+    CompactionOutcome, CompactionThresholds, estimate_message_tokens, estimate_tokens,
+    is_compaction_summary, prune_tool_outputs,
+};
 pub use model::{
     AssistantContent, AssistantMessage, Message, ModelAdapter, ModelError, ModelEvent,
     ModelOptions, ModelRequest, ModelStream, ReasoningEffort, SystemMessage, TextContent,
-    ThinkingContent, ToolCallContent, ToolResultContent, ToolResultMessage, UserContent,
-    UserMessage,
+    ThinkingContent, TokenUsage, ToolCallContent, ToolResultContent, ToolResultMessage,
+    UserContent, UserMessage,
 };
 pub use tool::{Tool, ToolContext, ToolDefinition, ToolExecution};
 pub use turn::{TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest};
 
-use crate::turn::{Turn, TurnRun};
+use crate::{
+    compact::{
+        assemble_compacted_history, collect_pinned_systems, generate_summary, split_between_turns,
+    },
+    turn::{Turn, TurnRun},
+};
 
 const EVENT_CAPACITY: usize = 1024;
 pub const TURN_CANCELLED_NOTICE: &str = "<turn_aborted>\nThe user interrupted and stopped the previous turn on purpose. Any aborted tools or commands may have partially executed, and background processes may still be running.\n</turn_aborted>";
@@ -58,7 +69,22 @@ struct CoreState {
     history: Vec<Message>,
     pending_systems: Vec<SystemMessage>,
     active_turn: Option<Arc<Turn>>,
+    compacting: bool,
     last_turn_id: u64,
+    last_usage: Option<TokenUsage>,
+    last_usage_history_len: usize,
+}
+
+struct CompactGuard {
+    state: Arc<Mutex<CoreState>>,
+}
+
+impl Drop for CompactGuard {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.compacting = false;
+        }
+    }
 }
 
 impl Core {
@@ -104,12 +130,94 @@ impl Core {
 
     pub fn replace_history(&self, history: Vec<Message>) -> Result<(), ReplaceHistoryError> {
         let mut state = self.state.lock().expect("core state lock poisoned");
-        if state.active_turn.is_some() {
+        if state.active_turn.is_some() || state.compacting {
             return Err(ReplaceHistoryError::Busy);
         }
         state.history = history;
         state.pending_systems.clear();
+        state.last_usage = None;
+        state.last_usage_history_len = 0;
         Ok(())
+    }
+
+    pub fn last_usage(&self) -> Option<TokenUsage> {
+        self.state
+            .lock()
+            .expect("core state lock poisoned")
+            .last_usage
+    }
+
+    pub fn estimated_context_tokens(&self) -> u64 {
+        let state = self.state.lock().expect("core state lock poisoned");
+        known_tokens(&state, self.system.as_deref())
+    }
+
+    pub async fn compact(
+        &self,
+        request: CompactRequest,
+    ) -> Result<CompactionOutcome, CompactError> {
+        let (snapshot, before_tokens) = self.begin_compact(&request)?;
+        let _guard = CompactGuard {
+            state: Arc::clone(&self.state),
+        };
+        run_compact_inner(
+            self.adapter.as_ref(),
+            self.system.as_deref(),
+            &self.state,
+            request,
+            snapshot,
+            before_tokens,
+        )
+        .await
+    }
+
+    pub fn spawn_compact(
+        &self,
+        request: CompactRequest,
+    ) -> Result<tokio::sync::oneshot::Receiver<Result<CompactionOutcome, CompactError>>, CompactError>
+    {
+        let runtime = Handle::try_current().map_err(|_| CompactError::NoRuntime)?;
+        let (snapshot, before_tokens) = self.begin_compact(&request)?;
+        let adapter = Arc::clone(&self.adapter);
+        let system = self.system.clone();
+        let state = Arc::clone(&self.state);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        runtime.spawn(async move {
+            let _guard = CompactGuard {
+                state: Arc::clone(&state),
+            };
+            let result = run_compact_inner(
+                adapter.as_ref(),
+                system.as_deref(),
+                &state,
+                request,
+                snapshot,
+                before_tokens,
+            )
+            .await;
+            let _ = tx.send(result);
+        });
+        Ok(rx)
+    }
+
+    fn begin_compact(&self, request: &CompactRequest) -> Result<(Vec<Message>, u64), CompactError> {
+        if request.model.trim().is_empty() {
+            return Err(CompactError::EmptyModel);
+        }
+        let mut state = self.state.lock().expect("core state lock poisoned");
+        if state.active_turn.is_some() || state.compacting {
+            return Err(CompactError::Busy);
+        }
+        if !state
+            .history
+            .iter()
+            .any(|message| matches!(message, Message::User(_)))
+        {
+            return Err(CompactError::EmptyHistory);
+        }
+        state.compacting = true;
+        let tokens = known_tokens(&state, self.system.as_deref());
+        Ok((state.history.clone(), tokens))
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<TurnEvent> {
@@ -141,14 +249,29 @@ impl Core {
 
         let runtime = Handle::try_current().map_err(|_| TakeTurnError::NoRuntime)?;
         let mut state = self.state.lock().expect("core state lock poisoned");
-        if state.active_turn.is_some() {
+        if state.active_turn.is_some() || state.compacting {
             return Err(TakeTurnError::Busy);
         }
 
+        let known_tokens_before_turn = state.last_usage.map(|usage| {
+            let extra: u64 = state
+                .history
+                .get(state.last_usage_history_len..)
+                .unwrap_or(&[])
+                .iter()
+                .map(estimate_message_tokens)
+                .sum();
+            usage
+                .input_tokens
+                .saturating_add(usage.output_tokens)
+                .saturating_add(extra)
+        });
         let user_message = Message::User(UserMessage::text(request.prompt));
         let turn_run = TurnRun {
             model: request.model,
             options: request.options,
+            compaction: request.compaction,
+            known_tokens_before_turn,
             system: self.system.clone(),
             history: state.history.clone(),
             user_message: user_message.clone(),
@@ -166,17 +289,23 @@ impl Core {
         let state = Arc::clone(&self.state);
         runtime.spawn(async move {
             let drain_state = Arc::clone(&state);
-            let (reason, new_messages) = turn
+            let outcome = turn
                 .run(adapter.as_ref(), &tools, turn_run, move || {
                     let mut state = drain_state.lock().expect("core state lock poisoned");
                     std::mem::take(&mut state.pending_systems)
                 })
                 .await;
             let mut state = state.lock().expect("core state lock poisoned");
+            if let Some(replaced) = outcome.replaced_history {
+                state.history = replaced;
+                state.last_usage = None;
+                state.last_usage_history_len = 0;
+            }
+            let new_messages = outcome.committed;
             let reason = if turn.is_cancelled() {
                 TurnExitReason::Cancelled
             } else {
-                reason
+                outcome.reason
             };
             if reason == TurnExitReason::Completed {
                 state.history.extend(new_messages);
@@ -189,9 +318,10 @@ impl Core {
                 };
                 let kept = &new_messages[..keep];
                 if reason == TurnExitReason::Cancelled {
-                    if kept
-                        .iter()
-                        .any(|message| matches!(message, Message::User(_)))
+                    if outcome.user_in_base
+                        || kept
+                            .iter()
+                            .any(|message| matches!(message, Message::User(_)))
                     {
                         state.history.extend_from_slice(kept);
                     } else {
@@ -224,6 +354,10 @@ impl Core {
                     .history
                     .push(Message::System(SystemMessage::text(TURN_CANCELLED_NOTICE)));
             }
+            if let Some(usage) = outcome.last_usage {
+                state.last_usage = Some(usage);
+                state.last_usage_history_len = state.history.len();
+            }
             state.active_turn = None;
             turn.finish(reason);
         });
@@ -249,6 +383,70 @@ impl Drop for Core {
             turn.cancel();
         }
     }
+}
+
+fn known_tokens(state: &CoreState, system: Option<&str>) -> u64 {
+    if let Some(usage) = state.last_usage {
+        let extra: u64 = state
+            .history
+            .get(state.last_usage_history_len..)
+            .unwrap_or(&[])
+            .iter()
+            .map(estimate_message_tokens)
+            .sum();
+        usage
+            .input_tokens
+            .saturating_add(usage.output_tokens)
+            .saturating_add(extra)
+    } else {
+        estimate_tokens(system, &state.history)
+    }
+}
+
+async fn run_compact_inner(
+    adapter: &dyn ModelAdapter,
+    system: Option<&str>,
+    state: &Arc<Mutex<CoreState>>,
+    request: CompactRequest,
+    snapshot: Vec<Message>,
+    before_tokens: u64,
+) -> Result<CompactionOutcome, CompactError> {
+    let tail_budget = request.config.manual_tail_budget();
+    let split = split_between_turns(&snapshot, tail_budget);
+    if split.to_summarize.is_empty() {
+        return Err(CompactError::EmptyHistory);
+    }
+    let preserved = if request.preserved_systems.is_empty() {
+        collect_pinned_systems(&snapshot)
+    } else {
+        request.preserved_systems
+    };
+    let summary = generate_summary(
+        adapter,
+        request.model.trim(),
+        &request.options,
+        &split.to_summarize,
+        request.focus.as_deref(),
+    )
+    .await
+    .map_err(CompactError::Model)?;
+
+    let mut compacted = assemble_compacted_history(preserved, &summary, split.tail);
+    let after_tokens = estimate_tokens(system, &compacted);
+    let mut guard = state.lock().expect("core state lock poisoned");
+    let pending = std::mem::take(&mut guard.pending_systems);
+    for pending_sys in pending {
+        compacted.push(Message::System(pending_sys));
+    }
+    guard.history = compacted;
+    guard.last_usage = None;
+    guard.last_usage_history_len = 0;
+
+    Ok(CompactionOutcome {
+        kind: CompactionKind::Summary,
+        before_tokens,
+        after_tokens,
+    })
 }
 
 #[cfg(test)]

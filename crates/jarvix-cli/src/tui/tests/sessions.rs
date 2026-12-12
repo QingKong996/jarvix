@@ -2,8 +2,9 @@ use std::time::Duration;
 
 use chrono::Utc;
 use jarvix_core::{
-    AssistantContent, AssistantMessage, Core, Message, SystemMessage, TURN_CANCELLED_NOTICE,
-    TextContent, ThinkingContent, ToolCallContent, ToolResultMessage, UserMessage,
+    AssistantContent, AssistantMessage, CompactionConfig, Core, Message, SystemMessage,
+    TURN_CANCELLED_NOTICE, TextContent, ThinkingContent, ToolCallContent, ToolResultMessage,
+    UserMessage,
 };
 use ratatui::{Terminal, backend::TestBackend};
 use serde_json::json;
@@ -37,6 +38,9 @@ fn render_text(chat: &mut Chat, width: u16, height: u16) -> String {
 fn restores_history_into_exchanges_while_hiding_system_messages() {
     let history = vec![
         Message::System(SystemMessage::text("hidden policy")),
+        Message::System(SystemMessage::text(
+            "<compaction_summary>\nhidden summary body\n</compaction_summary>",
+        )),
         Message::User(UserMessage::text("check status")),
         Message::Assistant(AssistantMessage {
             content: vec![
@@ -78,9 +82,16 @@ fn restores_history_into_exchanges_while_hiding_system_messages() {
     ];
 
     let mut chat = Chat::from_history("test-model".into(), &history);
+    chat.set_compaction_config(CompactionConfig {
+        context_window: Some(100_000),
+        max_output_tokens: Some(8_192),
+    });
+    chat.set_context_tokens(42_000);
     let rendered = render_text(&mut chat, 80, 30);
     assert!(!rendered.contains("hidden policy"));
+    assert!(!rendered.contains("hidden summary body"));
     assert!(!rendered.contains(TURN_CANCELLED_NOTICE));
+    assert!(rendered.contains("· Earlier context compacted"));
     assert!(rendered.contains("check status"));
     assert!(rendered.contains("running git status"));
     assert!(rendered.contains("nothing to commit"));
@@ -89,6 +100,12 @@ fn restores_history_into_exchanges_while_hiding_system_messages() {
     assert!(rendered.contains("Working tree is clean."));
     assert!(rendered.contains("aborted task"));
     assert!(rendered.contains("· Cancelled"));
+    assert!(
+        rendered
+            .lines()
+            .any(|line| line.contains('╰') && line.contains("42%")),
+        "expected context usage percentage on composer bottom border:\n{rendered}"
+    );
 }
 
 #[test]
@@ -154,9 +171,9 @@ async fn slash_completion_aligns_filters_accepts_and_ignores_non_commands() {
 
     chat.handle_key(KeyCode::Char('/').into(), &core);
     let screen = render_text(&mut chat, 80, 20);
-    assert!(screen.contains("▸ /models"), "screen:\n{screen}");
+    assert!(screen.contains("▸ /compact"), "screen:\n{screen}");
     assert!(
-        screen.contains("Switch model and reasoning effort"),
+        screen.contains("Compact conversation history"),
         "screen:\n{screen}"
     );
     let prompt_slash_col = screen
@@ -165,41 +182,48 @@ async fn slash_completion_aligns_filters_accepts_and_ignores_non_commands() {
         .and_then(|line| line.chars().position(|ch| ch == '/'));
     let item_slash_col = screen
         .lines()
-        .find(|line| line.contains("▸ /models"))
+        .find(|line| line.contains("▸ /compact"))
         .and_then(|line| line.chars().position(|ch| ch == '/'));
     assert_eq!(prompt_slash_col, item_slash_col, "screen:\n{screen}");
 
     chat.handle_key(KeyCode::Tab.into(), &core);
     let after_first_tab = render_text(&mut chat, 80, 20);
     assert!(
-        !after_first_tab.contains('\t') && after_first_tab.contains("▸ /provider"),
-        "First Tab should cycle completion to /provider:\n{after_first_tab}"
+        !after_first_tab.contains('\t') && after_first_tab.contains("▸ /models"),
+        "First Tab should cycle completion to /models:\n{after_first_tab}"
     );
     assert!(
-        after_first_tab.contains("Configure providers and sync models"),
+        after_first_tab.contains("Switch model and reasoning effort"),
         "screen:\n{after_first_tab}"
     );
 
     chat.handle_key(KeyCode::Tab.into(), &core);
     let after_second_tab = render_text(&mut chat, 80, 20);
     assert!(
-        after_second_tab.contains("▸ /sessions"),
-        "Second Tab should cycle completion to /sessions:\n{after_second_tab}"
-    );
-    assert!(
-        after_second_tab.contains("Resume workspace sessions"),
-        "screen:\n{after_second_tab}"
+        after_second_tab.contains("▸ /provider"),
+        "Second Tab should cycle completion to /provider:\n{after_second_tab}"
     );
 
     chat.handle_key(KeyCode::Tab.into(), &core);
     let after_third_tab = render_text(&mut chat, 80, 20);
     assert!(
-        after_third_tab.contains("▸ /skills"),
-        "Third Tab should cycle to /skills:\n{after_third_tab}"
+        after_third_tab.contains("▸ /sessions"),
+        "Third Tab should cycle completion to /sessions:\n{after_third_tab}"
     );
     assert!(
-        after_third_tab.contains("Enable or disable skills"),
+        after_third_tab.contains("Resume workspace sessions"),
         "screen:\n{after_third_tab}"
+    );
+
+    chat.handle_key(KeyCode::Tab.into(), &core);
+    let after_fourth_tab = render_text(&mut chat, 80, 20);
+    assert!(
+        after_fourth_tab.contains("▸ /skills"),
+        "Fourth Tab should cycle to /skills:\n{after_fourth_tab}"
+    );
+    assert!(
+        after_fourth_tab.contains("Enable or disable skills"),
+        "screen:\n{after_fourth_tab}"
     );
 
     chat.handle_key(KeyCode::BackTab.into(), &core);
@@ -220,6 +244,12 @@ async fn slash_completion_aligns_filters_accepts_and_ignores_non_commands() {
     assert!(matches!(
         chat.handle_key(KeyCode::Enter.into(), &core),
         KeyAction::ResumeSession(ref id) if id == "abc123"
+    ));
+
+    chat.view.paste("/compact keep auth");
+    assert!(matches!(
+        chat.handle_key(KeyCode::Enter.into(), &core),
+        KeyAction::Compact(Some(ref focus)) if focus == "keep auth"
     ));
 
     chat.view.paste("/pr");

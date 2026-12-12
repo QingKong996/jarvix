@@ -64,6 +64,15 @@ impl fmt::Display for ReasoningEffort {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_tokens: Option<u64>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModelOptions {
     pub reasoning_effort: Option<ReasoningEffort>,
@@ -224,6 +233,7 @@ pub type ModelStream<'a> = BoxStream<'a, Result<ModelEvent, ModelError>>;
 pub enum ModelEvent {
     ThinkingDelta(String),
     TextDelta(String),
+    Usage(TokenUsage),
     Completed(AssistantMessage),
 }
 

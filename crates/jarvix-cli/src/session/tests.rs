@@ -209,3 +209,58 @@ fn parses_prompt_and_resume_cli_arguments() {
     assert!(literal.command.is_none());
     assert_eq!(literal.prompt.as_deref(), Some("resume"));
 }
+
+#[test]
+fn compaction_checkpoint_appends_to_jsonl_preserves_preview_and_replays_cleanly() {
+    let dir = tempdir().unwrap();
+    let ws = tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf());
+    let mut session = store.create(ws.path(), "deepseek::deepseek-chat");
+
+    let initial = vec![
+        Message::User(UserMessage::text("Original opening goal")),
+        Message::Assistant(AssistantMessage {
+            content: vec![AssistantContent::Text(TextContent {
+                text: "First reply".into(),
+            })],
+        }),
+        Message::User(UserMessage::text("Second prompt")),
+        Message::Assistant(AssistantMessage {
+            content: vec![AssistantContent::Text(TextContent {
+                text: "Second reply".into(),
+            })],
+        }),
+    ];
+    session.sync(&initial).unwrap();
+
+    let compacted = vec![
+        Message::System(jarvix_core::SystemMessage::text(
+            "<compaction_summary>\nHandoff summary\n</compaction_summary>",
+        )),
+        Message::User(UserMessage::text("Second prompt")),
+        Message::Assistant(AssistantMessage {
+            content: vec![AssistantContent::Text(TextContent {
+                text: "Second reply".into(),
+            })],
+        }),
+    ];
+    session
+        .record_compaction(jarvix_core::CompactionKind::Summary, &compacted)
+        .unwrap();
+
+    let mut after_followup = compacted.clone();
+    after_followup.push(Message::User(UserMessage::text("Third prompt")));
+    session.sync(&after_followup).unwrap();
+
+    let raw = fs::read_to_string(dir.path().join(format!("{}.jsonl", session.id()))).unwrap();
+    assert!(raw.contains("Original opening goal"));
+    assert!(raw.contains("\"role\":\"compaction\""));
+    assert!(raw.contains("Third prompt"));
+
+    let (_, reopened) = store.open(session.id()).unwrap();
+    assert_eq!(reopened, after_followup);
+
+    let summaries = store.list_for_workspace(ws.path()).unwrap();
+    assert_eq!(summaries.len(), 1);
+    assert_eq!(summaries[0].preview, "Original opening goal");
+}
