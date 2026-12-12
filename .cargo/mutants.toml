@@ -1,0 +1,5 @@
+additional_cargo_args = ["--locked"]
+additional_cargo_test_args = ["--all-targets"]
+cap_lints = true
+minimum_test_timeout = 30
+timeout_multiplier = 5.0

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
-const ignoredDirs = new Set(['.git', 'node_modules', 'target']);
+const ignoredDirs = new Set(['.git', 'node_modules', 'target', 'mutants.out', 'mutants.out.old']);
 const sourceExts = new Set(['.rs', '.mjs', '.js', '.ts']);
 const declarationPattern =
     /\b(?:spdx-license-identifier|copyright|licensed under|apache license|mit license|derived from|adapted from|ported from|copied from|verbatim\b.*\bfrom|test cases adapted from)\b|^\s*\/\/\s*source:\s*https?:\/\//im;

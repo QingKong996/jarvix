@@ -4,7 +4,7 @@ import { extname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
-const ignoredDirs = new Set(['.git', 'node_modules', 'target']);
+const ignoredDirs = new Set(['.git', 'node_modules', 'target', 'mutants.out', 'mutants.out.old']);
 const sourceExts = new Set(['.rs', '.mjs', '.js', '.ts']);
 const maxProdLines = 800;
 const maxTestLines = 900;
