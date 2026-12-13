@@ -575,15 +575,15 @@ fn archive_restore_ordering_and_delete_preserve_history_and_reject_direct_open()
         Err(SessionError::NotFound(_))
     ));
     assert!(matches!(
-        store.delete_active("../escape"),
+        super::io::exact_session_path(dir.path(), "../escape"),
         Err(SessionError::NotFound(_))
     ));
     assert!(matches!(
-        store.delete_active("foo..bar"),
+        super::io::exact_session_path(dir.path(), "foo..bar"),
         Err(SessionError::NotFound(_))
     ));
     assert!(matches!(
-        store.delete_active("sub\\escape"),
+        super::io::exact_session_path(dir.path(), "sub\\escape"),
         Err(SessionError::NotFound(_))
     ));
     assert!(matches!(
@@ -599,9 +599,13 @@ fn archive_restore_ordering_and_delete_preserve_history_and_reject_direct_open()
     compacted_first
         .record_compaction(
             CompactionKind::Summary,
-            &[Message::User(UserMessage::text("preview from compaction"))],
+            &[
+                Message::User(UserMessage::text("   ")),
+                Message::User(UserMessage::text("preview from compaction")),
+            ],
         )
         .unwrap();
+    compacted_first.record_rewind(&[]).unwrap();
     let active_after = store.list_for_workspace(ws_a.path()).unwrap();
     assert!(
         active_after

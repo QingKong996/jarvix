@@ -5,6 +5,7 @@ use std::{
 };
 
 use chrono::Utc;
+use jarvix_adapter::ProviderProtocol;
 use jarvix_core::{Core, Message, TurnEventKind, UserMessage};
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, style::Color};
 use termina::event::{KeyCode, KeyEvent, Modifiers};
@@ -21,7 +22,7 @@ use crate::{
     agents::{AgentsDirs, AgentsTracker},
     checkpoint::CheckpointManager,
     config::{ConfigPaths, ModelConfig},
-    models::ModelManager,
+    models::{ModelManager, ProviderDraft},
     session::{ArchivedSessionSummary, SessionStore, SessionSummary},
     skills::{SkillsDirs, SkillsTracker},
 };
@@ -685,4 +686,22 @@ fn runtime_tool_finished_syncs_agents_and_save_model_detail_updates_active_only_
     );
     assert_eq!(chat.active_model(), "mock::m1-renamed");
     assert_eq!(chat.active_model_label(), "Model One Renamed");
+
+    let _ = runtime.open_provider(&mut chat);
+    runtime.save_provider(
+        &mut chat,
+        ProviderDraft {
+            id: "custom-p".into(),
+            name: "Custom P".into(),
+            protocol: ProviderProtocol::OpenAi,
+            base_url: "http://127.0.0.1:2/v1".into(),
+            api_key: "secret".into(),
+            api_key_env: String::new(),
+        },
+    );
+    assert!(
+        fs::read_to_string(home.path().join("config.toml"))
+            .unwrap()
+            .contains("[providers.custom-p]")
+    );
 }
