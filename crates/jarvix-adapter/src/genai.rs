@@ -13,6 +13,7 @@ use jarvix_core::{
     ModelRequest, ModelStream, ReasoningEffort, TextContent, ThinkingContent, TokenUsage,
     ToolCallContent, ToolDefinition, UserContent,
 };
+use serde_json::Value;
 
 use crate::routing::ProviderRouter;
 
@@ -445,23 +446,93 @@ fn model_end(
     }
 }
 
-fn model_error(error: genai::Error) -> ModelError {
-    if let Some(status) = error.status() {
-        return ModelError(format!(
-            "model request failed with HTTP {}",
-            status.as_u16()
-        ));
+const MAX_PROVIDER_ERROR_CHARS: usize = 240;
+
+fn extract_provider_message_value(value: &Value) -> Option<&str> {
+    let root = match value {
+        Value::Array(items) => items.first()?,
+        other => other,
+    };
+    let candidate = root
+        .get("error")
+        .and_then(|err| {
+            err.get("message")
+                .and_then(Value::as_str)
+                .or_else(|| err.as_str())
+        })
+        .or_else(|| root.get("message").and_then(Value::as_str))
+        .or_else(|| root.get("detail").and_then(Value::as_str))?;
+    let trimmed = candidate.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+fn clean_error_snippet(raw: &str) -> String {
+    let mut out = String::new();
+    for word in raw.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
     }
-    let message = match error {
+    let mut chars = out.chars();
+    let truncated: String = chars.by_ref().take(MAX_PROVIDER_ERROR_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{truncated}…")
+    } else {
+        truncated
+    }
+}
+
+fn format_http_error(status: u16, body: &str) -> ModelError {
+    let detail = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|value| extract_provider_message_value(&value).map(clean_error_snippet));
+    match detail {
+        Some(message) => ModelError(format!(
+            "model request failed with HTTP {status}: {message}"
+        )),
+        None => ModelError(format!("model request failed with HTTP {status}")),
+    }
+}
+
+fn format_genai_error(error: &genai::Error) -> ModelError {
+    if let genai::Error::WebStream { error: inner, .. } = error
+        && let Some(boxed) = inner.downcast_ref::<genai::Error>()
+    {
+        return format_genai_error(boxed);
+    }
+    match error {
+        genai::Error::HttpError { status, body, .. }
+        | genai::Error::StreamResponseNotSse { status, body, .. }
+        | genai::Error::WebModelCall {
+            webc_error: genai::webc::Error::ResponseFailedStatus { status, body, .. },
+            ..
+        }
+        | genai::Error::WebAdapterCall {
+            webc_error: genai::webc::Error::ResponseFailedStatus { status, body, .. },
+            ..
+        } => format_http_error(status.as_u16(), body),
         genai::Error::RequiresApiKey { .. }
         | genai::Error::NoAuthResolver { .. }
         | genai::Error::NoAuthData { .. }
-        | genai::Error::Resolver { .. } => "could not resolve model provider configuration",
-        genai::Error::ChatResponse { .. } | genai::Error::StreamParse { .. } => {
-            "model provider returned an invalid response"
+        | genai::Error::Resolver { .. } => {
+            ModelError("could not resolve model provider configuration".into())
         }
-        genai::Error::WebStream { .. } => "model connection was interrupted",
-        _ => "model request failed",
-    };
-    ModelError(message.into())
+        genai::Error::ChatResponse { body, .. } => match extract_provider_message_value(body) {
+            Some(msg) => ModelError(format!(
+                "model request failed: {}",
+                clean_error_snippet(msg)
+            )),
+            None => ModelError("model provider returned an invalid response".into()),
+        },
+        genai::Error::StreamParse { .. } => {
+            ModelError("model provider returned an invalid response".into())
+        }
+        genai::Error::WebStream { .. } => ModelError("model connection was interrupted".into()),
+        _ => ModelError("model request failed".into()),
+    }
+}
+
+fn model_error(error: genai::Error) -> ModelError {
+    format_genai_error(&error)
 }

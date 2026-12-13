@@ -11,10 +11,10 @@ futures-util = { workspace = true }
 genai = "0.7.7"
 jarvix-core = { path = "../jarvix-core" }
 serde = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
-serde_json = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 
 [lints]
