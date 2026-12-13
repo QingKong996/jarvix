@@ -58,7 +58,7 @@ max_output_tokens = 32768
         jarvix_home: Some(jarvix_home.path().to_path_buf()),
         models_dev_url: None,
     };
-    let mut store = ConfigStore::load(&sub, paths.clone());
+    let mut store = ConfigStore::load(repo.path(), paths.clone());
     assert_eq!(store.effective().model.as_deref(), Some("relay::gpt-5"));
     assert_eq!(
         store.effective().reasoning_effort,
@@ -79,6 +79,16 @@ max_output_tokens = 32768
         Some("global-secret")
     );
 
+    let sub_store = ConfigStore::load(&sub, paths.clone());
+    assert_eq!(
+        sub_store.effective().model.as_deref(),
+        Some("deepseek::deepseek-chat")
+    );
+    assert_eq!(
+        sub_store.effective().reasoning_effort,
+        Some(ReasoningEffort::Low)
+    );
+
     store
         .update_global(|cfg| {
             cfg.providers.insert(
@@ -96,7 +106,7 @@ max_output_tokens = 32768
         })
         .unwrap();
 
-    let reloaded = ConfigStore::load(&sub, paths);
+    let reloaded = ConfigStore::load(repo.path(), paths);
     assert!(reloaded.effective().providers.contains_key("local"));
     assert_eq!(reloaded.effective().model.as_deref(), Some("relay::gpt-5"));
 
@@ -148,11 +158,6 @@ max_output_tokens = 32768
     );
 
     let no_git = tempdir().unwrap();
-    assert_eq!(
-        super::find_project_root(no_git.path()),
-        no_git.path().to_path_buf()
-    );
-
     let mut env_store = ConfigStore::load(
         no_git.path(),
         ConfigPaths {

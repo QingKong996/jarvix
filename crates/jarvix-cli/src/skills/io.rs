@@ -434,15 +434,6 @@ fn take_json_string(input: &str) -> Option<(String, &str)> {
     Some((value, &input[stream.byte_offset()..]))
 }
 
-pub(super) fn find_project_root(cwd: &Path) -> PathBuf {
-    for ancestor in cwd.ancestors() {
-        if ancestor.join(".git").exists() {
-            return ancestor.to_path_buf();
-        }
-    }
-    cwd.to_path_buf()
-}
-
 pub(super) fn descendant_components(base: &Path, target: &Path) -> Option<Vec<std::ffi::OsString>> {
     let base_parts: Vec<_> = base.components().collect();
     let target_parts: Vec<_> = target.components().collect();

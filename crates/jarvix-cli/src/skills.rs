@@ -14,8 +14,8 @@ use serde_json::Value;
 
 use self::io::{
     SkillInvocationPayload, clean_path, descendant_components, extract_dollar_mentions,
-    find_project_root, format_skills_invoked, format_skills_update, load_disabled,
-    parse_skills_update, path_key, read_skill_body, save_disabled, scan_skills_root,
+    format_skills_invoked, format_skills_update, load_disabled, parse_skills_update, path_key,
+    read_skill_body, save_disabled, scan_skills_root,
 };
 use crate::{
     apply_patch::{APPLY_PATCH_TOOL, patch_target_paths},
@@ -166,7 +166,6 @@ pub(super) enum ParsedSkillEvent {
 #[derive(Debug, Clone)]
 pub(crate) struct SkillsTracker {
     cwd: PathBuf,
-    project_root: PathBuf,
     dirs: SkillsDirs,
     lazy_dirs: Vec<PathBuf>,
     disabled: HashSet<String>,
@@ -176,11 +175,9 @@ pub(crate) struct SkillsTracker {
 impl SkillsTracker {
     pub(crate) fn new(cwd: PathBuf, dirs: SkillsDirs) -> Self {
         let cwd = clean_path(&cwd);
-        let project_root = find_project_root(&cwd);
         let disabled = load_disabled(&dirs);
         Self {
             cwd,
-            project_root,
             dirs,
             lazy_dirs: Vec::new(),
             disabled,
@@ -565,24 +562,8 @@ impl SkillsTracker {
         if let Some(dir) = &self.dirs.jarvix_home {
             raw.push(clean_path(dir).join(SKILLS_SUBDIR));
         }
-
-        let mut ancestors = Vec::new();
-        let mut cursor = self.cwd.as_path();
-        loop {
-            ancestors.push(cursor.to_path_buf());
-            if path_key(cursor) == path_key(&self.project_root) {
-                break;
-            }
-            let Some(parent) = cursor.parent() else {
-                break;
-            };
-            cursor = parent;
-        }
-        ancestors.reverse();
-        for dir in ancestors {
-            raw.push(dir.join(AGENTS_DIR).join(SKILLS_SUBDIR));
-            raw.push(dir.join(JARVIX_DIR).join(SKILLS_SUBDIR));
-        }
+        raw.push(self.cwd.join(AGENTS_DIR).join(SKILLS_SUBDIR));
+        raw.push(self.cwd.join(JARVIX_DIR).join(SKILLS_SUBDIR));
 
         let mut deduped = Vec::new();
         let mut seen = HashSet::new();

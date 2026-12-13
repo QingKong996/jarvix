@@ -788,3 +788,23 @@ fn dangerous_root_detection_blocks_home_and_root_and_workspace_hash_is_stable() 
     calibrate_baseline_bytes(bl_dir.path(), 9000);
     assert_eq!(fs::read_to_string(&marker).unwrap(), "9000");
 }
+
+#[test]
+fn for_workspace_scopes_to_cwd_directly_without_climbing_to_git_ancestor() {
+    let repo = tempdir().unwrap();
+    let sub = repo.path().join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    fs::create_dir(repo.path().join(".git")).unwrap();
+
+    let scoped = CheckpointManager::for_workspace(&sub);
+    let scoped_dir = scoped.shadow_dir.as_deref().unwrap();
+    assert!(
+        scoped_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name == format!("{}.git", workspace_hash(&sub))),
+        "expected shadow dir hashed from cwd sub, got {}",
+        scoped_dir.display()
+    );
+    assert_ne!(workspace_hash(&sub), workspace_hash(repo.path()));
+}

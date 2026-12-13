@@ -60,7 +60,6 @@ struct TrackedAgent {
 #[derive(Debug, Clone)]
 pub(crate) struct AgentsTracker {
     cwd: PathBuf,
-    project_root: PathBuf,
     dirs: AgentsDirs,
     tracked: Vec<TrackedAgent>,
 }
@@ -68,10 +67,8 @@ pub(crate) struct AgentsTracker {
 impl AgentsTracker {
     pub(crate) fn new(cwd: PathBuf, dirs: AgentsDirs) -> Self {
         let cwd = clean_path(&cwd);
-        let project_root = find_project_root(&cwd);
         Self {
             cwd,
-            project_root,
             dirs,
             tracked: Vec::new(),
         }
@@ -305,21 +302,7 @@ impl AgentsTracker {
         if let Some(dir) = &self.dirs.jarvix_home {
             raw.push(clean_path(dir).join(AGENTS_FILENAME));
         }
-
-        let mut chain = Vec::new();
-        let mut cursor = self.cwd.as_path();
-        loop {
-            chain.push(cursor.join(AGENTS_FILENAME));
-            if path_key(cursor) == path_key(&self.project_root) {
-                break;
-            }
-            let Some(parent) = cursor.parent() else {
-                break;
-            };
-            cursor = parent;
-        }
-        chain.reverse();
-        raw.extend(chain);
+        raw.push(self.cwd.join(AGENTS_FILENAME));
 
         let mut deduped = Vec::new();
         let mut seen = HashSet::new();
@@ -402,15 +385,6 @@ fn normalize_content(content: &str) -> String {
         .replace('\r', "\n")
         .trim()
         .to_owned()
-}
-
-fn find_project_root(cwd: &Path) -> PathBuf {
-    for ancestor in cwd.ancestors() {
-        if ancestor.join(".git").exists() {
-            return ancestor.to_path_buf();
-        }
-    }
-    cwd.to_path_buf()
 }
 
 fn read_agents_file(path: &Path) -> Option<String> {
