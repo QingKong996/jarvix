@@ -421,3 +421,65 @@ proptest! {
         prop_assert!((parsed - value).abs() <= 1e-4 + 1e-9);
     }
 }
+
+#[test]
+fn model_options_resolves_supports_images_from_config_override_and_catalog() {
+    let dir = tempdir().unwrap();
+    let global_dir = dir.path().join("global");
+    let workspace = dir.path().join("workspace");
+    fs::create_dir_all(&global_dir).unwrap();
+    fs::create_dir_all(&workspace).unwrap();
+
+    let paths = ConfigPaths {
+        jarvix_home: Some(global_dir.clone()),
+        models_dev_url: None,
+    };
+    let cache_file = paths.models_dev_cache_file().unwrap();
+    fs::create_dir_all(cache_file.parent().unwrap()).unwrap();
+    fs::write(&cache_file, SAMPLE_MODELS_DEV).unwrap();
+
+    fs::write(
+        global_dir.join("config.toml"),
+        r#"
+[providers.custom]
+protocol = "openai"
+base_url = "https://custom.invalid/v1"
+
+[providers.custom.models.vision-on]
+input_modalities = ["text", "image"]
+
+[providers.custom.models.plain]
+
+[providers.deepseek.models.deepseek-reasoner]
+input_modalities = ["text"]
+"#,
+    )
+    .unwrap();
+
+    let manager = ModelManager::load(&workspace, paths.clone());
+    assert!(
+        manager
+            .model_options("custom::vision-on", None)
+            .supports_images
+    );
+    assert!(!manager.model_options("custom::plain", None).supports_images);
+    assert!(
+        !manager
+            .model_options("deepseek::deepseek-reasoner", None)
+            .supports_images
+    );
+    assert!(!manager.model_options("bare-model", None).supports_images);
+
+    fs::write(global_dir.join("config.toml"), "").unwrap();
+    let catalog_manager = ModelManager::load(&workspace, paths);
+    assert!(
+        catalog_manager
+            .model_options("deepseek::deepseek-reasoner", None)
+            .supports_images
+    );
+    assert!(
+        catalog_manager
+            .model_options("custom::deepseek-reasoner", None)
+            .supports_images
+    );
+}

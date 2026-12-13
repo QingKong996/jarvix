@@ -1,4 +1,5 @@
 mod edge_cases;
+mod images;
 
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -150,6 +151,7 @@ impl Tool for TestEchoTool {
                 output: text,
                 summary: "ok".into(),
                 is_error: false,
+                images: Vec::new(),
             }
         })
     }
@@ -378,6 +380,7 @@ fn serve_status_and_capture(listener: &TcpListener, status: &str) -> io::Result<
 
 #[test]
 fn fallback_merges_adjacent_user_messages_without_altering_tool_messages() {
+    let anthropic = ModelIden::new(AdapterKind::Anthropic, "claude-sonnet-4-5");
     let messages = build_chat_messages(
         vec![
             Message::System(SystemMessage::text("rule one")),
@@ -386,6 +389,7 @@ fn fallback_merges_adjacent_user_messages_without_altering_tool_messages() {
             Message::ToolResult(ToolResultMessage::text("c1", "echo", "ok", false)),
             Message::System(SystemMessage::text("after tool")),
         ],
+        &anthropic,
         false,
     );
     assert_eq!(messages.len(), 3);
@@ -608,6 +612,7 @@ async fn routes_custom_provider_with_reasoning_effort_max_tokens_and_headers() {
             TurnRequest::new("custom-relay::relay-reasoner", "hello").with_options(ModelOptions {
                 reasoning_effort: Some(ReasoningEffort::High),
                 max_output_tokens: Some(2048),
+                supports_images: false,
             }),
         )
         .unwrap();

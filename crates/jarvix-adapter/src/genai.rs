@@ -9,9 +9,10 @@ use ::genai::{
 };
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use jarvix_core::{
-    AssistantContent, AssistantMessage, Message, ModelAdapter, ModelError, ModelEvent,
-    ModelRequest, ModelStream, ReasoningEffort, TextContent, ThinkingContent, TokenUsage,
-    ToolCallContent, ToolDefinition, UserContent,
+    AssistantContent, AssistantMessage, DEFAULT_IMAGE_TOKENS, ImageContent, Message, ModelAdapter,
+    ModelError, ModelEvent, ModelOptions, ModelRequest, ModelStream, ReasoningEffort, TextContent,
+    ThinkingContent, TokenUsage, ToolCallContent, ToolDefinition, ToolResultContent,
+    ToolResultMessage, UserContent, estimate_message_tokens_with_image,
 };
 use serde_json::Value;
 
@@ -59,8 +60,11 @@ impl ModelAdapter for GenaiAdapter {
                 .resolve_target(&self.client, request.model.trim())
                 .await
                 .map_err(model_error)?;
-            let inline_system = supports_inline_system(&target.model);
-            let messages = build_chat_messages(request.messages, inline_system);
+            let messages = build_chat_messages(
+                request.messages,
+                &target.model,
+                request.options.supports_images,
+            );
             let mut chat = ChatRequest::from_messages(messages);
             if let Some(system) = request.system {
                 chat = chat.with_system(system);
@@ -91,6 +95,53 @@ impl ModelAdapter for GenaiAdapter {
         })
         .try_flatten()
         .boxed()
+    }
+
+    fn estimate_message_tokens(
+        &self,
+        model: &str,
+        options: &ModelOptions,
+        message: &Message,
+    ) -> u64 {
+        if !options.supports_images {
+            return estimate_message_tokens_with_image(message, |_| 0);
+        }
+        let adapter_kind = self.router.resolve_adapter_kind(&self.client, model.trim());
+        estimate_message_tokens_with_image(message, |image| {
+            estimate_image_tokens(adapter_kind, image)
+        })
+    }
+}
+
+fn estimate_image_tokens(adapter_kind: Option<AdapterKind>, image: &ImageContent) -> u64 {
+    let (Some(width), Some(height)) = (image.width, image.height) else {
+        return DEFAULT_IMAGE_TOKENS;
+    };
+    if width == 0 || height == 0 {
+        return DEFAULT_IMAGE_TOKENS;
+    }
+    match adapter_kind {
+        Some(AdapterKind::Anthropic | AdapterKind::MiniMax | AdapterKind::BedrockApi) => {
+            let w = f64::from(width);
+            let h = f64::from(height);
+            let scale = 1.0_f64
+                .min(1568.0 / w.max(h))
+                .min((1_150_000.0 / (w * h)).sqrt());
+            ((w * scale) * (h * scale) / 750.0).ceil() as u64
+        }
+        Some(AdapterKind::Gemini | AdapterKind::GeminiIx | AdapterKind::Vertex) => {
+            u64::from(width.div_ceil(768)) * u64::from(height.div_ceil(768)) * 258
+        }
+        _ => {
+            let w = f64::from(width);
+            let h = f64::from(height);
+            let s1 = 1.0_f64.min(2048.0 / w.max(h));
+            let (w1, h1) = (w * s1, h * s1);
+            let s2 = 1.0_f64.min(768.0 / w1.min(h1));
+            let w2 = (w1 * s2).ceil() as u32;
+            let h2 = (h1 * s2).ceil() as u32;
+            u64::from(w2.div_ceil(512)) * u64::from(h2.div_ceil(512)) * 170 + 85
+        }
     }
 }
 
@@ -158,21 +209,120 @@ fn supports_inline_system(model: &ModelIden) -> bool {
     }
 }
 
-fn build_chat_messages(messages: Vec<Message>, inline_system: bool) -> Vec<ChatMessage> {
+struct ToolImageBatch {
+    call_id: String,
+    tool_name: String,
+    images: Vec<ImageContent>,
+}
+
+fn push_or_merge(out: &mut Vec<ChatMessage>, converted: ChatMessage, inline_system: bool) {
+    if !inline_system
+        && converted.role == ChatRole::User
+        && let Some(last) = out.last_mut()
+        && last.role == ChatRole::User
+    {
+        for part in converted.content.into_parts() {
+            last.content.push(part);
+        }
+        return;
+    }
+    out.push(converted);
+}
+
+fn split_tool_result(result: ToolResultMessage) -> (ToolResponse, ToolImageBatch) {
+    let body = result.text_body();
+    let images: Vec<ImageContent> = result
+        .content
+        .into_iter()
+        .filter_map(|part| match part {
+            ToolResultContent::Image(image) => Some(image),
+            ToolResultContent::Text(_) => None,
+        })
+        .collect();
+    let response =
+        ToolResponse::new(result.call_id.clone(), body).with_fn_name(result.tool_name.clone());
+    (
+        response,
+        ToolImageBatch {
+            call_id: result.call_id,
+            tool_name: result.tool_name,
+            images,
+        },
+    )
+}
+
+fn append_tool_image_parts(parts: &mut Vec<ContentPart>, batch: ToolImageBatch) {
+    if batch.images.is_empty() {
+        return;
+    }
+    parts.push(ContentPart::Text(format!(
+        "Image returned by {} ({}):",
+        batch.tool_name, batch.call_id
+    )));
+    for image in batch.images {
+        parts.push(ContentPart::from_binary_base64(
+            image.media_type,
+            image.data,
+            None,
+        ));
+    }
+}
+
+fn build_chat_messages(
+    messages: Vec<Message>,
+    model: &ModelIden,
+    supports_images: bool,
+) -> Vec<ChatMessage> {
+    let inline_system = supports_inline_system(model);
+    let merge_tool_images = !inline_system && model.adapter_kind != AdapterKind::Cohere;
     let mut out: Vec<ChatMessage> = Vec::with_capacity(messages.len());
-    for message in messages {
-        let converted = to_chat_message(message, inline_system);
-        if !inline_system
-            && converted.role == ChatRole::User
-            && let Some(last) = out.last_mut()
-            && last.role == ChatRole::User
-        {
-            for part in converted.content.into_parts() {
-                last.content.push(part);
+    let mut iter = messages.into_iter().peekable();
+    while let Some(message) = iter.next() {
+        let Message::ToolResult(first) = message else {
+            let converted = to_chat_message(message, inline_system);
+            push_or_merge(&mut out, converted, inline_system);
+            continue;
+        };
+        let mut batch = vec![first];
+        while let Some(next) = iter.next_if(|msg| matches!(msg, Message::ToolResult(_))) {
+            if let Message::ToolResult(result) = next {
+                batch.push(result);
             }
+        }
+        let has_images = supports_images && batch.iter().any(ToolResultMessage::has_images);
+        if has_images && merge_tool_images {
+            let mut parts = Vec::new();
+            let mut image_parts = Vec::new();
+            for result in batch {
+                let (response, imgs) = split_tool_result(result);
+                parts.push(ContentPart::ToolResponse(response));
+                append_tool_image_parts(&mut image_parts, imgs);
+            }
+            parts.extend(image_parts);
+            push_or_merge(
+                &mut out,
+                ChatMessage::user(MessageContent::from_parts(parts)),
+                inline_system,
+            );
             continue;
         }
-        out.push(converted);
+        let mut image_parts = Vec::new();
+        for result in batch {
+            let (response, imgs) = split_tool_result(result);
+            out.push(ChatMessage::tool(MessageContent::from_tool_responses(
+                vec![response],
+            )));
+            if supports_images {
+                append_tool_image_parts(&mut image_parts, imgs);
+            }
+        }
+        if !image_parts.is_empty() {
+            push_or_merge(
+                &mut out,
+                ChatMessage::user(MessageContent::from_parts(image_parts)),
+                inline_system,
+            );
+        }
     }
     out
 }
@@ -233,11 +383,7 @@ fn to_chat_message(message: Message, inline_system: bool) -> ChatMessage {
             }
             ChatMessage::assistant(MessageContent::from_parts(parts))
         }
-        Message::ToolResult(result) => {
-            let body = result.text_body();
-            let response = ToolResponse::new(result.call_id, body).with_fn_name(result.tool_name);
-            ChatMessage::tool(MessageContent::from_tool_responses(vec![response]))
-        }
+        Message::ToolResult(_) => unreachable!("tool results are batched in build_chat_messages"),
     }
 }
 

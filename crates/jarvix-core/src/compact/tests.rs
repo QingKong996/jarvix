@@ -34,6 +34,7 @@ impl Tool for BigOutputTool {
                 output,
                 summary: "ok".into(),
                 is_error: false,
+                images: Vec::new(),
             }
         })
     }
@@ -86,12 +87,16 @@ fn thresholds_apply_output_reserve_and_caps_across_window_scales() {
         1 + estimate_text_tokens(&json!({"a": 1}).to_string()) + 8 + 4
     );
     assert_eq!(
-        format_omitted_tool_output("cmd", 500),
+        format_omitted_tool_output("cmd", 500, false),
         "[omitted earlier cmd output (500 chars)]"
     );
     assert_eq!(
-        format_omitted_tool_output("cmd", 2_000),
+        format_omitted_tool_output("cmd", 2_000, false),
         "[omitted earlier cmd output (2.0k chars)]"
+    );
+    assert_eq!(
+        format_omitted_tool_output("view_image", 40, true),
+        "[omitted earlier view_image image output]"
     );
 
     let mid = CompactionConfig {
@@ -264,7 +269,7 @@ async fn manual_compact_summarizes_prefix_distills_tail_and_preserves_systems() 
     let outcome = core.compact(req).await.unwrap();
     assert_eq!(outcome.kind, CompactionKind::Summary);
     assert!(outcome.after_tokens < outcome.before_tokens);
-    assert!(core.estimated_context_tokens() > 1);
+    assert!(core.estimated_context_tokens("test-model", &ModelOptions::default()) > 1);
     assert_eq!(core.last_usage(), None);
 
     {
@@ -504,8 +509,17 @@ async fn auto_compaction_prunes_first_then_summarizes_mid_tool_loop_preserving_u
 #[tokio::test]
 async fn compaction_splits_pinned_dedup_usage_busy_and_panic_recovery() {
     let single_turn = vec![Message::User(UserMessage::text("x".repeat(400)))];
-    assert!(split_between_turns(&single_turn, 20).tail.is_empty());
-    assert_eq!(split_between_turns(&single_turn, 200).tail.len(), 1);
+    assert!(
+        split_between_turns(&single_turn, 20, &estimate_message_tokens)
+            .tail
+            .is_empty()
+    );
+    assert_eq!(
+        split_between_turns(&single_turn, 200, &estimate_message_tokens)
+            .tail
+            .len(),
+        1
+    );
 
     let multi_turn = vec![
         Message::User(UserMessage::text("turn one")),
@@ -527,7 +541,7 @@ async fn compaction_splits_pinned_dedup_usage_busy_and_panic_recovery() {
             })],
         }),
     ];
-    let kept_two = split_between_turns(&multi_turn, 60);
+    let kept_two = split_between_turns(&multi_turn, 60, &estimate_message_tokens);
     assert_eq!(kept_two.to_summarize.len(), 2);
     assert_eq!(kept_two.tail.len(), 4);
 
@@ -535,8 +549,17 @@ async fn compaction_splits_pinned_dedup_usage_busy_and_panic_recovery() {
         Message::User(UserMessage::text("short")),
         Message::User(UserMessage::text("z".repeat(800))),
     ];
-    assert!(split_between_turns(&huge_last, 20).tail.is_empty());
-    assert_eq!(split_between_turns(&huge_last, 250).tail.len(), 1);
+    assert!(
+        split_between_turns(&huge_last, 20, &estimate_message_tokens)
+            .tail
+            .is_empty()
+    );
+    assert_eq!(
+        split_between_turns(&huge_last, 250, &estimate_message_tokens)
+            .tail
+            .len(),
+        1
+    );
 
     let prior = vec![
         Message::User(UserMessage::text("a".repeat(200))),
@@ -564,7 +587,7 @@ async fn compaction_splits_pinned_dedup_usage_busy_and_panic_recovery() {
             false,
         )));
     }
-    let tight_mid = split_mid_turn(&prior, &current, 210);
+    let tight_mid = split_mid_turn(&prior, &current, 210, &estimate_message_tokens);
     assert!(
         tight_mid
             .tail
@@ -582,7 +605,7 @@ async fn compaction_splits_pinned_dedup_usage_busy_and_panic_recovery() {
         tight_mid.to_summarize
     );
 
-    let roomy_mid = split_mid_turn(&prior, &current, 900);
+    let roomy_mid = split_mid_turn(&prior, &current, 900, &estimate_message_tokens);
     assert!(
         roomy_mid
             .tail
@@ -626,8 +649,8 @@ async fn compaction_splits_pinned_dedup_usage_busy_and_panic_recovery() {
         Message::User(UserMessage::text("u2 ".repeat(12))),
         Message::User(UserMessage::text("u3 ".repeat(12))),
     ];
-    assert!(select_direction_users(&three_users, 0).is_empty());
-    let selected = select_direction_users(&three_users, 30);
+    assert!(select_direction_users(&three_users, 0, &estimate_message_tokens).is_empty());
+    let selected = select_direction_users(&three_users, 30, &estimate_message_tokens);
     assert_eq!(
         selected,
         vec![three_users[0].clone(), three_users[2].clone()]
@@ -724,7 +747,7 @@ async fn compaction_splits_pinned_dedup_usage_busy_and_panic_recovery() {
             cached_tokens: None,
         })
     );
-    assert!(core.estimated_context_tokens() >= 150);
+    assert!(core.estimated_context_tokens("m", &ModelOptions::default()) >= 150);
 
     struct HangingAdapter {
         started: Arc<tokio::sync::Notify>,
@@ -817,7 +840,7 @@ proptest! {
         prop_assert!(estimate_tokens(None, &pruned) <= before_est);
         prop_assert_eq!(prune_tool_outputs(&mut pruned), 0);
 
-        let between = split_between_turns(&all, tail_budget);
+        let between = split_between_turns(&all, tail_budget, &estimate_message_tokens);
         let tail_tokens: u64 = between.tail.iter().map(estimate_message_tokens).sum();
         prop_assert!(tail_tokens <= tail_budget);
         for msg in &between.tail {
@@ -836,7 +859,7 @@ proptest! {
         let mut prior = Vec::new();
         prior.extend(t0.clone());
         prior.extend(t1);
-        let mid = split_mid_turn(&prior, &t2, tail_budget);
+        let mid = split_mid_turn(&prior, &t2, tail_budget, &estimate_message_tokens);
         let direction_budget = (tail_budget / 3).min(MAX_DIRECTION_BUDGET);
         if estimate_message_tokens(&t0[0]) <= direction_budget {
             prop_assert!(mid.tail.contains(&t0[0]));

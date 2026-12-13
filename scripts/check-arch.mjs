@@ -29,10 +29,11 @@ const cratePolicy = {
 };
 
 const cliDomainPolicy = {
-    main: new Set(['tui', 'shell', 'apply_patch', 'session', 'agents', 'skills', 'config', 'models', 'checkpoint']),
-    tui: new Set(['shell', 'apply_patch', 'session', 'agents', 'skills', 'config', 'models', 'checkpoint']),
+    main: new Set(['tui', 'shell', 'apply_patch', 'view_image', 'session', 'agents', 'skills', 'config', 'models', 'checkpoint']),
+    tui: new Set(['shell', 'apply_patch', 'view_image', 'session', 'agents', 'skills', 'config', 'models', 'checkpoint']),
     shell: new Set(),
     apply_patch: new Set(),
+    view_image: new Set(),
     session: new Set(['checkpoint']),
     agents: new Set(['apply_patch', 'shell']),
     skills: new Set(['apply_patch', 'shell']),

@@ -787,3 +787,14 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
         "session B history leaked into session A request: {second_messages:?}",
     );
 }
+
+#[test]
+fn format_tool_header_formats_view_image_path() {
+    assert_eq!(
+        super::format_tool_header(
+            crate::view_image::VIEW_IMAGE_TOOL,
+            &json!({ "path": "screenshots/ui.png" })
+        ),
+        "▣ view_image screenshots/ui.png"
+    );
+}

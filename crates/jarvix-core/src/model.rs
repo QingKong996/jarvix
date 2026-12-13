@@ -9,6 +9,29 @@ use crate::tool::ToolDefinition;
 
 pub trait ModelAdapter: Send + Sync {
     fn stream(&self, request: ModelRequest) -> ModelStream<'_>;
+
+    fn estimate_message_tokens(
+        &self,
+        _model: &str,
+        _options: &ModelOptions,
+        message: &Message,
+    ) -> u64 {
+        crate::compact::estimate_message_tokens(message)
+    }
+
+    fn estimate_tokens(
+        &self,
+        model: &str,
+        options: &ModelOptions,
+        system: Option<&str>,
+        messages: &[Message],
+    ) -> u64 {
+        let base = system.map_or(0, |text| crate::compact::estimate_text_tokens(text) + 4);
+        base + messages
+            .iter()
+            .map(|message| self.estimate_message_tokens(model, options, message))
+            .sum::<u64>()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -77,6 +100,7 @@ pub struct TokenUsage {
 pub struct ModelOptions {
     pub reasoning_effort: Option<ReasoningEffort>,
     pub max_output_tokens: Option<u32>,
+    pub supports_images: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -183,6 +207,16 @@ pub struct ToolCallContent {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageContent {
+    pub media_type: String,
+    pub data: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolResultMessage {
     pub call_id: String,
     pub tool_name: String,
@@ -197,24 +231,48 @@ impl ToolResultMessage {
         text: impl Into<String>,
         is_error: bool,
     ) -> Self {
+        Self::with_images(call_id, tool_name, text, Vec::new(), is_error)
+    }
+
+    pub fn with_images(
+        call_id: impl Into<String>,
+        tool_name: impl Into<String>,
+        text: impl Into<String>,
+        images: Vec<ImageContent>,
+        is_error: bool,
+    ) -> Self {
+        let mut content = Vec::with_capacity(1 + images.len());
+        content.push(ToolResultContent::Text(TextContent { text: text.into() }));
+        content.extend(images.into_iter().map(ToolResultContent::Image));
         Self {
             call_id: call_id.into(),
             tool_name: tool_name.into(),
-            content: vec![ToolResultContent::Text(TextContent { text: text.into() })],
+            content,
             is_error,
         }
+    }
+
+    pub fn has_images(&self) -> bool {
+        self.content
+            .iter()
+            .any(|part| matches!(part, ToolResultContent::Image(_)))
+    }
+
+    pub fn images(&self) -> impl Iterator<Item = &ImageContent> {
+        self.content.iter().filter_map(|part| match part {
+            ToolResultContent::Image(image) => Some(image),
+            ToolResultContent::Text(_) => None,
+        })
     }
 
     pub fn text_body(&self) -> String {
         let mut out = String::new();
         for part in &self.content {
-            match part {
-                ToolResultContent::Text(TextContent { text }) => {
-                    if !out.is_empty() && !text.is_empty() {
-                        out.push('\n');
-                    }
-                    out.push_str(text);
+            if let ToolResultContent::Text(TextContent { text }) = part {
+                if !out.is_empty() && !text.is_empty() {
+                    out.push('\n');
                 }
+                out.push_str(text);
             }
         }
         out
@@ -225,6 +283,7 @@ impl ToolResultMessage {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToolResultContent {
     Text(TextContent),
+    Image(ImageContent),
 }
 
 pub type ModelStream<'a> = BoxStream<'a, Result<ModelEvent, ModelError>>;

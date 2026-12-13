@@ -155,6 +155,7 @@ impl Tool for GateTool {
                 output: "gate ok".into(),
                 summary: "ok".into(),
                 is_error: false,
+                images: Vec::new(),
             }
         })
     }
