@@ -29,6 +29,7 @@ Options:
   --list                        List matching mutants without running tests
   --allow-missed                Exit 0 on missed/timeout mutants (still fails on baseline/usage errors)
   --merge <dir>                 Merge shard reports under <dir> and write combined summary into --output
+  --expected-shards <n>         With --merge, require exactly <n> shard result directories
   --allow-empty-shards          With --merge and --carry-forward, allow zero shard result dirs
   --carry-forward <dir>         With --merge, carry forward untouched files from a prior report dir
   --replace-files-json <json>   With --carry-forward, JSON array of file paths to drop before merging
@@ -242,14 +243,42 @@ function findResultDirs(rootDir, found = []) {
     return found;
 }
 
+function selectLatestShardDirs(dirs) {
+    const passthrough = [];
+    const byShard = new Map();
+    for (const dir of dirs) {
+        const match = normalizeRelPath(dir).match(/(?:^|\/)mutants-shard-(\d+)-a(\d+)(?:\/|$)/);
+        if (!match) {
+            passthrough.push(dir);
+            continue;
+        }
+        const shardKey = match[1];
+        const attempt = Number.parseInt(match[2], 10);
+        const existing = byShard.get(shardKey);
+        if (!existing || attempt > existing.attempt) {
+            byShard.set(shardKey, { attempt, dir });
+        }
+    }
+    const latestShards = [...byShard.entries()]
+        .sort(([a], [b]) => Number.parseInt(a, 10) - Number.parseInt(b, 10))
+        .map(([, entry]) => entry.dir);
+    return [...passthrough, ...latestShards];
+}
+
 function mergeReports(
     mergeRoot,
     outputDir,
     summaryFile,
     failOnMissed,
-    { carryForwardDir, replaceFiles = [], allowEmptyShards = false } = {},
+    { carryForwardDir, replaceFiles = [], allowEmptyShards = false, expectedShards } = {},
 ) {
-    const dirs = mergeRoot ? findResultDirs(resolve(repoRoot, mergeRoot)).sort() : [];
+    const rawDirs = mergeRoot ? findResultDirs(resolve(repoRoot, mergeRoot)).sort() : [];
+    const dirs = selectLatestShardDirs(rawDirs);
+    if (expectedShards !== undefined && dirs.length !== expectedShards) {
+        throw new Error(
+            `Expected ${expectedShards} shard result director(ies), found ${dirs.length} under ${mergeRoot}`,
+        );
+    }
     if (dirs.length === 0 && (!allowEmptyShards || !carryForwardDir)) {
         throw new Error(`No cargo-mutants result directories found under ${mergeRoot}`);
     }
@@ -347,6 +376,7 @@ function main() {
             list: { type: 'boolean', default: false },
             'allow-missed': { type: 'boolean', default: false },
             merge: { type: 'string' },
+            'expected-shards': { type: 'string' },
             'allow-empty-shards': { type: 'boolean', default: false },
             'carry-forward': { type: 'string' },
             'replace-files-json': { type: 'string' },
@@ -365,6 +395,15 @@ function main() {
     const outputDir = resolve(repoRoot, values.output);
 
     if (values.merge !== undefined) {
+        let expectedShards;
+        if (values['expected-shards'] !== undefined) {
+            expectedShards = Number.parseInt(values['expected-shards'], 10);
+            if (!Number.isInteger(expectedShards) || expectedShards < 1) {
+                throw new Error(
+                    `--expected-shards must be a positive integer, got: ${JSON.stringify(values['expected-shards'])}`,
+                );
+            }
+        }
         const replaceFiles =
             values['replace-files-json'] !== undefined
                 ? parseFileListJson(values['replace-files-json'], '--replace-files-json')
@@ -373,6 +412,7 @@ function main() {
             carryForwardDir: values['carry-forward'],
             replaceFiles,
             allowEmptyShards: values['allow-empty-shards'],
+            expectedShards,
         });
         return;
     }
