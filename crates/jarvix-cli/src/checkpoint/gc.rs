@@ -108,27 +108,21 @@ pub(crate) fn pick_binary_ruler_victim(
     }
     let latest = items.iter().map(|&(ord, _)| ord).max()?;
     let k_max = (items.len() - 2).min(62) as u32;
-    let mut best: Option<(u128, u128, u64, usize)> = None;
-    for &(ord, id) in items {
-        if ord >= latest || Some(id) == protected {
-            continue;
-        }
-        let dist = u128::from(latest - ord);
-        let level = ord.trailing_zeros().min(k_max);
-        let period = 1u128 << level;
-        let replace = match best {
-            None => true,
-            Some((best_dist, best_period, best_ord, _)) => {
-                let lhs = dist.saturating_mul(best_period);
-                let rhs = best_dist.saturating_mul(period);
-                lhs > rhs || (lhs == rhs && ord < best_ord)
-            }
-        };
-        if replace {
-            best = Some((dist, period, ord, id));
-        }
-    }
-    best.map(|(_, _, _, id)| id)
+    items
+        .iter()
+        .copied()
+        .filter(|&(ord, id)| ord < latest && Some(id) != protected)
+        .max_by(|&(ord_a, _), &(ord_b, _)| {
+            let dist_a = u128::from(latest - ord_a);
+            let dist_b = u128::from(latest - ord_b);
+            let period_a = 1u128 << ord_a.trailing_zeros().min(k_max);
+            let period_b = 1u128 << ord_b.trailing_zeros().min(k_max);
+            dist_a
+                .saturating_mul(period_b)
+                .cmp(&dist_b.saturating_mul(period_a))
+                .then_with(|| ord_b.cmp(&ord_a))
+        })
+        .map(|(_, id)| id)
 }
 
 pub(crate) fn select_refs_to_prune(

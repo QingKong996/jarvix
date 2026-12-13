@@ -298,9 +298,6 @@ impl CheckpointManager {
         let Some(shadow_dir) = &self.shadow_dir else {
             return false;
         };
-        if !shadow_dir.join("HEAD").is_file() || tree_hash.trim().is_empty() {
-            return false;
-        }
         let spec = format!("{tree_hash}^{{tree}}");
         self.run_git(
             shadow_dir,

@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   version:
@@ -37,6 +38,19 @@ jobs:
           version=$(node scripts/version.mjs --base "$PR_BASE_SHA" --title="$PR_TITLE")
           printf 'Next version: `%s`\n' "$version" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Install fast linker
+        run: |
+          sudo apt-get update -qq
+          if sudo apt-get install -y -qq mold && printf 'int main(){return 0;}\n' | cc -fuse-ld=mold -x c - -o /tmp/ld-check 2>/dev/null; then
+            rm -f /tmp/ld-check
+            echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+            echo "Using mold linker."
+          elif sudo apt-get install -y -qq lld && printf 'int main(){return 0;}\n' | cc -fuse-ld=lld -x c - -o /tmp/ld-check 2>/dev/null; then
+            rm -f /tmp/ld-check
+            echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "Using lld linker."
+          fi
+
       - name: Install Rust
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
 
@@ -60,6 +74,10 @@ jobs:
       has_mutants: ${{ steps.plan.outputs.has_mutants }}
       shards: ${{ steps.plan.outputs.shards }}
       matrix: ${{ steps.plan.outputs.matrix }}
+      incremental: ${{ steps.plan.outputs.incremental }}
+      previous_run_id: ${{ steps.plan.outputs.previous_run_id }}
+      dirty_files: ${{ steps.plan.outputs.dirty_files }}
+      replace_files: ${{ steps.plan.outputs.replace_files }}
 
     steps:
       - name: Checkout
@@ -83,20 +101,12 @@ jobs:
       - name: Plan dynamic shards
         id: plan
         env:
+          GH_TOKEN: ${{ github.token }}
           PR_BASE_REF: ${{ github.base_ref }}
-        run: |
-          count=$(node scripts/mutate.mjs --base "origin/$PR_BASE_REF" --head HEAD --list | awk 'NF { n++ } END { print n+0 }')
-          echo "Detected $count diff mutant(s)."
-          COUNT="$count" node -e '
-            const count = Number.parseInt(process.env.COUNT || "0", 10);
-            const shards = count === 0 ? 0 : Math.min(16, Math.max(1, Math.ceil(count / 25)));
-            const matrix = Array.from({ length: shards }, (_, i) => i);
-            const fs = require("node:fs");
-            fs.appendFileSync(
-              process.env.GITHUB_OUTPUT,
-              `has_mutants=${count > 0}\nshards=${shards}\nmatrix=${JSON.stringify(matrix)}\n`,
-            );
-          '
+          PR_EVENT_ACTION: ${{ github.event.action }}
+          PR_BEFORE_SHA: ${{ github.event.before }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/mutate-plan.mjs --max-shards 16 --target-per-shard 15
 
   mutants-shard:
     name: Mutants Shard ${{ matrix.shard }}/${{ needs.mutants-plan.outputs.shards }}
@@ -122,6 +132,19 @@ jobs:
         with:
           node-version: 22
 
+      - name: Install fast linker
+        run: |
+          sudo apt-get update -qq
+          if sudo apt-get install -y -qq mold && printf 'int main(){return 0;}\n' | cc -fuse-ld=mold -x c - -o /tmp/ld-check 2>/dev/null; then
+            rm -f /tmp/ld-check
+            echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+            echo "Using mold linker."
+          elif sudo apt-get install -y -qq lld && printf 'int main(){return 0;}\n' | cc -fuse-ld=lld -x c - -o /tmp/ld-check 2>/dev/null; then
+            rm -f /tmp/ld-check
+            echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "Using lld linker."
+          fi
+
       - name: Install Rust
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
 
@@ -138,7 +161,14 @@ jobs:
           PR_BASE_REF: ${{ github.base_ref }}
           SHARD_INDEX: ${{ matrix.shard }}
           SHARD_TOTAL: ${{ needs.mutants-plan.outputs.shards }}
-        run: node scripts/mutate.mjs --base "origin/$PR_BASE_REF" --head HEAD --shard "$SHARD_INDEX/$SHARD_TOTAL" --jobs 2 --allow-missed
+          INCREMENTAL: ${{ needs.mutants-plan.outputs.incremental }}
+          DIRTY_FILES: ${{ needs.mutants-plan.outputs.dirty_files }}
+        run: |
+          args=(scripts/mutate.mjs --base "origin/$PR_BASE_REF" --head HEAD --shard "$SHARD_INDEX/$SHARD_TOTAL" --jobs 2 --allow-missed)
+          if [ "$INCREMENTAL" = "true" ]; then
+            args+=(--files-json "$DIRTY_FILES")
+          fi
+          node "${args[@]}"
 
       - name: Upload shard report
         if: always()
@@ -169,16 +199,16 @@ jobs:
           exit 1
 
       - name: Skip when no diff mutants matched
-        if: needs.mutants-plan.outputs.has_mutants != 'true'
+        if: needs.mutants-plan.outputs.has_mutants != 'true' && needs.mutants-plan.outputs.incremental != 'true'
         run: |
           printf '### Mutation Testing\n\nNo Rust mutants matched the PR diff — skipped.\n' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Checkout
-        if: needs.mutants-plan.outputs.has_mutants == 'true'
+        if: needs.mutants-plan.outputs.has_mutants == 'true' || needs.mutants-plan.outputs.incremental == 'true'
         uses: actions/checkout@v5
 
       - name: Set up Node.js
-        if: needs.mutants-plan.outputs.has_mutants == 'true'
+        if: needs.mutants-plan.outputs.has_mutants == 'true' || needs.mutants-plan.outputs.incremental == 'true'
         uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -190,12 +220,33 @@ jobs:
           pattern: mutants-shard-*
           path: target/mutants-shards
 
+      - name: Download prior mutation report for carry-forward
+        if: needs.mutants-plan.outputs.incremental == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_RUN_ID: ${{ needs.mutants-plan.outputs.previous_run_id }}
+        run: |
+          mkdir -p target/mutants-prev
+          gh run download "$PREVIOUS_RUN_ID" --repo "$GITHUB_REPOSITORY" --name mutants-report --dir target/mutants-prev
+
       - name: Merge shard reports and enforce gate
-        if: needs.mutants-plan.outputs.has_mutants == 'true'
-        run: node scripts/mutate.mjs --merge target/mutants-shards --output target/mutants-merged --fail-on-missed
+        if: needs.mutants-plan.outputs.has_mutants == 'true' || needs.mutants-plan.outputs.incremental == 'true'
+        env:
+          HAS_MUTANTS: ${{ needs.mutants-plan.outputs.has_mutants }}
+          INCREMENTAL: ${{ needs.mutants-plan.outputs.incremental }}
+          REPLACE_FILES: ${{ needs.mutants-plan.outputs.replace_files }}
+        run: |
+          args=(scripts/mutate.mjs --merge target/mutants-shards --output target/mutants-merged --fail-on-missed)
+          if [ "$INCREMENTAL" = "true" ]; then
+            args+=(--carry-forward target/mutants-prev --replace-files-json "$REPLACE_FILES")
+            if [ "$HAS_MUTANTS" != "true" ]; then
+              args+=(--allow-empty-shards)
+            fi
+          fi
+          node "${args[@]}"
 
       - name: Upload merged mutation report
-        if: always() && needs.mutants-plan.outputs.has_mutants == 'true'
+        if: always() && needs.mutants-plan.result == 'success' && (needs.mutants-plan.outputs.has_mutants == 'true' || needs.mutants-plan.outputs.incremental == 'true')
         uses: actions/upload-artifact@v4
         with:
           name: mutants-report

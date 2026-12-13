@@ -61,6 +61,19 @@ jobs:
         with:
           node-version: 22
 
+      - name: Install fast linker
+        run: |
+          sudo apt-get update -qq
+          if sudo apt-get install -y -qq mold && printf 'int main(){return 0;}\n' | cc -fuse-ld=mold -x c - -o /tmp/ld-check 2>/dev/null; then
+            rm -f /tmp/ld-check
+            echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+            echo "Using mold linker."
+          elif sudo apt-get install -y -qq lld && printf 'int main(){return 0;}\n' | cc -fuse-ld=lld -x c - -o /tmp/ld-check 2>/dev/null; then
+            rm -f /tmp/ld-check
+            echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "Using lld linker."
+          fi
+
       - name: Install Rust
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
 

@@ -254,15 +254,13 @@ pub(super) fn execute_rewind(
         }
     }
 
-    let prefill = (mode.restores_chat() && target.kind == CheckpointKind::Turn)
-        .then(|| target.prompt.clone())
-        .flatten();
+    let prefill = target.prompt.as_deref();
     let notice = match (mode, code_summary) {
         (RewindMode::ChatAndCode, Some(summary)) => format!("· Rewound chat & {summary}"),
         (RewindMode::CodeOnly, Some(summary)) => format!("· Rewound {summary}"),
         _ => "· Rewound chat".into(),
     };
-    chat.apply_rewind_view(updated_view_history.as_deref(), prefill.as_deref(), notice);
+    chat.apply_rewind_view(updated_view_history.as_deref(), prefill, notice);
 }
 
 fn refresh_trackers(

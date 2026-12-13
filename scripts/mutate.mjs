@@ -18,19 +18,23 @@ const usage = `Usage: node scripts/mutate.mjs [options]
 Run cargo-mutants against changed Rust code in the git diff, explicit files, or the full workspace.
 
 Options:
-  --base <ref>          Base git ref for diff (default: origin/master or master)
-  --head <ref>          Head git ref for diff (default: working tree against merge-base)
-  --file <glob>         Mutate matching file(s) instead of git diff (repeatable)
-  --all                 Mutate all workspace Rust production code
-  --shard <k/N>         Run only shard k of N (0-indexed, e.g. 0/16)
-  --jobs <n>            Parallel cargo-mutants worker count
-  --output <dir>        Output directory (default: target/mutants)
-  --list                List matching mutants without running tests
-  --allow-missed        Exit 0 on missed/timeout mutants (still fails on baseline/usage errors)
-  --merge <dir>         Merge shard reports under <dir> and write combined summary into --output
-  --fail-on-missed      With --merge, exit 2 when missed or timed-out mutants exist
-  --summary-file <path> Append markdown summary (default: $GITHUB_STEP_SUMMARY)
-  -h, --help            Show this help message`;
+  --base <ref>                  Base git ref for diff (default: origin/master or master)
+  --head <ref>                  Head git ref for diff (default: working tree against merge-base)
+  --file <glob>                 Restrict mutants to matching file(s); combines with --base/--head (repeatable)
+  --files-json <json>           JSON array of file paths to restrict mutants to
+  --all                         Mutate all workspace Rust production code
+  --shard <k/N>                 Run only shard k of N (0-indexed, e.g. 0/16)
+  --jobs <n>                    Parallel cargo-mutants worker count
+  --output <dir>                Output directory (default: target/mutants)
+  --list                        List matching mutants without running tests
+  --allow-missed                Exit 0 on missed/timeout mutants (still fails on baseline/usage errors)
+  --merge <dir>                 Merge shard reports under <dir> and write combined summary into --output
+  --allow-empty-shards          With --merge and --carry-forward, allow zero shard result dirs
+  --carry-forward <dir>         With --merge, carry forward untouched files from a prior report dir
+  --replace-files-json <json>   With --carry-forward, JSON array of file paths to drop before merging
+  --fail-on-missed              With --merge, exit 2 when missed or timed-out mutants exist
+  --summary-file <path>         Append markdown summary (default: $GITHUB_STEP_SUMMARY)
+  -h, --help                    Show this help message`;
 
 function runCapture(command, args, { allowFailure = false } = {}) {
     const result = spawnSync(command, args, {
@@ -99,9 +103,26 @@ function formatMutantSection(title, items) {
     return `\n#### ${title}\n\n${shown.join('\n')}\n`;
 }
 
+function normalizeRelPath(filePath) {
+    return filePath.replaceAll('\\', '/');
+}
+
 function extractFilePath(mutantLine) {
     const match = mutantLine.match(/^([^:]+\.rs):/);
-    return match ? match[1] : 'unknown';
+    return match ? normalizeRelPath(match[1]) : 'unknown';
+}
+
+function parseFileListJson(raw, flagName) {
+    let parsed;
+    try {
+        parsed = JSON.parse(raw);
+    } catch (error) {
+        throw new Error(`${flagName} must be valid JSON: ${error.message}`);
+    }
+    if (!Array.isArray(parsed) || !parsed.every((item) => typeof item === 'string')) {
+        throw new Error(`${flagName} must be a JSON array of strings.`);
+    }
+    return parsed.map(normalizeRelPath).filter(Boolean);
 }
 
 function extractCrateName(filePath) {
@@ -221,9 +242,15 @@ function findResultDirs(rootDir, found = []) {
     return found;
 }
 
-function mergeReports(mergeRoot, outputDir, summaryFile, failOnMissed) {
-    const dirs = findResultDirs(resolve(repoRoot, mergeRoot)).sort();
-    if (dirs.length === 0) {
+function mergeReports(
+    mergeRoot,
+    outputDir,
+    summaryFile,
+    failOnMissed,
+    { carryForwardDir, replaceFiles = [], allowEmptyShards = false } = {},
+) {
+    const dirs = mergeRoot ? findResultDirs(resolve(repoRoot, mergeRoot)).sort() : [];
+    if (dirs.length === 0 && (!allowEmptyShards || !carryForwardDir)) {
         throw new Error(`No cargo-mutants result directories found under ${mergeRoot}`);
     }
     const sets = {
@@ -232,14 +259,40 @@ function mergeReports(mergeRoot, outputDir, summaryFile, failOnMissed) {
         timeout: new Set(),
         unviable: new Set(),
     };
-    for (const dir of dirs) {
-        const current = readOutcomesFromDir(dir);
+    const freshlyTestedFiles = new Set(replaceFiles.map(normalizeRelPath));
+    const shardOutcomes = dirs.map((dir) => readOutcomesFromDir(dir));
+    for (const current of shardOutcomes) {
         for (const key of Object.keys(sets)) {
             for (const line of current[key]) {
+                const file = extractFilePath(line);
+                if (file !== 'unknown') {
+                    freshlyTestedFiles.add(file);
+                }
                 sets[key].add(line);
             }
         }
     }
+
+    let carriedCount = 0;
+    if (carryForwardDir) {
+        const previous = readOutcomesFromDir(resolve(repoRoot, carryForwardDir));
+        for (const key of Object.keys(sets)) {
+            for (const line of previous[key]) {
+                const file = extractFilePath(line);
+                if (
+                    file !== 'unknown' &&
+                    (freshlyTestedFiles.has(file) || !existsSync(resolve(repoRoot, file)))
+                ) {
+                    continue;
+                }
+                if (!sets[key].has(line)) {
+                    sets[key].add(line);
+                    carriedCount += 1;
+                }
+            }
+        }
+    }
+
     const merged = {
         caught: [...sets.caught],
         missed: [...sets.missed],
@@ -253,9 +306,10 @@ function mergeReports(mergeRoot, outputDir, summaryFile, failOnMissed) {
     }
 
     const failed = merged.missed.length > 0 || merged.timeout.length > 0;
+    const carryNote = carriedCount > 0 ? ` + ${carriedCount} carried forward` : '';
     const verdict = failed
-        ? `${dirs.length} shards merged (${merged.missed.length} missed, ${merged.timeout.length} timeout)`
-        : `${dirs.length} shards merged (all caught)`;
+        ? `${dirs.length} shards merged${carryNote} (${merged.missed.length} missed, ${merged.timeout.length} timeout)`
+        : `${dirs.length} shards merged${carryNote} (all caught)`;
     const markdown = buildSummaryMarkdown(merged, verdict, true);
     writeFileSync(join(outputDir, 'summary.md'), `${markdown.trimEnd()}\n`, 'utf8');
     console.log(markdown);
@@ -285,6 +339,7 @@ function main() {
             base: { type: 'string' },
             head: { type: 'string' },
             file: { type: 'string', multiple: true },
+            'files-json': { type: 'string' },
             all: { type: 'boolean', default: false },
             shard: { type: 'string' },
             jobs: { type: 'string' },
@@ -292,6 +347,9 @@ function main() {
             list: { type: 'boolean', default: false },
             'allow-missed': { type: 'boolean', default: false },
             merge: { type: 'string' },
+            'allow-empty-shards': { type: 'boolean', default: false },
+            'carry-forward': { type: 'string' },
+            'replace-files-json': { type: 'string' },
             'fail-on-missed': { type: 'boolean', default: false },
             'summary-file': { type: 'string' },
             help: { type: 'boolean', short: 'h', default: false },
@@ -307,7 +365,15 @@ function main() {
     const outputDir = resolve(repoRoot, values.output);
 
     if (values.merge !== undefined) {
-        mergeReports(values.merge, outputDir, summaryFile, values['fail-on-missed']);
+        const replaceFiles =
+            values['replace-files-json'] !== undefined
+                ? parseFileListJson(values['replace-files-json'], '--replace-files-json')
+                : [];
+        mergeReports(values.merge, outputDir, summaryFile, values['fail-on-missed'], {
+            carryForwardDir: values['carry-forward'],
+            replaceFiles,
+            allowEmptyShards: values['allow-empty-shards'],
+        });
         return;
     }
 
@@ -325,17 +391,19 @@ function main() {
         }
     }
 
-    const files = values.file ?? [];
-    if (values.all && files.length > 0) {
-        throw new Error('Specify either --all or --file, not both.');
+    const files = [
+        ...(values.file ?? []).map(normalizeRelPath),
+        ...(values['files-json'] !== undefined
+            ? parseFileListJson(values['files-json'], '--files-json')
+            : []),
+    ];
+    const explicitDiff = values.base !== undefined || values.head !== undefined;
+    if (values.all && (files.length > 0 || explicitDiff)) {
+        throw new Error('Specify --all without --file, --files-json, --base, or --head.');
     }
 
     const scopeArgs = [];
-    if (files.length > 0) {
-        for (const file of files) {
-            scopeArgs.push('-f', file);
-        }
-    } else if (!values.all) {
+    if (!values.all && (explicitDiff || files.length === 0)) {
         const base = values.base ?? defaultBaseRef();
         const diff = buildDiff(base, values.head);
         if (!diff.trim()) {
@@ -352,6 +420,9 @@ function main() {
         mkdirSync(join(repoRoot, 'target'), { recursive: true });
         writeFileSync(diffPath, diff, 'utf8');
         scopeArgs.push('--in-diff', diffPath);
+    }
+    for (const file of files) {
+        scopeArgs.push('-f', file);
     }
 
     if (values.shard !== undefined) {

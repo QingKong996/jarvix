@@ -17,9 +17,9 @@ use super::{
         pick_binary_ruler_victim, select_refs_to_prune,
     },
     git::{
-        BASELINE_BYTES_FILE, calibrate_baseline_bytes, fnv1a_64_hex, is_dangerous_root,
-        read_or_init_baseline_bytes, remove_workspace_file, resolve_checkpoints_dir,
-        workspace_hash,
+        BASELINE_BYTES_FILE, calibrate_baseline_bytes, dir_size_bytes, fnv1a_64_hex,
+        is_dangerous_root, read_or_init_baseline_bytes, remove_workspace_file,
+        resolve_checkpoints_dir, workspace_hash,
     },
 };
 
@@ -656,8 +656,28 @@ fn prune_stale_with_limits_deletes_excess_refs_and_calibrates_baseline_when_floo
         .unwrap();
     assert_eq!(removed, 10);
 
-    // Force size overflow with max_bytes=1 until only protected anchor remains, triggering baseline calibration.
+    // Equal current_bytes == max_bytes must NOT trigger baseline calibration.
     fs::write(shadow_dir.join(BASELINE_BYTES_FILE), "1").unwrap();
+    let exact_bytes = dir_size_bytes(&shadow_dir);
+    assert_eq!(
+        mgr.prune_stale_with_limits(
+            None,
+            RetentionLimits {
+                max_checkpoints: 100,
+                max_bytes: exact_bytes,
+            },
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        fs::read_to_string(shadow_dir.join(BASELINE_BYTES_FILE))
+            .unwrap()
+            .trim(),
+        "1"
+    );
+
+    // Force size overflow with max_bytes=1 until only protected anchor remains, triggering baseline calibration.
     let _ = mgr
         .prune_stale_with_limits(
             None,
