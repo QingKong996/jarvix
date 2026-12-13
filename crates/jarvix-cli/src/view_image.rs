@@ -335,9 +335,8 @@ fn load_image(path: &Path, limits: ImageLimits) -> Result<LoadedImage, String> {
 
     for _ in 0..DOWNSCALE_ROUNDS {
         let (w, h) = current.dimensions();
-        let next_w = (w * 3 / 4).max(1);
-        let next_h = (h * 3 / 4).max(1);
-        current = current.resize(next_w, next_h, FilterType::Lanczos3);
+        let next_edge = (w.max(h) * 3 / 4).max(1);
+        current = current.resize(next_edge, next_edge, FilterType::Lanczos3);
         if let Some((jpeg, width, height)) =
             try_jpeg_qualities(&current, DOWNSCALE_JPEG_QUALITIES, limits.max_base64_bytes)?
         {
