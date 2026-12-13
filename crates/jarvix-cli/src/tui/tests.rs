@@ -4,7 +4,10 @@ mod sessions;
 
 use std::time::Duration;
 
-use jarvix_core::{Core, ModelAdapter, ModelRequest, ModelStream, TurnEventKind, TurnExitReason};
+use jarvix_core::{
+    CompactionConfig, CompactionKind, CompactionOutcome, Core, ModelAdapter, ModelRequest,
+    ModelStream, TurnEventKind, TurnExitReason,
+};
 use proptest::prelude::*;
 use ratatui::{
     Terminal,
@@ -21,7 +24,7 @@ use termina::event::{KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, Mous
 use super::{
     composer,
     state::{Activity, Chat, Exchange, ExchangeItem, KeyAction, Status, ToolCard, ToolCardStatus},
-    transcript, view,
+    theme, transcript, view,
 };
 use crate::{
     apply_patch::APPLY_PATCH_TOOL,
@@ -768,4 +771,49 @@ proptest! {
         prop_assert!(!before.is_empty());
         prop_assert!(prompt.contains(&before), "copied {before:?} not in {prompt:?}");
     }
+}
+
+#[test]
+fn context_badge_warn_highlight_tracks_compaction_prune_threshold() {
+    let mut chat = Chat::new("test-model".into());
+    chat.view.exchanges.push(Exchange {
+        prompt: "hello".into(),
+        items: vec![ExchangeItem::Reply("ok".into())],
+        ..Exchange::default()
+    });
+    let config = CompactionConfig {
+        context_window: Some(1_000_000),
+        max_output_tokens: Some(64_000),
+    };
+    let prune_at = config.thresholds().unwrap().prune_at;
+    chat.set_compaction_config(config);
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
+    let badge_fg = |term: &mut Terminal<TestBackend>, chat: &mut Chat, token: &str| {
+        term.draw(|frame| view::render(frame, chat, SETTLE))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let y = (0..16)
+            .find(|&y| row_text(buf, y).contains('╰'))
+            .expect("composer bottom border");
+        let row = row_text(buf, y);
+        let x = row[..row.find(token).unwrap()].chars().count() as u16;
+        buf[(x, y)].fg
+    };
+
+    chat.set_context_tokens(prune_at - 1);
+    assert_eq!(badge_fg(&mut terminal, &mut chat, "83%"), theme::INK_DIM);
+    chat.set_context_tokens(prune_at);
+    assert_eq!(badge_fg(&mut terminal, &mut chat, "83%"), theme::INK_STRONG);
+    chat.begin_compaction();
+    assert_eq!(badge_fg(&mut terminal, &mut chat, "83%"), theme::INK_DIM);
+    chat.finish_compaction(CompactionOutcome {
+        kind: CompactionKind::Drop,
+        before_tokens: 910_000,
+        after_tokens: 600_000,
+    });
+    assert!(matches!(
+        chat.view.exchanges.last().and_then(|e| e.items.last()),
+        Some(ExchangeItem::Notice(n)) if n.contains("Trimmed oldest messages")
+    ));
 }

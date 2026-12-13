@@ -352,7 +352,8 @@ impl Session {
     }
 
     pub(crate) fn mark_compacted(&mut self, kind: CompactionKind) {
-        if self.pending_compaction != Some(CompactionKind::Summary) {
+        if kind == CompactionKind::Drop || self.pending_compaction != Some(CompactionKind::Summary)
+        {
             self.pending_compaction = Some(kind);
         }
     }

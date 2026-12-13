@@ -1,3 +1,5 @@
+mod drop;
+
 use std::sync::{Arc, Mutex};
 
 use futures_util::future::BoxFuture;
@@ -64,8 +66,8 @@ fn thresholds_apply_output_reserve_and_caps_across_window_scales() {
     .thresholds()
     .unwrap();
     assert_eq!(small.usable, 24_000);
-    assert_eq!(small.prune_at, 16_800);
-    assert_eq!(small.summary_at, 20_400);
+    assert_eq!(small.prune_at, 16_000);
+    assert_eq!(small.summary_at, 20_000);
     assert_eq!(small.tail_budget, 4_800);
 
     assert!(is_compaction_summary(&format_compaction_summary("note")));
@@ -109,9 +111,9 @@ fn thresholds_apply_output_reserve_and_caps_across_window_scales() {
     }
     .thresholds()
     .unwrap();
-    assert_eq!(million.usable, 936_000);
-    assert_eq!(million.prune_at, 140_000);
-    assert_eq!(million.summary_at, 200_000);
+    assert_eq!(million.usable, 967_232);
+    assert_eq!(million.prune_at, 839_232);
+    assert_eq!(million.summary_at, 903_232);
     assert_eq!(million.tail_budget, 20_000);
 }
 

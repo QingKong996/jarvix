@@ -8,8 +8,8 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     compact::{
         CompactionConfig, CompactionKind, CompactionOutcome, assemble_compacted_history,
-        collect_pinned_systems, estimate_message_tokens, estimate_tokens, generate_summary,
-        prune_tool_outputs, split_between_turns, split_mid_turn,
+        collect_pinned_systems, drop_oldest_exponential, estimate_message_tokens, estimate_tokens,
+        generate_summary, prune_tool_outputs, split_between_turns, split_mid_turn,
     },
     model::{
         AssistantMessage, Message, ModelAdapter, ModelEvent, ModelOptions, ModelRequest,
@@ -279,6 +279,7 @@ impl Turn {
                                         &options,
                                         &split.to_summarize,
                                         None,
+                                        Some(thresholds.usable),
                                     ) => res,
                                 };
                                 match summary {
@@ -294,6 +295,7 @@ impl Turn {
                                         );
                                         let after_tokens =
                                             estimate_tokens(system.as_deref(), &request_messages);
+                                        current_tokens = after_tokens;
                                         known_input_tokens = None;
                                         delta_since_usage = 0;
                                         last_usage = None;
@@ -356,6 +358,7 @@ impl Turn {
                                         &options,
                                         &split.to_summarize,
                                         None,
+                                        Some(thresholds.usable),
                                     ) => res,
                                 };
                                 match summary {
@@ -374,6 +377,7 @@ impl Turn {
                                         );
                                         let after_tokens =
                                             estimate_tokens(system.as_deref(), &request_messages);
+                                        current_tokens = after_tokens;
                                         known_input_tokens = None;
                                         delta_since_usage = 0;
                                         last_usage = None;
@@ -398,6 +402,37 @@ impl Turn {
                                 }
                             }
                         }
+                    }
+                }
+
+                if current_tokens >= thresholds.summary_at {
+                    let est_before = estimate_tokens(system.as_deref(), &request_messages);
+                    let res = drop_oldest_exponential(
+                        &history,
+                        current_tokens,
+                        thresholds.summary_at,
+                        user_committed,
+                    );
+                    if res.dropped_units > 0 {
+                        history = res.messages;
+                        history_replaced = true;
+                        request_messages = build_request_messages(
+                            &history,
+                            &committed,
+                            &unrecorded_systems,
+                            user_committed,
+                        );
+                        let after_est = estimate_tokens(system.as_deref(), &request_messages);
+                        let saved = est_before.saturating_sub(after_est);
+                        let after_tokens = current_tokens.saturating_sub(saved);
+                        self.emit(TurnEventKind::Compacted(CompactionOutcome {
+                            kind: CompactionKind::Drop,
+                            before_tokens: current_tokens,
+                            after_tokens,
+                        }));
+                        known_input_tokens = None;
+                        delta_since_usage = 0;
+                        last_usage = None;
                     }
                 }
             }

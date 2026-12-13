@@ -56,7 +56,7 @@ pub(super) fn render(
     busy: bool,
     model: &str,
     effort: Option<ReasoningEffort>,
-    context_usage: Option<(u64, u64)>,
+    context_usage: Option<(u64, u64, Option<u64>)>,
 ) {
     if area.is_empty() {
         return;
@@ -70,7 +70,7 @@ pub(super) fn render(
             .border_style(theme::composer_border(busy));
         let border_budget = usize::from(area.width.saturating_sub(4));
         let left_badge = context_usage
-            .and_then(|(tokens, window)| context_badge(tokens, window, busy))
+            .and_then(|(tokens, window, warn_at)| context_badge(tokens, window, warn_at, busy))
             .filter(|badge| badge.width() + 8 <= border_budget);
         let right_budget = match &left_badge {
             Some(badge) => border_budget.saturating_sub(badge.width() + 2),
@@ -106,12 +106,18 @@ pub(super) fn render(
     }
 }
 
-fn context_badge(tokens: u64, window: u64, busy: bool) -> Option<Line<'static>> {
+fn context_badge(
+    tokens: u64,
+    window: u64,
+    warn_at: Option<u64>,
+    busy: bool,
+) -> Option<Line<'static>> {
     if tokens == 0 || window == 0 {
         return None;
     }
     let percent = ((tokens.saturating_mul(100)) / window).min(999);
-    let style = if !busy && percent >= 70 {
+    let warn = warn_at.is_some_and(|threshold| tokens >= threshold);
+    let style = if !busy && warn {
         theme::notice()
     } else {
         theme::dim()

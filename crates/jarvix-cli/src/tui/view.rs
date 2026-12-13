@@ -150,7 +150,7 @@ fn render_landing(
     let composer_area = center_horizontally(composer_row, composer_width);
     let context_usage = view
         .context_window
-        .map(|window| (view.context_tokens, window));
+        .map(|window| (view.context_tokens, window, view.context_warn_at));
     composer::render(
         frame,
         composer_area,
@@ -208,7 +208,7 @@ fn render_conversation(
 
     let context_usage = view
         .context_window
-        .map(|window| (view.context_tokens, window));
+        .map(|window| (view.context_tokens, window, view.context_warn_at));
     composer::render(
         frame,
         composer_area,
