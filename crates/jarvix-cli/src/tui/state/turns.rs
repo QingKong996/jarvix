@@ -62,30 +62,28 @@ impl Turns {
 
     #[state(entry_action = "start_activity", exit_action = "stop_activity")]
     fn running(id: &TurnId, event: &TurnInput<'_>, context: &mut ViewState) -> Outcome<TurnState> {
-        let exchange = context
-            .exchanges
-            .last_mut()
-            .expect("running turn has a transcript entry");
         match event {
             TurnInput::Event(event) if event.turn_id == *id => match &event.kind {
                 TurnEventKind::Started | TurnEventKind::StepCompleted { .. } => {}
-                TurnEventKind::ThinkingDelta(delta) => exchange.append_thinking(delta),
-                TurnEventKind::TextDelta(delta) => exchange.append_reply(delta),
+                TurnEventKind::ThinkingDelta(delta) => {
+                    current_exchange(context).append_thinking(delta);
+                }
+                TurnEventKind::TextDelta(delta) => {
+                    current_exchange(context).append_reply(delta);
+                }
                 TurnEventKind::ToolCallStarted {
                     call_id,
                     name,
                     arguments,
                 } => {
-                    exchange
+                    let mut card = ToolCard::from_call(call_id.clone(), name, arguments);
+                    card.link_shell_command(&context.exchanges);
+                    current_exchange(context)
                         .items
-                        .push(ExchangeItem::ToolCall(ToolCard::from_call(
-                            call_id.clone(),
-                            name,
-                            arguments,
-                        )));
+                        .push(ExchangeItem::ToolCall(card));
                 }
                 TurnEventKind::ToolCallOutput { call_id, delta } => {
-                    if let Some(card) = exchange.tool_card_mut(call_id) {
+                    if let Some(card) = current_exchange(context).tool_card_mut(call_id) {
                         card.output.push_str(delta);
                     }
                 }
@@ -94,7 +92,8 @@ impl Turns {
                     summary,
                     is_error,
                 } => {
-                    if let Some(card) = exchange.tool_card_mut(call_id) {
+                    if let Some(card) = current_exchange(context).tool_card_mut(call_id) {
+                        card.record_running_summary(summary);
                         card.status = ToolCardStatus::Finished {
                             summary: summary.clone(),
                             is_error: *is_error,
@@ -106,19 +105,19 @@ impl Turns {
                 }
                 TurnEventKind::Compacted(outcome) => {
                     context.context_tokens = outcome.after_tokens;
-                    exchange
+                    current_exchange(context)
                         .items
                         .push(ExchangeItem::Notice(format_compaction_notice(outcome)));
                 }
                 TurnEventKind::Exited(reason) => {
-                    exchange.exit = Some(reason.clone());
+                    current_exchange(context).exit = Some(reason.clone());
                     return Transition(TurnState::idle());
                 }
             },
             TurnInput::Cancel(core) => {
                 core.cancel_turn(*id);
             }
-            TurnInput::Lagged => exchange.skipped_output = true,
+            TurnInput::Lagged => current_exchange(context).skipped_output = true,
             _ => {}
         }
         Handled
@@ -136,4 +135,11 @@ impl Turns {
             context.clear_status();
         }
     }
+}
+
+fn current_exchange(context: &mut ViewState) -> &mut Exchange {
+    context
+        .exchanges
+        .last_mut()
+        .expect("running turn has a transcript entry")
 }

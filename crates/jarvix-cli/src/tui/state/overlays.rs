@@ -239,7 +239,7 @@ pub(super) fn exchanges_from_history(history: &[Message]) -> Vec<Exchange> {
                 });
             }
             Message::Assistant(assistant) => {
-                let Some(exchange) = exchanges.last_mut() else {
+                let Some(last_idx) = exchanges.len().checked_sub(1) else {
                     continue;
                 };
                 for part in &assistant.content {
@@ -248,21 +248,21 @@ pub(super) fn exchanges_from_history(history: &[Message]) -> Vec<Exchange> {
                             if let Some(text) = thinking.text.as_deref()
                                 && !text.is_empty()
                             {
-                                exchange.append_thinking(text);
+                                exchanges[last_idx].append_thinking(text);
                             }
                         }
                         AssistantContent::Text(TextContent { text }) if !text.is_empty() => {
-                            exchange.append_reply(text);
+                            exchanges[last_idx].append_reply(text);
                         }
                         AssistantContent::Text(_) => {}
                         AssistantContent::ToolCall(call) => {
-                            exchange
-                                .items
-                                .push(ExchangeItem::ToolCall(ToolCard::from_call(
-                                    call.call_id.clone(),
-                                    &call.name,
-                                    &call.arguments,
-                                )));
+                            let mut card = ToolCard::from_call(
+                                call.call_id.clone(),
+                                &call.name,
+                                &call.arguments,
+                            );
+                            card.link_shell_command(&exchanges);
+                            exchanges[last_idx].items.push(ExchangeItem::ToolCall(card));
                         }
                     }
                 }
@@ -272,7 +272,9 @@ pub(super) fn exchanges_from_history(history: &[Message]) -> Vec<Exchange> {
                     continue;
                 };
                 if let Some(card) = exchange.tool_card_mut(&result.call_id) {
-                    card.output = result.text_body();
+                    let output = result.text_body();
+                    card.record_running_output(&output);
+                    card.output = output;
                     card.status = ToolCardStatus::Finished {
                         summary: if result.is_error {
                             "error".into()

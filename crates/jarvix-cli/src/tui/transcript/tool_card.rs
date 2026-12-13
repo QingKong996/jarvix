@@ -19,14 +19,13 @@ pub(super) fn push_tool_card<'a>(
     rows: &mut Vec<TranscriptRow<'a>>,
     width: usize,
 ) {
-    let (corners, badge): ([&str; 4], String) = match &card.kind {
-        ToolCardKind::ExecCommand { .. } => (["╭", "╮", "╰", "╯"], "$ shell".into()),
-        ToolCardKind::WriteStdin { session_id, .. } => {
-            (["┌", "┐", "└", "┘"], format!("↪ session #{session_id}"))
-        }
-        ToolCardKind::ApplyPatch { .. } => (["╭", "╮", "╰", "╯"], "± apply_patch".into()),
-        ToolCardKind::ViewImage { .. } => (["╭", "╮", "╰", "╯"], "▣ view_image".into()),
-        ToolCardKind::Other { name, .. } => (["╭", "╮", "╰", "╯"], format!("⚙ {name}")),
+    let corners = ["╭", "╮", "╰", "╯"];
+    let badge = match &card.kind {
+        ToolCardKind::ExecCommand { .. } => "$ shell".into(),
+        ToolCardKind::WriteStdin { session_id, .. } => format!("$ shell #{session_id}"),
+        ToolCardKind::ApplyPatch { .. } => "± apply_patch".into(),
+        ToolCardKind::ViewImage { .. } => "▣ view_image".into(),
+        ToolCardKind::Other { name, .. } => format!("⚙ {name}"),
     };
     let status_text = match &card.status {
         ToolCardStatus::Running => "running…",
@@ -66,6 +65,7 @@ pub(super) fn push_tool_card<'a>(
         ToolCardKind::ExecCommand {
             command,
             working_dir,
+            ..
         } => {
             for line in textwrap::wrap(command, inner_width) {
                 push_card_row(
@@ -87,18 +87,33 @@ pub(super) fn push_tool_card<'a>(
                 );
             }
         }
-        ToolCardKind::WriteStdin { input, .. } => {
-            let (label, style) = if input.is_empty() {
-                ("poll output".to_owned(), theme::dim())
-            } else if input == "\x03" {
-                ("^C".to_owned(), theme::user_line())
-            } else {
-                (
-                    truncate_to_width(&format!("> {}", format_inline_input(input)), inner_width),
-                    theme::user_line(),
-                )
-            };
-            push_card_row(rows, Span::styled(label, style), inner_width, border, None);
+        ToolCardKind::WriteStdin { command, input, .. } => {
+            if let Some(cmd) = command {
+                let preview = cmd.replace(['\r', '\n'], " ");
+                push_card_row(
+                    rows,
+                    Span::styled(
+                        truncate_to_width(&format!("$ {preview}"), inner_width),
+                        theme::dim(),
+                    ),
+                    inner_width,
+                    border,
+                    None,
+                );
+            }
+            if !input.is_empty() {
+                let label = truncate_to_width(
+                    &format!("stdin › {}", format_inline_input(input)),
+                    inner_width,
+                );
+                push_card_row(
+                    rows,
+                    Span::styled(label, theme::user_line()),
+                    inner_width,
+                    border,
+                    None,
+                );
+            }
         }
         ToolCardKind::ApplyPatch { operations } => {
             if card.output.is_empty() {

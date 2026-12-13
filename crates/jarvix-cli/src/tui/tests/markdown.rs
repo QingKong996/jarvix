@@ -1,4 +1,7 @@
-use jarvix_core::Core;
+use jarvix_core::{
+    AssistantContent, AssistantMessage, Core, Message, TextContent, ToolCallContent,
+    ToolResultMessage, TurnEvent, TurnEventKind, TurnExitReason, UserContent, UserMessage,
+};
 use ratatui::{
     Terminal,
     backend::TestBackend,
@@ -9,9 +12,10 @@ use termina::event::{KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, Mous
 
 use super::{PendingAdapter, SETTLE, find_row, row_text};
 use crate::{
+    shell::{EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL},
     tui::{
         state::{Chat, Exchange, ExchangeItem, KeyAction, ToolCard, ToolCardStatus},
-        view,
+        theme, view,
     },
     view_image::VIEW_IMAGE_TOOL,
 };
@@ -230,4 +234,292 @@ fn view_image_tool_card_renders_badge_and_path() {
             .any(|r| r.contains("╭─ ▣ view_image") && r.contains("640x480"))
     );
     assert!(rows.iter().any(|r| r.contains("ui.png")));
+}
+
+#[tokio::test]
+async fn live_write_stdin_cards_link_shell_commands_and_order_input_before_output() {
+    let core = Core::new(PendingAdapter);
+    let mut events = core.subscribe();
+    let mut chat = Chat::new("test-model".into());
+
+    chat.view.paste("Start jobs");
+    chat.handle_key(KeyCode::Enter.into(), &core);
+    let started1 = events.try_recv().unwrap();
+    let turn1 = started1.turn_id;
+    chat.handle_turn_event(started1);
+
+    for (call_id, command, summary) in [
+        ("e0", "echo done", "exit 0"),
+        ("e3", "", "running · session 3"),
+        ("e1", "sleep 10", "running · session 1"),
+        ("e2", "cargo run\n--release", "running · session 2"),
+    ] {
+        chat.handle_turn_event(TurnEvent {
+            turn_id: turn1,
+            kind: TurnEventKind::ToolCallStarted {
+                call_id: call_id.into(),
+                name: EXEC_COMMAND_TOOL.into(),
+                arguments: json!({ "command": command, "working_dir": "." }),
+            },
+        });
+        chat.handle_turn_event(TurnEvent {
+            turn_id: turn1,
+            kind: TurnEventKind::ToolCallFinished {
+                call_id: call_id.into(),
+                summary: summary.into(),
+                is_error: false,
+            },
+        });
+    }
+
+    chat.handle_turn_event(TurnEvent {
+        turn_id: turn1,
+        kind: TurnEventKind::ToolCallStarted {
+            call_id: "w1".into(),
+            name: WRITE_STDIN_TOOL.into(),
+            arguments: json!({ "session_id": 1, "input": "" }),
+        },
+    });
+    chat.handle_turn_event(TurnEvent {
+        turn_id: turn1,
+        kind: TurnEventKind::ToolCallOutput {
+            call_id: "w1".into(),
+            delta: "still sleeping\n".into(),
+        },
+    });
+    chat.handle_turn_event(TurnEvent {
+        turn_id: turn1,
+        kind: TurnEventKind::ToolCallFinished {
+            call_id: "w1".into(),
+            summary: "running · session 1".into(),
+            is_error: false,
+        },
+    });
+    core.cancel_turn(turn1);
+    let exited1 = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    chat.handle_turn_event(exited1);
+
+    chat.view.paste("Confirm job 2");
+    chat.handle_key(KeyCode::Enter.into(), &core);
+    let started2 = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let turn2 = started2.turn_id;
+    chat.handle_turn_event(started2);
+
+    chat.handle_turn_event(TurnEvent {
+        turn_id: turn2,
+        kind: TurnEventKind::ToolCallStarted {
+            call_id: "w2".into(),
+            name: WRITE_STDIN_TOOL.into(),
+            arguments: json!({ "session_id": 2, "input": "yes\n" }),
+        },
+    });
+    chat.handle_turn_event(TurnEvent {
+        turn_id: turn2,
+        kind: TurnEventKind::ToolCallOutput {
+            call_id: "w2".into(),
+            delta: "Confirmed.\n".into(),
+        },
+    });
+    chat.handle_turn_event(TurnEvent {
+        turn_id: turn2,
+        kind: TurnEventKind::ToolCallFinished {
+            call_id: "w2".into(),
+            summary: "exit 0".into(),
+            is_error: false,
+        },
+    });
+
+    chat.handle_turn_event(TurnEvent {
+        turn_id: turn2,
+        kind: TurnEventKind::ToolCallStarted {
+            call_id: "w3".into(),
+            name: WRITE_STDIN_TOOL.into(),
+            arguments: json!({ "session_id": 3, "input": "" }),
+        },
+    });
+    chat.handle_turn_event(TurnEvent {
+        turn_id: turn2,
+        kind: TurnEventKind::ToolCallOutput {
+            call_id: "w3".into(),
+            delta: "orphan output\n".into(),
+        },
+    });
+    chat.handle_turn_event(TurnEvent {
+        turn_id: turn2,
+        kind: TurnEventKind::ToolCallFinished {
+            call_id: "w3".into(),
+            summary: "exit 0".into(),
+            is_error: false,
+        },
+    });
+    chat.handle_turn_event(TurnEvent {
+        turn_id: turn2,
+        kind: TurnEventKind::Exited(TurnExitReason::Completed),
+    });
+
+    let mut terminal = Terminal::new(TestBackend::new(72, 60)).unwrap();
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    let buf = terminal.backend().buffer();
+    let rows: Vec<_> = (0..buf.area.bottom()).map(|y| row_text(buf, y)).collect();
+    let screen = rows.join("\n");
+
+    assert!(!screen.contains("poll output"), "screen:\n{screen}");
+    assert!(!screen.contains("↪"), "screen:\n{screen}");
+
+    let card1_y = find_row(buf, "╭─ $ shell #1").expect("card #1 header");
+    assert!(rows[card1_y as usize].contains("running · session 1"));
+    let card1_cmd_y = find_row(buf, "$ sleep 10").expect("card #1 command");
+    let card1_out_y = find_row(buf, "still sleeping").expect("card #1 output");
+    assert!(card1_y < card1_cmd_y && card1_cmd_y < card1_out_y);
+    assert!(rows[(card1_cmd_y + 1) as usize].contains('├'));
+    for row in &rows[card1_y as usize..=card1_out_y as usize] {
+        assert!(!row.contains("stdin ›"), "unexpected stdin row: {row}");
+    }
+
+    let card2_y = find_row(buf, "╭─ $ shell #2").expect("card #2 header");
+    assert!(rows[card2_y as usize].contains("exit 0"));
+    let card2_cmd_y = find_row(buf, "$ cargo run --release").expect("card #2 command");
+    let card2_stdin_y = find_row(buf, "stdin › yes\\n").expect("card #2 stdin");
+    let card2_out_y = find_row(buf, "Confirmed.").expect("card #2 output");
+    assert!(card2_y < card2_cmd_y);
+    assert_eq!(card2_stdin_y, card2_cmd_y + 1);
+    assert!(rows[(card2_stdin_y + 1) as usize].contains('├'));
+    assert_eq!(card2_out_y, card2_stdin_y + 2);
+    let card2_bottom = rows[(card2_out_y + 1) as usize].trim_end();
+    assert!(card2_bottom.contains('╰') && card2_bottom.ends_with('╯'));
+
+    let cmd_x = (buf.area.left()..buf.area.right())
+        .find(|&x| buf[(x, card2_cmd_y)].symbol() == "$")
+        .unwrap();
+    let stdin_x = (buf.area.left()..buf.area.right())
+        .find(|&x| buf[(x, card2_stdin_y)].symbol() == "s")
+        .unwrap();
+    assert_eq!(buf[(cmd_x, card2_cmd_y)].fg, theme::dim().fg.unwrap());
+    assert_eq!(
+        buf[(stdin_x, card2_stdin_y)].fg,
+        theme::user_line().fg.unwrap()
+    );
+
+    let card3_y = find_row(buf, "╭─ $ shell #3").expect("card #3 header");
+    let card3_out_y = find_row(buf, "orphan output").expect("card #3 output");
+    assert_eq!(card3_out_y, card3_y + 1);
+}
+
+#[test]
+fn history_replay_links_write_stdin_cards_from_running_tool_results() {
+    let history = vec![
+        Message::User(UserMessage {
+            content: vec![UserContent::Text(TextContent {
+                text: "Run background".into(),
+            })],
+        }),
+        Message::Assistant(AssistantMessage {
+            content: vec![
+                AssistantContent::ToolCall(ToolCallContent {
+                    call_id: "e_exited".into(),
+                    name: EXEC_COMMAND_TOOL.into(),
+                    arguments: json!({ "command": "echo fake", "working_dir": "." }),
+                }),
+                AssistantContent::ToolCall(ToolCallContent {
+                    call_id: "e1".into(),
+                    name: EXEC_COMMAND_TOOL.into(),
+                    arguments: json!({ "command": "python app.py", "working_dir": "." }),
+                }),
+                AssistantContent::ToolCall(ToolCallContent {
+                    call_id: "e2".into(),
+                    name: EXEC_COMMAND_TOOL.into(),
+                    arguments: json!({ "command": "cargo test", "working_dir": "." }),
+                }),
+            ],
+        }),
+        Message::ToolResult(ToolResultMessage::text(
+            "e_exited",
+            EXEC_COMMAND_TOOL,
+            "exit_code: 0\nsession_id: 2\noutput:\ndone",
+            false,
+        )),
+        Message::ToolResult(ToolResultMessage::text(
+            "e1",
+            EXEC_COMMAND_TOOL,
+            "status: running\nsession_id: 1\noutput:\nready",
+            false,
+        )),
+        Message::ToolResult(ToolResultMessage::text(
+            "e2",
+            EXEC_COMMAND_TOOL,
+            "status: running\nsession_id: 2\noutput:\nrunning tests",
+            false,
+        )),
+        Message::User(UserMessage {
+            content: vec![UserContent::Text(TextContent {
+                text: "Stop tests".into(),
+            })],
+        }),
+        Message::Assistant(AssistantMessage {
+            content: vec![
+                AssistantContent::ToolCall(ToolCallContent {
+                    call_id: "w2".into(),
+                    name: WRITE_STDIN_TOOL.into(),
+                    arguments: json!({ "session_id": 2, "input": "\x03" }),
+                }),
+                AssistantContent::ToolCall(ToolCallContent {
+                    call_id: "w9".into(),
+                    name: WRITE_STDIN_TOOL.into(),
+                    arguments: json!({ "session_id": 9, "input": "" }),
+                }),
+            ],
+        }),
+        Message::ToolResult(ToolResultMessage::text(
+            "w2",
+            WRITE_STDIN_TOOL,
+            "exit_code: 130\noutput:\ninterrupted",
+            false,
+        )),
+        Message::ToolResult(ToolResultMessage::text("w9", WRITE_STDIN_TOOL, "", false)),
+    ];
+
+    let mut chat = Chat::from_history("test-model".into(), &history);
+    let mut terminal = Terminal::new(TestBackend::new(72, 48)).unwrap();
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    let buf = terminal.backend().buffer();
+    let rows: Vec<_> = (0..buf.area.bottom()).map(|y| row_text(buf, y)).collect();
+    let screen = rows.join("\n");
+
+    let card2_y = find_row(buf, "╭─ $ shell #2").expect("replayed card #2");
+    let card2_cmd_y = find_row(buf, "$ cargo test").expect("linked command");
+    let card2_stdin_y = find_row(buf, "stdin › ^C").expect("ctrl-c stdin row");
+    let card2_out_y = find_row(buf, "interrupted").expect("replayed output");
+    assert!(card2_y < card2_cmd_y);
+    assert_eq!(card2_stdin_y, card2_cmd_y + 1);
+    assert!(rows[(card2_stdin_y + 1) as usize].contains('├'));
+    assert!(card2_stdin_y + 1 < card2_out_y);
+    assert!(!screen.contains("$ echo fake"), "screen:\n{screen}");
+    assert!(!screen.contains("$ python app.py"), "screen:\n{screen}");
+
+    let card9_y = find_row(buf, "╭─ $ shell #9").expect("compact unmatched card #9");
+    assert!(rows[(card9_y + 1) as usize].contains('╰'));
+    assert!(!screen.contains("poll output"), "screen:\n{screen}");
+}
+
+#[tokio::test]
+async fn running_turn_marks_lagged_output() {
+    let core = Core::new(PendingAdapter);
+    let mut chat = Chat::new("test-model".into());
+
+    chat.view.paste("Stream output");
+    chat.handle_key(KeyCode::Enter.into(), &core);
+    assert!(!chat.view.exchanges[0].skipped_output);
+
+    chat.mark_lagged();
+    assert!(chat.view.exchanges[0].skipped_output);
 }

@@ -259,8 +259,8 @@ async fn e2e_tui_runs_real_pty_background_session_and_multi_turn_history() {
     };
     let prompt1_y = find_line("Run interactive");
     let thinking_y = find_line("Start interactive command");
-    let exec_card_y = find_line("╭─ $ shell");
-    let stdin_card_y = find_line("┌─ ↪ session #1");
+    let exec_card_y = find_line("╭─ $ shell ─");
+    let stdin_card_y = find_line("╭─ $ shell #1");
     let reply1_y = find_line("Confirmed e2e_token");
     let prompt2_y = find_line("Second turn");
     let reply2_y = find_line("All done");
@@ -272,6 +272,7 @@ async fn e2e_tui_runs_real_pty_background_session_and_multi_turn_history() {
     assert!(prompt2_y < reply2_y);
     assert!(rows[exec_card_y].contains("running · session 1"));
     assert!(rows[stdin_card_y].contains("exit 0"));
+    assert!(screen.contains("stdin › e2e_token"));
     assert!(screen.contains("got:e2e_token"));
 
     let requests = server.join().unwrap().unwrap();

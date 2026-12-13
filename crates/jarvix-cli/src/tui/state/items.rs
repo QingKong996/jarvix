@@ -33,9 +33,11 @@ pub(crate) enum ToolCardKind {
     ExecCommand {
         command: String,
         working_dir: String,
+        session_id: Option<u64>,
     },
     WriteStdin {
         session_id: u64,
+        command: Option<String>,
         input: String,
     },
     ApplyPatch {
@@ -70,12 +72,14 @@ impl ToolCard {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned(),
+                session_id: None,
             },
             WRITE_STDIN_TOOL => ToolCardKind::WriteStdin {
                 session_id: arguments
                     .get("session_id")
                     .and_then(Value::as_u64)
                     .unwrap_or_default(),
+                command: None,
                 input: arguments
                     .get("input")
                     .and_then(Value::as_str)
@@ -118,6 +122,65 @@ impl ToolCard {
     pub(crate) fn is_error(&self) -> bool {
         matches!(self.status, ToolCardStatus::Finished { is_error: true, .. })
     }
+
+    pub(super) fn record_running_summary(&mut self, summary: &str) {
+        if let ToolCardKind::ExecCommand {
+            session_id: slot, ..
+        } = &mut self.kind
+            && let Some(id) = parse_running_session_id(summary)
+        {
+            *slot = Some(id);
+        }
+    }
+
+    pub(super) fn record_running_output(&mut self, output: &str) {
+        if let ToolCardKind::ExecCommand {
+            session_id: slot, ..
+        } = &mut self.kind
+            && let Some(id) = parse_output_session_id(output)
+        {
+            *slot = Some(id);
+        }
+    }
+
+    pub(super) fn link_shell_command(&mut self, exchanges: &[Exchange]) {
+        if let ToolCardKind::WriteStdin {
+            session_id,
+            command,
+            ..
+        } = &mut self.kind
+        {
+            *command = find_shell_command(exchanges, *session_id);
+        }
+    }
+}
+
+fn parse_running_session_id(summary: &str) -> Option<u64> {
+    summary.strip_prefix("running · session ")?.parse().ok()
+}
+
+fn parse_output_session_id(output: &str) -> Option<u64> {
+    let mut lines = output.lines();
+    if lines.next()? != "status: running" {
+        return None;
+    }
+    lines.next()?.strip_prefix("session_id: ")?.parse().ok()
+}
+
+fn find_shell_command(exchanges: &[Exchange], target_session_id: u64) -> Option<String> {
+    exchanges.iter().rev().find_map(|exchange| {
+        exchange.items.iter().rev().find_map(|item| match item {
+            ExchangeItem::ToolCall(card) => match &card.kind {
+                ToolCardKind::ExecCommand {
+                    command,
+                    session_id: Some(id),
+                    ..
+                } if *id == target_session_id && !command.is_empty() => Some(command.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+    })
 }
 
 impl Exchange {
