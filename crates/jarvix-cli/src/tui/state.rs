@@ -525,13 +525,11 @@ impl Chat {
         }
         if let Some(completion) = view.completion(busy) {
             match shortcut {
-                (KeyCode::Tab, Modifiers::NONE) | (KeyCode::Down, Modifiers::NONE) => {
+                (KeyCode::Down, Modifiers::NONE) => {
                     view.slash_selected = (completion.selected + 1) % completion.items.len();
                     return KeyAction::Continue;
                 }
-                (KeyCode::BackTab, _)
-                | (KeyCode::Tab, Modifiers::SHIFT)
-                | (KeyCode::Up, Modifiers::NONE) => {
+                (KeyCode::Up, Modifiers::NONE) => {
                     view.slash_selected = if completion.selected == 0 {
                         completion.items.len() - 1
                     } else {
@@ -543,7 +541,7 @@ impl Chat {
                     view.slash_dismissed = true;
                     return KeyAction::Continue;
                 }
-                (KeyCode::Char(' '), Modifiers::NONE) => {
+                (KeyCode::Tab, Modifiers::NONE) | (KeyCode::Char(' '), Modifiers::NONE) => {
                     let name = completion.items[completion.selected].name.clone();
                     match completion.kind {
                         CompletionKind::Slash => view.set_input(&format!("{name} ")),
