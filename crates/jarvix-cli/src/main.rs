@@ -7,6 +7,7 @@ mod session;
 mod shell;
 mod skills;
 mod tui;
+mod view_image;
 
 #[cfg(test)]
 mod e2e_tests;
@@ -40,6 +41,7 @@ use crate::{
     shell::{EXEC_COMMAND_TOOL, ShellRuntime, WRITE_STDIN_TOOL},
     skills::{SkillsDirs, SkillsTracker},
     tui::SessionRuntime,
+    view_image::{VIEW_IMAGE_TOOL, ViewImageTool},
 };
 
 #[derive(Parser)]
@@ -143,6 +145,7 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
                 .with_system(shell.system_prompt())
                 .with_tools(shell.tools())
                 .with_tool(ApplyPatchTool::from_current_dir())
+                .with_tool(ViewImageTool::new(cwd.clone()))
                 .with_step_hook(move || {
                     step_checkpoints
                         .lock()
@@ -180,6 +183,7 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
                 .with_system(shell.system_prompt())
                 .with_tools(shell.tools())
                 .with_tool(ApplyPatchTool::from_current_dir())
+                .with_tool(ViewImageTool::new(cwd.clone()))
                 .with_step_hook(move || {
                     step_checkpoints
                         .lock()
@@ -384,6 +388,13 @@ fn format_tool_header(name: &str, arguments: &Value) -> String {
             }
         }
         APPLY_PATCH_TOOL => "± apply_patch".into(),
+        VIEW_IMAGE_TOOL => {
+            let path = arguments
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            format!("▣ view_image {path}")
+        }
         _ => format!("[{name}] {arguments}"),
     }
 }

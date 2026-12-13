@@ -141,6 +141,7 @@ impl Tool for ApplyPatchTool {
                         output: message,
                         summary: "invalid arguments".into(),
                         is_error: true,
+                        images: Vec::new(),
                     };
                 }
             };
@@ -150,6 +151,7 @@ impl Tool for ApplyPatchTool {
                     output: "error: patch cancelled".into(),
                     summary: "cancelled".into(),
                     is_error: true,
+                    images: Vec::new(),
                 };
             }
 
@@ -177,6 +179,7 @@ impl Tool for ApplyPatchTool {
                         output: String::from_utf8_lossy(&stdout).into_owned(),
                         summary,
                         is_error: false,
+                        images: Vec::new(),
                     }
                 }
                 Ok((Err(error), _, stderr)) => {
@@ -195,6 +198,7 @@ impl Tool for ApplyPatchTool {
                         output: message,
                         summary: summary.into(),
                         is_error: true,
+                        images: Vec::new(),
                     }
                 }
                 Err(error) => {
@@ -204,6 +208,7 @@ impl Tool for ApplyPatchTool {
                         output: message,
                         summary: "patch failed".into(),
                         is_error: true,
+                        images: Vec::new(),
                     }
                 }
             }

@@ -111,6 +111,34 @@ impl ProviderRouter {
             .cloned()
     }
 
+    pub(crate) fn resolve_adapter_kind(
+        &self,
+        client: &genai::Client,
+        model_spec: &str,
+    ) -> Option<AdapterKind> {
+        let Some((provider_id, model_name)) = model_spec.split_once("::") else {
+            return client
+                .default_model(model_spec)
+                .ok()
+                .map(|m| m.adapter_kind);
+        };
+        let Some(route) = self.get(provider_id) else {
+            let spec = genai_namespace_for(provider_id)
+                .map(|ns| format!("{ns}::{model_name}"))
+                .unwrap_or_else(|| model_spec.to_owned());
+            return client.default_model(&spec).ok().map(|m| m.adapter_kind);
+        };
+        if route.protocol == ProviderProtocol::Auto
+            && let Some(ns) = genai_namespace_for(provider_id)
+        {
+            return client
+                .default_model(&format!("{ns}::{model_name}"))
+                .ok()
+                .map(|m| m.adapter_kind);
+        }
+        Some(adapter_kind_for_protocol(route.protocol))
+    }
+
     pub(crate) async fn resolve_target(
         &self,
         client: &genai::Client,
@@ -149,12 +177,7 @@ impl ProviderRouter {
             return Ok((target, headers));
         }
 
-        let adapter_kind = match route.protocol {
-            ProviderProtocol::Auto | ProviderProtocol::OpenAi => AdapterKind::OpenAI,
-            ProviderProtocol::OpenAiResponses => AdapterKind::OpenAIResp,
-            ProviderProtocol::Anthropic => AdapterKind::Anthropic,
-            ProviderProtocol::Gemini => AdapterKind::Gemini,
-        };
+        let adapter_kind = adapter_kind_for_protocol(route.protocol);
         let endpoint = match normalized_base_url(route.base_url.as_deref()) {
             Some(url) => Endpoint::from_owned(url),
             None => default_endpoint_for(adapter_kind),
@@ -169,6 +192,15 @@ impl ProviderRouter {
             },
             headers,
         ))
+    }
+}
+
+fn adapter_kind_for_protocol(protocol: ProviderProtocol) -> AdapterKind {
+    match protocol {
+        ProviderProtocol::Auto | ProviderProtocol::OpenAi => AdapterKind::OpenAI,
+        ProviderProtocol::OpenAiResponses => AdapterKind::OpenAIResp,
+        ProviderProtocol::Anthropic => AdapterKind::Anthropic,
+        ProviderProtocol::Gemini => AdapterKind::Gemini,
     }
 }
 

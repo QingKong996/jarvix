@@ -1,4 +1,5 @@
 mod history;
+mod images;
 mod system_injection;
 
 use futures_util::future::BoxFuture;
@@ -209,6 +210,7 @@ impl Tool for EchoTool {
                 output: text,
                 summary: "ok".into(),
                 is_error: false,
+                images: Vec::new(),
             }
         })
     }
@@ -450,6 +452,7 @@ async fn cancelling_mid_tool_batch_keeps_prior_completed_steps_and_drops_unpaire
                     output: "cancelled".into(),
                     summary: "cancelled".into(),
                     is_error: true,
+                    images: Vec::new(),
                 }
             })
         }

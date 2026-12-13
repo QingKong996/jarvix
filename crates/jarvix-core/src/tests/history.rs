@@ -270,6 +270,7 @@ impl Tool for EchoTool {
                 output: format!("out:{label}"),
                 summary: format!("echo:{label}"),
                 is_error: false,
+                images: Vec::new(),
             }
         })
     }

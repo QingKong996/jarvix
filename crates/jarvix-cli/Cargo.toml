@@ -14,9 +14,11 @@ path = "src/main.rs"
 anstream = "1"
 anstyle = "1"
 arboard = { version = "3.7", default-features = false }
+base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
 futures-util = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 jarvix-adapter = { path = "../jarvix-adapter" }
 jarvix-core = { path = "../jarvix-core" }
 portable-pty = "0.9"

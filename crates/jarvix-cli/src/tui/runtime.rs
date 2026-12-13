@@ -294,7 +294,10 @@ impl SessionRuntime {
                     chat.set_model_label(label);
                     chat.set_model_options(options);
                     chat.set_compaction_config(compaction);
-                    chat.set_context_tokens(core.estimated_context_tokens());
+                    chat.set_context_tokens(core.estimated_context_tokens(
+                        chat.active_model(),
+                        &chat.active_model_options(),
+                    ));
                     self.sync_chat_skills(chat);
                 }
                 Err(error) => chat.show_error(error.to_string()),
@@ -397,7 +400,12 @@ impl SessionRuntime {
                     warn!("failed to save compaction checkpoint: {error}");
                 }
                 chat.finish_compaction(outcome);
-                chat.set_context_tokens(core.estimated_context_tokens());
+                chat.set_context_tokens(
+                    core.estimated_context_tokens(
+                        chat.active_model(),
+                        &chat.active_model_options(),
+                    ),
+                );
             }
             Err(error) => chat.fail_compaction(error.to_string()),
         }

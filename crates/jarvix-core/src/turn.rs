@@ -8,8 +8,8 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     compact::{
         CompactionConfig, CompactionKind, CompactionOutcome, assemble_compacted_history,
-        collect_pinned_systems, drop_oldest_exponential, estimate_message_tokens, estimate_tokens,
-        generate_summary, prune_tool_outputs, split_between_turns, split_mid_turn,
+        collect_pinned_systems, drop_oldest_exponential, generate_summary, prune_tool_outputs,
+        split_between_turns, split_mid_turn,
     },
     model::{
         AssistantMessage, Message, ModelAdapter, ModelEvent, ModelOptions, ModelRequest,
@@ -149,7 +149,16 @@ impl Turn {
             user_message,
         } = run;
 
-        let definitions: Vec<ToolDefinition> = tools.iter().map(|tool| tool.definition()).collect();
+        let available_tools: Vec<Arc<dyn Tool>> = tools
+            .iter()
+            .filter(|tool| options.supports_images || !tool.requires_image_input())
+            .cloned()
+            .collect();
+        let definitions: Vec<ToolDefinition> = available_tools
+            .iter()
+            .map(|tool| tool.definition())
+            .collect();
+        let estimate_msg = |msg: &Message| adapter.estimate_message_tokens(&model, &options, msg);
         let mut committed = Vec::new();
         let mut user_committed = false;
         let mut history_replaced = false;
@@ -158,7 +167,7 @@ impl Turn {
         let mut unrecorded_systems = Vec::new();
         let mut last_usage: Option<TokenUsage> = None;
         let mut known_input_tokens = known_tokens_before_turn;
-        let mut delta_since_usage = estimate_message_tokens(&user_message);
+        let mut delta_since_usage = estimate_msg(&user_message);
 
         let build_request_messages = |prior: &[Message],
                                       committed: &[Message],
@@ -208,8 +217,7 @@ impl Turn {
 
             for injected in drain_pending_systems() {
                 let message = Message::System(injected);
-                delta_since_usage =
-                    delta_since_usage.saturating_add(estimate_message_tokens(&message));
+                delta_since_usage = delta_since_usage.saturating_add(estimate_msg(&message));
                 unrecorded_systems.push(message);
             }
 
@@ -217,7 +225,8 @@ impl Turn {
                 build_request_messages(&history, &committed, &unrecorded_systems, user_committed);
 
             if let Some(thresholds) = compaction.and_then(|cfg| cfg.thresholds()) {
-                let est_now = estimate_tokens(system.as_deref(), &request_messages);
+                let est_now =
+                    adapter.estimate_tokens(&model, &options, system.as_deref(), &request_messages);
                 let mut current_tokens = known_input_tokens
                     .map_or(est_now, |base| base.saturating_add(delta_since_usage));
 
@@ -237,7 +246,12 @@ impl Turn {
                             &unrecorded_systems,
                             user_committed,
                         );
-                        let after_est = estimate_tokens(system.as_deref(), &request_messages);
+                        let after_est = adapter.estimate_tokens(
+                            &model,
+                            &options,
+                            system.as_deref(),
+                            &request_messages,
+                        );
                         let saved = est_now.saturating_sub(after_est);
                         let after_tokens = current_tokens.saturating_sub(saved);
                         self.emit(TurnEventKind::Compacted(CompactionOutcome {
@@ -256,7 +270,11 @@ impl Turn {
                     let before_tokens = current_tokens;
                     if !user_committed {
                         if !history.is_empty() {
-                            let split = split_between_turns(&history, thresholds.tail_budget);
+                            let split = split_between_turns(
+                                &history,
+                                thresholds.tail_budget,
+                                &estimate_msg,
+                            );
                             if !split.to_summarize.is_empty() {
                                 let pinned = collect_pinned_systems(&history);
                                 let summary = tokio::select! {
@@ -293,8 +311,12 @@ impl Turn {
                                             &unrecorded_systems,
                                             user_committed,
                                         );
-                                        let after_tokens =
-                                            estimate_tokens(system.as_deref(), &request_messages);
+                                        let after_tokens = adapter.estimate_tokens(
+                                            &model,
+                                            &options,
+                                            system.as_deref(),
+                                            &request_messages,
+                                        );
                                         current_tokens = after_tokens;
                                         known_input_tokens = None;
                                         delta_since_usage = 0;
@@ -335,6 +357,7 @@ impl Turn {
                                 &all_msgs[..last_user_idx],
                                 &all_msgs[last_user_idx..],
                                 thresholds.tail_budget,
+                                &estimate_msg,
                             );
                             if !split.to_summarize.is_empty() {
                                 let pinned = collect_pinned_systems(&all_msgs);
@@ -375,8 +398,12 @@ impl Turn {
                                             &unrecorded_systems,
                                             user_committed,
                                         );
-                                        let after_tokens =
-                                            estimate_tokens(system.as_deref(), &request_messages);
+                                        let after_tokens = adapter.estimate_tokens(
+                                            &model,
+                                            &options,
+                                            system.as_deref(),
+                                            &request_messages,
+                                        );
                                         current_tokens = after_tokens;
                                         known_input_tokens = None;
                                         delta_since_usage = 0;
@@ -406,12 +433,18 @@ impl Turn {
                 }
 
                 if current_tokens >= thresholds.summary_at {
-                    let est_before = estimate_tokens(system.as_deref(), &request_messages);
+                    let est_before = adapter.estimate_tokens(
+                        &model,
+                        &options,
+                        system.as_deref(),
+                        &request_messages,
+                    );
                     let res = drop_oldest_exponential(
                         &history,
                         current_tokens,
                         thresholds.summary_at,
                         user_committed,
+                        &estimate_msg,
                     );
                     if res.dropped_units > 0 {
                         history = res.messages;
@@ -422,7 +455,12 @@ impl Turn {
                             &unrecorded_systems,
                             user_committed,
                         );
-                        let after_est = estimate_tokens(system.as_deref(), &request_messages);
+                        let after_est = adapter.estimate_tokens(
+                            &model,
+                            &options,
+                            system.as_deref(),
+                            &request_messages,
+                        );
                         let saved = est_before.saturating_sub(after_est);
                         let after_tokens = current_tokens.saturating_sub(saved);
                         self.emit(TurnEventKind::Compacted(CompactionOutcome {
@@ -517,7 +555,8 @@ impl Turn {
                         last_usage,
                     );
                 }
-                let Some((result, summary)) = self.execute_tool_call(tools, &call).await else {
+                let Some((result, summary)) = self.execute_tool_call(&available_tools, &call).await
+                else {
                     committed.append(&mut unrecorded_systems);
                     return make_outcome(
                         TurnExitReason::Cancelled,
@@ -554,8 +593,7 @@ impl Turn {
             committed.append(&mut unrecorded_systems);
             committed.push(assistant_message);
             for result in &results {
-                delta_since_usage =
-                    delta_since_usage.saturating_add(estimate_message_tokens(result));
+                delta_since_usage = delta_since_usage.saturating_add(estimate_msg(result));
             }
             committed.extend(results);
             on_step_committed(&history, &committed, last_usage);
@@ -622,6 +660,7 @@ impl Turn {
                 output: format!("unknown tool: {}", call.name),
                 summary: format!("unknown tool: {}", call.name),
                 is_error: true,
+                images: Vec::new(),
             },
         };
 
@@ -637,10 +676,11 @@ impl Turn {
         });
 
         Some((
-            ToolResultMessage::text(
+            ToolResultMessage::with_images(
                 call.call_id.clone(),
                 call.name.clone(),
                 execution.output,
+                execution.images,
                 execution.is_error,
             ),
             summary,

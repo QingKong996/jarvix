@@ -4,6 +4,7 @@ use serde_json::Value;
 use crate::{
     apply_patch::{APPLY_PATCH_TOOL, preview_patch_operations},
     shell::{EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL},
+    view_image::VIEW_IMAGE_TOOL,
 };
 
 #[derive(Default)]
@@ -39,6 +40,9 @@ pub(crate) enum ToolCardKind {
     },
     ApplyPatch {
         operations: Vec<String>,
+    },
+    ViewImage {
+        path: String,
     },
     Other {
         name: String,
@@ -87,6 +91,13 @@ impl ToolCard {
                     operations: preview_patch_operations(input),
                 }
             }
+            VIEW_IMAGE_TOOL => ToolCardKind::ViewImage {
+                path: arguments
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            },
             _ => ToolCardKind::Other {
                 name: name.to_owned(),
                 arguments: arguments.to_string(),

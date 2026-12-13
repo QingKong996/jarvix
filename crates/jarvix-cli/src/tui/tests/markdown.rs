@@ -4,12 +4,16 @@ use ratatui::{
     backend::TestBackend,
     style::{Color, Modifier},
 };
+use serde_json::json;
 use termina::event::{KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseEventKind};
 
 use super::{PendingAdapter, SETTLE, find_row, row_text};
-use crate::tui::{
-    state::{Chat, Exchange, ExchangeItem, KeyAction},
-    view,
+use crate::{
+    tui::{
+        state::{Chat, Exchange, ExchangeItem, KeyAction, ToolCard, ToolCardStatus},
+        view,
+    },
+    view_image::VIEW_IMAGE_TOOL,
 };
 
 #[test]
@@ -200,4 +204,30 @@ fn streaming_incomplete_markdown_renders_safely_at_narrow_widths() {
             .draw(|frame| view::render(frame, &mut chat, SETTLE))
             .unwrap();
     }
+}
+
+#[test]
+fn view_image_tool_card_renders_badge_and_path() {
+    let mut chat = Chat::new("test-model".into());
+    let mut card = ToolCard::from_call("v1".into(), VIEW_IMAGE_TOOL, &json!({ "path": "ui.png" }));
+    card.status = ToolCardStatus::Finished {
+        summary: "640x480 · 12.0 KB".into(),
+        is_error: false,
+    };
+    chat.view.exchanges.push(Exchange {
+        prompt: "Look".into(),
+        items: vec![ExchangeItem::ToolCall(card)],
+        ..Exchange::default()
+    });
+    let mut terminal = Terminal::new(TestBackend::new(64, 16)).unwrap();
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    let buf = terminal.backend().buffer();
+    let rows: Vec<_> = (0..buf.area.bottom()).map(|y| row_text(buf, y)).collect();
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("╭─ ▣ view_image") && r.contains("640x480"))
+    );
+    assert!(rows.iter().any(|r| r.contains("ui.png")));
 }

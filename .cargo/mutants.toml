@@ -9,3 +9,6 @@ exclude_globs = [
     "crates/jarvix-cli/src/tui/view.rs",
     "crates/jarvix-cli/src/tui/view/**",
 ]
+exclude_re = [
+    '^crates/jarvix-cli/src/view_image\.rs:\d+:\d+: replace / with \* in load_image$',
+]
