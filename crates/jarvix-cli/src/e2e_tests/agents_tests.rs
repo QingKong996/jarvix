@@ -128,7 +128,7 @@ async fn e2e_agents_loads_hierarchy_lazy_injects_on_patch_and_updates_on_resume(
     assert_eq!(reason, TurnExitReason::Completed);
 
     let mut chat = Chat::from_history("deepseek::deepseek-chat".into(), &resumed_core.history());
-    let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
     terminal
         .draw(|frame| view::render(frame, &mut chat, Duration::ZERO))
         .unwrap();

@@ -2,7 +2,7 @@ use jarvix_core::TurnExitReason;
 use serde_json::Value;
 
 use crate::{
-    apply_patch::{APPLY_PATCH_TOOL, preview_patch_operations},
+    apply_patch::{APPLY_PATCH_TOOL, preview_patch_diff},
     shell::{EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL},
     view_image::VIEW_IMAGE_TOOL,
 };
@@ -41,7 +41,7 @@ pub(crate) enum ToolCardKind {
         input: String,
     },
     ApplyPatch {
-        operations: Vec<String>,
+        diff: String,
     },
     ViewImage {
         path: String,
@@ -92,7 +92,7 @@ impl ToolCard {
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 ToolCardKind::ApplyPatch {
-                    operations: preview_patch_operations(input),
+                    diff: preview_patch_diff(input),
                 }
             }
             VIEW_IMAGE_TOOL => ToolCardKind::ViewImage {
@@ -121,6 +121,15 @@ impl ToolCard {
 
     pub(crate) fn is_error(&self) -> bool {
         matches!(self.status, ToolCardStatus::Finished { is_error: true, .. })
+    }
+
+    pub(crate) fn body_text(&self) -> (&str, bool) {
+        match &self.kind {
+            ToolCardKind::ApplyPatch { diff } if !self.is_error() && !diff.is_empty() => {
+                (diff, true)
+            }
+            _ => (&self.output, false),
+        }
     }
 
     pub(super) fn record_running_summary(&mut self, summary: &str) {

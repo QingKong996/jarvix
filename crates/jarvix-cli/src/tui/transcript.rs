@@ -432,7 +432,7 @@ impl<'a> TranscriptBlock<'a> {
             | BlockContent::Cancelled(text)
             | BlockContent::Error(text) => Cow::Borrowed(text),
             BlockContent::Reply(text) => Cow::Owned(cache.plain_text(self.id, text, width)),
-            BlockContent::ToolCard(card) => Cow::Borrowed(&card.output),
+            BlockContent::ToolCard(card) => Cow::Borrowed(card.body_text().0),
         }
     }
 

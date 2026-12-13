@@ -15,6 +15,8 @@ pub(super) const INK_MUTED: Color = Color::Rgb(136, 136, 144);
 pub(super) const INK_DIM: Color = Color::Rgb(92, 92, 100);
 pub(super) const DANGER: Color = Color::Rgb(220, 96, 96);
 pub(super) const DANGER_MUTED: Color = Color::Rgb(156, 76, 76);
+pub(super) const DIFF_ADD: Color = Color::Rgb(118, 198, 134);
+pub(super) const DIFF_REMOVE: Color = Color::Rgb(220, 108, 108);
 
 pub(super) const WORDMARK: [Color; 5] = [
     Color::Rgb(186, 186, 194),
@@ -51,6 +53,14 @@ pub(super) fn danger(focused: bool) -> Style {
     } else {
         Style::new().fg(DANGER_MUTED)
     }
+}
+
+pub(super) fn diff_add() -> Style {
+    Style::new().fg(DIFF_ADD)
+}
+
+pub(super) fn diff_remove() -> Style {
+    Style::new().fg(DIFF_REMOVE)
 }
 
 pub(super) fn skill_tag(enabled: bool, emphasized: bool) -> Style {
