@@ -510,3 +510,16 @@ fn history_replay_links_write_stdin_cards_from_running_tool_results() {
     assert!(rows[(card9_y + 1) as usize].contains('╰'));
     assert!(!screen.contains("poll output"), "screen:\n{screen}");
 }
+
+#[tokio::test]
+async fn running_turn_marks_lagged_output() {
+    let core = Core::new(PendingAdapter);
+    let mut chat = Chat::new("test-model".into());
+
+    chat.view.paste("Stream output");
+    chat.handle_key(KeyCode::Enter.into(), &core);
+    assert!(!chat.view.exchanges[0].skipped_output);
+
+    chat.mark_lagged();
+    assert!(chat.view.exchanges[0].skipped_output);
+}
