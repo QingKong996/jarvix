@@ -3,7 +3,10 @@ use serde_json::Value;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
-use crate::turn::{TurnEvent, TurnEventKind, TurnId};
+use crate::{
+    model::ImageContent,
+    turn::{TurnEvent, TurnEventKind, TurnId},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolDefinition {
@@ -17,6 +20,7 @@ pub struct ToolExecution {
     pub output: String,
     pub summary: String,
     pub is_error: bool,
+    pub images: Vec<ImageContent>,
 }
 
 #[derive(Clone)]
@@ -63,6 +67,10 @@ impl ToolContext {
 
 pub trait Tool: Send + Sync {
     fn definition(&self) -> ToolDefinition;
+
+    fn requires_image_input(&self) -> bool {
+        false
+    }
 
     fn execute<'a>(
         &'a self,

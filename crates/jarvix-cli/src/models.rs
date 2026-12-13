@@ -189,12 +189,26 @@ impl ModelManager {
             .providers
             .get(provider_id)
             .and_then(|provider| provider.models.get(model_id));
+        let cat = self
+            .catalog
+            .providers
+            .get(provider_id)
+            .and_then(|entry| entry.models.get(model_id))
+            .or_else(|| self.catalog.find_model_metadata(provider_id, model_id));
         let max_output_tokens = cfg
             .and_then(|model| model.max_output_tokens)
             .and_then(|value| u32::try_from(value).ok());
+        let supports_images = cfg
+            .and_then(|model| model.input_modalities.as_deref())
+            .or_else(|| {
+                cat.map(|model| model.input_modalities.as_slice())
+                    .filter(|modalities| !modalities.is_empty())
+            })
+            .is_some_and(|modalities| modalities.contains(&Modality::Image));
         ModelOptions {
             reasoning_effort: effort,
             max_output_tokens,
+            supports_images,
         }
     }
 

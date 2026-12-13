@@ -25,6 +25,7 @@ pub(super) fn push_tool_card<'a>(
             (["┌", "┐", "└", "┘"], format!("↪ session #{session_id}"))
         }
         ToolCardKind::ApplyPatch { .. } => (["╭", "╮", "╰", "╯"], "± apply_patch".into()),
+        ToolCardKind::ViewImage { .. } => (["╭", "╮", "╰", "╯"], "▣ view_image".into()),
         ToolCardKind::Other { name, .. } => (["╭", "╮", "╰", "╯"], format!("⚙ {name}")),
     };
     let status_text = match &card.status {
@@ -110,6 +111,17 @@ pub(super) fn push_tool_card<'a>(
                         None,
                     );
                 }
+            }
+        }
+        ToolCardKind::ViewImage { path } => {
+            if !path.is_empty() {
+                push_card_row(
+                    rows,
+                    Span::styled(truncate_to_width(path, inner_width), theme::user_line()),
+                    inner_width,
+                    border,
+                    None,
+                );
             }
         }
         ToolCardKind::Other { arguments, .. } => {

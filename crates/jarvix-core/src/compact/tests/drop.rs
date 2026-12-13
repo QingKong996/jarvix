@@ -80,38 +80,60 @@ fn exponential_drop_evicts_oldest_turns_and_steps_in_powers_of_two() {
     }
     let total = estimate_tokens(None, &history);
     assert_eq!(
-        drop_oldest_exponential(&history, total, total + 1, true).dropped_units,
+        drop_oldest_exponential(&history, total, total + 1, true, &estimate_message_tokens)
+            .dropped_units,
         0
     );
     assert_eq!(
-        drop_oldest_exponential(&history, total, total, true).dropped_units,
+        drop_oldest_exponential(&history, total, total, true, &estimate_message_tokens)
+            .dropped_units,
         1
     );
 
-    let drop_one = drop_oldest_exponential(&history, total, total - per_turn + 1, true);
+    let drop_one = drop_oldest_exponential(
+        &history,
+        total,
+        total - per_turn + 1,
+        true,
+        &estimate_message_tokens,
+    );
     assert_eq!(drop_one.dropped_units, 1);
     assert_eq!(drop_one.messages[0], pinned);
     assert!(!format!("{:?}", drop_one.messages).contains("turn-00"));
     assert!(format!("{:?}", drop_one.messages).contains("turn-01"));
 
-    let drop_three = drop_oldest_exponential(&history, total, total - per_turn * 2, true);
+    let drop_three = drop_oldest_exponential(
+        &history,
+        total,
+        total - per_turn * 2,
+        true,
+        &estimate_message_tokens,
+    );
     assert_eq!(drop_three.dropped_units, 3);
     assert!(!format!("{:?}", drop_three.messages).contains("turn-02"));
     assert!(format!("{:?}", drop_three.messages).contains("turn-03"));
 
-    let drop_seven = drop_oldest_exponential(&history, total, total - per_turn * 4, true);
+    let drop_seven = drop_oldest_exponential(
+        &history,
+        total,
+        total - per_turn * 4,
+        true,
+        &estimate_message_tokens,
+    );
     assert_eq!(drop_seven.dropped_units, 7);
     assert!(!format!("{:?}", drop_seven.messages).contains("turn-06"));
     assert!(format!("{:?}", drop_seven.messages).contains("turn-07"));
     assert!(format!("{:?}", drop_seven.messages).contains("turn-08"));
 
-    let drop_all_prior = drop_oldest_exponential(&history, total, 1, true);
+    let drop_all_prior =
+        drop_oldest_exponential(&history, total, 1, true, &estimate_message_tokens);
     assert_eq!(drop_all_prior.dropped_units, 9);
     assert_eq!(drop_all_prior.messages[0], pinned);
     assert!(format!("{:?}", drop_all_prior.messages).contains("turn-08"));
     assert!(!format!("{:?}", drop_all_prior.messages).contains("reply-08"));
 
-    let drop_unprotected = drop_oldest_exponential(&history, total, 1, false);
+    let drop_unprotected =
+        drop_oldest_exponential(&history, total, 1, false, &estimate_message_tokens);
     assert_eq!(drop_unprotected.dropped_units, 9);
     assert_eq!(drop_unprotected.messages, vec![pinned.clone()]);
 
@@ -137,8 +159,13 @@ fn exponential_drop_evicts_oldest_turns_and_steps_in_powers_of_two() {
     }
     let active_total = estimate_tokens(None, &active);
     let step_cost = estimate_message_tokens(&active[2]) + estimate_message_tokens(&active[3]);
-    let trimmed =
-        drop_oldest_exponential(&active, active_total, active_total - step_cost * 2, true);
+    let trimmed = drop_oldest_exponential(
+        &active,
+        active_total,
+        active_total - step_cost * 2,
+        true,
+        &estimate_message_tokens,
+    );
     assert_eq!(trimmed.dropped_units, 3);
     assert_eq!(trimmed.messages[0], pinned);
     assert_eq!(
@@ -430,7 +457,13 @@ proptest! {
         all.extend(t3.clone());
 
         let before = estimate_tokens(None, &all);
-        let res = drop_oldest_exponential(&all, before, target, protect_last_user);
+        let res = drop_oldest_exponential(
+            &all,
+            before,
+            target,
+            protect_last_user,
+            &estimate_message_tokens,
+        );
         let after = estimate_tokens(None, &res.messages);
 
         prop_assert!(res.messages.contains(&pinned));
@@ -440,10 +473,15 @@ proptest! {
         if res.dropped_units > 0 {
             prop_assert!(after < before);
             let is_pow2_minus_one = (res.dropped_units + 1).is_power_of_two();
-            let dropped_all =
-                drop_oldest_exponential(&res.messages, after.max(1), 0, protect_last_user)
-                    .dropped_units
-                    == 0;
+            let dropped_all = drop_oldest_exponential(
+                &res.messages,
+                after.max(1),
+                0,
+                protect_last_user,
+                &estimate_message_tokens,
+            )
+            .dropped_units
+                == 0;
             prop_assert!(is_pow2_minus_one || dropped_all);
         } else {
             prop_assert_eq!(&res.messages, &all);

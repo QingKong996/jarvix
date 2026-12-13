@@ -693,6 +693,7 @@ fn tool_error(summary: impl Into<String>, message: impl Into<String>) -> ToolExe
         output: format!("error: {}", message.into()),
         summary: summary.into(),
         is_error: true,
+        images: Vec::new(),
     }
 }
 
@@ -702,6 +703,7 @@ fn format_exited(output: &str, exit_code: u32) -> ToolExecution {
         output: format!("exit_code: {exit_code}\noutput:\n{body}"),
         summary: format!("exit {exit_code}"),
         is_error: exit_code != 0,
+        images: Vec::new(),
     }
 }
 
@@ -711,6 +713,7 @@ fn format_running(output: &str, session_id: u64) -> ToolExecution {
         output: format!("status: running\nsession_id: {session_id}\noutput:\n{body}"),
         summary: format!("running · session {session_id}"),
         is_error: false,
+        images: Vec::new(),
     }
 }
 

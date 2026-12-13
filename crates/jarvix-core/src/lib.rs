@@ -10,14 +10,15 @@ use tokio::{runtime::Handle, sync::broadcast};
 
 pub use compact::{
     COMPACTION_SUMMARY_PREFIX, CompactError, CompactRequest, CompactionConfig, CompactionKind,
-    CompactionOutcome, CompactionThresholds, estimate_message_tokens, estimate_tokens,
+    CompactionOutcome, CompactionThresholds, DEFAULT_IMAGE_TOKENS, estimate_message_tokens,
+    estimate_message_tokens_with_image, estimate_text_tokens, estimate_tokens,
     is_compaction_summary, prune_tool_outputs,
 };
 pub use model::{
-    AssistantContent, AssistantMessage, Message, ModelAdapter, ModelError, ModelEvent,
-    ModelOptions, ModelRequest, ModelStream, ReasoningEffort, SystemMessage, TextContent,
-    ThinkingContent, TokenUsage, ToolCallContent, ToolResultContent, ToolResultMessage,
-    UserContent, UserMessage,
+    AssistantContent, AssistantMessage, ImageContent, Message, ModelAdapter, ModelError,
+    ModelEvent, ModelOptions, ModelRequest, ModelStream, ReasoningEffort, SystemMessage,
+    TextContent, ThinkingContent, TokenUsage, ToolCallContent, ToolResultContent,
+    ToolResultMessage, UserContent, UserMessage,
 };
 pub use tool::{Tool, ToolContext, ToolDefinition, ToolExecution};
 pub use turn::{TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest};
@@ -181,9 +182,15 @@ impl Core {
             .last_usage
     }
 
-    pub fn estimated_context_tokens(&self) -> u64 {
+    pub fn estimated_context_tokens(&self, model: &str, options: &ModelOptions) -> u64 {
         let state = self.state.lock().expect("core state lock poisoned");
-        known_tokens(&state, self.system.as_deref())
+        known_tokens(
+            self.adapter.as_ref(),
+            model,
+            options,
+            &state,
+            self.system.as_deref(),
+        )
     }
 
     pub async fn compact(
@@ -250,7 +257,13 @@ impl Core {
             return Err(CompactError::EmptyHistory);
         }
         state.compacting = true;
-        let tokens = known_tokens(&state, self.system.as_deref());
+        let tokens = known_tokens(
+            self.adapter.as_ref(),
+            request.model.trim(),
+            &request.options,
+            &state,
+            self.system.as_deref(),
+        );
         Ok((state.history.clone(), tokens))
     }
 
@@ -293,7 +306,10 @@ impl Core {
                 .get(state.last_usage_history_len..)
                 .unwrap_or(&[])
                 .iter()
-                .map(estimate_message_tokens)
+                .map(|msg| {
+                    self.adapter
+                        .estimate_message_tokens(&request.model, &request.options, msg)
+                })
                 .sum();
             usage
                 .input_tokens
@@ -445,21 +461,27 @@ impl Drop for Core {
     }
 }
 
-fn known_tokens(state: &CoreState, system: Option<&str>) -> u64 {
+fn known_tokens(
+    adapter: &dyn ModelAdapter,
+    model: &str,
+    options: &ModelOptions,
+    state: &CoreState,
+    system: Option<&str>,
+) -> u64 {
     if let Some(usage) = state.last_usage {
         let extra: u64 = state
             .history
             .get(state.last_usage_history_len..)
             .unwrap_or(&[])
             .iter()
-            .map(estimate_message_tokens)
+            .map(|msg| adapter.estimate_message_tokens(model, options, msg))
             .sum();
         usage
             .input_tokens
             .saturating_add(usage.output_tokens)
             .saturating_add(extra)
     } else {
-        estimate_tokens(system, &state.history)
+        adapter.estimate_tokens(model, options, system, &state.history)
     }
 }
 
@@ -471,8 +493,11 @@ async fn run_compact_inner(
     snapshot: Vec<Message>,
     before_tokens: u64,
 ) -> Result<CompactionOutcome, CompactError> {
+    let model = request.model.trim();
     let tail_budget = request.config.manual_tail_budget();
-    let split = split_between_turns(&snapshot, tail_budget);
+    let split = split_between_turns(&snapshot, tail_budget, &|msg| {
+        adapter.estimate_message_tokens(model, &request.options, msg)
+    });
     if split.to_summarize.is_empty() {
         return Err(CompactError::EmptyHistory);
     }
@@ -483,7 +508,7 @@ async fn run_compact_inner(
     };
     let summary = generate_summary(
         adapter,
-        request.model.trim(),
+        model,
         &request.options,
         &split.to_summarize,
         request.focus.as_deref(),
@@ -493,7 +518,7 @@ async fn run_compact_inner(
     .map_err(CompactError::Model)?;
 
     let mut compacted = assemble_compacted_history(preserved, &summary, split.tail);
-    let after_tokens = estimate_tokens(system, &compacted);
+    let after_tokens = adapter.estimate_tokens(model, &request.options, system, &compacted);
     let mut guard = state.lock().expect("core state lock poisoned");
     let pending = std::mem::take(&mut guard.pending_systems);
     for pending_sys in pending {

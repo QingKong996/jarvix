@@ -82,7 +82,9 @@ pub(crate) async fn run(
     chat.set_model_label(label);
     chat.set_model_options(options);
     chat.set_compaction_config(compaction);
-    chat.set_context_tokens(core.estimated_context_tokens());
+    chat.set_context_tokens(
+        core.estimated_context_tokens(chat.active_model(), &chat.active_model_options()),
+    );
     runtime.sync_chat_skills(&mut chat);
 
     let result = match enable_terminal(terminal.backend_mut()) {

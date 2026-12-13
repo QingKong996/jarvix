@@ -250,7 +250,9 @@ pub(super) fn execute_rewind(
             if let Err(error) = session.sync(&core.history()) {
                 warn!("failed to save session: {error}");
             }
-            chat.set_context_tokens(core.estimated_context_tokens());
+            chat.set_context_tokens(
+                core.estimated_context_tokens(chat.active_model(), &chat.active_model_options()),
+            );
         }
     }
 
@@ -273,7 +275,9 @@ fn refresh_trackers(
 ) {
     *agents = AgentsTracker::from_history(cwd.to_path_buf(), agents.dirs().clone(), history);
     *skills = SkillsTracker::from_history(cwd.to_path_buf(), skills.dirs().clone(), history);
-    chat.set_context_tokens(core.estimated_context_tokens());
+    chat.set_context_tokens(
+        core.estimated_context_tokens(chat.active_model(), &chat.active_model_options()),
+    );
     chat.set_skills(skills.list_entries());
 }
 

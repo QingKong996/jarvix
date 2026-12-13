@@ -8,9 +8,9 @@ use thiserror::Error;
 use crate::{
     TURN_CANCELLED_NOTICE,
     model::{
-        AssistantContent, AssistantMessage, Message, ModelAdapter, ModelEvent, ModelOptions,
-        ModelRequest, SystemMessage, TextContent, ToolResultContent, ToolResultMessage,
-        UserMessage,
+        AssistantContent, AssistantMessage, ImageContent, Message, ModelAdapter, ModelEvent,
+        ModelOptions, ModelRequest, SystemMessage, TextContent, ToolResultContent,
+        ToolResultMessage, UserMessage,
     },
 };
 
@@ -156,7 +156,12 @@ pub fn estimate_text_tokens(text: &str) -> u64 {
     ascii.div_ceil(4) + (non_ascii * 2).div_ceil(3)
 }
 
-pub fn estimate_message_tokens(message: &Message) -> u64 {
+pub const DEFAULT_IMAGE_TOKENS: u64 = 1_200;
+
+pub fn estimate_message_tokens_with_image(
+    message: &Message,
+    image_cost: impl Fn(&ImageContent) -> u64,
+) -> u64 {
     let content = match message {
         Message::System(system) => estimate_text_tokens(&system.text),
         Message::User(user) => user
@@ -182,10 +187,18 @@ pub fn estimate_message_tokens(message: &Message) -> u64 {
             })
             .sum(),
         Message::ToolResult(result) => {
-            estimate_text_tokens(&result.tool_name) + estimate_text_tokens(&result.text_body()) + 6
+            let image_tokens: u64 = result.images().map(&image_cost).sum();
+            estimate_text_tokens(&result.tool_name)
+                + estimate_text_tokens(&result.text_body())
+                + image_tokens
+                + 6
         }
     };
     content + 4
+}
+
+pub fn estimate_message_tokens(message: &Message) -> u64 {
+    estimate_message_tokens_with_image(message, |_| DEFAULT_IMAGE_TOKENS)
 }
 
 pub fn estimate_tokens(system: Option<&str>, messages: &[Message]) -> u64 {
@@ -216,19 +229,23 @@ fn prune_tool_outputs_keeping(messages: &mut [Message], keep_recent: usize) -> u
         if body.starts_with(OMITTED_TOOL_OUTPUT_PREFIX) {
             continue;
         }
+        let has_images = result.has_images();
         let char_count = body.chars().count();
-        if char_count <= PRUNE_MIN_TOOL_RESULT_CHARS {
+        if !has_images && char_count <= PRUNE_MIN_TOOL_RESULT_CHARS {
             continue;
         }
         result.content = vec![ToolResultContent::Text(TextContent {
-            text: format_omitted_tool_output(&result.tool_name, char_count),
+            text: format_omitted_tool_output(&result.tool_name, char_count, has_images),
         })];
         pruned += 1;
     }
     pruned
 }
 
-fn format_omitted_tool_output(tool_name: &str, chars: usize) -> String {
+fn format_omitted_tool_output(tool_name: &str, chars: usize, has_images: bool) -> String {
+    if has_images {
+        return format!("{OMITTED_TOOL_OUTPUT_PREFIX}{tool_name} image output]");
+    }
     let size = if chars >= 1_000 {
         format!("{:.1}k", chars as f64 / 1_000.0)
     } else {
@@ -243,7 +260,11 @@ pub(crate) struct CompactionSplit {
     pub(crate) tail: Vec<Message>,
 }
 
-pub(crate) fn split_between_turns(messages: &[Message], tail_budget: u64) -> CompactionSplit {
+pub(crate) fn split_between_turns(
+    messages: &[Message],
+    tail_budget: u64,
+    estimate: &dyn Fn(&Message) -> u64,
+) -> CompactionSplit {
     let turn_starts: Vec<usize> = messages
         .iter()
         .enumerate()
@@ -258,7 +279,7 @@ pub(crate) fn split_between_turns(messages: &[Message], tail_budget: u64) -> Com
 
     if turn_starts.len() == 1 {
         let user_msg = &messages[turn_starts[0]];
-        let tail = if estimate_message_tokens(user_msg) <= tail_budget {
+        let tail = if estimate(user_msg) <= tail_budget {
             vec![user_msg.clone()]
         } else {
             Vec::new()
@@ -280,7 +301,7 @@ pub(crate) fn split_between_turns(messages: &[Message], tail_budget: u64) -> Com
             .copied()
             .unwrap_or(messages.len());
         let distilled = distill_completed_turn(&messages[start..end]);
-        let tokens: u64 = distilled.iter().map(estimate_message_tokens).sum();
+        let tokens: u64 = distilled.iter().map(estimate).sum();
         if kept_tokens + tokens <= tail_budget {
             kept_tokens += tokens;
             kept_turns.push(distilled);
@@ -292,7 +313,7 @@ pub(crate) fn split_between_turns(messages: &[Message], tail_budget: u64) -> Com
 
     if kept_turns.is_empty() {
         let last_user = &messages[*turn_starts.last().unwrap()];
-        let tail = if estimate_message_tokens(last_user) <= tail_budget {
+        let tail = if estimate(last_user) <= tail_budget {
             vec![last_user.clone()]
         } else {
             Vec::new()
@@ -314,14 +335,15 @@ pub(crate) fn split_mid_turn(
     prior_history: &[Message],
     current_turn: &[Message],
     tail_budget: u64,
+    estimate: &dyn Fn(&Message) -> u64,
 ) -> CompactionSplit {
     let mut tail = Vec::new();
     let mut used = 0u64;
 
     let direction_budget = (tail_budget / 3).min(MAX_DIRECTION_BUDGET);
-    let prior_users = select_direction_users(prior_history, direction_budget);
+    let prior_users = select_direction_users(prior_history, direction_budget, estimate);
     for user in prior_users {
-        used += estimate_message_tokens(&user);
+        used += estimate(&user);
         tail.push(user);
     }
 
@@ -330,7 +352,7 @@ pub(crate) fn split_mid_turn(
         return CompactionSplit { to_summarize, tail };
     };
 
-    let first_tokens = estimate_message_tokens(first);
+    let first_tokens = estimate(first);
     if matches!(first, Message::User(_)) {
         used += first_tokens;
         tail.push(first.clone());
@@ -344,10 +366,10 @@ pub(crate) fn split_mid_turn(
 
     for step_idx in (0..steps.len()).rev() {
         let mut step = steps[step_idx].clone();
-        let mut cost: u64 = step.iter().map(estimate_message_tokens).sum();
+        let mut cost: u64 = step.iter().map(estimate).sum();
         if kept_steps.is_empty() && cost > remaining_budget {
             prune_tool_outputs_keeping(&mut step, 0);
-            cost = step.iter().map(estimate_message_tokens).sum();
+            cost = step.iter().map(estimate).sum();
         }
         if step_tokens + cost <= remaining_budget {
             step_tokens += cost;
@@ -427,6 +449,7 @@ pub(crate) fn drop_oldest_exponential(
     current_tokens: u64,
     target_tokens: u64,
     protect_last_user: bool,
+    estimate: &dyn Fn(&Message) -> u64,
 ) -> DropResult {
     let non_pinned: Vec<&Message> = messages
         .iter()
@@ -449,9 +472,9 @@ pub(crate) fn drop_oldest_exponential(
         None => (&non_pinned[..], None, &[][..]),
     };
 
-    let mut units = group_turn_units(prior_slice);
+    let mut units = group_turn_units(prior_slice, estimate);
     let prior_unit_count = units.len();
-    units.extend(group_step_units(inner_slice));
+    units.extend(group_step_units(inner_slice, estimate));
 
     let mut dropped = 0usize;
     let mut saved = 0u64;
@@ -505,33 +528,33 @@ fn is_pinned_system(message: &Message) -> bool {
     )
 }
 
-fn make_unit(messages: Vec<Message>) -> DroppableUnit {
-    let tokens = messages.iter().map(estimate_message_tokens).sum();
+fn make_unit(messages: Vec<Message>, estimate: &dyn Fn(&Message) -> u64) -> DroppableUnit {
+    let tokens = messages.iter().map(estimate).sum();
     DroppableUnit { messages, tokens }
 }
 
-fn group_turn_units(slice: &[&Message]) -> Vec<DroppableUnit> {
+fn group_turn_units(slice: &[&Message], estimate: &dyn Fn(&Message) -> u64) -> Vec<DroppableUnit> {
     let Some(first_user) = slice
         .iter()
         .position(|message| matches!(message, Message::User(_)))
     else {
-        return group_step_units(slice);
+        return group_step_units(slice, estimate);
     };
-    let mut units = group_step_units(&slice[..first_user]);
+    let mut units = group_step_units(&slice[..first_user], estimate);
     let mut current: Vec<Message> = Vec::new();
     for &message in &slice[first_user..] {
         if matches!(message, Message::User(_)) && !current.is_empty() {
-            units.push(make_unit(std::mem::take(&mut current)));
+            units.push(make_unit(std::mem::take(&mut current), estimate));
         }
         current.push(message.clone());
     }
     if !current.is_empty() {
-        units.push(make_unit(current));
+        units.push(make_unit(current, estimate));
     }
     units
 }
 
-fn group_step_units(slice: &[&Message]) -> Vec<DroppableUnit> {
+fn group_step_units(slice: &[&Message], estimate: &dyn Fn(&Message) -> u64) -> Vec<DroppableUnit> {
     let mut units = Vec::new();
     let mut iter = slice.iter().copied().peekable();
     while let Some(message) = iter.next() {
@@ -542,7 +565,7 @@ fn group_step_units(slice: &[&Message]) -> Vec<DroppableUnit> {
             }
             group.push(iter.next().unwrap().clone());
         }
-        units.push(make_unit(group));
+        units.push(make_unit(group, estimate));
     }
     units
 }
@@ -562,26 +585,36 @@ pub(crate) async fn generate_summary(
         instruction.push_str("\nPay special attention to preserving: ");
         instruction.push_str(focus);
     }
+    let summary_options = ModelOptions {
+        reasoning_effort: None,
+        max_output_tokens: Some(
+            options
+                .max_output_tokens
+                .map_or(SUMMARY_MAX_OUTPUT_TOKENS, |cap| {
+                    cap.min(SUMMARY_MAX_OUTPUT_TOKENS)
+                }),
+        ),
+        supports_images: false,
+    };
+    let instruction_msg = Message::User(UserMessage::text(instruction));
     if let Some(limit) = max_input_tokens {
-        let est = estimate_tokens(Some(SUMMARY_SYSTEM_PROMPT), &input)
-            .saturating_add(estimate_text_tokens(&instruction))
-            .saturating_add(4);
-        input = drop_oldest_exponential(&input, est, limit, true).messages;
+        let est = adapter
+            .estimate_tokens(model, &summary_options, Some(SUMMARY_SYSTEM_PROMPT), &input)
+            .saturating_add(adapter.estimate_message_tokens(
+                model,
+                &summary_options,
+                &instruction_msg,
+            ));
+        input = drop_oldest_exponential(&input, est, limit, true, &|msg| {
+            adapter.estimate_message_tokens(model, &summary_options, msg)
+        })
+        .messages;
     }
-    input.push(Message::User(UserMessage::text(instruction)));
+    input.push(instruction_msg);
 
     let request = ModelRequest {
         model: model.to_owned(),
-        options: ModelOptions {
-            reasoning_effort: None,
-            max_output_tokens: Some(
-                options
-                    .max_output_tokens
-                    .map_or(SUMMARY_MAX_OUTPUT_TOKENS, |cap| {
-                        cap.min(SUMMARY_MAX_OUTPUT_TOKENS)
-                    }),
-            ),
-        },
+        options: summary_options,
         system: Some(SUMMARY_SYSTEM_PROMPT.to_owned()),
         messages: input,
         tools: Vec::new(),
@@ -635,7 +668,11 @@ fn distill_completed_turn(slice: &[Message]) -> Vec<Message> {
     out
 }
 
-fn select_direction_users(prior_history: &[Message], budget: u64) -> Vec<Message> {
+fn select_direction_users(
+    prior_history: &[Message],
+    budget: u64,
+    estimate: &dyn Fn(&Message) -> u64,
+) -> Vec<Message> {
     let users: Vec<&Message> = prior_history
         .iter()
         .filter(|message| matches!(message, Message::User(_)))
@@ -647,7 +684,7 @@ fn select_direction_users(prior_history: &[Message], budget: u64) -> Vec<Message
     let mut chosen_indices = Vec::new();
     let mut used = 0u64;
 
-    let first_cost = estimate_message_tokens(users[0]);
+    let first_cost = estimate(users[0]);
     if first_cost <= budget {
         chosen_indices.push(0);
         used += first_cost;
@@ -655,7 +692,7 @@ fn select_direction_users(prior_history: &[Message], budget: u64) -> Vec<Message
 
     let mut recent_indices = Vec::new();
     for idx in (1..users.len()).rev() {
-        let cost = estimate_message_tokens(users[idx]);
+        let cost = estimate(users[idx]);
         if used + cost <= budget {
             used += cost;
             recent_indices.push(idx);
@@ -727,7 +764,12 @@ fn truncate_tool_result_for_summary(result: &ToolResultMessage) -> ToolResultMes
     let body = result.text_body();
     let chars: Vec<char> = body.chars().collect();
     if chars.len() <= SUMMARIZER_MAX_TOOL_RESULT_CHARS {
-        return result.clone();
+        return ToolResultMessage::text(
+            result.call_id.clone(),
+            result.tool_name.clone(),
+            body,
+            result.is_error,
+        );
     }
     let keep = SUMMARIZER_MAX_TOOL_RESULT_CHARS / 2;
     let omitted = chars.len() - keep * 2;
