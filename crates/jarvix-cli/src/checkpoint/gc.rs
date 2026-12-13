@@ -241,7 +241,10 @@ fn drain_binary_ruler(
     out: &mut Vec<usize>,
 ) {
     while let Some(victim) = pick_binary_ruler_victim(items, protected) {
+        let Some(pos) = items.iter().position(|&(_, id)| id == victim) else {
+            break;
+        };
+        items.remove(pos);
         out.push(victim);
-        items.retain(|&(_, id)| id != victim);
     }
 }
