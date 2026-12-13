@@ -171,10 +171,10 @@ jobs:
           node "${args[@]}"
 
       - name: Upload shard report
-        if: always()
+        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: mutants-shard-${{ matrix.shard }}
+          name: mutants-shard-${{ matrix.shard }}-a${{ github.run_attempt }}
           path: |
             target/mutants/**/caught.txt
             target/mutants/**/missed.txt
@@ -182,6 +182,7 @@ jobs:
             target/mutants/**/unviable.txt
             target/mutants/**/outcomes.json
           if-no-files-found: ignore
+          overwrite: true
           retention-days: 7
 
   mutants:
@@ -196,6 +197,12 @@ jobs:
         if: needs.mutants-plan.result != 'success'
         run: |
           echo "Mutant planning failed (status: ${{ needs.mutants-plan.result }})." >&2
+          exit 1
+
+      - name: Verify all shards succeeded
+        if: needs.mutants-plan.outputs.has_mutants == 'true' && needs.mutants-shard.result != 'success'
+        run: |
+          echo "One or more diff mutant shards failed (status: ${{ needs.mutants-shard.result }})." >&2
           exit 1
 
       - name: Skip when no diff mutants matched
@@ -233,10 +240,14 @@ jobs:
         if: needs.mutants-plan.outputs.has_mutants == 'true' || needs.mutants-plan.outputs.incremental == 'true'
         env:
           HAS_MUTANTS: ${{ needs.mutants-plan.outputs.has_mutants }}
+          SHARD_TOTAL: ${{ needs.mutants-plan.outputs.shards }}
           INCREMENTAL: ${{ needs.mutants-plan.outputs.incremental }}
           REPLACE_FILES: ${{ needs.mutants-plan.outputs.replace_files }}
         run: |
           args=(scripts/mutate.mjs --merge target/mutants-shards --output target/mutants-merged --fail-on-missed)
+          if [ "$HAS_MUTANTS" = "true" ]; then
+            args+=(--expected-shards "$SHARD_TOTAL")
+          fi
           if [ "$INCREMENTAL" = "true" ]; then
             args+=(--carry-forward target/mutants-prev --replace-files-json "$REPLACE_FILES")
             if [ "$HAS_MUTANTS" != "true" ]; then
@@ -246,16 +257,11 @@ jobs:
           node "${args[@]}"
 
       - name: Upload merged mutation report
-        if: always() && needs.mutants-plan.result == 'success' && (needs.mutants-plan.outputs.has_mutants == 'true' || needs.mutants-plan.outputs.incremental == 'true')
+        if: always() && needs.mutants-plan.result == 'success' && (needs.mutants-plan.outputs.has_mutants != 'true' || needs.mutants-shard.result == 'success') && (needs.mutants-plan.outputs.has_mutants == 'true' || needs.mutants-plan.outputs.incremental == 'true')
         uses: actions/upload-artifact@v4
         with:
           name: mutants-report
           path: target/mutants-merged
           if-no-files-found: ignore
+          overwrite: true
           retention-days: 14
-
-      - name: Verify all shards succeeded
-        if: needs.mutants-plan.outputs.has_mutants == 'true' && needs.mutants-shard.result != 'success'
-        run: |
-          echo "One or more diff mutant shards failed (status: ${{ needs.mutants-shard.result }})." >&2
-          exit 1
