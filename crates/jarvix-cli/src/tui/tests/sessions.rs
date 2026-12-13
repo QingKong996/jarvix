@@ -196,6 +196,19 @@ async fn slash_completion_aligns_filters_accepts_and_ignores_non_commands() {
         .and_then(|line| line.chars().position(|ch| ch == '/'));
     assert_eq!(prompt_slash_col, item_slash_col, "screen:\n{screen}");
 
+    chat.handle_key(KeyCode::Up.into(), &core);
+    let wrapped_up = render_text(&mut chat, 80, 20);
+    assert!(
+        wrapped_up.contains("▸ /skills"),
+        "Up from first item should wrap to /skills:\n{wrapped_up}"
+    );
+    chat.handle_key(KeyCode::Down.into(), &core);
+    let wrapped_down = render_text(&mut chat, 80, 20);
+    assert!(
+        wrapped_down.contains("▸ /archive"),
+        "Down from last item should wrap to /archive:\n{wrapped_down}"
+    );
+
     for (cmd, desc) in [
         ("/clear", "Start a new session"),
         ("/compact", "Compact conversation history"),
@@ -206,28 +219,31 @@ async fn slash_completion_aligns_filters_accepts_and_ignores_non_commands() {
         ("/sessions", "Manage workspace sessions"),
         ("/skills", "Enable or disable skills"),
     ] {
-        chat.handle_key(KeyCode::Tab.into(), &core);
+        chat.handle_key(KeyCode::Down.into(), &core);
         let screen = render_text(&mut chat, 80, 20);
         assert!(
-            !screen.contains('\t') && screen.contains(&format!("▸ {cmd}")),
+            screen.contains(&format!("▸ {cmd}")),
             "expected {cmd} selected:\n{screen}"
         );
         assert!(screen.contains(desc), "screen:\n{screen}");
     }
 
-    chat.handle_key(KeyCode::BackTab.into(), &core);
-    let after_backtab = render_text(&mut chat, 80, 20);
+    chat.handle_key(KeyCode::Up.into(), &core);
+    let after_up = render_text(&mut chat, 80, 20);
     assert!(
-        after_backtab.contains("▸ /sessions"),
-        "BackTab should cycle back to /sessions:\n{after_backtab}"
+        after_up.contains("▸ /sessions"),
+        "Up should move back to /sessions:\n{after_up}"
     );
 
-    chat.handle_key(KeyCode::Char(' ').into(), &core);
-    let after_space = render_text(&mut chat, 80, 20);
-    assert!(after_space.contains("/sessions "), "screen:\n{after_space}");
+    chat.handle_key(KeyCode::Tab.into(), &core);
+    let after_tab = render_text(&mut chat, 80, 20);
     assert!(
-        !after_space.contains("▸ /sessions"),
-        "popup should close after Space accept:\n{after_space}"
+        !after_tab.contains('\t') && after_tab.contains("/sessions "),
+        "Tab should accept /sessions into input:\n{after_tab}"
+    );
+    assert!(
+        !after_tab.contains("▸ /sessions"),
+        "popup should close after Tab accept:\n{after_tab}"
     );
     chat.view.paste("abc123");
     assert!(matches!(
@@ -235,7 +251,9 @@ async fn slash_completion_aligns_filters_accepts_and_ignores_non_commands() {
         KeyAction::ResumeSession(ref id) if id == "abc123"
     ));
 
-    chat.view.paste("/compact keep auth");
+    chat.view.paste("/com");
+    chat.handle_key(KeyCode::Char(' ').into(), &core);
+    chat.view.paste("keep auth");
     assert!(matches!(
         chat.handle_key(KeyCode::Enter.into(), &core),
         KeyAction::Compact(Some(ref focus)) if focus == "keep auth"
@@ -442,7 +460,7 @@ fn dollar_completion_tags_user_invocable_skills_and_replaces_inline() {
     assert!(!after_first.contains("▸ $tdd"), "screen:\n{after_first}");
 
     chat.view.paste("and $de");
-    chat.handle_key(KeyCode::Char(' ').into(), &core);
+    chat.handle_key(KeyCode::Tab.into(), &core);
     chat.view.paste("prod");
     assert_eq!(
         chat.pending_submit_prompt(KeyCode::Enter.into()).as_deref(),
