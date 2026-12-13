@@ -2,6 +2,7 @@ mod model_form;
 mod model_popup;
 mod provider;
 mod rewind;
+mod sessions;
 
 use std::time::Duration;
 
@@ -19,7 +20,6 @@ use super::{
     state::{Activity, Chat, CompletionMenu, Status, ViewState},
     theme,
 };
-use crate::session::{format_local_time, short_id};
 
 const LANDING_COMPOSER_MAX_WIDTH: u16 = 76;
 const MAX_SLASH_POPUP_ROWS: u16 = 8;
@@ -57,8 +57,12 @@ pub(crate) fn render(frame: &mut Frame, chat: &mut Chat, dt: Duration) {
         rewind::render(frame, inner, picker);
     } else if chat.view.skills.is_some() {
         render_skills_picker(frame, inner, &mut chat.view, dt);
-    } else if chat.view.sessions.is_some() {
-        render_session_picker(frame, inner, &mut chat.view, dt);
+    } else if let Some(picker) = &chat.view.archive {
+        chat.view.transcript.clear_area();
+        sessions::render_archive(frame, inner, picker);
+    } else if let Some(picker) = &chat.view.sessions {
+        chat.view.transcript.clear_area();
+        sessions::render_sessions(frame, inner, picker);
     } else if chat.view.is_landing() {
         render_landing(
             frame,
@@ -365,98 +369,6 @@ fn render_completion_popup(
 
     frame.render_widget(Clear, area);
     frame.render_widget(Paragraph::new(lines), area);
-}
-
-fn render_session_picker(frame: &mut Frame, inner: Rect, view: &mut ViewState, dt: Duration) {
-    view.transcript.clear_area();
-
-    let top_pad = u16::from(inner.height >= 14);
-    let status_height = u16::from(inner.height >= 4);
-    let header_height = u16::from(inner.height >= 3);
-    let gap_height = u16::from(inner.height >= 6);
-    let [_, header, _, list_area, status] = Layout::vertical([
-        Constraint::Length(top_pad),
-        Constraint::Length(header_height),
-        Constraint::Length(gap_height),
-        Constraint::Min(1),
-        Constraint::Length(status_height),
-    ])
-    .areas(inner);
-
-    if header_height > 0 {
-        frame.render_widget(Line::styled("Sessions", theme::brand()), header);
-    }
-
-    if let Some(picker) = &view.sessions {
-        if picker.entries.is_empty() {
-            frame.render_widget(Line::styled("No sessions", theme::muted()), list_area);
-        } else {
-            let visible_rows = list_area.height as usize;
-            let start = picker
-                .selected
-                .saturating_add(1)
-                .saturating_sub(visible_rows);
-            let width = list_area.width as usize;
-            let lines: Vec<Line<'_>> = picker
-                .entries
-                .iter()
-                .enumerate()
-                .skip(start)
-                .take(visible_rows)
-                .map(|(index, entry)| {
-                    let selected = index == picker.selected;
-                    let current = entry.id == picker.current_id;
-                    let prefix = if selected { "▸ " } else { "  " };
-                    let id = short_id(&entry.id);
-                    let time = format_local_time(entry.updated_at);
-                    let turns = format!("{}t", entry.turns);
-                    let marker = if current { " ●" } else { "" };
-                    let mut spans = vec![
-                        Span::styled(
-                            prefix,
-                            if selected {
-                                theme::brand()
-                            } else {
-                                theme::dim()
-                            },
-                        ),
-                        Span::styled(
-                            id,
-                            if selected {
-                                theme::user_line()
-                            } else {
-                                theme::muted()
-                            },
-                        ),
-                        Span::raw("  "),
-                        Span::styled(time, theme::dim()),
-                        Span::raw("  "),
-                        Span::styled(turns, theme::dim()),
-                    ];
-                    if !marker.is_empty() {
-                        spans.push(Span::styled(marker, theme::notice()));
-                    }
-                    let used: usize = spans.iter().map(Span::width).sum();
-                    if !entry.preview.is_empty() && used + 2 < width {
-                        let remaining = width - used - 2;
-                        spans.push(Span::raw("  "));
-                        spans.push(Span::styled(
-                            truncate_preview(&entry.preview, remaining),
-                            if selected {
-                                theme::user_line()
-                            } else {
-                                theme::muted()
-                            },
-                        ));
-                    }
-                    Line::from(spans)
-                })
-                .collect();
-            frame.render_widget(Paragraph::new(lines), list_area);
-        }
-    }
-
-    render_status(frame, status, view, None, dt);
 }
 
 fn render_skills_picker(frame: &mut Frame, inner: Rect, view: &mut ViewState, dt: Duration) {

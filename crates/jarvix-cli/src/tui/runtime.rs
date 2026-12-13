@@ -1,294 +1,565 @@
+mod rewind;
+
 use std::{
-    path::Path,
+    path::PathBuf,
     sync::{Arc, Mutex},
 };
 
-use chrono::{DateTime, SecondsFormat, Utc};
-use jarvix_core::{Core, Message, TurnExitReason};
+use jarvix_core::{
+    CompactError, CompactRequest, CompactionOutcome, Core, Message, ReasoningEffort, TurnEventKind,
+};
+use tokio::sync::oneshot;
 use tracing::warn;
-use uuid::Uuid;
 
-use super::state::{Chat, RewindEntry, RewindMode};
+use super::state::{Chat, RewindMode};
 use crate::{
     agents::AgentsTracker,
-    checkpoint::{CheckpointKind, CheckpointManager},
-    session::{Session, SessionCheckpoint},
-    skills::SkillsTracker,
+    checkpoint::CheckpointManager,
+    config::ModelConfig,
+    models::{
+        CatalogRefreshJob, ModelManager, ProviderDraft, ProviderSyncJob, catalog::ModelsCatalog,
+    },
+    session::{Session, SessionStore, short_id},
+    skills::{SkillEntry, SkillsTracker},
 };
 
-pub(super) fn sync_last_tree_hash(
-    session: &Session,
-    checkpoints: &Arc<Mutex<CheckpointManager>>,
-    clear_active: bool,
-) {
-    if let Ok(mut guard) = checkpoints.lock() {
-        if clear_active {
-            guard.clear_active_step_turn();
+pub(crate) struct SessionRuntime {
+    pub(crate) store: SessionStore,
+    pub(crate) cwd: PathBuf,
+    pub(crate) session: Session,
+    pub(crate) agents: AgentsTracker,
+    pub(crate) skills: SkillsTracker,
+    pub(crate) models: ModelManager,
+    pub(crate) checkpoints: Arc<Mutex<CheckpointManager>>,
+    pub(crate) initial_history: Vec<Message>,
+    active_turn_seq: Option<u64>,
+}
+
+impl SessionRuntime {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        store: SessionStore,
+        cwd: PathBuf,
+        session: Session,
+        agents: AgentsTracker,
+        skills: SkillsTracker,
+        models: ModelManager,
+        checkpoints: Arc<Mutex<CheckpointManager>>,
+        initial_history: Vec<Message>,
+    ) -> Self {
+        rewind::sync_last_tree_hash(&session, &checkpoints, false);
+        Self {
+            store,
+            cwd,
+            session,
+            agents,
+            skills,
+            models,
+            checkpoints,
+            initial_history,
+            active_turn_seq: None,
         }
-        guard.set_last_tree_hash(
-            session
-                .checkpoints()
-                .iter()
-                .rev()
-                .find_map(|cp| cp.tree_hash.clone()),
+    }
+
+    pub(crate) fn prepare_turn(&mut self, core: &Core, prompt: &str) -> Result<(), String> {
+        self.agents.sync_changes(core);
+        self.skills.sync_changes(core);
+        self.skills.inject_prompt_invocations(core, prompt)?;
+        self.sync(core);
+        let turn_seq = {
+            let mut guard = self
+                .checkpoints
+                .lock()
+                .expect("checkpoint manager lock poisoned");
+            rewind::capture_turn_checkpoint(&mut self.session, &mut guard, core, prompt)
+        };
+        self.active_turn_seq = Some(turn_seq);
+        Ok(())
+    }
+
+    pub(crate) fn observe_turn_event(&mut self, core: &Core, kind: &TurnEventKind) {
+        match kind {
+            TurnEventKind::ToolCallStarted {
+                name, arguments, ..
+            } => {
+                self.agents.observe_tool_call(core, name, arguments);
+                self.skills.observe_tool_call(core, name, arguments);
+            }
+            TurnEventKind::ToolCallFinished { .. } => {
+                self.agents.sync_changes(core);
+                self.skills.sync_changes(core);
+            }
+            TurnEventKind::StepCompleted {
+                summary,
+                history_len,
+                snapshot,
+            } => {
+                if let Some(turn_seq) = self.active_turn_seq {
+                    rewind::record_step_checkpoint(
+                        &mut self.session,
+                        core,
+                        turn_seq,
+                        summary,
+                        *history_len,
+                        snapshot.as_deref(),
+                    );
+                }
+            }
+            TurnEventKind::Compacted(outcome) => self.session.mark_compacted(outcome.kind),
+            TurnEventKind::Exited(reason) => {
+                self.sync(core);
+                if let Some(turn_seq) = self.active_turn_seq.take() {
+                    rewind::finish_turn_checkpoint(
+                        &self.session,
+                        &self.checkpoints,
+                        turn_seq,
+                        reason,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn open_rewind(&mut self, chat: &mut Chat, core: &Core) {
+        self.sync(core);
+        let entries = {
+            let guard = self
+                .checkpoints
+                .lock()
+                .expect("checkpoint manager lock poisoned");
+            rewind::build_rewind_entries(&self.session, &guard)
+        };
+        chat.open_rewind(entries);
+    }
+
+    pub(crate) fn apply_rewind(
+        &mut self,
+        chat: &mut Chat,
+        core: &Core,
+        checkpoint_id: &str,
+        mode: RewindMode,
+    ) {
+        self.sync(core);
+        let mut guard = self
+            .checkpoints
+            .lock()
+            .expect("checkpoint manager lock poisoned");
+        rewind::execute_rewind(
+            &self.cwd,
+            &mut self.session,
+            &mut guard,
+            &mut self.agents,
+            &mut self.skills,
+            chat,
+            core,
+            checkpoint_id,
+            mode,
         );
     }
-}
 
-pub(super) fn finish_turn_checkpoint(
-    session: &Session,
-    checkpoints: &Arc<Mutex<CheckpointManager>>,
-    turn_seq: u64,
-    reason: &TurnExitReason,
-) {
-    let mut guard = checkpoints
-        .lock()
-        .expect("checkpoint manager lock poisoned");
-    guard.clear_active_step_turn();
-    if *reason == TurnExitReason::Completed {
-        guard.mark_turn_completed(session.id(), turn_seq, Utc::now().timestamp_millis());
-    }
-}
-
-pub(super) fn capture_turn_checkpoint(
-    session: &mut Session,
-    checkpoints: &mut CheckpointManager,
-    core: &Core,
-    prompt: &str,
-) -> u64 {
-    let turn_seq = session.next_turn_seq();
-    let history_len = core.history().len();
-    let now = Utc::now();
-    let tree_hash = checkpoints.capture_turn(session.id(), turn_seq, now.timestamp_millis());
-    let checkpoint = SessionCheckpoint {
-        id: Uuid::new_v4().to_string(),
-        kind: CheckpointKind::Turn,
-        turn_seq,
-        history_len,
-        tree_hash,
-        label: collapse_preview(prompt),
-        prompt: Some(prompt.to_owned()),
-        created_at: now.to_rfc3339_opts(SecondsFormat::Secs, true),
-    };
-    if let Err(error) = session.record_checkpoint(checkpoint) {
-        warn!("failed to record turn checkpoint: {error}");
-    }
-    turn_seq
-}
-
-pub(super) fn record_step_checkpoint(
-    session: &mut Session,
-    core: &Core,
-    turn_seq: u64,
-    summary: &str,
-    history_len: usize,
-    tree_hash: Option<&str>,
-) {
-    let full = core.history();
-    let prefix_len = history_len.min(full.len());
-    if let Err(error) = session.sync(&full[..prefix_len]) {
-        warn!("failed to save session: {error}");
-    }
-    if let Some(tree_hash) = tree_hash {
-        let checkpoint = SessionCheckpoint {
-            id: Uuid::new_v4().to_string(),
-            kind: CheckpointKind::Step,
-            turn_seq,
-            history_len: prefix_len,
-            tree_hash: Some(tree_hash.to_owned()),
-            label: collapse_preview(summary),
-            prompt: None,
-            created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
-        };
-        if let Err(error) = session.record_checkpoint(checkpoint) {
-            warn!("failed to record step checkpoint: {error}");
+    pub(crate) fn sync(&mut self, core: &Core) {
+        if let Err(error) = self.session.sync(&core.history()) {
+            warn!("failed to save session: {error}");
         }
     }
-}
 
-pub(super) fn build_rewind_entries(
-    session: &Session,
-    checkpoints: &CheckpointManager,
-) -> Vec<RewindEntry> {
-    let current_tree = checkpoints.capture_current_tree().ok();
-    session
-        .checkpoints()
-        .iter()
-        .rev()
-        .map(|cp| {
-            let diff = cp.tree_hash.as_deref().and_then(|target| {
-                current_tree
-                    .as_deref()
-                    .and_then(|now_tree| checkpoints.diff_between(target, now_tree))
-            });
-            let created_at = DateTime::parse_from_rfc3339(&cp.created_at)
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or(DateTime::UNIX_EPOCH);
-            RewindEntry {
-                id: cp.id.clone(),
-                kind: cp.kind,
-                label: cp.label.clone(),
-                created_at,
-                diff,
-            }
-        })
-        .collect()
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn execute_rewind(
-    cwd: &Path,
-    session: &mut Session,
-    checkpoints: &mut CheckpointManager,
-    agents: &mut AgentsTracker,
-    skills: &mut SkillsTracker,
-    chat: &mut Chat,
-    core: &Core,
-    checkpoint_id: &str,
-    mode: RewindMode,
-) {
-    let Some(target) = session
-        .checkpoints()
-        .iter()
-        .find(|cp| cp.id == checkpoint_id)
-        .cloned()
-    else {
-        chat.show_error(format!("checkpoint not found: {checkpoint_id}"));
-        return;
-    };
-
-    let target_history = if mode.restores_chat() {
-        match session.history_at_checkpoint(checkpoint_id, &core.history()) {
-            Ok(history) => Some(history),
-            Err(error) => {
-                chat.show_error(error.to_string());
-                return;
-            }
+    pub(crate) fn open_sessions(&mut self, chat: &mut Chat, core: &Core) {
+        self.sync(core);
+        match self.store.list_for_workspace(&self.cwd) {
+            Ok(entries) => chat.open_sessions(entries, self.session.id().to_owned()),
+            Err(error) => chat.show_error(error.to_string()),
         }
-    } else {
-        None
-    };
+    }
 
-    let mut code_summary = None;
-    if mode.restores_code() {
-        let Some(tree_hash) = target.tree_hash.as_deref() else {
-            chat.show_error("selected checkpoint has no file snapshot".into());
+    pub(crate) fn open_archive(&mut self, chat: &mut Chat) {
+        match self.store.list_archived_for_workspace(&self.cwd) {
+            Ok(entries) => chat.open_archive(entries),
+            Err(error) => chat.show_error(error.to_string()),
+        }
+    }
+
+    pub(crate) fn archive_session(&mut self, chat: &mut Chat, core: &Core, id: &str) {
+        let is_active = id == self.session.id();
+        if is_active && chat.is_busy() {
+            chat.set_sessions_notice("cannot archive active session while a turn is running");
             return;
-        };
-        let now = Utc::now();
-        match checkpoints.restore_tree(
-            tree_hash,
-            session.id(),
-            target.turn_seq,
-            now.timestamp_millis(),
-        ) {
-            Ok((backup_tree, diff)) => {
-                if let Some(backup_hash) = backup_tree {
-                    let backup = SessionCheckpoint {
-                        id: Uuid::new_v4().to_string(),
-                        kind: CheckpointKind::Backup,
-                        turn_seq: session.next_turn_seq(),
-                        history_len: core.history().len(),
-                        tree_hash: Some(backup_hash),
-                        label: format!("Before rewind to {}", target.label),
-                        prompt: None,
-                        created_at: now.to_rfc3339_opts(SecondsFormat::Secs, true),
-                    };
-                    if let Err(error) = session.record_checkpoint(backup) {
-                        warn!("failed to record backup checkpoint: {error}");
-                    }
+        }
+        if is_active {
+            self.sync(core);
+        }
+        if let Err(error) = self.store.archive(id) {
+            chat.set_sessions_notice(error.to_string());
+            return;
+        }
+        if is_active {
+            self.reset_active_session(chat, core);
+        }
+        let notice = format!("Archived {}", short_id(id));
+        match self.store.list_for_workspace(&self.cwd) {
+            Ok(entries) => {
+                chat.refresh_sessions(entries, self.session.id().to_owned(), Some(notice))
+            }
+            Err(error) => chat.set_sessions_notice(error.to_string()),
+        }
+    }
+
+    pub(crate) fn delete_session(&mut self, chat: &mut Chat, core: &Core, id: &str) {
+        let is_active = id == self.session.id();
+        if is_active && chat.is_busy() {
+            chat.set_sessions_notice("cannot delete active session while a turn is running");
+            return;
+        }
+        if let Err(error) = self.store.delete_active(id) {
+            chat.set_sessions_notice(error.to_string());
+            return;
+        }
+        self.cleanup_session_checkpoints(id);
+        if is_active {
+            self.reset_active_session(chat, core);
+        }
+        let notice = format!("Deleted {}", short_id(id));
+        match self.store.list_for_workspace(&self.cwd) {
+            Ok(entries) => {
+                chat.refresh_sessions(entries, self.session.id().to_owned(), Some(notice))
+            }
+            Err(error) => chat.set_sessions_notice(error.to_string()),
+        }
+    }
+
+    pub(crate) fn restore_session(&mut self, chat: &mut Chat, id: &str) {
+        if let Err(error) = self.store.restore(id) {
+            chat.set_archive_notice(error.to_string());
+            return;
+        }
+        let notice = format!("Restored {}", short_id(id));
+        match self.store.list_archived_for_workspace(&self.cwd) {
+            Ok(entries) => chat.refresh_archive(entries, Some(notice)),
+            Err(error) => chat.set_archive_notice(error.to_string()),
+        }
+    }
+
+    pub(crate) fn restore_and_open_session(&mut self, chat: &mut Chat, core: &Core, id: &str) {
+        if chat.is_busy() {
+            chat.set_archive_notice("cannot switch sessions while a turn is running");
+            return;
+        }
+        if let Err(error) = self.store.restore(id) {
+            chat.set_archive_notice(error.to_string());
+            return;
+        }
+        self.resume_session(chat, core, id);
+    }
+
+    pub(crate) fn delete_archived_session(&mut self, chat: &mut Chat, id: &str) {
+        if let Err(error) = self.store.delete_archived(id) {
+            chat.set_archive_notice(error.to_string());
+            return;
+        }
+        self.cleanup_session_checkpoints(id);
+        let notice = format!("Deleted {}", short_id(id));
+        match self.store.list_archived_for_workspace(&self.cwd) {
+            Ok(entries) => chat.refresh_archive(entries, Some(notice)),
+            Err(error) => chat.set_archive_notice(error.to_string()),
+        }
+    }
+
+    pub(crate) fn resume_session(&mut self, chat: &mut Chat, core: &Core, id: &str) {
+        self.sync(core);
+        if id == self.session.id() {
+            chat.close_sessions();
+            return;
+        }
+        match self.store.open(id) {
+            Ok((loaded, history)) => match core.replace_history(history.clone()) {
+                Ok(()) => {
+                    let model = loaded.model().to_owned();
+                    let options = self.models.model_options(&model, chat.active_effort());
+                    self.agents = AgentsTracker::from_history(
+                        self.cwd.clone(),
+                        self.agents.dirs().clone(),
+                        &history,
+                    );
+                    self.skills = SkillsTracker::from_history(
+                        self.cwd.clone(),
+                        self.skills.dirs().clone(),
+                        &history,
+                    );
+                    self.session = loaded;
+                    self.active_turn_seq = None;
+                    rewind::sync_last_tree_hash(&self.session, &self.checkpoints, true);
+                    let label = self.models.model_display_name(&model);
+                    let compaction = self.models.compaction_config(&model);
+                    chat.load_session(model, &history);
+                    chat.set_model_label(label);
+                    chat.set_model_options(options);
+                    chat.set_compaction_config(compaction);
+                    chat.set_context_tokens(core.estimated_context_tokens());
+                    self.sync_chat_skills(chat);
                 }
-                code_summary = Some(diff.format_compact());
+                Err(error) => chat.show_error(error.to_string()),
+            },
+            Err(error) => chat.show_error(error.to_string()),
+        }
+    }
+
+    pub(crate) fn sync_chat_skills(&self, chat: &mut Chat) {
+        chat.set_skills(self.skills.list_entries());
+    }
+
+    pub(crate) fn open_skills(&self, chat: &mut Chat) {
+        chat.open_skills(self.skills.list_entries());
+    }
+
+    pub(crate) fn apply_skills(&mut self, chat: &mut Chat, core: &Core, entries: &[SkillEntry]) {
+        self.skills.apply_entries(core, entries);
+        self.sync_chat_skills(chat);
+        self.sync(core);
+    }
+
+    pub(crate) fn open_models(&self, chat: &mut Chat) -> Option<CatalogRefreshJob> {
+        let snapshot = self.models.snapshot(chat.active_model());
+        let stale = snapshot.catalog_stale;
+        chat.open_models(snapshot);
+        if stale {
+            chat.set_models_notice("· Syncing models.dev…");
+            Some(self.models.prepare_catalog_refresh())
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn open_provider(&self, chat: &mut Chat) -> Option<CatalogRefreshJob> {
+        let snapshot = self.models.snapshot(chat.active_model());
+        let stale = snapshot.catalog_stale;
+        chat.open_provider(snapshot);
+        if stale {
+            chat.set_models_notice("· Syncing models.dev…");
+            Some(self.models.prepare_catalog_refresh())
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn select_model(
+        &mut self,
+        chat: &mut Chat,
+        spec: &str,
+        effort: Option<ReasoningEffort>,
+    ) {
+        if let Err(error) = self.models.select_model(spec, effort) {
+            chat.show_error(error);
+            return;
+        }
+        let options = self.models.model_options(spec, effort);
+        chat.set_model_config(spec.to_owned(), options);
+        chat.set_model_label(self.models.model_display_name(spec));
+        chat.set_compaction_config(self.models.compaction_config(spec));
+    }
+
+    pub(crate) fn start_compact(
+        &mut self,
+        chat: &mut Chat,
+        core: &Core,
+        focus: Option<String>,
+    ) -> Option<oneshot::Receiver<Result<CompactionOutcome, CompactError>>> {
+        let mut preserved_systems = self.agents.snapshot_messages();
+        preserved_systems.extend(self.skills.snapshot_messages());
+        let request = CompactRequest {
+            model: chat.active_model().to_owned(),
+            options: chat.active_model_options(),
+            config: chat.active_compaction_config(),
+            focus,
+            preserved_systems,
+        };
+        match core.spawn_compact(request) {
+            Ok(rx) => {
+                chat.begin_compaction();
+                Some(rx)
             }
             Err(error) => {
                 chat.show_error(error.to_string());
+                None
+            }
+        }
+    }
+
+    pub(crate) fn apply_compact_result(
+        &mut self,
+        chat: &mut Chat,
+        core: &Core,
+        result: Result<CompactionOutcome, CompactError>,
+    ) {
+        match result {
+            Ok(outcome) => {
+                let history = core.history();
+                if let Err(error) = self.session.record_compaction(outcome.kind, &history) {
+                    warn!("failed to save compaction checkpoint: {error}");
+                }
+                chat.finish_compaction(outcome);
+                chat.set_context_tokens(core.estimated_context_tokens());
+            }
+            Err(error) => chat.fail_compaction(error.to_string()),
+        }
+    }
+
+    pub(crate) fn save_provider(&mut self, chat: &mut Chat, draft: ProviderDraft) {
+        match self.models.save_provider(draft) {
+            Ok(id) => {
+                chat.update_models_snapshot(self.models.snapshot(chat.active_model()));
+                chat.select_saved_provider(&id);
+                chat.set_models_notice(format!("Saved {id}"));
+            }
+            Err(error) => chat.set_models_notice(error),
+        }
+    }
+
+    pub(crate) fn open_provider_models(
+        &mut self,
+        chat: &mut Chat,
+        draft: ProviderDraft,
+        save_first: bool,
+    ) {
+        let id = if save_first {
+            match self.models.save_provider(draft) {
+                Ok(id) => {
+                    chat.update_models_snapshot(self.models.snapshot(chat.active_model()));
+                    id
+                }
+                Err(error) => {
+                    chat.set_models_notice(error);
+                    return;
+                }
+            }
+        } else {
+            let trimmed = draft.id.trim().to_ascii_lowercase();
+            if trimmed.is_empty() {
+                chat.set_models_notice("provider ID cannot be empty");
                 return;
             }
+            trimmed
+        };
+        let models = self.models.provider_models(&id);
+        chat.open_provider_models(id, models);
+    }
+
+    pub(crate) fn save_model_detail(
+        &mut self,
+        chat: &mut Chat,
+        provider_id: &str,
+        original_model_id: Option<&str>,
+        model_id: &str,
+        detail: ModelConfig,
+    ) {
+        match self
+            .models
+            .save_model_detail(provider_id, original_model_id, model_id, detail)
+        {
+            Ok(()) => {
+                let spec = format!("{provider_id}::{model_id}");
+                let old_spec = original_model_id.map(|old| format!("{provider_id}::{old}"));
+                if chat.active_model() == spec || old_spec.as_deref() == Some(chat.active_model()) {
+                    let options = self.models.model_options(&spec, chat.active_effort());
+                    let label = self.models.model_display_name(&spec);
+                    let compaction = self.models.compaction_config(&spec);
+                    chat.set_model_config(spec, options);
+                    chat.set_model_label(label);
+                    chat.set_compaction_config(compaction);
+                }
+                chat.update_models_snapshot(self.models.snapshot(chat.active_model()));
+                let models = self.models.provider_models(provider_id);
+                chat.finish_model_detail_save(provider_id, models);
+                chat.set_models_notice(format!("Saved {model_id}"));
+            }
+            Err(error) => chat.set_models_notice(error),
         }
     }
 
-    let mut updated_view_history = None;
-
-    match mode {
-        RewindMode::ChatAndCode => {
-            if let Some(history) = target_history {
-                if let Err(error) = core.replace_history(history.clone()) {
-                    chat.show_error(error.to_string());
-                    return;
-                }
-                if let Err(error) = session.record_rewind(&history) {
-                    warn!("failed to record rewind: {error}");
-                }
-                refresh_trackers(cwd, agents, skills, chat, core, &history);
-                updated_view_history = Some(history);
+    pub(crate) fn start_provider_sync(
+        &self,
+        chat: &mut Chat,
+        provider_id: &str,
+    ) -> Option<ProviderSyncJob> {
+        match self.models.prepare_provider_sync(provider_id) {
+            Ok(job) => {
+                chat.set_models_notice(format!("· Syncing {provider_id}…"));
+                Some(job)
             }
-        }
-        RewindMode::ChatOnly => {
-            if let Some(history) = target_history {
-                if let Err(error) = core.replace_history(history) {
-                    chat.show_error(error.to_string());
-                    return;
-                }
-                let notice_prompt = chat_only_rewind_prompt(&target.label);
-                if let Err(error) = core.inject_system(notice_prompt) {
-                    warn!("failed to inject chat rewind notice: {error}");
-                }
-                let updated = core.history();
-                if let Err(error) = session.record_rewind(&updated) {
-                    warn!("failed to record rewind: {error}");
-                }
-                refresh_trackers(cwd, agents, skills, chat, core, &updated);
-                updated_view_history = Some(updated);
+            Err(error) => {
+                chat.set_models_notice(error);
+                None
             }
-        }
-        RewindMode::CodeOnly => {
-            let summary = code_summary.as_deref().unwrap_or("no file changes");
-            let notice_prompt = code_only_rewind_prompt(&target.label, summary);
-            if let Err(error) = core.inject_system(notice_prompt) {
-                warn!("failed to inject code rewind notice: {error}");
-            }
-            if let Err(error) = session.sync(&core.history()) {
-                warn!("failed to save session: {error}");
-            }
-            chat.set_context_tokens(core.estimated_context_tokens());
         }
     }
 
-    let prefill = target.prompt.as_deref();
-    let notice = match (mode, code_summary) {
-        (RewindMode::ChatAndCode, Some(summary)) => format!("· Rewound chat & {summary}"),
-        (RewindMode::CodeOnly, Some(summary)) => format!("· Rewound {summary}"),
-        _ => "· Rewound chat".into(),
-    };
-    chat.apply_rewind_view(updated_view_history.as_deref(), prefill, notice);
-}
+    pub(crate) fn start_catalog_refresh(&self, chat: &mut Chat) -> CatalogRefreshJob {
+        chat.set_models_notice("· Syncing models.dev…");
+        self.models.prepare_catalog_refresh()
+    }
 
-fn refresh_trackers(
-    cwd: &Path,
-    agents: &mut AgentsTracker,
-    skills: &mut SkillsTracker,
-    chat: &mut Chat,
-    core: &Core,
-    history: &[Message],
-) {
-    *agents = AgentsTracker::from_history(cwd.to_path_buf(), agents.dirs().clone(), history);
-    *skills = SkillsTracker::from_history(cwd.to_path_buf(), skills.dirs().clone(), history);
-    chat.set_context_tokens(core.estimated_context_tokens());
-    chat.set_skills(skills.list_entries());
-}
+    pub(crate) fn apply_catalog_result(
+        &mut self,
+        chat: &mut Chat,
+        result: Result<ModelsCatalog, String>,
+    ) {
+        match result {
+            Ok(catalog) => {
+                let count = catalog.providers.len();
+                self.models.apply_refreshed_catalog(catalog);
+                chat.set_model_label(self.models.model_display_name(chat.active_model()));
+                chat.set_compaction_config(self.models.compaction_config(chat.active_model()));
+                chat.update_models_snapshot(self.models.snapshot(chat.active_model()));
+                chat.set_models_notice(format!("Loaded {count} providers"));
+            }
+            Err(error) => chat.set_models_notice(error),
+        }
+    }
 
-fn code_only_rewind_prompt(label: &str, summary: &str) -> String {
-    format!(
-        "Workspace files were restored to checkpoint \"{label}\" ({summary}). Previously read or modified files may now differ from earlier messages; re-read files before making assumptions."
-    )
-}
+    pub(crate) fn apply_provider_sync_result(
+        &mut self,
+        chat: &mut Chat,
+        provider_id: &str,
+        result: Result<Vec<(String, ModelConfig)>, String>,
+    ) {
+        match result {
+            Ok(fetched) => match self
+                .models
+                .apply_fetched_provider_models(provider_id, fetched)
+            {
+                Ok(count) => {
+                    chat.set_model_label(self.models.model_display_name(chat.active_model()));
+                    chat.set_compaction_config(self.models.compaction_config(chat.active_model()));
+                    chat.update_models_snapshot(self.models.snapshot(chat.active_model()));
+                    if chat.active_provider_models_id() == Some(provider_id) {
+                        let models = self.models.provider_models(provider_id);
+                        chat.update_provider_models(provider_id, models);
+                    }
+                    chat.set_models_notice(format!("Synced {count} models from {provider_id}"));
+                }
+                Err(error) => chat.set_models_notice(error),
+            },
+            Err(error) => chat.set_models_notice(error),
+        }
+    }
 
-fn chat_only_rewind_prompt(label: &str) -> String {
-    format!(
-        "Conversation history was rewound to checkpoint \"{label}\", while workspace files were left unchanged. Files on disk may contain edits made after this point; re-read files before making assumptions."
-    )
-}
+    fn cleanup_session_checkpoints(&self, session_id: &str) {
+        if let Ok(guard) = self.checkpoints.lock()
+            && let Err(error) = guard.delete_session_refs(session_id)
+        {
+            warn!("failed to delete checkpoint refs for {session_id}: {error}");
+        }
+    }
 
-fn collapse_preview(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    fn reset_active_session(&mut self, chat: &mut Chat, core: &Core) {
+        if let Err(error) = core.replace_history(Vec::new()) {
+            warn!("failed to clear history after session reset: {error}");
+        }
+        self.session = self.store.create(&self.cwd, chat.active_model());
+        self.active_turn_seq = None;
+        rewind::sync_last_tree_hash(&self.session, &self.checkpoints, true);
+        self.agents = AgentsTracker::new(self.cwd.clone(), self.agents.dirs().clone());
+        self.skills = SkillsTracker::new(self.cwd.clone(), self.skills.dirs().clone());
+        chat.reset_to_empty_session();
+        self.sync_chat_skills(chat);
+    }
 }

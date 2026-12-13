@@ -790,12 +790,14 @@ fn dangerous_root_detection_blocks_home_and_root_and_workspace_hash_is_stable() 
 }
 
 #[test]
-fn for_workspace_scopes_to_cwd_directly_without_climbing_to_git_ancestor() {
+fn for_workspace_scopes_to_cwd_directly_and_delete_session_refs_cleans_only_target() {
     let repo = tempdir().unwrap();
     let sub = repo.path().join("sub");
     fs::create_dir_all(&sub).unwrap();
     fs::create_dir(repo.path().join(".git")).unwrap();
+    fs::write(sub.join("a.txt"), "v1\n").unwrap();
 
+    // for_workspace uses sub directly without climbing to parent .git.
     let scoped = CheckpointManager::for_workspace(&sub);
     let scoped_dir = scoped.shadow_dir.as_deref().unwrap();
     assert!(
@@ -807,4 +809,40 @@ fn for_workspace_scopes_to_cwd_directly_without_climbing_to_git_ancestor() {
         scoped_dir.display()
     );
     assert_ne!(workspace_hash(&sub), workspace_hash(repo.path()));
+
+    let cp_root = tempdir().unwrap();
+    let mut mgr = CheckpointManager::with_roots(sub.clone(), cp_root.path().to_path_buf());
+    assert_eq!(mgr.delete_session_refs("s1").unwrap(), 0);
+
+    assert!(mgr.capture_turn("s1", 1, 1_700_000_001_000).is_some());
+    fs::write(sub.join("a.txt"), "v2\n").unwrap();
+    assert!(
+        mgr.capture_step_if_changed("s1", 1, 1_700_000_002_000)
+            .is_some()
+    );
+    mgr.mark_turn_completed("s1", 1, 1_700_000_003_000);
+
+    assert!(mgr.capture_turn("s10", 1, 1_700_000_004_000).is_some());
+    mgr.mark_turn_completed("s10", 1, 1_700_000_005_000);
+
+    assert_eq!(mgr.delete_session_refs("missing").unwrap(), 0);
+    let deleted = mgr.delete_session_refs("s1").unwrap();
+    assert_eq!(deleted, 3);
+    assert_eq!(mgr.delete_session_refs("s1").unwrap(), 0);
+
+    let shadow_dir = mgr.shadow_dir.as_deref().unwrap().to_path_buf();
+    let remaining = mgr.list_checkpoint_refs(&shadow_dir).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].session_id, "s10");
+    let remaining_done = mgr.list_done_refs(&shadow_dir).unwrap();
+    assert!(remaining_done.contains(&("s10".to_owned(), 1)));
+    assert!(!remaining_done.contains(&("s1".to_owned(), 1)));
+
+    let fs_root = sub.ancestors().last().unwrap();
+    assert_eq!(
+        CheckpointManager::for_workspace(fs_root)
+            .delete_session_refs("s1")
+            .unwrap(),
+        0
+    );
 }

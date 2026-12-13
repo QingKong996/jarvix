@@ -180,9 +180,9 @@ async fn slash_completion_aligns_filters_accepts_and_ignores_non_commands() {
 
     chat.handle_key(KeyCode::Char('/').into(), &core);
     let screen = render_text(&mut chat, 80, 20);
-    assert!(screen.contains("▸ /compact"), "screen:\n{screen}");
+    assert!(screen.contains("▸ /archive"), "screen:\n{screen}");
     assert!(
-        screen.contains("Compact conversation history"),
+        screen.contains("Manage archived sessions"),
         "screen:\n{screen}"
     );
     let prompt_slash_col = screen
@@ -191,15 +191,26 @@ async fn slash_completion_aligns_filters_accepts_and_ignores_non_commands() {
         .and_then(|line| line.chars().position(|ch| ch == '/'));
     let item_slash_col = screen
         .lines()
-        .find(|line| line.contains("▸ /compact"))
+        .find(|line| line.contains("▸ /archive"))
         .and_then(|line| line.chars().position(|ch| ch == '/'));
     assert_eq!(prompt_slash_col, item_slash_col, "screen:\n{screen}");
 
     chat.handle_key(KeyCode::Tab.into(), &core);
+    let after_compact_tab = render_text(&mut chat, 80, 20);
+    assert!(
+        !after_compact_tab.contains('\t') && after_compact_tab.contains("▸ /compact"),
+        "First Tab should cycle completion to /compact:\n{after_compact_tab}"
+    );
+    assert!(
+        after_compact_tab.contains("Compact conversation history"),
+        "screen:\n{after_compact_tab}"
+    );
+
+    chat.handle_key(KeyCode::Tab.into(), &core);
     let after_first_tab = render_text(&mut chat, 80, 20);
     assert!(
-        !after_first_tab.contains('\t') && after_first_tab.contains("▸ /models"),
-        "First Tab should cycle completion to /models:\n{after_first_tab}"
+        after_first_tab.contains("▸ /models"),
+        "Second Tab should cycle completion to /models:\n{after_first_tab}"
     );
     assert!(
         after_first_tab.contains("Switch model and reasoning effort"),
@@ -210,14 +221,14 @@ async fn slash_completion_aligns_filters_accepts_and_ignores_non_commands() {
     let after_second_tab = render_text(&mut chat, 80, 20);
     assert!(
         after_second_tab.contains("▸ /provider"),
-        "Second Tab should cycle completion to /provider:\n{after_second_tab}"
+        "Third Tab should cycle completion to /provider:\n{after_second_tab}"
     );
 
     chat.handle_key(KeyCode::Tab.into(), &core);
     let after_third_tab = render_text(&mut chat, 80, 20);
     assert!(
         after_third_tab.contains("▸ /rewind"),
-        "Third Tab should cycle completion to /rewind:\n{after_third_tab}"
+        "Fourth Tab should cycle completion to /rewind:\n{after_third_tab}"
     );
     assert!(
         after_third_tab.contains("Rewind conversation or files to a checkpoint"),
@@ -228,10 +239,10 @@ async fn slash_completion_aligns_filters_accepts_and_ignores_non_commands() {
     let after_fourth_tab = render_text(&mut chat, 80, 20);
     assert!(
         after_fourth_tab.contains("▸ /sessions"),
-        "Fourth Tab should cycle completion to /sessions:\n{after_fourth_tab}"
+        "Fifth Tab should cycle completion to /sessions:\n{after_fourth_tab}"
     );
     assert!(
-        after_fourth_tab.contains("Resume workspace sessions"),
+        after_fourth_tab.contains("Manage workspace sessions"),
         "screen:\n{after_fourth_tab}"
     );
 
@@ -643,7 +654,7 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
     let home = tempfile::tempdir().unwrap();
     std::fs::write(ws.path().join("app.txt"), "v1\n").unwrap();
 
-    let store = SessionStore::new(home.path().join("sessions"));
+    let store = SessionStore::new(home.path().join("sessions"), home.path().join("archive"));
     let session = store.create(ws.path(), "test-model");
     let agents = AgentsTracker::new(
         ws.path().to_path_buf(),
@@ -815,7 +826,8 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
 
     // Reopening session in a fresh runtime restores last_tree_hash for immediate step dedup.
     std::fs::write(ws.path().join("app.txt"), "v2\n").unwrap();
-    let reopened_store = SessionStore::new(home.path().join("sessions"));
+    let reopened_store =
+        SessionStore::new(home.path().join("sessions"), home.path().join("archive"));
     let (reopened_sess, reopened_hist) = reopened_store.open(runtime.session.id()).unwrap();
     let reopened_cp = std::sync::Arc::new(std::sync::Mutex::new(CheckpointManager::with_roots(
         ws.path().to_path_buf(),

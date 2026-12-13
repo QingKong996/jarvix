@@ -6,50 +6,17 @@ use jarvix_core::{
 use termina::event::{KeyCode, Modifiers};
 
 use super::{Exchange, ExchangeItem, KeyAction, ToolCard, ToolCardStatus};
-use crate::{
-    session::SessionSummary,
-    skills::{SkillEntry, is_dollar_blocker, is_skill_name_char},
-};
+use crate::skills::{SkillEntry, is_dollar_blocker, is_skill_name_char};
 
-const BUILTIN_SLASH_COMMANDS: [(&str, &str); 6] = [
+const BUILTIN_SLASH_COMMANDS: [(&str, &str); 7] = [
+    ("/archive", "Manage archived sessions"),
     ("/compact", "Compact conversation history"),
     ("/models", "Switch model and reasoning effort"),
     ("/provider", "Configure providers and sync models"),
     ("/rewind", "Rewind conversation or files to a checkpoint"),
-    ("/sessions", "Resume workspace sessions"),
+    ("/sessions", "Manage workspace sessions"),
     ("/skills", "Enable or disable skills"),
 ];
-
-pub(crate) struct SessionPicker {
-    pub(crate) entries: Vec<SessionSummary>,
-    pub(crate) selected: usize,
-    pub(crate) current_id: String,
-}
-
-impl SessionPicker {
-    pub(super) fn handle_key(&mut self, shortcut: (KeyCode, Modifiers)) -> (bool, KeyAction) {
-        match shortcut {
-            (KeyCode::Escape, Modifiers::NONE) => (true, KeyAction::Continue),
-            (KeyCode::Up, Modifiers::NONE) | (KeyCode::Char('k' | 'K'), Modifiers::NONE) => {
-                self.selected = self.selected.saturating_sub(1);
-                (false, KeyAction::Continue)
-            }
-            (KeyCode::Down, Modifiers::NONE) | (KeyCode::Char('j' | 'J'), Modifiers::NONE) => {
-                if self.selected + 1 < self.entries.len() {
-                    self.selected += 1;
-                }
-                (false, KeyAction::Continue)
-            }
-            (KeyCode::Enter, Modifiers::NONE) => {
-                if let Some(entry) = self.entries.get(self.selected) {
-                    return (true, KeyAction::ResumeSession(entry.id.clone()));
-                }
-                (true, KeyAction::Continue)
-            }
-            _ => (false, KeyAction::Continue),
-        }
-    }
-}
 
 pub(crate) struct SkillsPicker {
     pub(crate) entries: Vec<SkillEntry>,
@@ -195,6 +162,9 @@ pub(super) fn detect_completion(
 
 pub(super) fn resolve_slash_command(prompt: &str) -> Option<KeyAction> {
     let trimmed = prompt.trim();
+    if trimmed == "/archive" {
+        return Some(KeyAction::OpenArchive);
+    }
     if trimmed == "/compact" {
         return Some(KeyAction::Compact(None));
     }

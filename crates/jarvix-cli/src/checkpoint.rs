@@ -476,6 +476,49 @@ impl CheckpointManager {
         Ok(total_removed)
     }
 
+    pub(crate) fn delete_session_refs(&self, session_id: &str) -> Result<usize, CheckpointError> {
+        let Some(shadow_dir) = self.shadow_dir.as_deref() else {
+            return Ok(0);
+        };
+        if !shadow_dir.join("HEAD").is_file() {
+            return Ok(0);
+        }
+        let cp_prefix = format!("{CHECKPOINTS_REF_PREFIX}{session_id}");
+        let done_prefix = format!("{DONE_REF_PREFIX}{session_id}");
+        let raw = self.run_git(
+            shadow_dir,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                &cp_prefix,
+                &done_prefix,
+            ],
+            None,
+            GIT_CAPTURE_TIMEOUT,
+        )?;
+        let mut batch = String::new();
+        let mut count = 0usize;
+        for ref_name in String::from_utf8_lossy(&raw)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+        {
+            batch.push_str("delete ");
+            batch.push_str(ref_name);
+            batch.push('\n');
+            count += 1;
+        }
+        if count > 0 {
+            self.run_git(
+                shadow_dir,
+                &["update-ref", "--stdin"],
+                Some(batch.as_bytes()),
+                GIT_CAPTURE_TIMEOUT,
+            )?;
+        }
+        Ok(count)
+    }
+
     fn list_checkpoint_refs(&self, shadow_dir: &Path) -> Result<Vec<RefEntry>, CheckpointError> {
         let raw = self.run_git(
             shadow_dir,

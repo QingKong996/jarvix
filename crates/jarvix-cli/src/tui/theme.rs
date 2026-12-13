@@ -13,6 +13,8 @@ pub(super) const INK_STRONG: Color = Color::Rgb(236, 236, 240);
 pub(super) const INK: Color = Color::Rgb(204, 204, 210);
 pub(super) const INK_MUTED: Color = Color::Rgb(136, 136, 144);
 pub(super) const INK_DIM: Color = Color::Rgb(92, 92, 100);
+pub(super) const DANGER: Color = Color::Rgb(220, 96, 96);
+pub(super) const DANGER_MUTED: Color = Color::Rgb(156, 76, 76);
 
 pub(super) const WORDMARK: [Color; 5] = [
     Color::Rgb(186, 186, 194),
@@ -41,6 +43,14 @@ pub(super) fn muted() -> Style {
 
 pub(super) fn dim() -> Style {
     Style::new().fg(INK_DIM)
+}
+
+pub(super) fn danger(focused: bool) -> Style {
+    if focused {
+        Style::new().fg(DANGER).add_modifier(Modifier::BOLD)
+    } else {
+        Style::new().fg(DANGER_MUTED)
+    }
 }
 
 pub(super) fn skill_tag(enabled: bool, emphasized: bool) -> Style {

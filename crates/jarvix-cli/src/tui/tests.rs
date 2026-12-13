@@ -1,3 +1,4 @@
+mod archive;
 mod markdown;
 mod models;
 mod sessions;
