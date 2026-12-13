@@ -508,3 +508,42 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn split_mid_turn_caps_direction_budget_and_counts_prior_users_against_step_budget() {
+    let big_prior = vec![Message::User(UserMessage::text("x".repeat(120)))];
+    let current = vec![Message::User(UserMessage::text("now"))];
+    let capped = split_mid_turn(&big_prior, &current, 60, &estimate_message_tokens);
+    assert_eq!(capped.tail, current);
+
+    let small_prior = vec![Message::User(UserMessage::text("p".repeat(60)))];
+    let step_call = Message::Assistant(AssistantMessage {
+        content: vec![AssistantContent::ToolCall(ToolCallContent {
+            call_id: "s1".into(),
+            name: "echo".into(),
+            arguments: json!({"k": "v"}),
+        })],
+    });
+    let step_result = Message::ToolResult(ToolResultMessage::text("s1", "echo", "ok", false));
+    let current_with_step = vec![
+        Message::User(UserMessage::text("c".repeat(60))),
+        step_call,
+        step_result,
+    ];
+    let prior_cost = estimate_message_tokens(&small_prior[0]);
+    let cur_user_cost = estimate_message_tokens(&current_with_step[0]);
+    let step_cost = estimate_message_tokens(&current_with_step[1])
+        + estimate_message_tokens(&current_with_step[2]);
+    let tight_budget = (prior_cost * 3).max(cur_user_cost + step_cost);
+    assert!(prior_cost + cur_user_cost + step_cost > tight_budget);
+    let split = split_mid_turn(
+        &small_prior,
+        &current_with_step,
+        tight_budget,
+        &estimate_message_tokens,
+    );
+    assert_eq!(
+        split.tail,
+        vec![small_prior[0].clone(), current_with_step[0].clone()]
+    );
+}

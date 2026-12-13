@@ -262,6 +262,40 @@ async fn vision_tool_attaches_images_serializes_and_delegates_estimation_to_adap
     let vision_est = core.estimated_context_tokens("vision-model", &vision_opts);
     let text_est = core.estimated_context_tokens("text-only", &ModelOptions::default());
     assert_eq!(vision_est - text_est, 4_200);
+
+    let probe_adapter = ScriptedVisionAdapter {
+        seen: Arc::new(Mutex::new(Vec::new())),
+        call_view_image: false,
+        image_token_cost: 0,
+        report_usage: None,
+    };
+    assert_eq!(
+        probe_adapter.estimate_tokens("m", &ModelOptions::default(), Some("abcd"), &[]),
+        5
+    );
+
+    let joined = ToolResultMessage {
+        call_id: "j1".into(),
+        tool_name: "echo".into(),
+        content: vec![
+            ToolResultContent::Text(TextContent { text: "a".into() }),
+            ToolResultContent::Text(TextContent { text: "b".into() }),
+        ],
+        is_error: false,
+    };
+    assert_eq!(joined.text_body(), "a\nb");
+    let with_empty = ToolResultMessage {
+        call_id: "j2".into(),
+        tool_name: "echo".into(),
+        content: vec![
+            ToolResultContent::Text(TextContent { text: "a".into() }),
+            ToolResultContent::Text(TextContent {
+                text: String::new(),
+            }),
+        ],
+        is_error: false,
+    };
+    assert_eq!(with_empty.text_body(), "a");
 }
 
 #[tokio::test]

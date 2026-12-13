@@ -334,6 +334,11 @@ fn estimates_image_tokens_per_provider_and_zero_when_unsupported() {
             - base_cost(&o_skinny),
         765
     );
+    let o_tall = msg_with(Some(1000), Some(4000));
+    assert_eq!(
+        adapter.estimate_message_tokens("gpt-4o", &vision, &o_tall) - base_cost(&o_tall),
+        765
+    );
 }
 
 struct MockImageTool;

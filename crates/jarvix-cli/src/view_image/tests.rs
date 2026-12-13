@@ -143,15 +143,23 @@ fn resizes_oversized_png_keeping_png_when_compact_and_jpeg_ladder_otherwise() {
     assert_eq!(jpeg_loaded.content.media_type, "image/jpeg");
     assert!(jpeg_loaded.content.data.len() <= tight_limits.max_base64_bytes);
 
+    let noisy_rect = dir.path().join("noisy_rect.png");
+    write_noisy_png(&noisy_rect, 400, 320);
+    let rect_img = ImageReader::open(&noisy_rect).unwrap().decode().unwrap();
+    let mut rect_q45 = Vec::new();
+    JpegEncoder::new_with_quality(&mut rect_q45, 45)
+        .encode_image(&rect_img.to_rgb8())
+        .unwrap();
     let tighter_limits = ImageLimits {
         max_file_bytes: MAX_FILE_BYTES,
         max_decode_dimension: MAX_DECODE_DIMENSION,
         max_edge: 400,
-        max_base64_bytes: base64_encoded_len(raw_len / 14),
+        max_base64_bytes: base64_encoded_len(rect_q45.len()) - 4,
     };
-    let downscaled = load_image(&noisy, tighter_limits).unwrap();
+    let downscaled = load_image(&noisy_rect, tighter_limits).unwrap();
     assert_eq!(downscaled.content.media_type, "image/jpeg");
-    assert!(downscaled.content.width.unwrap() < 400);
+    assert_eq!(downscaled.content.width, Some(300));
+    assert_eq!(downscaled.content.height, Some(240));
     assert!(downscaled.content.data.len() <= tighter_limits.max_base64_bytes);
 
     let impossible = ImageLimits {
@@ -268,6 +276,7 @@ fn rejects_missing_directory_empty_oversized_unsupported_and_huge_header() {
     assert_eq!(format_byte_size(2048), "2.0 KB");
     assert_eq!(format_byte_size(1024 * 1024), "1.00 MB");
     assert_eq!(format_byte_size(2 * 1024 * 1024), "2.00 MB");
+    assert_eq!(MAX_FILE_BYTES, 50 * 1024 * 1024);
     assert_eq!(base64_encoded_len(3), 4);
     assert_eq!(base64_encoded_len(4), 8);
     assert!(base64_encoded_len(3_375_000) <= MAX_BASE64_BYTES);

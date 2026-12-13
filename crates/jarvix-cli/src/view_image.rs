@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 pub(crate) const VIEW_IMAGE_TOOL: &str = "view_image";
 
-const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
+const MAX_FILE_BYTES: u64 = 52_428_800;
 const MAX_DECODE_DIMENSION: u32 = 20_000;
 const MAX_EDGE: u32 = 2_000;
 const MAX_BASE64_BYTES: usize = 4_500_000;
@@ -289,9 +289,11 @@ fn load_image(path: &Path, limits: ImageLimits) -> Result<LoadedImage, String> {
         });
     }
 
-    if orig_w > limits.max_edge || orig_h > limits.max_edge {
-        current = current.resize(limits.max_edge, limits.max_edge, FilterType::Lanczos3);
-    }
+    current = current.resize(
+        orig_w.min(limits.max_edge),
+        orig_h.min(limits.max_edge),
+        FilterType::Lanczos3,
+    );
 
     if format != SupportedFormat::Jpeg {
         let png = encode_png(&current)?;
