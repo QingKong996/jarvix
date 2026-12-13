@@ -132,14 +132,12 @@ pub(super) fn parse_diff_tree_z(raw: &[u8]) -> (Vec<String>, Vec<String>, DiffSu
 
 pub(super) fn remove_workspace_file(project_root: &Path, rel: &str) -> io::Result<()> {
     let rel_path = Path::new(rel);
-    if rel_path.is_absolute()
-        || rel_path.components().any(|component| {
-            matches!(
-                component,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        })
-    {
+    if rel_path.components().any(|component| {
+        matches!(
+            component,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
         return Ok(());
     }
     let full = project_root.join(rel_path);
@@ -208,6 +206,10 @@ pub(crate) fn workspace_hash(path: &Path) -> String {
     } else {
         normalized
     };
+    fnv1a_64_hex(&key)
+}
+
+pub(super) fn fnv1a_64_hex(key: &str) -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
     for byte in key.as_bytes() {
         hash ^= u64::from(*byte);

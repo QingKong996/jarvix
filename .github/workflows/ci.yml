@@ -89,7 +89,7 @@ jobs:
           echo "Detected $count diff mutant(s)."
           COUNT="$count" node -e '
             const count = Number.parseInt(process.env.COUNT || "0", 10);
-            const shards = count === 0 ? 0 : Math.min(8, Math.max(1, Math.ceil(count / 25)));
+            const shards = count === 0 ? 0 : Math.min(16, Math.max(1, Math.ceil(count / 25)));
             const matrix = Array.from({ length: shards }, (_, i) => i);
             const fs = require("node:fs");
             fs.appendFileSync(

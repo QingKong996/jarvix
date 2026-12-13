@@ -207,7 +207,6 @@ pub(super) fn execute_rewind(
         }
     }
 
-    let mut prefill = None;
     let mut updated_view_history = None;
 
     match mode {
@@ -221,9 +220,6 @@ pub(super) fn execute_rewind(
                     warn!("failed to record rewind: {error}");
                 }
                 refresh_trackers(cwd, agents, skills, chat, core, &history);
-                if target.kind == CheckpointKind::Turn {
-                    prefill = target.prompt.clone();
-                }
                 updated_view_history = Some(history);
             }
         }
@@ -242,9 +238,6 @@ pub(super) fn execute_rewind(
                     warn!("failed to record rewind: {error}");
                 }
                 refresh_trackers(cwd, agents, skills, chat, core, &updated);
-                if target.kind == CheckpointKind::Turn {
-                    prefill = target.prompt.clone();
-                }
                 updated_view_history = Some(updated);
             }
         }
@@ -261,6 +254,9 @@ pub(super) fn execute_rewind(
         }
     }
 
+    let prefill = (mode.restores_chat() && target.kind == CheckpointKind::Turn)
+        .then(|| target.prompt.clone())
+        .flatten();
     let notice = match (mode, code_summary) {
         (RewindMode::ChatAndCode, Some(summary)) => format!("· Rewound chat & {summary}"),
         (RewindMode::CodeOnly, Some(summary)) => format!("· Rewound {summary}"),

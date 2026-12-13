@@ -337,10 +337,6 @@ impl Session {
         current_history: &[Message],
     ) -> Result<Vec<Message>, SessionError> {
         if self.header_written
-            && !self
-                .pending_checkpoints
-                .iter()
-                .any(|cp| cp.id == checkpoint_id)
             && self.path.is_file()
             && let Some(replayed) = replay_history_until_checkpoint(&self.path, checkpoint_id)?
         {

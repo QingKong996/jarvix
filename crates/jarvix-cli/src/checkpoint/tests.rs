@@ -16,7 +16,11 @@ use super::{
         format_checkpoint_ref, format_done_ref, parse_checkpoint_ref, parse_done_ref,
         pick_binary_ruler_victim, select_refs_to_prune,
     },
-    git::{BASELINE_BYTES_FILE, is_dangerous_root, resolve_checkpoints_dir, workspace_hash},
+    git::{
+        BASELINE_BYTES_FILE, calibrate_baseline_bytes, fnv1a_64_hex, is_dangerous_root,
+        read_or_init_baseline_bytes, remove_workspace_file, resolve_checkpoints_dir,
+        workspace_hash,
+    },
 };
 
 fn git_in(dir: &Path, args: &[&str]) -> String {
@@ -123,6 +127,36 @@ fn binary_ruler_rolling_stream_converges_and_evicts_s0_cleanly() {
     assert_eq!(pick_binary_ruler_victim(&[(1, 0)], None), None);
     assert_eq!(pick_binary_ruler_victim(&[(1, 0), (2, 1)], None), Some(0));
     assert_eq!(pick_binary_ruler_victim(&[(1, 0), (2, 1)], Some(0)), None);
+    // Unsorted tie-break must still pick oldest (992); len=7 exercises k_max = len - 2 = 5 (vs len / 2 = 3).
+    assert_eq!(
+        pick_binary_ruler_victim(
+            &[
+                (1008, 5),
+                (1007, 4),
+                (1006, 3),
+                (1004, 2),
+                (1000, 1),
+                (992, 0),
+            ],
+            None
+        ),
+        Some(0)
+    );
+    assert_eq!(
+        pick_binary_ruler_victim(
+            &[
+                (16, 0),
+                (24, 1),
+                (28, 2),
+                (30, 3),
+                (31, 4),
+                (32, 5),
+                (33, 6),
+            ],
+            None
+        ),
+        Some(4)
+    );
 
     let mut kept: Vec<(u64, usize)> = Vec::new();
     let cap = 5usize;
@@ -535,6 +569,39 @@ fn shadow_git_captures_dedups_diffs_restores_and_preserves_project_git_and_ignor
         ),
         Err(CheckpointError::SnapshotMissing)
     ));
+
+    // Verify SHADOW_EXCLUDES (target/) is written during init and excludes build artifacts.
+    fs::create_dir_all(ws.path().join("target")).unwrap();
+    fs::write(ws.path().join("target").join("artifact.bin"), "ignored").unwrap();
+    assert_eq!(
+        mgr.capture_step_if_changed("sess-1", 1, 1_700_000_007_000),
+        None
+    );
+
+    // Verify set_last_tree_hash seeds dedup on a fresh manager and clear_active_step_turn disables active capture.
+    let mut resumed_mgr =
+        CheckpointManager::with_roots(ws.path().to_path_buf(), cp_root.path().to_path_buf());
+    let cur = resumed_mgr.capture_current_tree().unwrap();
+    resumed_mgr.set_last_tree_hash(Some(cur));
+    assert_eq!(
+        resumed_mgr.capture_step_if_changed("sess-1", 1, 1_700_000_008_000),
+        None
+    );
+    resumed_mgr
+        .capture_turn("sess-1", 9, 1_700_000_009_000)
+        .unwrap();
+    fs::write(ws.path().join("app.txt"), "v3\n").unwrap();
+    assert!(
+        resumed_mgr
+            .capture_active_step_if_changed(1_700_000_010_000)
+            .is_some()
+    );
+    resumed_mgr.clear_active_step_turn();
+    fs::write(ws.path().join("app.txt"), "v4\n").unwrap();
+    assert_eq!(
+        resumed_mgr.capture_active_step_if_changed(1_700_000_011_000),
+        None
+    );
 }
 
 #[test]
@@ -555,22 +622,28 @@ fn prune_stale_with_limits_deletes_excess_refs_and_calibrates_baseline_when_floo
         mgr.mark_turn_completed("s1", turn, 1_700_000_000_900 + turn as i64 * 1_000);
     }
 
-    // Verify per-turn step ordinals reset to 1 on each new turn of the same session.
+    // Exercise 2 steps in same turn, turn change on same session, and session change on same turn_seq.
+    fs::write(ws.path().join("file.txt"), "turn-5-step-2").unwrap();
+    mgr.capture_step_if_changed("s1", 5, 1_700_000_005_600)
+        .unwrap();
+    fs::write(ws.path().join("file.txt"), "turn-6-step-1").unwrap();
+    mgr.capture_step_if_changed("s1", 6, 1_700_000_006_100)
+        .unwrap();
+    fs::write(ws.path().join("file.txt"), "s2-turn-6-step-1").unwrap();
+    mgr.capture_step_if_changed("s2", 6, 1_700_000_006_200)
+        .unwrap();
+
     let shadow_dir = cp_root
         .path()
         .join(format!("{}.git", workspace_hash(ws.path())));
-    let step_refs = git_in(
+    let all_step_refs = git_in(
         &shadow_dir,
-        &[
-            "for-each-ref",
-            "--format=%(refname)",
-            "refs/checkpoints/s1/t2/",
-        ],
+        &["for-each-ref", "--format=%(refname)", "refs/checkpoints/"],
     );
-    assert!(
-        step_refs.contains("refs/checkpoints/s1/t2/step-00000001"),
-        "expected turn 2 step ordinal to reset to 1, got: {step_refs}"
-    );
+    assert!(all_step_refs.contains("refs/checkpoints/s1/t5/step-00000001"));
+    assert!(all_step_refs.contains("refs/checkpoints/s1/t5/step-00000002"));
+    assert!(all_step_refs.contains("refs/checkpoints/s1/t6/step-00000001"));
+    assert!(all_step_refs.contains("refs/checkpoints/s2/t6/step-00000001"));
 
     let removed = mgr
         .prune_stale_with_limits(
@@ -581,7 +654,7 @@ fn prune_stale_with_limits_deletes_excess_refs_and_calibrates_baseline_when_floo
             },
         )
         .unwrap();
-    assert_eq!(removed, 7);
+    assert_eq!(removed, 10);
 
     // Force size overflow with max_bytes=1 until only protected anchor remains, triggering baseline calibration.
     fs::write(shadow_dir.join(BASELINE_BYTES_FILE), "1").unwrap();
@@ -668,9 +741,30 @@ fn dangerous_root_detection_blocks_home_and_root_and_workspace_hash_is_stable() 
     );
     assert_eq!(resolve_checkpoints_dir(None, None), None);
 
+    assert_eq!(fnv1a_64_hex("abc"), "e71fa2190541574b");
     let h1 = workspace_hash(&project);
     let h2 = workspace_hash(&project);
     assert_eq!(h1.len(), 16);
     assert_eq!(h1, h2);
     assert_ne!(h1, workspace_hash(home.path()));
+
+    // Verify traversal protection and baseline read/init/calibration boundaries.
+    let outside = home.path().join("outside.txt");
+    fs::write(&outside, "keep").unwrap();
+    remove_workspace_file(&project, "../outside.txt").unwrap();
+    assert!(outside.is_file());
+
+    let bl_dir = tempdir().unwrap();
+    fs::write(bl_dir.path().join("blob.bin"), vec![0u8; 2048]).unwrap();
+    let initial = read_or_init_baseline_bytes(bl_dir.path());
+    assert!(initial >= 2048);
+    let marker = bl_dir.path().join(BASELINE_BYTES_FILE);
+    fs::write(&marker, "0").unwrap();
+    assert!(read_or_init_baseline_bytes(bl_dir.path()) >= 2048);
+    fs::write(&marker, "5000\n").unwrap();
+    assert_eq!(read_or_init_baseline_bytes(bl_dir.path()), 5000);
+    calibrate_baseline_bytes(bl_dir.path(), 5000);
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "5000\n");
+    calibrate_baseline_bytes(bl_dir.path(), 9000);
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "9000");
 }

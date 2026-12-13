@@ -387,6 +387,9 @@ fn skills_management_page_toggles_multiple_skills_and_applies_on_escape() {
     chat.handle_key(KeyCode::Char(' ').into(), &core);
     chat.handle_key(KeyCode::Down.into(), &core);
     chat.handle_key(KeyCode::Down.into(), &core);
+    chat.handle_key(KeyCode::Up.into(), &core);
+    assert!(render_text(&mut chat, 80, 16).contains("▸ [ ] alpha"));
+    chat.handle_key(KeyCode::Down.into(), &core);
     chat.handle_key(KeyCode::Enter.into(), &core);
     let toggled = render_text(&mut chat, 80, 16);
     assert!(toggled.contains("  [ ] alpha"), "screen:\n{toggled}");
@@ -534,9 +537,12 @@ fn rewind_picker_navigates_unified_modes_and_handles_chat_only_and_empty() {
         "screen:\n{mode_view}"
     );
 
-    // Backspace returns to checkpoint list; j twice clamps at last entry (index 1).
+    // Backspace returns to checkpoint list; j twice clamps at last entry, k returns to index 0.
     chat.handle_key(KeyCode::Backspace.into(), &core);
     chat.handle_key(KeyCode::Char('j').into(), &core);
+    chat.handle_key(KeyCode::Char('j').into(), &core);
+    chat.handle_key(KeyCode::Char('k').into(), &core);
+    assert!(render_text(&mut chat, 96, 16).contains("▸ [step]"));
     chat.handle_key(KeyCode::Char('j').into(), &core);
     chat.handle_key(KeyCode::Enter.into(), &core);
     let chat_only_view = render_text(&mut chat, 96, 16);
@@ -601,6 +607,12 @@ fn rewind_picker_navigates_unified_modes_and_handles_chat_only_and_empty() {
     // Escape closes checkpoint list; overlays gate normal submit & completion independently.
     chat.view.paste("plain prompt");
     chat.open_sessions(Vec::new(), "none".into());
+    assert!(chat.pending_submit_prompt(KeyCode::Enter.into()).is_none());
+    chat.open_provider(crate::models::ModelsSnapshot {
+        models: Vec::new(),
+        providers: Vec::new(),
+        catalog_stale: false,
+    });
     assert!(chat.pending_submit_prompt(KeyCode::Enter.into()).is_none());
     chat.open_rewind(Vec::new());
     let stacked = render_text(&mut chat, 80, 14);
@@ -718,10 +730,24 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
         &core,
         &jarvix_core::TurnEventKind::Exited(jarvix_core::TurnExitReason::Completed),
     );
+    let shadow_dir = home.path().join("checkpoints").join(format!(
+        "{}.git",
+        crate::checkpoint::workspace_hash(ws.path())
+    ));
+    assert!(
+        shadow_dir
+            .join("refs")
+            .join("checkpoint-done")
+            .join(runtime.session.id())
+            .join("t1")
+            .is_file(),
+        "completed turn must record done ref"
+    );
 
     // 1. CodeOnly to step1: restores disk to v2, keeps chat, records backup, injects system prompt.
     let cp_count_before_code_only = runtime.session.checkpoints().len();
     runtime.apply_rewind(&mut chat, &core, &step1_id, RewindMode::CodeOnly);
+    assert!(render_text(&mut chat, 96, 20).contains("· Rewound 1 file (~1)"));
     assert_eq!(
         std::fs::read_to_string(ws.path().join("app.txt")).unwrap(),
         "v2\n"
@@ -760,8 +786,13 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
         Some("rewrite app to v2")
     );
 
-    // 3. ChatAndCode to step1: restores disk & exact Step 1 chat, NO divergence system prompt, NO Turn prompt prefill.
+    // 3. ChatAndCode to step1 then turn1: verifies tracker/token refresh and Turn-only prompt prefill.
     std::fs::write(ws.path().join("app.txt"), "v3\n").unwrap();
+    chat.set_compaction_config(CompactionConfig {
+        context_window: Some(100_000),
+        max_output_tokens: Some(8_192),
+    });
+    chat.set_context_tokens(90_000);
     runtime.open_rewind(&mut chat, &core);
     runtime.apply_rewind(&mut chat, &core, &step1_id, RewindMode::ChatAndCode);
     assert_eq!(
@@ -769,11 +800,62 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
         "v2\n"
     );
     assert_eq!(core.history(), step1_msgs);
+    assert!(!render_text(&mut chat, 96, 20).contains("90%"));
     assert!(
         !core
             .history()
             .iter()
             .any(|m| matches!(m, Message::System(s) if s.text.contains("rewound") || s.text.contains("restored")))
+    );
+    runtime.apply_rewind(&mut chat, &core, &turn1_id, RewindMode::ChatAndCode);
+    assert_eq!(
+        chat.pending_submit_prompt(KeyCode::Enter.into()).as_deref(),
+        Some("rewrite app to v2")
+    );
+
+    // Reopening session in a fresh runtime restores last_tree_hash for immediate step dedup.
+    std::fs::write(ws.path().join("app.txt"), "v2\n").unwrap();
+    let reopened_store = SessionStore::new(home.path().join("sessions"));
+    let (reopened_sess, reopened_hist) = reopened_store.open(runtime.session.id()).unwrap();
+    let reopened_cp = std::sync::Arc::new(std::sync::Mutex::new(CheckpointManager::with_roots(
+        ws.path().to_path_buf(),
+        home.path().join("checkpoints"),
+    )));
+    let reopened_rt = SessionRuntime::new(
+        reopened_store,
+        ws.path().to_path_buf(),
+        reopened_sess,
+        AgentsTracker::new(
+            ws.path().to_path_buf(),
+            AgentsDirs {
+                jarvix_home: None,
+                agents_home: None,
+            },
+        ),
+        SkillsTracker::new(
+            ws.path().to_path_buf(),
+            SkillsDirs {
+                jarvix_home: None,
+                agents_home: None,
+            },
+        ),
+        ModelManager::load(
+            ws.path(),
+            ConfigPaths {
+                jarvix_home: Some(home.path().to_path_buf()),
+                models_dev_url: Some("http://127.0.0.1:1/unused".into()),
+            },
+        ),
+        reopened_cp,
+        reopened_hist,
+    );
+    assert_eq!(
+        reopened_rt
+            .checkpoints
+            .lock()
+            .unwrap()
+            .capture_step_if_changed(runtime.session.id(), 99, Utc::now().timestamp_millis()),
+        None
     );
 
     // 4. Cancelled turn must not mark the turn completed in shadow git; unknown checkpoint surfaces error.
@@ -792,10 +874,6 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
         &core,
         &jarvix_core::TurnEventKind::Exited(jarvix_core::TurnExitReason::Cancelled),
     );
-    let shadow_dir = home.path().join("checkpoints").join(format!(
-        "{}.git",
-        crate::checkpoint::workspace_hash(ws.path())
-    ));
     let done_ref = shadow_dir
         .join("refs")
         .join("checkpoint-done")

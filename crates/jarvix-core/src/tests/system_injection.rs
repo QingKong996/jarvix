@@ -228,11 +228,15 @@ async fn queues_system_injection_during_active_turn_for_next_step_and_next_turn(
         .take_turn(TurnRequest::new("test-model", "run"))
         .unwrap();
 
-    tool_entered.notified().await;
+    tokio::time::timeout(std::time::Duration::from_secs(2), tool_entered.notified())
+        .await
+        .expect("tool should start executing");
     core.inject_system("mid-turn rule").unwrap();
     tool_release.notify_one();
 
-    final_started.notified().await;
+    tokio::time::timeout(std::time::Duration::from_secs(2), final_started.notified())
+        .await
+        .expect("final model call should start");
     core.inject_system("after-final rule").unwrap();
     final_release.notify_one();
 

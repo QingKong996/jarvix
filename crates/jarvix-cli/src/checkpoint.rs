@@ -476,11 +476,6 @@ impl CheckpointManager {
                 GIT_MAINTENANCE_TIMEOUT,
             );
             total_removed += removed;
-            if dir_size_bytes(shadow_dir) <= limits.max_bytes
-                && entries.len().saturating_sub(removed) <= limits.max_checkpoints
-            {
-                break;
-            }
         }
         Ok(total_removed)
     }
@@ -521,12 +516,10 @@ impl CheckpointManager {
             let mut cmd = base_git_command(shadow_dir, None);
             cmd.args(["init", "--bare", "--quiet"]);
             run_command_with_timeout(cmd, None, GIT_CAPTURE_TIMEOUT)?;
-        }
-        let exclude_path = shadow_dir.join("info").join("exclude");
-        if let Some(parent) = exclude_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        if !exclude_path.is_file() {
+            let exclude_path = shadow_dir.join("info").join("exclude");
+            if let Some(parent) = exclude_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
             fs::write(&exclude_path, SHADOW_EXCLUDES)?;
         }
         Ok(())
