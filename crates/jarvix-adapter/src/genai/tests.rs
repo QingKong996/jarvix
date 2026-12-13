@@ -222,6 +222,10 @@ async fn sends_system_tools_and_tool_results_in_followup_request() {
                 summary: "ok".into(),
                 is_error: false,
             },
+            TurnEventKind::StepCompleted {
+                summary: "ok".into(),
+                history_len: 3,
+            },
             TurnEventKind::TextDelta("All set".into()),
             TurnEventKind::Exited(TurnExitReason::Completed),
         ],

@@ -582,15 +582,20 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
     let mut events = core.subscribe();
     let session_b = store.create(ws_current.path(), "deepseek::deepseek-chat");
     let session_b_id = session_b.id().to_owned();
-    let mut runtime = SessionRuntime {
-        store: store.clone(),
-        cwd: ws_current.path().to_path_buf(),
-        session: session_b,
-        agents: AgentsTracker::new(ws_current.path().to_path_buf(), AgentsDirs::default()),
-        skills: SkillsTracker::new(ws_current.path().to_path_buf(), SkillsDirs::default()),
-        models: ModelManager::load(ws_current.path(), ConfigPaths::default()),
-        initial_history: Vec::new(),
-    };
+    let checkpoints_dir = tempfile::tempdir().unwrap();
+    let mut runtime = SessionRuntime::new(
+        store.clone(),
+        ws_current.path().to_path_buf(),
+        session_b,
+        AgentsTracker::new(ws_current.path().to_path_buf(), AgentsDirs::default()),
+        SkillsTracker::new(ws_current.path().to_path_buf(), SkillsDirs::default()),
+        ModelManager::load(ws_current.path(), ConfigPaths::default()),
+        crate::checkpoint::CheckpointManager::with_roots(
+            ws_current.path().to_path_buf(),
+            checkpoints_dir.path().to_path_buf(),
+        ),
+        Vec::new(),
+    );
     let mut chat = Chat::from_history("deepseek::deepseek-chat".into(), &runtime.initial_history);
     let mut terminal = Terminal::new(TestBackend::new(84, 24)).unwrap();
 
@@ -621,6 +626,7 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
     assert_eq!(b_lines.len(), 3);
 
     chat.handle_key(KeyCode::Char('/').into(), &core);
+    chat.handle_key(KeyCode::Tab.into(), &core);
     chat.handle_key(KeyCode::Tab.into(), &core);
     chat.handle_key(KeyCode::Tab.into(), &core);
     chat.handle_key(KeyCode::Tab.into(), &core);
@@ -720,6 +726,7 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
     assert_eq!(a_lines[0], a_header_before);
 
     chat.handle_key(KeyCode::Char('/').into(), &core);
+    chat.handle_key(KeyCode::Tab.into(), &core);
     chat.handle_key(KeyCode::Tab.into(), &core);
     chat.handle_key(KeyCode::Tab.into(), &core);
     chat.handle_key(KeyCode::Tab.into(), &core);

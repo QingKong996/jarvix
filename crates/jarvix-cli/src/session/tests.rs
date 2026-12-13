@@ -1,13 +1,16 @@
 use std::{fs, thread, time::Duration};
 
+use chrono::Utc;
 use clap::Parser;
 use jarvix_core::{
-    AssistantContent, AssistantMessage, Message, SystemMessage, TextContent, UserMessage,
+    AssistantContent, AssistantMessage, CompactionKind, Message, SystemMessage, TextContent,
+    ToolCallContent, ToolResultMessage, UserMessage,
 };
+use serde_json::json;
 use tempfile::tempdir;
 
-use super::{SessionError, SessionMeta, SessionStore, short_id};
-use crate::{Args, Command};
+use super::{SessionCheckpoint, SessionError, SessionMeta, SessionStore, short_id};
+use crate::{Args, Command, checkpoint::CheckpointKind};
 
 #[test]
 fn writes_meta_header_on_first_line_and_appends_messages_lazily() {
@@ -314,4 +317,147 @@ fn compaction_checkpoint_appends_to_jsonl_preserves_preview_and_replays_cleanly(
     assert_eq!(&formatted[7..8], "-");
     assert_eq!(&formatted[10..11], " ");
     assert_eq!(&formatted[13..14], ":");
+}
+
+#[test]
+fn checkpoints_and_rewinds_persist_interleaved_and_replay_across_compaction_and_backup() {
+    let dir = tempdir().unwrap();
+    let ws = tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf());
+    let mut session = store.create(ws.path(), "mock::m1");
+
+    let initial_sys = Message::System(SystemMessage::text("agents policy"));
+    let cp_turn1 = SessionCheckpoint {
+        id: "cp-t1".into(),
+        kind: CheckpointKind::Turn,
+        turn_seq: session.next_turn_seq(),
+        history_len: 1,
+        tree_hash: Some("tree-t1".into()),
+        label: "edit app".into(),
+        prompt: Some("edit app".into()),
+        created_at: Utc::now().to_rfc3339(),
+    };
+    session.record_checkpoint(cp_turn1).unwrap();
+    // Lazy file creation: still no file on disk until a user turn is synced.
+    assert!(!session.path.exists());
+    // Pending in-memory lookup resolves the exact checkpoint ID before first flush.
+    let cp_pending2 = SessionCheckpoint {
+        id: "cp-pending-2".into(),
+        kind: CheckpointKind::Step,
+        turn_seq: 1,
+        history_len: 0,
+        tree_hash: None,
+        label: "pending".into(),
+        prompt: None,
+        created_at: Utc::now().to_rfc3339(),
+    };
+    let mut mem_session = store.create(ws.path(), "mock::m1");
+    mem_session.record_checkpoint(cp_pending2).unwrap();
+    mem_session
+        .record_checkpoint(SessionCheckpoint {
+            id: "cp-pending-3".into(),
+            kind: CheckpointKind::Step,
+            turn_seq: 1,
+            history_len: 1,
+            tree_hash: None,
+            label: "pending-3".into(),
+            prompt: None,
+            created_at: Utc::now().to_rfc3339(),
+        })
+        .unwrap();
+    assert_eq!(
+        mem_session
+            .history_at_checkpoint("cp-pending-3", std::slice::from_ref(&initial_sys))
+            .unwrap(),
+        vec![initial_sys.clone()]
+    );
+    assert_eq!(
+        mem_session
+            .history_at_checkpoint("cp-pending-2", std::slice::from_ref(&initial_sys))
+            .unwrap(),
+        Vec::<Message>::new()
+    );
+
+    let step1_history = vec![
+        initial_sys.clone(),
+        Message::User(UserMessage::text("edit app")),
+        Message::Assistant(AssistantMessage {
+            content: vec![AssistantContent::ToolCall(ToolCallContent {
+                call_id: "c1".into(),
+                name: "apply_patch".into(),
+                arguments: json!({"patch": "..."}),
+            })],
+        }),
+        Message::ToolResult(ToolResultMessage::text("c1", "apply_patch", "ok", false)),
+    ];
+    session.sync(&step1_history).unwrap();
+    assert!(session.path.exists());
+
+    let cp_step1 = SessionCheckpoint {
+        id: "cp-s1".into(),
+        kind: CheckpointKind::Step,
+        turn_seq: 1,
+        history_len: step1_history.len(),
+        tree_hash: Some("tree-s1".into()),
+        label: "apply_patch: 1 file".into(),
+        prompt: None,
+        created_at: Utc::now().to_rfc3339(),
+    };
+    session.record_checkpoint(cp_step1).unwrap();
+
+    let mut after_t1 = step1_history.clone();
+    after_t1.push(Message::Assistant(AssistantMessage {
+        content: vec![AssistantContent::Text(TextContent {
+            text: "edited app".into(),
+        })],
+    }));
+    session.sync(&after_t1).unwrap();
+
+    // Compact history, then verify history_at_checkpoint STILL recovers pre-compaction Turn 1 and Step 1.
+    let compacted = vec![
+        initial_sys.clone(),
+        Message::System(SystemMessage::text(
+            "<compaction_summary>\nsum\n</compaction_summary>",
+        )),
+    ];
+    session
+        .record_compaction(CompactionKind::Summary, &compacted)
+        .unwrap();
+
+    assert_eq!(
+        session.history_at_checkpoint("cp-t1", &compacted).unwrap(),
+        vec![initial_sys.clone()]
+    );
+    assert_eq!(
+        session.history_at_checkpoint("cp-s1", &compacted).unwrap(),
+        step1_history
+    );
+
+    // Record backup checkpoint before rewinding to cp-t1, then rewind, then undo via backup.
+    let cp_backup = SessionCheckpoint {
+        id: "cp-bak".into(),
+        kind: CheckpointKind::Backup,
+        turn_seq: session.next_turn_seq(),
+        history_len: compacted.len(),
+        tree_hash: Some("tree-bak".into()),
+        label: "Before rewind to edit app".into(),
+        prompt: None,
+        created_at: Utc::now().to_rfc3339(),
+    };
+    session.record_checkpoint(cp_backup).unwrap();
+    session
+        .record_rewind(std::slice::from_ref(&initial_sys))
+        .unwrap();
+
+    assert_eq!(
+        session
+            .history_at_checkpoint("cp-bak", std::slice::from_ref(&initial_sys))
+            .unwrap(),
+        compacted
+    );
+
+    let (reopened, reopened_messages) = store.open(session.id()).unwrap();
+    assert_eq!(reopened_messages, vec![initial_sys]);
+    assert_eq!(reopened.checkpoints().len(), 3);
+    assert_eq!(reopened.next_turn_seq(), 3);
 }

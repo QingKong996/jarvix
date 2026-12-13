@@ -100,15 +100,20 @@ async fn e2e_tui_skills_discovery_lazy_load_and_batched_toggle_injection() {
     };
     let store = SessionStore::new(store_dir.path().to_path_buf());
     let session = store.create(repo.path(), "deepseek::deepseek-chat");
-    let mut runtime = SessionRuntime {
-        store: store.clone(),
-        cwd: repo.path().to_path_buf(),
+    let checkpoints_dir = tempfile::tempdir().unwrap();
+    let mut runtime = SessionRuntime::new(
+        store.clone(),
+        repo.path().to_path_buf(),
         session,
-        agents: AgentsTracker::new(repo.path().to_path_buf(), AgentsDirs::default()),
-        skills: SkillsTracker::new(repo.path().to_path_buf(), skills_dirs.clone()),
-        models: ModelManager::load(repo.path(), ConfigPaths::default()),
-        initial_history: Vec::new(),
-    };
+        AgentsTracker::new(repo.path().to_path_buf(), AgentsDirs::default()),
+        SkillsTracker::new(repo.path().to_path_buf(), skills_dirs.clone()),
+        ModelManager::load(repo.path(), ConfigPaths::default()),
+        crate::checkpoint::CheckpointManager::with_roots(
+            repo.path().to_path_buf(),
+            checkpoints_dir.path().to_path_buf(),
+        ),
+        Vec::new(),
+    );
     let mut chat = Chat::new("deepseek::deepseek-chat".into());
     runtime.sync_chat_skills(&mut chat);
     let mut terminal = Terminal::new(TestBackend::new(96, 20)).unwrap();
@@ -133,6 +138,7 @@ async fn e2e_tui_skills_discovery_lazy_load_and_batched_toggle_injection() {
     runtime.sync_chat_skills(&mut chat);
 
     chat.handle_key(KeyCode::Char('/').into(), &core);
+    chat.handle_key(KeyCode::Tab.into(), &core);
     chat.handle_key(KeyCode::Tab.into(), &core);
     chat.handle_key(KeyCode::Tab.into(), &core);
     chat.handle_key(KeyCode::Tab.into(), &core);

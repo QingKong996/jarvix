@@ -67,7 +67,7 @@ impl Turns {
             .expect("running turn has a transcript entry");
         match event {
             TurnInput::Event(event) if event.turn_id == *id => match &event.kind {
-                TurnEventKind::Started => {}
+                TurnEventKind::Started | TurnEventKind::StepCompleted { .. } => {}
                 TurnEventKind::ThinkingDelta(delta) => exchange.append_thinking(delta),
                 TurnEventKind::TextDelta(delta) => exchange.append_reply(delta),
                 TurnEventKind::ToolCallStarted {

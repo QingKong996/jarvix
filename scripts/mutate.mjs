@@ -338,6 +338,16 @@ function main() {
     } else if (!values.all) {
         const base = values.base ?? defaultBaseRef();
         const diff = buildDiff(base, values.head);
+        if (!diff.trim()) {
+            if (!values.list) {
+                console.log('No Rust diff matched the target scope; skipping mutation run.');
+                appendSummary(
+                    summaryFile,
+                    '### Mutation Testing\n\nNo Rust diff matched the target scope — skipped.',
+                );
+            }
+            return;
+        }
         const diffPath = join(repoRoot, 'target', 'mutants-diff.patch');
         mkdirSync(join(repoRoot, 'target'), { recursive: true });
         writeFileSync(diffPath, diff, 'utf8');

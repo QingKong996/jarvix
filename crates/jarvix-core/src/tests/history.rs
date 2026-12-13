@@ -1,12 +1,17 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 
+use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use crate::{
     AssistantContent, AssistantMessage, Core, Message, ModelAdapter, ModelError, ModelEvent,
-    ModelRequest, ModelStream, ReplaceHistoryError, SystemMessage, TextContent, ThinkingContent,
-    ToolCallContent, ToolResultMessage, TurnEventKind, TurnExitReason, TurnRequest, UserMessage,
+    ModelRequest, ModelStream, ReplaceHistoryError, SystemMessage, TURN_CANCELLED_NOTICE,
+    TextContent, ThinkingContent, TokenUsage, Tool, ToolCallContent, ToolContext, ToolDefinition,
+    ToolExecution, ToolResultMessage, TurnEventKind, TurnExitReason, TurnRequest, UserMessage,
 };
 
 struct EchoHistoryAdapter {
@@ -237,4 +242,219 @@ async fn replace_history_rejects_while_turn_is_running() {
         }
     }
     assert_eq!(crate::ReasoningEffort::parse("unknown"), None);
+}
+
+struct EchoTool;
+
+impl Tool for EchoTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "echo".into(),
+            description: "Echo input".into(),
+            parameters: json!({"type": "object"}),
+        }
+    }
+
+    fn execute(
+        &self,
+        arguments: Value,
+        _context: ToolContext,
+    ) -> BoxFuture<'static, ToolExecution> {
+        Box::pin(async move {
+            let label = arguments
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("ok")
+                .to_owned();
+            ToolExecution {
+                output: format!("out:{label}"),
+                summary: format!("echo:{label}"),
+                is_error: false,
+            }
+        })
+    }
+}
+
+struct TwoStepAdapter {
+    step: AtomicUsize,
+    round2_gate: Option<Arc<Notify>>,
+    cancel_gate: Option<Arc<Notify>>,
+}
+
+impl ModelAdapter for TwoStepAdapter {
+    fn stream(&self, _request: ModelRequest) -> ModelStream<'_> {
+        let round = self.step.fetch_add(1, Ordering::SeqCst);
+        let round2_gate = self.round2_gate.clone();
+        let cancel_gate = self.cancel_gate.clone();
+        match round {
+            0 => Box::pin(futures_util::stream::iter([
+                Ok(ModelEvent::Usage(TokenUsage {
+                    input_tokens: 120,
+                    output_tokens: 30,
+                    ..TokenUsage::default()
+                })),
+                Ok(ModelEvent::Completed(AssistantMessage {
+                    content: vec![
+                        AssistantContent::ToolCall(ToolCallContent {
+                            call_id: "c1".into(),
+                            name: "echo".into(),
+                            arguments: json!({"label": "first"}),
+                        }),
+                        AssistantContent::ToolCall(ToolCallContent {
+                            call_id: "c2".into(),
+                            name: "echo".into(),
+                            arguments: json!({"label": "second"}),
+                        }),
+                    ],
+                })),
+            ])),
+            1 => {
+                if let Some(gate) = cancel_gate {
+                    Box::pin(futures_util::stream::once(async move {
+                        gate.notify_one();
+                        std::future::pending::<Result<ModelEvent, ModelError>>().await
+                    }))
+                } else {
+                    Box::pin(futures_util::stream::unfold(
+                        (round2_gate, 0u8),
+                        |(gate, phase)| async move {
+                            match phase {
+                                0 => {
+                                    if let Some(gate) = gate {
+                                        gate.notified().await;
+                                    }
+                                    Some((
+                                        Ok(ModelEvent::Usage(TokenUsage {
+                                            input_tokens: 240,
+                                            output_tokens: 20,
+                                            ..TokenUsage::default()
+                                        })),
+                                        (None, 1),
+                                    ))
+                                }
+                                1 => Some((
+                                    Ok(ModelEvent::Completed(AssistantMessage {
+                                        content: vec![AssistantContent::Text(TextContent {
+                                            text: "all done".into(),
+                                        })],
+                                    })),
+                                    (None, 2),
+                                )),
+                                _ => None,
+                            }
+                        },
+                    ))
+                }
+            }
+            _ => unreachable!("unexpected model round {round}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn commits_completed_steps_incrementally_and_avoids_duplication_on_exit() {
+    let round2_gate = Arc::new(Notify::new());
+    let core = Core::new(TwoStepAdapter {
+        step: AtomicUsize::new(0),
+        round2_gate: Some(Arc::clone(&round2_gate)),
+        cancel_gate: None,
+    })
+    .with_tool(EchoTool);
+    let mut events = core.subscribe();
+    let id = core
+        .take_turn(TurnRequest::new("test-model", "run tools"))
+        .unwrap();
+
+    let mut step_snapshot = None;
+    let mut step_event = None;
+    loop {
+        let event = events.recv().await.unwrap();
+        if event.turn_id != id {
+            continue;
+        }
+        match event.kind {
+            TurnEventKind::StepCompleted {
+                summary,
+                history_len,
+            } => {
+                step_event = Some((summary, history_len));
+                step_snapshot = Some((core.history(), core.last_usage()));
+                round2_gate.notify_one();
+            }
+            TurnEventKind::Exited(reason) => {
+                assert_eq!(reason, TurnExitReason::Completed);
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    assert_eq!(
+        step_event,
+        Some(("echo:first; echo:second".to_owned(), 4usize))
+    );
+    let (mid_history, mid_usage) = step_snapshot.expect("expected StepCompleted event");
+    assert_eq!(mid_history.len(), 4);
+    assert!(matches!(mid_history[0], Message::User(_)));
+    assert!(matches!(mid_history[1], Message::Assistant(_)));
+    assert!(matches!(mid_history[2], Message::ToolResult(_)));
+    assert!(matches!(mid_history[3], Message::ToolResult(_)));
+    assert_eq!(
+        mid_usage,
+        Some(TokenUsage {
+            input_tokens: 120,
+            output_tokens: 30,
+            ..TokenUsage::default()
+        })
+    );
+
+    let final_history = core.history();
+    assert_eq!(final_history.len(), 5);
+    assert_eq!(&final_history[..4], mid_history.as_slice());
+    assert!(matches!(final_history[4], Message::Assistant(_)));
+
+    let gate = Arc::new(Notify::new());
+    let cancel_core = Core::new(TwoStepAdapter {
+        step: AtomicUsize::new(0),
+        round2_gate: None,
+        cancel_gate: Some(Arc::clone(&gate)),
+    })
+    .with_tool(EchoTool);
+    let mut cancel_events = cancel_core.subscribe();
+    let cancel_id = cancel_core
+        .take_turn(TurnRequest::new("test-model", "cancel after step"))
+        .unwrap();
+    let mut saw_step = false;
+    loop {
+        tokio::select! {
+            _ = gate.notified() => {
+                assert!(cancel_core.cancel_turn(cancel_id));
+            }
+            event = cancel_events.recv() => {
+                let event = event.unwrap();
+                if event.turn_id != cancel_id {
+                    continue;
+                }
+                match event.kind {
+                    TurnEventKind::StepCompleted { .. } => saw_step = true,
+                    TurnEventKind::Exited(reason) => {
+                        assert_eq!(reason, TurnExitReason::Cancelled);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(saw_step);
+    let cancelled_history = cancel_core.history();
+    assert_eq!(cancelled_history.len(), 5);
+    assert!(matches!(cancelled_history[0], Message::User(_)));
+    assert!(matches!(cancelled_history[1], Message::Assistant(_)));
+    assert!(matches!(cancelled_history[2], Message::ToolResult(_)));
+    assert!(matches!(cancelled_history[3], Message::ToolResult(_)));
+    assert_eq!(
+        cancelled_history[4],
+        Message::System(SystemMessage::text(TURN_CANCELLED_NOTICE))
+    );
 }

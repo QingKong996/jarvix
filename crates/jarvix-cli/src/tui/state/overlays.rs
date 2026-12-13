@@ -3,16 +3,19 @@ use jarvix_core::{
     is_compaction_summary,
 };
 
+use termina::event::{KeyCode, Modifiers};
+
 use super::{Exchange, ExchangeItem, KeyAction, ToolCard, ToolCardStatus};
 use crate::{
     session::SessionSummary,
     skills::{SkillEntry, is_dollar_blocker, is_skill_name_char},
 };
 
-const BUILTIN_SLASH_COMMANDS: [(&str, &str); 5] = [
+const BUILTIN_SLASH_COMMANDS: [(&str, &str); 6] = [
     ("/compact", "Compact conversation history"),
     ("/models", "Switch model and reasoning effort"),
     ("/provider", "Configure providers and sync models"),
+    ("/rewind", "Rewind conversation or files to a checkpoint"),
     ("/sessions", "Resume workspace sessions"),
     ("/skills", "Enable or disable skills"),
 ];
@@ -23,10 +26,68 @@ pub(crate) struct SessionPicker {
     pub(crate) current_id: String,
 }
 
+impl SessionPicker {
+    pub(super) fn handle_key(&mut self, shortcut: (KeyCode, Modifiers)) -> (bool, KeyAction) {
+        match shortcut {
+            (KeyCode::Escape, Modifiers::NONE) => (true, KeyAction::Continue),
+            (KeyCode::Up, Modifiers::NONE) | (KeyCode::Char('k' | 'K'), Modifiers::NONE) => {
+                self.selected = self.selected.saturating_sub(1);
+                (false, KeyAction::Continue)
+            }
+            (KeyCode::Down, Modifiers::NONE) | (KeyCode::Char('j' | 'J'), Modifiers::NONE) => {
+                if self.selected + 1 < self.entries.len() {
+                    self.selected += 1;
+                }
+                (false, KeyAction::Continue)
+            }
+            (KeyCode::Enter, Modifiers::NONE) => {
+                if let Some(entry) = self.entries.get(self.selected) {
+                    return (true, KeyAction::ResumeSession(entry.id.clone()));
+                }
+                (true, KeyAction::Continue)
+            }
+            _ => (false, KeyAction::Continue),
+        }
+    }
+}
+
 pub(crate) struct SkillsPicker {
     pub(crate) entries: Vec<SkillEntry>,
     pub(crate) selected: usize,
     pub(super) dirty: bool,
+}
+
+impl SkillsPicker {
+    pub(super) fn handle_key(&mut self, shortcut: (KeyCode, Modifiers)) -> (bool, KeyAction) {
+        match shortcut {
+            (KeyCode::Escape, Modifiers::NONE) => {
+                let action = if self.dirty {
+                    KeyAction::ApplySkills(self.entries.clone())
+                } else {
+                    KeyAction::Continue
+                };
+                (true, action)
+            }
+            (KeyCode::Up, Modifiers::NONE) | (KeyCode::Char('k' | 'K'), Modifiers::NONE) => {
+                self.selected = self.selected.saturating_sub(1);
+                (false, KeyAction::Continue)
+            }
+            (KeyCode::Down, Modifiers::NONE) | (KeyCode::Char('j' | 'J'), Modifiers::NONE) => {
+                if self.selected + 1 < self.entries.len() {
+                    self.selected += 1;
+                }
+                (false, KeyAction::Continue)
+            }
+            (KeyCode::Char(' '), Modifiers::NONE) | (KeyCode::Enter, Modifiers::NONE) => {
+                if let Some(entry) = self.entries.get_mut(self.selected) {
+                    entry.enabled = !entry.enabled;
+                    self.dirty = true;
+                }
+                (false, KeyAction::Continue)
+            }
+            _ => (false, KeyAction::Continue),
+        }
+    }
 }
 
 pub(crate) enum CompletionKind {
@@ -147,6 +208,9 @@ pub(super) fn resolve_slash_command(prompt: &str) -> Option<KeyAction> {
     }
     if trimmed == "/provider" {
         return Some(KeyAction::OpenProvider);
+    }
+    if trimmed == "/rewind" {
+        return Some(KeyAction::OpenRewind);
     }
     if trimmed == "/sessions" {
         return Some(KeyAction::OpenSessions);

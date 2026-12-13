@@ -49,11 +49,65 @@ jobs:
           version=$(node scripts/version.mjs)
           printf 'Version: `%s`\n' "$version" >> "$GITHUB_STEP_SUMMARY"
 
-  mutants:
-    name: Mutants
+  mutants-plan:
+    name: Plan Diff Mutants
     if: github.event_name == 'pull_request' && github.event.action != 'edited'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      RUSTUP_TOOLCHAIN: 1.94.0
+    outputs:
+      has_mutants: ${{ steps.plan.outputs.has_mutants }}
+      shards: ${{ steps.plan.outputs.shards }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+
+      - name: Plan dynamic shards
+        id: plan
+        env:
+          PR_BASE_REF: ${{ github.base_ref }}
+        run: |
+          count=$(node scripts/mutate.mjs --base "origin/$PR_BASE_REF" --head HEAD --list | awk 'NF { n++ } END { print n+0 }')
+          echo "Detected $count diff mutant(s)."
+          COUNT="$count" node -e '
+            const count = Number.parseInt(process.env.COUNT || "0", 10);
+            const shards = count === 0 ? 0 : Math.min(8, Math.max(1, Math.ceil(count / 25)));
+            const matrix = Array.from({ length: shards }, (_, i) => i);
+            const fs = require("node:fs");
+            fs.appendFileSync(
+              process.env.GITHUB_OUTPUT,
+              `has_mutants=${count > 0}\nshards=${shards}\nmatrix=${JSON.stringify(matrix)}\n`,
+            );
+          '
+
+  mutants-shard:
+    name: Mutants Shard ${{ matrix.shard }}/${{ needs.mutants-plan.outputs.shards }}
+    needs: mutants-plan
+    if: needs.mutants-plan.outputs.has_mutants == 'true'
+    runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.mutants-plan.outputs.matrix) }}
     env:
       RUSTUP_TOOLCHAIN: 1.94.0
 
@@ -79,15 +133,78 @@ jobs:
         with:
           tool: cargo-mutants,nextest
 
-      - name: Run diff mutation testing
+      - name: Run shard diff mutation testing
         env:
           PR_BASE_REF: ${{ github.base_ref }}
-        run: node scripts/mutate.mjs --base "origin/$PR_BASE_REF" --head HEAD --jobs 2
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ needs.mutants-plan.outputs.shards }}
+        run: node scripts/mutate.mjs --base "origin/$PR_BASE_REF" --head HEAD --shard "$SHARD_INDEX/$SHARD_TOTAL" --jobs 2 --allow-missed
 
-      - name: Upload mutation report
+      - name: Upload shard report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mutants-report
-          path: target/mutants
+          name: mutants-shard-${{ matrix.shard }}
+          path: |
+            target/mutants/**/caught.txt
+            target/mutants/**/missed.txt
+            target/mutants/**/timeout.txt
+            target/mutants/**/unviable.txt
+            target/mutants/**/outcomes.json
           if-no-files-found: ignore
+          retention-days: 7
+
+  mutants:
+    name: Mutants
+    needs: [mutants-plan, mutants-shard]
+    if: always() && github.event_name == 'pull_request' && github.event.action != 'edited'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Verify shard planning succeeded
+        if: needs.mutants-plan.result != 'success'
+        run: |
+          echo "Mutant planning failed (status: ${{ needs.mutants-plan.result }})." >&2
+          exit 1
+
+      - name: Skip when no diff mutants matched
+        if: needs.mutants-plan.outputs.has_mutants != 'true'
+        run: |
+          printf '### Mutation Testing\n\nNo Rust mutants matched the PR diff — skipped.\n' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Checkout
+        if: needs.mutants-plan.outputs.has_mutants == 'true'
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        if: needs.mutants-plan.outputs.has_mutants == 'true'
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Download shard artifacts
+        if: needs.mutants-plan.outputs.has_mutants == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: mutants-shard-*
+          path: target/mutants-shards
+
+      - name: Merge shard reports and enforce gate
+        if: needs.mutants-plan.outputs.has_mutants == 'true'
+        run: node scripts/mutate.mjs --merge target/mutants-shards --output target/mutants-merged --fail-on-missed
+
+      - name: Upload merged mutation report
+        if: always() && needs.mutants-plan.outputs.has_mutants == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-report
+          path: target/mutants-merged
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Verify all shards succeeded
+        if: needs.mutants-plan.outputs.has_mutants == 'true' && needs.mutants-shard.result != 'success'
+        run: |
+          echo "One or more diff mutant shards failed (status: ${{ needs.mutants-shard.result }})." >&2
+          exit 1

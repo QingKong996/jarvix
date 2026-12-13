@@ -18,8 +18,16 @@ use super::{
     PendingAdapter, row_text,
 };
 use crate::{
-    session::SessionSummary,
-    skills::{SkillEntry, SkillInvocation},
+    agents::{AgentsDirs, AgentsTracker},
+    checkpoint::{CheckpointKind, CheckpointManager, DiffSummary},
+    config::ConfigPaths,
+    models::ModelManager,
+    session::{SessionStore, SessionSummary},
+    skills::{SkillEntry, SkillInvocation, SkillsDirs, SkillsTracker},
+    tui::{
+        SessionRuntime,
+        state::{RewindEntry, RewindMode},
+    },
 };
 
 fn render_text(chat: &mut Chat, width: u16, height: u16) -> String {
@@ -148,6 +156,7 @@ fn session_picker_navigates_both_directions_and_handles_empty_and_escape() {
     assert!(moved_up.contains("▸ 11112222"), "screen:\n{moved_up}");
 
     chat.handle_key(KeyCode::Down.into(), &core);
+    chat.handle_key(KeyCode::Down.into(), &core);
     assert!(matches!(
         chat.handle_key(KeyCode::Enter.into(), &core),
         KeyAction::ResumeSession(ref id) if id == "33334444-aaaa-4bbb-8ccc-000000000002"
@@ -207,23 +216,34 @@ async fn slash_completion_aligns_filters_accepts_and_ignores_non_commands() {
     chat.handle_key(KeyCode::Tab.into(), &core);
     let after_third_tab = render_text(&mut chat, 80, 20);
     assert!(
-        after_third_tab.contains("▸ /sessions"),
-        "Third Tab should cycle completion to /sessions:\n{after_third_tab}"
+        after_third_tab.contains("▸ /rewind"),
+        "Third Tab should cycle completion to /rewind:\n{after_third_tab}"
     );
     assert!(
-        after_third_tab.contains("Resume workspace sessions"),
+        after_third_tab.contains("Rewind conversation or files to a checkpoint"),
         "screen:\n{after_third_tab}"
     );
 
     chat.handle_key(KeyCode::Tab.into(), &core);
     let after_fourth_tab = render_text(&mut chat, 80, 20);
     assert!(
-        after_fourth_tab.contains("▸ /skills"),
-        "Fourth Tab should cycle to /skills:\n{after_fourth_tab}"
+        after_fourth_tab.contains("▸ /sessions"),
+        "Fourth Tab should cycle completion to /sessions:\n{after_fourth_tab}"
     );
     assert!(
-        after_fourth_tab.contains("Enable or disable skills"),
+        after_fourth_tab.contains("Resume workspace sessions"),
         "screen:\n{after_fourth_tab}"
+    );
+
+    chat.handle_key(KeyCode::Tab.into(), &core);
+    let after_fifth_tab = render_text(&mut chat, 80, 20);
+    assert!(
+        after_fifth_tab.contains("▸ /skills"),
+        "Fifth Tab should cycle to /skills:\n{after_fifth_tab}"
+    );
+    assert!(
+        after_fifth_tab.contains("Enable or disable skills"),
+        "screen:\n{after_fifth_tab}"
     );
 
     chat.handle_key(KeyCode::BackTab.into(), &core);
@@ -455,5 +475,293 @@ fn dollar_completion_tags_user_invocable_skills_and_replaces_inline() {
     assert_eq!(
         chat.pending_submit_prompt(KeyCode::Enter.into()).as_deref(),
         Some("use $tdd and $deploy prod")
+    );
+}
+
+#[test]
+fn rewind_picker_navigates_unified_modes_and_handles_chat_only_and_empty() {
+    let core = Core::new(PendingAdapter);
+    let mut chat = Chat::new("test-model".into());
+
+    chat.view.paste("/rew");
+    assert!(matches!(
+        chat.handle_key(KeyCode::Enter.into(), &core),
+        KeyAction::OpenRewind
+    ));
+
+    let now = Utc::now();
+    chat.open_rewind(vec![
+        RewindEntry {
+            id: "step-1".into(),
+            kind: CheckpointKind::Step,
+            label: "apply_patch: app.txt".into(),
+            created_at: now,
+            diff: Some(DiffSummary {
+                added: 0,
+                modified: 1,
+                deleted: 0,
+            }),
+        },
+        RewindEntry {
+            id: "turn-1".into(),
+            kind: CheckpointKind::Turn,
+            label: "update app".into(),
+            created_at: now,
+            diff: None,
+        },
+    ]);
+
+    let list_view = render_text(&mut chat, 96, 16);
+    assert!(list_view.contains("Rewind"), "screen:\n{list_view}");
+    assert!(list_view.contains("[step]"), "screen:\n{list_view}");
+    assert!(list_view.contains("1 file (~1)"), "screen:\n{list_view}");
+    assert!(list_view.contains("[chat only]"), "screen:\n{list_view}");
+
+    // Enter opens mode selector with all 3 unified modes for a Step with diff.
+    chat.handle_key(KeyCode::Enter.into(), &core);
+    let mode_view = render_text(&mut chat, 96, 16);
+    assert!(
+        mode_view.contains("Restore chat & code"),
+        "screen:\n{mode_view}"
+    );
+    assert!(
+        mode_view.contains("Restore code only"),
+        "screen:\n{mode_view}"
+    );
+    assert!(
+        mode_view.contains("Restore chat only"),
+        "screen:\n{mode_view}"
+    );
+
+    // Backspace returns to checkpoint list; j moves to chat-only Turn checkpoint.
+    chat.handle_key(KeyCode::Backspace.into(), &core);
+    chat.handle_key(KeyCode::Char('j').into(), &core);
+    chat.handle_key(KeyCode::Enter.into(), &core);
+    let chat_only_view = render_text(&mut chat, 96, 16);
+    assert!(
+        chat_only_view.contains("Restore chat only"),
+        "screen:\n{chat_only_view}"
+    );
+    assert!(
+        !chat_only_view.contains("Restore code only"),
+        "screen:\n{chat_only_view}"
+    );
+
+    assert!(matches!(
+        chat.handle_key(KeyCode::Enter.into(), &core),
+        KeyAction::ApplyRewind {
+            ref checkpoint_id,
+            mode: RewindMode::ChatOnly,
+        } if checkpoint_id == "turn-1"
+    ));
+
+    // Reopen and pick CodeOnly on step-1 via Down/k/Down/Enter.
+    chat.open_rewind(vec![RewindEntry {
+        id: "step-1".into(),
+        kind: CheckpointKind::Step,
+        label: "apply_patch: app.txt".into(),
+        created_at: now,
+        diff: Some(DiffSummary {
+            added: 1,
+            modified: 0,
+            deleted: 0,
+        }),
+    }]);
+    chat.handle_key(KeyCode::Enter.into(), &core);
+    chat.handle_key(KeyCode::Down.into(), &core);
+    chat.handle_key(KeyCode::Down.into(), &core);
+    chat.handle_key(KeyCode::Char('k').into(), &core);
+    assert!(matches!(
+        chat.handle_key(KeyCode::Enter.into(), &core),
+        KeyAction::ApplyRewind {
+            ref checkpoint_id,
+            mode: RewindMode::CodeOnly,
+        } if checkpoint_id == "step-1"
+    ));
+
+    chat.open_rewind(Vec::new());
+    let empty_view = render_text(&mut chat, 80, 14);
+    assert!(
+        empty_view.contains("No checkpoints"),
+        "screen:\n{empty_view}"
+    );
+    chat.handle_key(KeyCode::Enter.into(), &core);
+    assert!(!render_text(&mut chat, 80, 14).contains("No checkpoints"));
+
+    // Overlay gates completion/submit and clears prior overlays & errors.
+    chat.view.paste("/re");
+    chat.open_sessions(Vec::new(), "none".into());
+    chat.open_rewind(Vec::new());
+    let stacked = render_text(&mut chat, 80, 14);
+    assert!(stacked.contains("No checkpoints"), "screen:\n{stacked}");
+    assert!(!stacked.contains("No sessions"), "screen:\n{stacked}");
+    assert!(!stacked.contains("▸ /rewind"), "screen:\n{stacked}");
+    assert!(chat.pending_submit_prompt(KeyCode::Enter.into()).is_none());
+    chat.handle_key(KeyCode::Escape.into(), &core);
+    chat.show_error("boom rewind".into());
+    assert!(render_text(&mut chat, 80, 14).contains("boom rewind"));
+}
+
+#[test]
+fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn_prompts() {
+    let ws = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(ws.path().join("app.txt"), "v1\n").unwrap();
+
+    let store = SessionStore::new(home.path().join("sessions"));
+    let session = store.create(ws.path(), "test-model");
+    let agents = AgentsTracker::new(
+        ws.path().to_path_buf(),
+        AgentsDirs {
+            jarvix_home: None,
+            agents_home: None,
+        },
+    );
+    let skills = SkillsTracker::new(
+        ws.path().to_path_buf(),
+        SkillsDirs {
+            jarvix_home: None,
+            agents_home: None,
+        },
+    );
+    let models = ModelManager::load(
+        ws.path(),
+        ConfigPaths {
+            jarvix_home: Some(home.path().to_path_buf()),
+            models_dev_url: Some("http://127.0.0.1:1/unused".into()),
+        },
+    );
+    let checkpoints =
+        CheckpointManager::with_roots(ws.path().to_path_buf(), home.path().join("checkpoints"));
+    let mut runtime = SessionRuntime::new(
+        store,
+        ws.path().to_path_buf(),
+        session,
+        agents,
+        skills,
+        models,
+        checkpoints,
+        Vec::new(),
+    );
+    let core = Core::new(PendingAdapter);
+    let mut chat = Chat::new("test-model".into());
+
+    // Turn 1 starts at v1.
+    runtime.prepare_turn(&core, "rewrite app to v2").unwrap();
+    let turn1_id = runtime.session.checkpoints()[0].id.clone();
+
+    // Simulate Step 1 modifying app.txt -> v2 and committing Step 1 messages.
+    std::fs::write(ws.path().join("app.txt"), "v2\n").unwrap();
+    let step1_msgs = vec![
+        Message::User(UserMessage::text("rewrite app to v2")),
+        Message::Assistant(AssistantMessage {
+            content: vec![AssistantContent::ToolCall(ToolCallContent {
+                call_id: "c1".into(),
+                name: "apply_patch".into(),
+                arguments: json!({}),
+            })],
+        }),
+        Message::ToolResult(ToolResultMessage::text("c1", "apply_patch", "ok", false)),
+    ];
+    core.replace_history(step1_msgs.clone()).unwrap();
+    runtime.observe_turn_event(
+        &core,
+        &jarvix_core::TurnEventKind::StepCompleted {
+            summary: "apply_patch: app.txt".into(),
+            history_len: step1_msgs.len(),
+        },
+    );
+    let step1_id = runtime.session.checkpoints()[1].id.clone();
+
+    // Simulate final assistant reply and disk change to v3.
+    std::fs::write(ws.path().join("app.txt"), "v3\n").unwrap();
+    let mut full_msgs = step1_msgs.clone();
+    full_msgs.push(Message::Assistant(AssistantMessage {
+        content: vec![AssistantContent::Text(TextContent {
+            text: "finished v3".into(),
+        })],
+    }));
+    core.replace_history(full_msgs).unwrap();
+    runtime.observe_turn_event(
+        &core,
+        &jarvix_core::TurnEventKind::Exited(jarvix_core::TurnExitReason::Completed),
+    );
+
+    // 1. CodeOnly to step1: restores disk to v2, keeps chat, records backup, injects system prompt.
+    let cp_count_before_code_only = runtime.session.checkpoints().len();
+    runtime.apply_rewind(&mut chat, &core, &step1_id, RewindMode::CodeOnly);
+    assert_eq!(
+        std::fs::read_to_string(ws.path().join("app.txt")).unwrap(),
+        "v2\n"
+    );
+    assert_eq!(
+        runtime.session.checkpoints().len(),
+        cp_count_before_code_only + 1
+    );
+    assert_eq!(
+        runtime.session.checkpoints().last().unwrap().kind,
+        CheckpointKind::Backup
+    );
+    assert!(matches!(
+        core.history().last(),
+        Some(Message::System(sys)) if sys.text.contains("Workspace files were restored")
+    ));
+
+    // 2. ChatOnly to turn1: keeps disk at v2, rewinds chat to [] + system prompt, NO backup created, prefills Turn prompt.
+    let cp_count_before_chat_only = runtime.session.checkpoints().len();
+    runtime.apply_rewind(&mut chat, &core, &turn1_id, RewindMode::ChatOnly);
+    assert_eq!(
+        std::fs::read_to_string(ws.path().join("app.txt")).unwrap(),
+        "v2\n"
+    );
+    assert_eq!(
+        runtime.session.checkpoints().len(),
+        cp_count_before_chat_only
+    );
+    assert_eq!(core.history().len(), 1);
+    assert!(matches!(
+        core.history().last(),
+        Some(Message::System(sys)) if sys.text.contains("Conversation history was rewound")
+    ));
+    assert_eq!(
+        chat.pending_submit_prompt(KeyCode::Enter.into()).as_deref(),
+        Some("rewrite app to v2")
+    );
+
+    // 3. ChatAndCode to step1: restores disk & exact Step 1 chat, NO divergence system prompt, NO Turn prompt prefill.
+    std::fs::write(ws.path().join("app.txt"), "v3\n").unwrap();
+    runtime.open_rewind(&mut chat, &core);
+    runtime.apply_rewind(&mut chat, &core, &step1_id, RewindMode::ChatAndCode);
+    assert_eq!(
+        std::fs::read_to_string(ws.path().join("app.txt")).unwrap(),
+        "v2\n"
+    );
+    assert_eq!(core.history(), step1_msgs);
+    assert!(
+        !core
+            .history()
+            .iter()
+            .any(|m| matches!(m, Message::System(s) if s.text.contains("rewound") || s.text.contains("restored")))
+    );
+
+    // 4. Cancelled turn must not mark the turn completed in shadow git.
+    runtime.prepare_turn(&core, "cancelled turn").unwrap();
+    let cancelled_turn_seq = runtime.session.checkpoints().last().unwrap().turn_seq;
+    runtime.observe_turn_event(
+        &core,
+        &jarvix_core::TurnEventKind::Exited(jarvix_core::TurnExitReason::Cancelled),
+    );
+    let shadow_dir = home.path().join("checkpoints").join(format!(
+        "{}.git",
+        crate::checkpoint::workspace_hash(ws.path())
+    ));
+    let done_ref = shadow_dir
+        .join("refs")
+        .join("checkpoint-done")
+        .join(runtime.session.id())
+        .join(format!("t{cancelled_turn_seq}"));
+    assert!(
+        !done_ref.exists(),
+        "cancelled turn must not create done ref"
     );
 }

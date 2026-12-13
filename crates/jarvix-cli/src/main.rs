@@ -1,5 +1,6 @@
 mod agents;
 mod apply_patch;
+mod checkpoint;
 mod config;
 mod models;
 mod session;
@@ -30,6 +31,7 @@ use tracing_subscriber::EnvFilter;
 use crate::{
     agents::{AgentsDirs, AgentsTracker},
     apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
+    checkpoint::CheckpointManager,
     config::ConfigPaths,
     models::ModelManager,
     session::SessionStore,
@@ -138,19 +140,21 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
                 .with_tools(shell.tools())
                 .with_tool(ApplyPatchTool::from_current_dir())
                 .with_history(history.clone());
+            let checkpoints = CheckpointManager::for_workspace(&cwd);
             tui::run(
                 &core,
                 model,
                 reasoning_effort,
-                SessionRuntime {
+                SessionRuntime::new(
                     store,
                     cwd,
                     session,
                     agents,
                     skills,
                     models,
-                    initial_history: history,
-                },
+                    checkpoints,
+                    history,
+                ),
             )
             .await?;
             Ok(TurnExitReason::Completed)
@@ -182,19 +186,21 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
                 }
                 return Ok(exit);
             }
+            let checkpoints = CheckpointManager::for_workspace(&cwd);
             tui::run(
                 &core,
                 model,
                 reasoning_effort,
-                SessionRuntime {
+                SessionRuntime::new(
                     store,
                     cwd,
                     session,
                     agents,
                     skills,
                     models,
-                    initial_history: Vec::new(),
-                },
+                    checkpoints,
+                    Vec::new(),
+                ),
             )
             .await?;
             Ok(TurnExitReason::Completed)
@@ -290,7 +296,10 @@ async fn run_prompt_with_io(
                     answer.write(&format!("[{summary}]\n"))?;
                 }
                 TurnEventKind::Exited(reason) => break reason,
-                TurnEventKind::Started | TurnEventKind::Usage(_) | TurnEventKind::Compacted(_) => {}
+                TurnEventKind::Started
+                | TurnEventKind::StepCompleted { .. }
+                | TurnEventKind::Usage(_)
+                | TurnEventKind::Compacted(_) => {}
             },
             Ok(_) => {}
             Err(RecvError::Lagged(_)) => return Err("core event stream lagged".into()),
