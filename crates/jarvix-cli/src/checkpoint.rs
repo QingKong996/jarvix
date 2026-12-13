@@ -508,14 +508,15 @@ impl CheckpointManager {
             batch.push('\n');
             count += 1;
         }
-        if count > 0 {
-            self.run_git(
-                shadow_dir,
-                &["update-ref", "--stdin"],
-                Some(batch.as_bytes()),
-                GIT_CAPTURE_TIMEOUT,
-            )?;
+        if count == 0 {
+            return Ok(0);
         }
+        self.run_git(
+            shadow_dir,
+            &["update-ref", "--stdin"],
+            Some(batch.as_bytes()),
+            GIT_CAPTURE_TIMEOUT,
+        )?;
         Ok(count)
     }
 

@@ -5,7 +5,7 @@ use std::{
 };
 
 use chrono::Utc;
-use jarvix_core::{Core, Message, UserMessage};
+use jarvix_core::{Core, Message, TurnEventKind, UserMessage};
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, style::Color};
 use termina::event::{KeyCode, KeyEvent, Modifiers};
 
@@ -20,7 +20,7 @@ use super::{
 use crate::{
     agents::{AgentsDirs, AgentsTracker},
     checkpoint::CheckpointManager,
-    config::ConfigPaths,
+    config::{ConfigPaths, ModelConfig},
     models::ModelManager,
     session::{ArchivedSessionSummary, SessionStore, SessionSummary},
     skills::{SkillsDirs, SkillsTracker},
@@ -353,12 +353,15 @@ fn archive_picker_slash_completion_visible_buttons_and_delete_confirm() {
         KeyAction::RestoreSession(ref got) if got == &id_new
     ));
 
-    // Down resets action to [Restore & Open]; 'r' restores in place.
+    // Down resets action to [Restore & Open]; clamping at last row, Up, and Escape all work.
     chat.handle_key(KeyCode::Down.into(), &core);
+    assert_eq!(chat.view.archive.as_ref().unwrap().selected, 1);
     assert_eq!(
         chat.view.archive.as_ref().unwrap().action,
         ArchiveActionButton::RestoreAndOpen
     );
+    chat.handle_key(KeyCode::Down.into(), &core);
+    assert_eq!(chat.view.archive.as_ref().unwrap().selected, 1);
     assert!(matches!(
         chat.handle_key(KeyCode::Char('r').into(), &core),
         KeyAction::RestoreSession(ref got) if got == &id_old
@@ -388,6 +391,24 @@ fn archive_picker_slash_completion_visible_buttons_and_delete_confirm() {
         chat.handle_key(KeyCode::Char('y').into(), &core),
         KeyAction::DeleteArchivedSession(ref got) if got == &id_old
     ));
+
+    chat.handle_key(KeyCode::Up.into(), &core);
+    assert_eq!(chat.view.archive.as_ref().unwrap().selected, 0);
+    chat.handle_key(KeyCode::Down.into(), &core);
+    assert_eq!(chat.view.archive.as_ref().unwrap().selected, 1);
+    chat.refresh_archive(
+        vec![ArchivedSessionSummary {
+            id: id_new.clone(),
+            archived_at: now,
+            updated_at: now,
+            turns: 2,
+            preview: "newer archive".into(),
+        }],
+        Some("Trimmed".into()),
+    );
+    assert_eq!(chat.view.archive.as_ref().unwrap().selected, 0);
+    chat.handle_key(KeyCode::Escape.into(), &core);
+    assert!(chat.view.archive.is_none());
 }
 
 #[test]
@@ -450,10 +471,16 @@ fn runtime_archive_restore_and_delete_manage_active_reset_checkpoints_and_busy_g
     assert!(store.open(&s1_id).is_ok());
     chat.fail_compaction("done".into());
 
-    // Archive active session s1: resets to fresh empty session and preserves checkpoint refs.
+    // Archive active session s1: resets UI/history to empty session and clamps selection.
+    chat.set_context_tokens(5_000);
     runtime.open_sessions(&mut chat, &core);
+    chat.handle_key(KeyCode::Down.into(), &core);
+    assert_eq!(chat.view.sessions.as_ref().unwrap().selected, 1);
     runtime.archive_session(&mut chat, &core, &s1_id);
     assert!(core.history().is_empty());
+    assert!(chat.view.exchanges.is_empty());
+    assert_eq!(chat.view.context_tokens, 0);
+    assert_eq!(chat.view.sessions.as_ref().unwrap().selected, 0);
     assert_ne!(runtime.session.id(), s1_id);
     assert_eq!(store.list_for_workspace(ws.path()).unwrap().len(), 1);
     assert_eq!(
@@ -469,6 +496,25 @@ fn runtime_archive_restore_and_delete_manage_active_reset_checkpoints_and_busy_g
             .as_deref()
             .is_some_and(|n| n.contains("Archived"))
     );
+
+    // Restore in place moves s1 back to active sessions and refreshes /archive.
+    runtime.open_archive(&mut chat);
+    runtime.restore_session(&mut chat, &s1_id);
+    assert!(chat.view.archive.as_ref().unwrap().entries.is_empty());
+    assert!(
+        chat.view
+            .archive
+            .as_ref()
+            .unwrap()
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("Restored"))
+    );
+    assert_eq!(store.list_for_workspace(ws.path()).unwrap().len(), 2);
+
+    // Re-archive s1 so busy/idle Restore & Open paths are exercised next.
+    runtime.open_sessions(&mut chat, &core);
+    runtime.archive_session(&mut chat, &core, &s1_id);
 
     // Restore & Open while busy refuses without moving s1 out of archive.
     chat.begin_compaction();
@@ -523,10 +569,16 @@ fn runtime_archive_restore_and_delete_manage_active_reset_checkpoints_and_busy_g
         0
     );
 
+    // Resuming the already-active session closes /sessions immediately.
+    runtime.open_sessions(&mut chat, &core);
+    runtime.resume_session(&mut chat, &core, &s1_id);
+    assert!(chat.view.sessions.is_none());
+
     // Permanently delete active session s1: clears file, cleans checkpoint refs, resets session.
     runtime.open_sessions(&mut chat, &core);
     runtime.delete_session(&mut chat, &core, &s1_id);
     assert!(core.history().is_empty());
+    assert!(chat.view.exchanges.is_empty());
     assert_ne!(runtime.session.id(), s1_id);
     assert!(store.list_for_workspace(ws.path()).unwrap().is_empty());
     assert_eq!(
@@ -537,4 +589,100 @@ fn runtime_archive_restore_and_delete_manage_active_reset_checkpoints_and_busy_g
             .unwrap(),
         0
     );
+}
+
+#[test]
+fn runtime_tool_finished_syncs_agents_and_save_model_detail_updates_active_only_when_matching() {
+    let home = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let cp_root = tempfile::tempdir().unwrap();
+    fs::write(ws.path().join("AGENTS.md"), "rule v1\n").unwrap();
+    fs::write(
+        home.path().join("config.toml"),
+        "[providers.mock]\nname = \"Mock\"\nbase_url = \"http://127.0.0.1:1/v1\"\napi_key = \"k\"\n[providers.mock.models.m1]\nname = \"Model One\"\n[providers.mock.models.m2]\nname = \"Model Two\"\n",
+    )
+    .unwrap();
+
+    let store = SessionStore::new(home.path().join("sessions"), home.path().join("archive"));
+    let session = store.create(ws.path(), "mock::m1");
+    let mut agents = AgentsTracker::new(ws.path().to_path_buf(), AgentsDirs::default());
+    let core = Core::new(PendingAdapter);
+    agents.sync_changes(&core);
+    let models = ModelManager::load(
+        ws.path(),
+        ConfigPaths {
+            jarvix_home: Some(home.path().to_path_buf()),
+            models_dev_url: Some("http://127.0.0.1:1/unused".into()),
+        },
+    );
+    let checkpoints = Arc::new(Mutex::new(CheckpointManager::with_roots(
+        ws.path().to_path_buf(),
+        cp_root.path().to_path_buf(),
+    )));
+    let mut runtime = SessionRuntime::new(
+        store,
+        ws.path().to_path_buf(),
+        session,
+        agents,
+        SkillsTracker::new(ws.path().to_path_buf(), SkillsDirs::default()),
+        models,
+        checkpoints,
+        Vec::new(),
+    );
+    let mut chat = Chat::new("mock::m1".into());
+    chat.set_model_label("Model One".into());
+
+    fs::write(ws.path().join("AGENTS.md"), "rule v2\n").unwrap();
+    runtime.observe_turn_event(
+        &core,
+        &TurnEventKind::ToolCallFinished {
+            call_id: "c1".into(),
+            summary: "ok".into(),
+            is_error: false,
+        },
+    );
+    assert!(
+        core.history()
+            .iter()
+            .any(|msg| matches!(msg, Message::System(s) if s.text.contains("rule v2")))
+    );
+
+    runtime.save_model_detail(
+        &mut chat,
+        "mock",
+        Some("m2"),
+        "m2",
+        ModelConfig {
+            name: Some("Model Two Updated".into()),
+            ..ModelConfig::default()
+        },
+    );
+    assert_eq!(chat.active_model(), "mock::m1");
+    assert_eq!(chat.active_model_label(), "Model One");
+
+    runtime.save_model_detail(
+        &mut chat,
+        "mock",
+        Some("m1"),
+        "m1",
+        ModelConfig {
+            name: Some("Model One Edited".into()),
+            ..ModelConfig::default()
+        },
+    );
+    assert_eq!(chat.active_model(), "mock::m1");
+    assert_eq!(chat.active_model_label(), "Model One Edited");
+
+    runtime.save_model_detail(
+        &mut chat,
+        "mock",
+        Some("m1"),
+        "m1-renamed",
+        ModelConfig {
+            name: Some("Model One Renamed".into()),
+            ..ModelConfig::default()
+        },
+    );
+    assert_eq!(chat.active_model(), "mock::m1-renamed");
+    assert_eq!(chat.active_model_label(), "Model One Renamed");
 }

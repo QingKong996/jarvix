@@ -579,6 +579,14 @@ fn archive_restore_ordering_and_delete_preserve_history_and_reject_direct_open()
         Err(SessionError::NotFound(_))
     ));
     assert!(matches!(
+        store.delete_active("foo..bar"),
+        Err(SessionError::NotFound(_))
+    ));
+    assert!(matches!(
+        store.delete_active("sub\\escape"),
+        Err(SessionError::NotFound(_))
+    ));
+    assert!(matches!(
         store.archive("missing"),
         Err(SessionError::NotFound(_))
     ));
@@ -586,6 +594,20 @@ fn archive_restore_ordering_and_delete_preserve_history_and_reject_direct_open()
         store.restore("missing"),
         Err(SessionError::NotFound(_))
     ));
+
+    let mut compacted_first = store.create(ws_a.path(), "mock::m1");
+    compacted_first
+        .record_compaction(
+            CompactionKind::Summary,
+            &[Message::User(UserMessage::text("preview from compaction"))],
+        )
+        .unwrap();
+    let active_after = store.list_for_workspace(ws_a.path()).unwrap();
+    assert!(
+        active_after
+            .iter()
+            .any(|s| s.id == compacted_first.id() && s.preview == "preview from compaction")
+    );
 }
 
 #[test]

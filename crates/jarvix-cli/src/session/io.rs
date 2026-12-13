@@ -216,18 +216,11 @@ pub(super) fn summarize(
 }
 
 fn first_line_preview(user: &jarvix_core::UserMessage) -> String {
-    let mut text = String::new();
-    for part in &user.content {
-        match part {
-            UserContent::Text(content) => {
-                if !text.is_empty() && !content.text.is_empty() {
-                    text.push(' ');
-                }
-                text.push_str(&content.text);
-            }
-        }
-    }
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    user.content
+        .iter()
+        .flat_map(|UserContent::Text(content)| content.text.split_whitespace())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub(super) fn display_path(path: &Path) -> String {
