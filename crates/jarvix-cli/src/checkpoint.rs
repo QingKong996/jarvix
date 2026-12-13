@@ -23,9 +23,8 @@ use self::{
     },
     git::{
         base_git_command, calibrate_baseline_bytes, clean_path, default_checkpoints_dir,
-        dir_size_bytes, find_project_root, is_dangerous_root, next_global_turn_ordinal,
-        parse_diff_tree_z, read_or_init_baseline_bytes, remove_workspace_file,
-        run_command_with_timeout,
+        dir_size_bytes, is_dangerous_root, next_global_turn_ordinal, parse_diff_tree_z,
+        read_or_init_baseline_bytes, remove_workspace_file, run_command_with_timeout,
     },
 };
 
@@ -140,14 +139,14 @@ pub(crate) struct CheckpointManager {
 
 impl CheckpointManager {
     pub(crate) fn for_workspace(cwd: &Path) -> Self {
-        let project_root = find_project_root(cwd);
+        let workspace_root = clean_path(cwd);
         let home = env::home_dir();
-        if is_dangerous_root(&project_root, home.as_deref()) {
-            return Self::disabled(project_root);
+        if is_dangerous_root(&workspace_root, home.as_deref()) {
+            return Self::disabled(workspace_root);
         }
         match default_checkpoints_dir(home.as_deref()) {
-            Some(root) => Self::with_roots(project_root, root),
-            None => Self::disabled(project_root),
+            Some(root) => Self::with_roots(workspace_root, root),
+            None => Self::disabled(workspace_root),
         }
     }
 

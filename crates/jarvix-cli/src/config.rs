@@ -399,42 +399,15 @@ fn write_config_file(path: &Path, config: &AppConfig) -> Result<(), String> {
 }
 
 fn find_project_config_files(cwd: &Path, global_path: Option<&Path>) -> Vec<PathBuf> {
-    let root = find_project_root(cwd);
-    let mut ancestors = Vec::new();
-    let mut cursor = cwd;
-    loop {
-        ancestors.push(cursor.to_path_buf());
-        if cursor == root {
-            break;
-        }
-        let Some(parent) = cursor.parent() else {
-            break;
-        };
-        cursor = parent;
+    let candidate = cwd.join(JARVIX_DIR).join(CONFIG_FILE);
+    if !candidate.is_file() {
+        return Vec::new();
     }
-    ancestors.reverse();
     let global_canon = global_path.and_then(|path| fs::canonicalize(path).ok());
-    let mut out = Vec::new();
-    for dir in ancestors {
-        let candidate = dir.join(JARVIX_DIR).join(CONFIG_FILE);
-        if !candidate.is_file() {
-            continue;
-        }
-        if let Some(global) = &global_canon
-            && fs::canonicalize(&candidate).ok().as_ref() == Some(global)
-        {
-            continue;
-        }
-        out.push(candidate);
+    if let Some(global) = &global_canon
+        && fs::canonicalize(&candidate).ok().as_ref() == Some(global)
+    {
+        return Vec::new();
     }
-    out
-}
-
-fn find_project_root(cwd: &Path) -> PathBuf {
-    for ancestor in cwd.ancestors() {
-        if ancestor.join(".git").exists() {
-            return ancestor.to_path_buf();
-        }
-    }
-    cwd.to_path_buf()
+    vec![candidate]
 }

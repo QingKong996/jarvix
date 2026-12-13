@@ -185,16 +185,6 @@ pub(crate) fn is_dangerous_root(root: &Path, home: Option<&Path>) -> bool {
     home.is_some_and(|dir| clean_path(dir) == cleaned)
 }
 
-pub(super) fn find_project_root(cwd: &Path) -> PathBuf {
-    let cleaned = clean_path(cwd);
-    for ancestor in cleaned.ancestors() {
-        if ancestor.join(".git").exists() {
-            return ancestor.to_path_buf();
-        }
-    }
-    cleaned
-}
-
 pub(super) fn clean_path(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }

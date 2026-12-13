@@ -95,6 +95,18 @@ fn discovers_skills_with_precedence_content_dedup_and_single_merged_injection() 
         dup_a ^ dup_b,
         "identical skill content must deduplicate: {prompt}"
     );
+
+    let sub_core = Core::new(NoopAdapter);
+    let mut sub_tracker = SkillsTracker::new(repo.path().join("child"), SkillsDirs::default());
+    sub_tracker.sync_changes(&sub_core);
+    let sub_texts = system_texts(&sub_core);
+    assert_eq!(sub_texts.len(), 1);
+    assert!(sub_texts[0].contains("name=\"lazy\""));
+    assert!(
+        !sub_texts[0].contains("name=\"proj\""),
+        "must not climb above cwd to parent .git skills: {}",
+        sub_texts[0]
+    );
 }
 
 #[test]

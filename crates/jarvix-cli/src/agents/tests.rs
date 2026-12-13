@@ -55,12 +55,12 @@ fn loads_agents_in_precedence_order_and_deduplicates_paths() {
     tracker.sync_changes(&core);
 
     let texts = system_texts(&core);
-    assert_eq!(texts.len(), 5);
+    assert_eq!(texts.len(), 3);
     assert!(texts[0].contains("global agents rule"));
     assert!(texts[1].contains("jarvix global rule"));
-    assert!(texts[2].contains("repo root rule"));
-    assert!(texts[3].contains("crates scope rule"));
-    assert!(texts[4].contains("app scope rule"));
+    assert!(texts[2].contains("app scope rule"));
+    assert!(texts.iter().all(|text| !text.contains("repo root rule")));
+    assert!(texts.iter().all(|text| !text.contains("crates scope rule")));
     assert!(
         texts
             .iter()
