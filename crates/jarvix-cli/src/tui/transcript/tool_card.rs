@@ -164,14 +164,13 @@ pub(super) fn push_tool_card<'a>(
             } else {
                 theme::body()
             };
-            let mut byte = paragraph_start;
             for segment in textwrap::wrap(paragraph, inner_width) {
-                if !segment.is_empty() {
-                    byte = segment.as_ptr() as usize - body_text.as_ptr() as usize;
-                }
-                let end = byte + segment.len();
+                let byte = if segment.is_empty() {
+                    paragraph_start
+                } else {
+                    segment.as_ptr() as usize - body_text.as_ptr() as usize
+                };
                 wrapped.push((segment, byte, style));
-                byte = end;
             }
             paragraph_start += paragraph.len() + 1;
         }

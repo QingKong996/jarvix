@@ -587,7 +587,7 @@ fn apply_patch_card_highlights_diff_colors_caps_head_and_shows_errors() {
         APPLY_PATCH_TOOL,
         &json!({ "input": "invalid patch" }),
     );
-    fallback_card.output = "fallback_body\n".into();
+    fallback_card.output = "\nfirst_long_segment_value_alpha second_wrapped_token\n".into();
 
     chat.view.exchanges.push(Exchange {
         prompt: "Apply patches".into(),
@@ -663,6 +663,32 @@ fn apply_patch_card_highlights_diff_colors_caps_head_and_shows_errors() {
 
     assert!(screen.contains("Failed to find expected lines"));
     assert!(!screen.contains("+should_not_show"));
-    assert!(screen.contains("fallback_body"));
     assert!(!screen.contains("0 lines omitted"), "screen:\n{screen}");
+
+    let mut narrow_term = Terminal::new(TestBackend::new(36, 64)).unwrap();
+    narrow_term
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    let narrow_buf = narrow_term.backend().buffer();
+    let wrapped_row = find_row(narrow_buf, "second_wrapped_token").unwrap();
+    let w_start = (narrow_buf.area.left()..narrow_buf.area.right())
+        .find(|&x| narrow_buf[(x, wrapped_row)].symbol() == "s")
+        .unwrap();
+    let w_end = w_start + "second_wrapped_token".len() as u16 - 1;
+    for (kind, column) in [
+        (MouseEventKind::Down(MouseButton::Left), w_start),
+        (MouseEventKind::Drag(MouseButton::Left), w_end),
+        (MouseEventKind::Up(MouseButton::Left), w_end),
+    ] {
+        assert!(chat.view.handle_mouse(MouseEvent {
+            kind,
+            column,
+            row: wrapped_row,
+            modifiers: Modifiers::NONE,
+        }));
+    }
+    assert!(matches!(
+        chat.handle_key(KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL), &core),
+        KeyAction::Copy(text) if text == "second_wrapped_token"
+    ));
 }
