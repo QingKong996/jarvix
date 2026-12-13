@@ -180,6 +180,9 @@ async fn event_loop(
                             KeyAction::Copy(text) => {
                                 chat.view.show_copy_result(copy_text(&mut clipboard, text).is_ok());
                             }
+                            KeyAction::NewSession => {
+                                runtime.new_session(chat, core);
+                            }
                             KeyAction::Compact(focus) => {
                                 if let Some(rx) = runtime.start_compact(chat, core, focus) {
                                     spawn_compact_forwarder(&async_tx, rx);

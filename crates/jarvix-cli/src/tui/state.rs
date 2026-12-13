@@ -60,6 +60,7 @@ pub(crate) enum KeyAction {
     Continue,
     Quit,
     Copy(String),
+    NewSession,
     Compact(Option<String>),
     OpenSessions,
     ResumeSession(String),
