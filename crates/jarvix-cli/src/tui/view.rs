@@ -1,6 +1,7 @@
 mod model_form;
 mod model_popup;
 mod provider;
+mod rewind;
 
 use std::time::Duration;
 
@@ -51,6 +52,9 @@ pub(crate) fn render(frame: &mut Frame, chat: &mut Chat, dt: Duration) {
     if let Some(picker) = &chat.view.providers {
         chat.view.transcript.clear_area();
         provider::render(frame, inner, picker);
+    } else if let Some(picker) = &chat.view.rewind {
+        chat.view.transcript.clear_area();
+        rewind::render(frame, inner, picker);
     } else if chat.view.skills.is_some() {
         render_skills_picker(frame, inner, &mut chat.view, dt);
     } else if chat.view.sessions.is_some() {

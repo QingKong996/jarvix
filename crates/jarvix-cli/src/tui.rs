@@ -1,5 +1,6 @@
 mod composer;
 mod motion;
+mod runtime;
 pub(crate) mod state;
 mod theme;
 mod transcript;
@@ -12,6 +13,7 @@ use std::{
     future::pending,
     io::{self, IsTerminal, Write},
     path::PathBuf,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -32,9 +34,10 @@ use tokio::{
 };
 use tracing::warn;
 
-use self::state::{Chat, KeyAction};
+use self::state::{Chat, KeyAction, RewindMode};
 use crate::{
     agents::AgentsTracker,
+    checkpoint::CheckpointManager,
     config::ModelConfig,
     models::{
         CatalogRefreshJob, ModelManager, ProviderDraft, ProviderSyncJob, catalog::ModelsCatalog,
@@ -50,7 +53,9 @@ pub(crate) struct SessionRuntime {
     pub(crate) agents: AgentsTracker,
     pub(crate) skills: SkillsTracker,
     pub(crate) models: ModelManager,
+    pub(crate) checkpoints: Arc<Mutex<CheckpointManager>>,
     pub(crate) initial_history: Vec<Message>,
+    active_turn_seq: Option<u64>,
 }
 
 enum AsyncModelEvent {
@@ -63,10 +68,45 @@ enum AsyncModelEvent {
 }
 
 impl SessionRuntime {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        store: SessionStore,
+        cwd: PathBuf,
+        session: Session,
+        agents: AgentsTracker,
+        skills: SkillsTracker,
+        models: ModelManager,
+        checkpoints: Arc<Mutex<CheckpointManager>>,
+        initial_history: Vec<Message>,
+    ) -> Self {
+        runtime::sync_last_tree_hash(&session, &checkpoints, false);
+        Self {
+            store,
+            cwd,
+            session,
+            agents,
+            skills,
+            models,
+            checkpoints,
+            initial_history,
+            active_turn_seq: None,
+        }
+    }
+
     pub(crate) fn prepare_turn(&mut self, core: &Core, prompt: &str) -> Result<(), String> {
         self.agents.sync_changes(core);
         self.skills.sync_changes(core);
-        self.skills.inject_prompt_invocations(core, prompt)
+        self.skills.inject_prompt_invocations(core, prompt)?;
+        self.sync(core);
+        let turn_seq = {
+            let mut guard = self
+                .checkpoints
+                .lock()
+                .expect("checkpoint manager lock poisoned");
+            runtime::capture_turn_checkpoint(&mut self.session, &mut guard, core, prompt)
+        };
+        self.active_turn_seq = Some(turn_seq);
+        Ok(())
     }
 
     pub(crate) fn observe_turn_event(&mut self, core: &Core, kind: &TurnEventKind) {
@@ -81,10 +121,73 @@ impl SessionRuntime {
                 self.agents.sync_changes(core);
                 self.skills.sync_changes(core);
             }
+            TurnEventKind::StepCompleted {
+                summary,
+                history_len,
+                snapshot,
+            } => {
+                if let Some(turn_seq) = self.active_turn_seq {
+                    runtime::record_step_checkpoint(
+                        &mut self.session,
+                        core,
+                        turn_seq,
+                        summary,
+                        *history_len,
+                        snapshot.as_deref(),
+                    );
+                }
+            }
             TurnEventKind::Compacted(outcome) => self.session.mark_compacted(outcome.kind),
-            TurnEventKind::Exited(_) => self.sync(core),
+            TurnEventKind::Exited(reason) => {
+                self.sync(core);
+                if let Some(turn_seq) = self.active_turn_seq.take() {
+                    runtime::finish_turn_checkpoint(
+                        &self.session,
+                        &self.checkpoints,
+                        turn_seq,
+                        reason,
+                    );
+                }
+            }
             _ => {}
         }
+    }
+
+    pub(crate) fn open_rewind(&mut self, chat: &mut Chat, core: &Core) {
+        self.sync(core);
+        let entries = {
+            let guard = self
+                .checkpoints
+                .lock()
+                .expect("checkpoint manager lock poisoned");
+            runtime::build_rewind_entries(&self.session, &guard)
+        };
+        chat.open_rewind(entries);
+    }
+
+    pub(crate) fn apply_rewind(
+        &mut self,
+        chat: &mut Chat,
+        core: &Core,
+        checkpoint_id: &str,
+        mode: RewindMode,
+    ) {
+        self.sync(core);
+        let mut guard = self
+            .checkpoints
+            .lock()
+            .expect("checkpoint manager lock poisoned");
+        runtime::execute_rewind(
+            &self.cwd,
+            &mut self.session,
+            &mut guard,
+            &mut self.agents,
+            &mut self.skills,
+            chat,
+            core,
+            checkpoint_id,
+            mode,
+        );
     }
 
     pub(crate) fn sync(&mut self, core: &Core) {
@@ -362,6 +465,8 @@ impl SessionRuntime {
                         &history,
                     );
                     self.session = session;
+                    self.active_turn_seq = None;
+                    runtime::sync_last_tree_hash(&self.session, &self.checkpoints, true);
                     let label = self.models.model_display_name(&model);
                     let compaction = self.models.compaction_config(&model);
                     chat.load_session(model, &history);
@@ -522,6 +627,15 @@ async fn event_loop(
                             KeyAction::ResumeSession(id) => {
                                 runtime.resume_session(chat, core, &id);
                             }
+                            KeyAction::OpenRewind => {
+                                runtime.open_rewind(chat, core);
+                            }
+                            KeyAction::ApplyRewind {
+                                checkpoint_id,
+                                mode,
+                            } => {
+                                runtime.apply_rewind(chat, core, &checkpoint_id, mode);
+                            }
                             KeyAction::OpenSkills => {
                                 runtime.open_skills(chat);
                             }
@@ -612,6 +726,7 @@ async fn event_loop(
                             kind,
                             TurnEventKind::ToolCallStarted { .. }
                                 | TurnEventKind::ToolCallFinished { .. }
+                                | TurnEventKind::StepCompleted { .. }
                                 | TurnEventKind::Exited(_)
                         ) {
                             runtime.sync_chat_skills(chat);

@@ -15,6 +15,8 @@ use thiserror::Error;
 use tracing::warn;
 use uuid::Uuid;
 
+use crate::checkpoint::CheckpointKind;
+
 const SESSION_VERSION: u32 = 1;
 const SESSIONS_SUBDIR: &str = "sessions";
 const JARVIX_DIR: &str = ".jarvix";
@@ -26,6 +28,32 @@ enum CompactionTag {
     Compaction,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CheckpointTag {
+    Checkpoint,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RewindTag {
+    Rewind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SessionCheckpoint {
+    pub(crate) id: String,
+    pub(crate) kind: CheckpointKind,
+    pub(crate) turn_seq: u64,
+    pub(crate) history_len: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tree_hash: Option<String>,
+    pub(crate) label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) prompt: Option<String>,
+    pub(crate) created_at: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct CompactionRecord {
     role: CompactionTag,
@@ -34,9 +62,24 @@ struct CompactionRecord {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+struct CheckpointRecord {
+    role: CheckpointTag,
+    #[serde(flatten)]
+    checkpoint: SessionCheckpoint,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct RewindRecord {
+    role: RewindTag,
+    messages: Vec<Message>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 enum SessionRecord {
     Compaction(CompactionRecord),
+    Checkpoint(CheckpointRecord),
+    Rewind(RewindRecord),
     Message(Message),
 }
 
@@ -90,6 +133,8 @@ pub(crate) struct Session {
     header_written: bool,
     persisted_len: usize,
     pending_compaction: Option<CompactionKind>,
+    checkpoints: Vec<SessionCheckpoint>,
+    pending_checkpoints: Vec<SessionCheckpoint>,
 }
 
 impl SessionStore {
@@ -123,6 +168,8 @@ impl SessionStore {
             header_written: false,
             persisted_len: 0,
             pending_compaction: None,
+            checkpoints: Vec::new(),
+            pending_checkpoints: Vec::new(),
         }
     }
 
@@ -226,6 +273,84 @@ impl Session {
         &self.meta.model
     }
 
+    pub(crate) fn checkpoints(&self) -> &[SessionCheckpoint] {
+        &self.checkpoints
+    }
+
+    pub(crate) fn next_turn_seq(&self) -> u64 {
+        self.checkpoints
+            .iter()
+            .map(|cp| cp.turn_seq)
+            .max()
+            .unwrap_or(0)
+            + 1
+    }
+
+    pub(crate) fn record_checkpoint(
+        &mut self,
+        checkpoint: SessionCheckpoint,
+    ) -> Result<(), SessionError> {
+        self.checkpoints.push(checkpoint.clone());
+        if !self.header_written {
+            self.pending_checkpoints.push(checkpoint);
+            return Ok(());
+        }
+        let record = CheckpointRecord {
+            role: CheckpointTag::Checkpoint,
+            checkpoint,
+        };
+        let mut line = serde_json::to_string(&record)?;
+        line.push('\n');
+        self.append_raw(&line)
+    }
+
+    pub(crate) fn record_rewind(&mut self, history: &[Message]) -> Result<(), SessionError> {
+        let mut buffer = String::new();
+        if !self.header_written {
+            buffer.push_str(&serde_json::to_string(&self.meta)?);
+            buffer.push('\n');
+        }
+        for checkpoint in self.pending_checkpoints.drain(..) {
+            let record = CheckpointRecord {
+                role: CheckpointTag::Checkpoint,
+                checkpoint,
+            };
+            buffer.push_str(&serde_json::to_string(&record)?);
+            buffer.push('\n');
+        }
+        let record = RewindRecord {
+            role: RewindTag::Rewind,
+            messages: history.to_vec(),
+        };
+        buffer.push_str(&serde_json::to_string(&record)?);
+        buffer.push('\n');
+        self.append_raw(&buffer)?;
+        self.header_written = true;
+        self.persisted_len = history.len();
+        self.pending_compaction = None;
+        Ok(())
+    }
+
+    pub(crate) fn history_at_checkpoint(
+        &self,
+        checkpoint_id: &str,
+        current_history: &[Message],
+    ) -> Result<Vec<Message>, SessionError> {
+        if self.header_written
+            && self.path.is_file()
+            && let Some(replayed) = replay_history_until_checkpoint(&self.path, checkpoint_id)?
+        {
+            return Ok(replayed);
+        }
+        let cp = self
+            .checkpoints
+            .iter()
+            .find(|cp| cp.id == checkpoint_id)
+            .ok_or_else(|| SessionError::NotFound(checkpoint_id.to_owned()))?;
+        let end = cp.history_len.min(current_history.len());
+        Ok(current_history[..end].to_vec())
+    }
+
     pub(crate) fn mark_compacted(&mut self, kind: CompactionKind) {
         if self.pending_compaction != Some(CompactionKind::Summary) {
             self.pending_compaction = Some(kind);
@@ -246,26 +371,35 @@ impl Session {
         {
             return Ok(());
         }
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
-        }
 
         let mut buffer = String::new();
         if !self.header_written {
             buffer.push_str(&serde_json::to_string(&self.meta)?);
             buffer.push('\n');
         }
-        for message in &history[self.persisted_len..] {
+        let split = self
+            .pending_checkpoints
+            .first()
+            .map_or(self.persisted_len, |cp| {
+                cp.history_len.clamp(self.persisted_len, history.len())
+            });
+        for message in &history[self.persisted_len..split] {
             buffer.push_str(&serde_json::to_string(message)?);
             buffer.push('\n');
         }
-
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)?;
-        file.write_all(buffer.as_bytes())?;
-        file.flush()?;
+        for checkpoint in self.pending_checkpoints.drain(..) {
+            let record = CheckpointRecord {
+                role: CheckpointTag::Checkpoint,
+                checkpoint,
+            };
+            buffer.push_str(&serde_json::to_string(&record)?);
+            buffer.push('\n');
+        }
+        for message in &history[split..] {
+            buffer.push_str(&serde_json::to_string(message)?);
+            buffer.push('\n');
+        }
+        self.append_raw(&buffer)?;
 
         self.header_written = true;
         self.persisted_len = history.len();
@@ -280,12 +414,17 @@ impl Session {
         if history.is_empty() {
             return Ok(());
         }
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
-        }
         let mut buffer = String::new();
         if !self.header_written {
             buffer.push_str(&serde_json::to_string(&self.meta)?);
+            buffer.push('\n');
+        }
+        for checkpoint in self.pending_checkpoints.drain(..) {
+            let record = CheckpointRecord {
+                role: CheckpointTag::Checkpoint,
+                checkpoint,
+            };
+            buffer.push_str(&serde_json::to_string(&record)?);
             buffer.push('\n');
         }
         let record = CompactionRecord {
@@ -295,17 +434,24 @@ impl Session {
         };
         buffer.push_str(&serde_json::to_string(&record)?);
         buffer.push('\n');
+        self.append_raw(&buffer)?;
 
+        self.header_written = true;
+        self.persisted_len = history.len();
+        self.pending_compaction = None;
+        Ok(())
+    }
+
+    fn append_raw(&self, buffer: &str) -> Result<(), SessionError> {
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)?;
+        }
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.path)?;
         file.write_all(buffer.as_bytes())?;
         file.flush()?;
-
-        self.header_written = true;
-        self.persisted_len = history.len();
-        self.pending_compaction = None;
         Ok(())
     }
 }
@@ -344,6 +490,7 @@ fn read_session_file(path: &Path) -> Result<(Session, Vec<Message>, Option<Strin
     }
 
     let mut messages = Vec::new();
+    let mut checkpoints = Vec::new();
     let mut initial_preview: Option<String> = None;
     for (index, line) in lines.enumerate() {
         let line = line?;
@@ -368,6 +515,12 @@ fn read_session_file(path: &Path) -> Result<(Session, Vec<Message>, Option<Strin
                 }
                 messages = compaction.messages;
             }
+            SessionRecord::Checkpoint(record) => {
+                checkpoints.push(record.checkpoint);
+            }
+            SessionRecord::Rewind(rewind) => {
+                messages = rewind.messages;
+            }
             SessionRecord::Message(message) => {
                 if initial_preview.is_none()
                     && let Message::User(user) = &message
@@ -388,8 +541,42 @@ fn read_session_file(path: &Path) -> Result<(Session, Vec<Message>, Option<Strin
         header_written: true,
         persisted_len: messages.len(),
         pending_compaction: None,
+        checkpoints,
+        pending_checkpoints: Vec::new(),
     };
     Ok((session, messages, initial_preview))
+}
+
+fn replay_history_until_checkpoint(
+    path: &Path,
+    checkpoint_id: &str,
+) -> Result<Option<Vec<Message>>, SessionError> {
+    let file = File::open(path)?;
+    let mut lines = BufReader::new(file).lines();
+    let _ = lines.next().transpose()?;
+    let mut messages = Vec::new();
+    for (index, line) in lines.enumerate() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let record: SessionRecord =
+            serde_json::from_str(&line).map_err(|error| SessionError::InvalidFile {
+                path: path.to_path_buf(),
+                reason: format!("invalid message at line {}: {error}", index + 2),
+            })?;
+        match record {
+            SessionRecord::Compaction(compaction) => messages = compaction.messages,
+            SessionRecord::Rewind(rewind) => messages = rewind.messages,
+            SessionRecord::Checkpoint(record) => {
+                if record.checkpoint.id == checkpoint_id {
+                    return Ok(Some(messages));
+                }
+            }
+            SessionRecord::Message(message) => messages.push(message),
+        }
+    }
+    Ok(None)
 }
 
 fn summarize(

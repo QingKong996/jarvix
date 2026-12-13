@@ -310,6 +310,11 @@ async fn runs_tool_calls_streams_output_and_keeps_completed_steps_on_failure() {
                 summary: "unknown tool: missing".into(),
                 is_error: true,
             },
+            TurnEventKind::StepCompleted {
+                summary: "ok; unknown tool: missing".into(),
+                history_len: 4,
+                snapshot: None,
+            },
             TurnEventKind::Exited(TurnExitReason::Failed("transient error".into())),
         ],
     );

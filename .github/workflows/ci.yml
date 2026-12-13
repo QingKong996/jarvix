@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   version:
@@ -37,6 +38,19 @@ jobs:
           version=$(node scripts/version.mjs --base "$PR_BASE_SHA" --title="$PR_TITLE")
           printf 'Next version: `%s`\n' "$version" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Install fast linker
+        run: |
+          sudo apt-get update -qq
+          if sudo apt-get install -y -qq mold && printf 'int main(){return 0;}\n' | cc -fuse-ld=mold -x c - -o /tmp/ld-check 2>/dev/null; then
+            rm -f /tmp/ld-check
+            echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+            echo "Using mold linker."
+          elif sudo apt-get install -y -qq lld && printf 'int main(){return 0;}\n' | cc -fuse-ld=lld -x c - -o /tmp/ld-check 2>/dev/null; then
+            rm -f /tmp/ld-check
+            echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "Using lld linker."
+          fi
+
       - name: Install Rust
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
 
@@ -49,13 +63,21 @@ jobs:
           version=$(node scripts/version.mjs)
           printf 'Version: `%s`\n' "$version" >> "$GITHUB_STEP_SUMMARY"
 
-  mutants:
-    name: Mutants
+  mutants-plan:
+    name: Plan Diff Mutants
     if: github.event_name == 'pull_request' && github.event.action != 'edited'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     env:
       RUSTUP_TOOLCHAIN: 1.94.0
+    outputs:
+      has_mutants: ${{ steps.plan.outputs.has_mutants }}
+      shards: ${{ steps.plan.outputs.shards }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      incremental: ${{ steps.plan.outputs.incremental }}
+      previous_run_id: ${{ steps.plan.outputs.previous_run_id }}
+      dirty_files: ${{ steps.plan.outputs.dirty_files }}
+      replace_files: ${{ steps.plan.outputs.replace_files }}
 
     steps:
       - name: Checkout
@@ -71,6 +93,61 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
 
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+
+      - name: Plan dynamic shards
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          PR_EVENT_ACTION: ${{ github.event.action }}
+          PR_BEFORE_SHA: ${{ github.event.before }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/mutate-plan.mjs --max-shards 16 --target-per-shard 15
+
+  mutants-shard:
+    name: Mutants Shard ${{ matrix.shard }}/${{ needs.mutants-plan.outputs.shards }}
+    needs: mutants-plan
+    if: needs.mutants-plan.outputs.has_mutants == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.mutants-plan.outputs.matrix) }}
+    env:
+      RUSTUP_TOOLCHAIN: 1.94.0
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install fast linker
+        run: |
+          sudo apt-get update -qq
+          if sudo apt-get install -y -qq mold && printf 'int main(){return 0;}\n' | cc -fuse-ld=mold -x c - -o /tmp/ld-check 2>/dev/null; then
+            rm -f /tmp/ld-check
+            echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+            echo "Using mold linker."
+          elif sudo apt-get install -y -qq lld && printf 'int main(){return 0;}\n' | cc -fuse-ld=lld -x c - -o /tmp/ld-check 2>/dev/null; then
+            rm -f /tmp/ld-check
+            echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "Using lld linker."
+          fi
+
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
@@ -79,15 +156,106 @@ jobs:
         with:
           tool: cargo-mutants,nextest
 
-      - name: Run diff mutation testing
+      - name: Run shard diff mutation testing
         env:
           PR_BASE_REF: ${{ github.base_ref }}
-        run: node scripts/mutate.mjs --base "origin/$PR_BASE_REF" --head HEAD --jobs 2
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ needs.mutants-plan.outputs.shards }}
+          INCREMENTAL: ${{ needs.mutants-plan.outputs.incremental }}
+          DIRTY_FILES: ${{ needs.mutants-plan.outputs.dirty_files }}
+        run: |
+          args=(scripts/mutate.mjs --base "origin/$PR_BASE_REF" --head HEAD --shard "$SHARD_INDEX/$SHARD_TOTAL" --jobs 2 --allow-missed)
+          if [ "$INCREMENTAL" = "true" ]; then
+            args+=(--files-json "$DIRTY_FILES")
+          fi
+          node "${args[@]}"
 
-      - name: Upload mutation report
+      - name: Upload shard report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mutants-report
-          path: target/mutants
+          name: mutants-shard-${{ matrix.shard }}
+          path: |
+            target/mutants/**/caught.txt
+            target/mutants/**/missed.txt
+            target/mutants/**/timeout.txt
+            target/mutants/**/unviable.txt
+            target/mutants/**/outcomes.json
           if-no-files-found: ignore
+          retention-days: 7
+
+  mutants:
+    name: Mutants
+    needs: [mutants-plan, mutants-shard]
+    if: always() && github.event_name == 'pull_request' && github.event.action != 'edited'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Verify shard planning succeeded
+        if: needs.mutants-plan.result != 'success'
+        run: |
+          echo "Mutant planning failed (status: ${{ needs.mutants-plan.result }})." >&2
+          exit 1
+
+      - name: Skip when no diff mutants matched
+        if: needs.mutants-plan.outputs.has_mutants != 'true' && needs.mutants-plan.outputs.incremental != 'true'
+        run: |
+          printf '### Mutation Testing\n\nNo Rust mutants matched the PR diff — skipped.\n' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Checkout
+        if: needs.mutants-plan.outputs.has_mutants == 'true' || needs.mutants-plan.outputs.incremental == 'true'
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        if: needs.mutants-plan.outputs.has_mutants == 'true' || needs.mutants-plan.outputs.incremental == 'true'
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Download shard artifacts
+        if: needs.mutants-plan.outputs.has_mutants == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: mutants-shard-*
+          path: target/mutants-shards
+
+      - name: Download prior mutation report for carry-forward
+        if: needs.mutants-plan.outputs.incremental == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_RUN_ID: ${{ needs.mutants-plan.outputs.previous_run_id }}
+        run: |
+          mkdir -p target/mutants-prev
+          gh run download "$PREVIOUS_RUN_ID" --repo "$GITHUB_REPOSITORY" --name mutants-report --dir target/mutants-prev
+
+      - name: Merge shard reports and enforce gate
+        if: needs.mutants-plan.outputs.has_mutants == 'true' || needs.mutants-plan.outputs.incremental == 'true'
+        env:
+          HAS_MUTANTS: ${{ needs.mutants-plan.outputs.has_mutants }}
+          INCREMENTAL: ${{ needs.mutants-plan.outputs.incremental }}
+          REPLACE_FILES: ${{ needs.mutants-plan.outputs.replace_files }}
+        run: |
+          args=(scripts/mutate.mjs --merge target/mutants-shards --output target/mutants-merged --fail-on-missed)
+          if [ "$INCREMENTAL" = "true" ]; then
+            args+=(--carry-forward target/mutants-prev --replace-files-json "$REPLACE_FILES")
+            if [ "$HAS_MUTANTS" != "true" ]; then
+              args+=(--allow-empty-shards)
+            fi
+          fi
+          node "${args[@]}"
+
+      - name: Upload merged mutation report
+        if: always() && needs.mutants-plan.result == 'success' && (needs.mutants-plan.outputs.has_mutants == 'true' || needs.mutants-plan.outputs.incremental == 'true')
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-report
+          path: target/mutants-merged
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Verify all shards succeeded
+        if: needs.mutants-plan.outputs.has_mutants == 'true' && needs.mutants-shard.result != 'success'
+        run: |
+          echo "One or more diff mutant shards failed (status: ${{ needs.mutants-shard.result }})." >&2
+          exit 1

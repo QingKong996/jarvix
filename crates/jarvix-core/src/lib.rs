@@ -56,10 +56,13 @@ pub enum ReplaceHistoryError {
     Busy,
 }
 
+type StepSnapshotHook = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
 pub struct Core {
     adapter: Arc<dyn ModelAdapter>,
     system: Option<String>,
     tools: Arc<Vec<Arc<dyn Tool>>>,
+    step_hook: Option<StepSnapshotHook>,
     events: broadcast::Sender<TurnEvent>,
     state: Arc<Mutex<CoreState>>,
 }
@@ -116,6 +119,7 @@ impl Core {
             adapter: Arc::new(adapter),
             system: None,
             tools: Arc::new(Vec::new()),
+            step_hook: None,
             events,
             state: Arc::default(),
         }
@@ -139,6 +143,14 @@ impl Core {
 
     pub fn with_history(self, history: Vec<Message>) -> Self {
         self.state.lock().expect("core state lock poisoned").history = history;
+        self
+    }
+
+    pub fn with_step_hook(
+        mut self,
+        hook: impl Fn() -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.step_hook = Some(Arc::new(hook));
         self
     }
 
@@ -308,6 +320,7 @@ impl Core {
 
         let adapter = Arc::clone(&self.adapter);
         let tools = Arc::clone(&self.tools);
+        let step_hook = self.step_hook.clone();
         let state = Arc::clone(&self.state);
         runtime.spawn(async move {
             let mut turn_guard = ActiveTurnGuard {
@@ -315,15 +328,35 @@ impl Core {
                 turn: Some(Arc::clone(&turn)),
             };
             let drain_state = Arc::clone(&state);
+            let step_state = Arc::clone(&state);
             let outcome = turn
-                .run(adapter.as_ref(), &tools, turn_run, move || {
-                    let mut state = drain_state.lock().expect("core state lock poisoned");
-                    std::mem::take(&mut state.pending_systems)
-                })
+                .run(
+                    adapter.as_ref(),
+                    &tools,
+                    turn_run,
+                    move || {
+                        let mut state = drain_state.lock().expect("core state lock poisoned");
+                        std::mem::take(&mut state.pending_systems)
+                    },
+                    move |prior, committed, usage| {
+                        let mut next_history = Vec::with_capacity(prior.len() + committed.len());
+                        next_history.extend(prior.iter().cloned());
+                        next_history.extend(committed.iter().cloned());
+                        let mut state = step_state.lock().expect("core state lock poisoned");
+                        state.history = next_history;
+                        if let Some(usage) = usage {
+                            state.last_usage = Some(usage);
+                            state.last_usage_history_len = state.history.len();
+                        }
+                    },
+                    step_hook,
+                )
                 .await;
             let mut state = state.lock().expect("core state lock poisoned");
-            if let Some(replaced) = outcome.replaced_history {
-                state.history = replaced;
+            if let Some(base) = outcome.base_history {
+                state.history = base;
+            }
+            if outcome.history_replaced {
                 state.last_usage = None;
                 state.last_usage_history_len = 0;
             }

@@ -29,19 +29,21 @@ const cratePolicy = {
 };
 
 const cliDomainPolicy = {
-    main: new Set(['tui', 'shell', 'apply_patch', 'session', 'agents', 'skills', 'config', 'models']),
-    tui: new Set(['shell', 'apply_patch', 'session', 'agents', 'skills', 'config', 'models']),
+    main: new Set(['tui', 'shell', 'apply_patch', 'session', 'agents', 'skills', 'config', 'models', 'checkpoint']),
+    tui: new Set(['shell', 'apply_patch', 'session', 'agents', 'skills', 'config', 'models', 'checkpoint']),
     shell: new Set(),
     apply_patch: new Set(),
-    session: new Set(),
+    session: new Set(['checkpoint']),
     agents: new Set(['apply_patch', 'shell']),
     skills: new Set(['apply_patch', 'shell']),
     config: new Set(),
     models: new Set(['config']),
+    checkpoint: new Set(),
 };
 
 const tuiModulePolicy = {
-    tui: new Set(['state', 'view']),
+    tui: new Set(['runtime', 'state', 'view']),
+    runtime: new Set(['state']),
     view: new Set(['composer', 'state', 'theme']),
     state: new Set(['composer', 'motion', 'transcript']),
     transcript: new Set(['state', 'theme']),

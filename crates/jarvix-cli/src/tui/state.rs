@@ -4,6 +4,7 @@ mod model_popup;
 mod overlays;
 mod provider_models;
 mod provider_picker;
+mod rewind;
 mod turns;
 
 use std::time::Duration;
@@ -27,6 +28,7 @@ pub(super) use self::{
     overlays::{CompletionMenu, SessionPicker, SkillsPicker},
     provider_models::{ProviderModelRow, ProviderModelsState},
     provider_picker::{ProviderFormState, ProviderMode, ProviderPicker},
+    rewind::{RewindEntry, RewindMode, RewindPicker, RewindStep},
 };
 use self::{
     overlays::{CompletionKind, detect_completion, exchanges_from_history, resolve_slash_command},
@@ -58,6 +60,11 @@ pub(crate) enum KeyAction {
     Compact(Option<String>),
     OpenSessions,
     ResumeSession(String),
+    OpenRewind,
+    ApplyRewind {
+        checkpoint_id: String,
+        mode: RewindMode,
+    },
     OpenSkills,
     ApplySkills(Vec<SkillEntry>),
     OpenModels,
@@ -106,6 +113,7 @@ pub(crate) struct ViewState {
     pub(super) input: TextArea<'static>,
     pub(super) exchanges: Vec<Exchange>,
     pub(super) sessions: Option<SessionPicker>,
+    pub(super) rewind: Option<RewindPicker>,
     pub(super) skills: Option<SkillsPicker>,
     pub(super) model_popup: Option<ModelPopup>,
     pub(super) providers: Option<ProviderPicker>,
@@ -134,6 +142,7 @@ impl Chat {
                 input: composer::new_editor(),
                 exchanges: Vec::new(),
                 sessions: None,
+                rewind: None,
                 skills: None,
                 model_popup: None,
                 providers: None,
@@ -235,16 +244,48 @@ impl Chat {
             .iter()
             .position(|entry| entry.id == current_id)
             .unwrap_or(0);
-        self.view.transcript.clear_selection();
-        self.view.submit_error = None;
-        self.view.skills = None;
-        self.view.model_popup = None;
-        self.view.providers = None;
+        self.view.clear_overlays();
         self.view.sessions = Some(SessionPicker {
             entries,
             selected,
             current_id,
         });
+    }
+
+    pub(crate) fn open_rewind(&mut self, entries: Vec<RewindEntry>) {
+        self.view.clear_overlays();
+        self.view.rewind = Some(RewindPicker::new(entries));
+    }
+
+    pub(crate) fn apply_rewind_view(
+        &mut self,
+        history: Option<&[Message]>,
+        prefill_prompt: Option<&str>,
+        notice: String,
+    ) {
+        self.view.clear_overlays();
+        if let Some(history) = history {
+            self.turns = Turns.state_machine();
+            self.view.exchanges = exchanges_from_history(history);
+            self.view.transcript.clear_area();
+            if let Some(prompt) = prefill_prompt
+                && !prompt.trim().is_empty()
+            {
+                self.view.set_input(prompt);
+            }
+        }
+        let item = ExchangeItem::Notice(notice);
+        if let Some(exchange) = self.view.exchanges.last_mut() {
+            exchange.items.push(item);
+        } else {
+            self.view.exchanges.push(Exchange {
+                prompt: String::new(),
+                items: vec![item],
+                exit: None,
+                skipped_output: false,
+            });
+        }
+        self.view.transcript.follow_latest();
     }
 
     pub(crate) fn close_sessions(&mut self) {
@@ -257,11 +298,7 @@ impl Chat {
 
     pub(crate) fn open_skills(&mut self, entries: Vec<SkillEntry>) {
         self.view.available_skills = entries.clone();
-        self.view.transcript.clear_selection();
-        self.view.submit_error = None;
-        self.view.sessions = None;
-        self.view.model_popup = None;
-        self.view.providers = None;
+        self.view.clear_overlays();
         self.view.skills = Some(SkillsPicker {
             entries,
             selected: 0,
@@ -270,11 +307,7 @@ impl Chat {
     }
 
     pub(crate) fn open_models(&mut self, snapshot: ModelsSnapshot) {
-        self.view.transcript.clear_selection();
-        self.view.submit_error = None;
-        self.view.sessions = None;
-        self.view.skills = None;
-        self.view.providers = None;
+        self.view.clear_overlays();
         self.view.model_popup = Some(ModelPopup::new(
             snapshot,
             self.model.clone(),
@@ -283,11 +316,7 @@ impl Chat {
     }
 
     pub(crate) fn open_provider(&mut self, snapshot: ModelsSnapshot) {
-        self.view.transcript.clear_selection();
-        self.view.submit_error = None;
-        self.view.sessions = None;
-        self.view.skills = None;
-        self.view.model_popup = None;
+        self.view.clear_overlays();
         self.view.providers = Some(ProviderPicker::new(snapshot));
     }
 
@@ -346,22 +375,14 @@ impl Chat {
         self.model_label = default_model_label(&model);
         self.model = model;
         self.turns = Turns.state_machine();
-        self.view.sessions = None;
-        self.view.skills = None;
-        self.view.model_popup = None;
-        self.view.providers = None;
-        self.view.submit_error = None;
+        self.view.clear_overlays();
         self.view.exchanges = exchanges_from_history(history);
         self.view.transcript.clear_area();
         self.view.transcript.follow_latest();
     }
 
     pub(crate) fn show_error(&mut self, message: String) {
-        self.view.sessions = None;
-        self.view.skills = None;
-        self.view.model_popup = None;
-        self.view.providers = None;
-        self.view.transcript.clear_selection();
+        self.view.clear_overlays();
         self.view.submit_error = Some(message);
     }
 
@@ -374,12 +395,7 @@ impl Chat {
     }
 
     pub(crate) fn pending_submit_prompt(&self, key: KeyEvent) -> Option<String> {
-        if self.is_busy()
-            || self.view.sessions.is_some()
-            || self.view.skills.is_some()
-            || self.view.model_popup.is_some()
-            || self.view.providers.is_some()
-        {
+        if self.is_busy() || self.view.has_overlay() {
             return None;
         }
         let submit = matches!(
@@ -477,56 +493,26 @@ impl Chat {
             }
             return action;
         }
-        if let Some(picker) = view.skills.as_mut() {
-            match shortcut {
-                (KeyCode::Escape, Modifiers::NONE) => {
-                    let picker = view.skills.take().expect("skills picker open");
-                    if picker.dirty {
-                        return KeyAction::ApplySkills(picker.entries);
-                    }
-                }
-                (KeyCode::Up, Modifiers::NONE) | (KeyCode::Char('k' | 'K'), Modifiers::NONE) => {
-                    picker.selected = picker.selected.saturating_sub(1);
-                }
-                (KeyCode::Down, Modifiers::NONE) | (KeyCode::Char('j' | 'J'), Modifiers::NONE) => {
-                    if picker.selected + 1 < picker.entries.len() {
-                        picker.selected += 1;
-                    }
-                }
-                (KeyCode::Char(' '), Modifiers::NONE) | (KeyCode::Enter, Modifiers::NONE) => {
-                    if let Some(entry) = picker.entries.get_mut(picker.selected) {
-                        entry.enabled = !entry.enabled;
-                        picker.dirty = true;
-                    }
-                }
-                _ => {}
+        if let Some(picker) = view.rewind.as_mut() {
+            let (close, action) = picker.handle_key(shortcut);
+            if close {
+                view.rewind = None;
             }
-            return KeyAction::Continue;
+            return action;
+        }
+        if let Some(picker) = view.skills.as_mut() {
+            let (close, action) = picker.handle_key(shortcut);
+            if close {
+                view.skills = None;
+            }
+            return action;
         }
         if let Some(picker) = view.sessions.as_mut() {
-            match shortcut {
-                (KeyCode::Escape, Modifiers::NONE) => {
-                    view.sessions = None;
-                }
-                (KeyCode::Up, Modifiers::NONE) | (KeyCode::Char('k' | 'K'), Modifiers::NONE) => {
-                    picker.selected = picker.selected.saturating_sub(1);
-                }
-                (KeyCode::Down, Modifiers::NONE) | (KeyCode::Char('j' | 'J'), Modifiers::NONE) => {
-                    if picker.selected + 1 < picker.entries.len() {
-                        picker.selected += 1;
-                    }
-                }
-                (KeyCode::Enter, Modifiers::NONE) => {
-                    if let Some(entry) = picker.entries.get(picker.selected) {
-                        let id = entry.id.clone();
-                        view.sessions = None;
-                        return KeyAction::ResumeSession(id);
-                    }
-                    view.sessions = None;
-                }
-                _ => {}
+            let (close, action) = picker.handle_key(shortcut);
+            if close {
+                view.sessions = None;
             }
-            return KeyAction::Continue;
+            return action;
         }
         if let Some(completion) = view.completion(busy) {
             match shortcut {
@@ -627,14 +613,26 @@ impl ViewState {
         self.exchanges.is_empty() && self.submit_error.is_none()
     }
 
-    pub(super) fn completion(&self, running: bool) -> Option<CompletionMenu> {
-        if running
-            || self.sessions.is_some()
+    pub(super) fn has_overlay(&self) -> bool {
+        self.sessions.is_some()
+            || self.rewind.is_some()
             || self.skills.is_some()
             || self.model_popup.is_some()
             || self.providers.is_some()
-            || self.slash_dismissed
-        {
+    }
+
+    fn clear_overlays(&mut self) {
+        self.transcript.clear_selection();
+        self.submit_error = None;
+        self.sessions = None;
+        self.rewind = None;
+        self.skills = None;
+        self.model_popup = None;
+        self.providers = None;
+    }
+
+    pub(super) fn completion(&self, running: bool) -> Option<CompletionMenu> {
+        if running || self.has_overlay() || self.slash_dismissed {
             return None;
         }
         let cursor = self.input.cursor();
@@ -711,11 +709,7 @@ impl ViewState {
     }
 
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent) -> bool {
-        if self.sessions.is_some()
-            || self.skills.is_some()
-            || self.model_popup.is_some()
-            || self.providers.is_some()
-        {
+        if self.has_overlay() {
             return false;
         }
         let position = Position::new(mouse.column, mouse.row);

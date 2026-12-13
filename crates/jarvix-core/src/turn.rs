@@ -76,6 +76,11 @@ pub enum TurnEventKind {
         summary: String,
         is_error: bool,
     },
+    StepCompleted {
+        summary: String,
+        history_len: usize,
+        snapshot: Option<String>,
+    },
     Usage(TokenUsage),
     Compacted(CompactionOutcome),
     Exited(TurnExitReason),
@@ -99,7 +104,8 @@ pub(crate) struct TurnRun {
 
 pub(crate) struct TurnOutcome {
     pub(crate) reason: TurnExitReason,
-    pub(crate) replaced_history: Option<Vec<Message>>,
+    pub(crate) base_history: Option<Vec<Message>>,
+    pub(crate) history_replaced: bool,
     pub(crate) user_in_base: bool,
     pub(crate) committed: Vec<Message>,
     pub(crate) last_usage: Option<TokenUsage>,
@@ -130,6 +136,8 @@ impl Turn {
         tools: &[Arc<dyn Tool>],
         run: TurnRun,
         mut drain_pending_systems: impl FnMut() -> Vec<SystemMessage>,
+        mut on_step_committed: impl FnMut(&[Message], &[Message], Option<TokenUsage>),
+        step_hook: Option<Arc<dyn Fn() -> Option<String> + Send + Sync>>,
     ) -> TurnOutcome {
         let TurnRun {
             model,
@@ -145,6 +153,7 @@ impl Turn {
         let mut committed = Vec::new();
         let mut user_committed = false;
         let mut history_replaced = false;
+        let mut step_synced = false;
         let mut user_in_base = false;
         let mut unrecorded_systems = Vec::new();
         let mut last_usage: Option<TokenUsage> = None;
@@ -171,11 +180,13 @@ impl Turn {
             |reason: TurnExitReason,
              history: Vec<Message>,
              history_replaced: bool,
+             step_synced: bool,
              user_in_base: bool,
              committed: Vec<Message>,
              last_usage: Option<TokenUsage>| TurnOutcome {
                 reason,
-                replaced_history: history_replaced.then_some(history),
+                base_history: (history_replaced || step_synced).then_some(history),
+                history_replaced,
                 user_in_base,
                 committed,
                 last_usage,
@@ -188,6 +199,7 @@ impl Turn {
                     TurnExitReason::Cancelled,
                     history,
                     history_replaced,
+                    step_synced,
                     user_in_base,
                     committed,
                     last_usage,
@@ -255,6 +267,7 @@ impl Turn {
                                             TurnExitReason::Cancelled,
                                             history,
                                             history_replaced,
+                                            step_synced,
                                             user_in_base,
                                             committed,
                                             last_usage,
@@ -296,6 +309,7 @@ impl Turn {
                                             TurnExitReason::Failed(error),
                                             history,
                                             history_replaced,
+                                            step_synced,
                                             user_in_base,
                                             committed,
                                             last_usage,
@@ -330,6 +344,7 @@ impl Turn {
                                             TurnExitReason::Cancelled,
                                             history,
                                             history_replaced,
+                                            step_synced,
                                             user_in_base,
                                             committed,
                                             last_usage,
@@ -374,6 +389,7 @@ impl Turn {
                                             TurnExitReason::Failed(error),
                                             history,
                                             history_replaced,
+                                            step_synced,
                                             user_in_base,
                                             committed,
                                             last_usage,
@@ -410,6 +426,7 @@ impl Turn {
                     reason,
                     history,
                     history_replaced,
+                    step_synced,
                     user_in_base,
                     committed,
                     last_usage,
@@ -421,6 +438,7 @@ impl Turn {
                     reason,
                     history,
                     history_replaced,
+                    step_synced,
                     user_in_base,
                     committed,
                     last_usage,
@@ -441,6 +459,7 @@ impl Turn {
                     TurnExitReason::Completed,
                     history,
                     history_replaced,
+                    step_synced,
                     user_in_base,
                     committed,
                     last_usage,
@@ -449,6 +468,7 @@ impl Turn {
 
             let calls: Vec<ToolCallContent> = assistant.tool_calls().cloned().collect();
             let mut results = Vec::with_capacity(calls.len());
+            let mut step_summaries = Vec::with_capacity(calls.len());
             for call in calls {
                 if self.cancellation.is_cancelled() {
                     committed.append(&mut unrecorded_systems);
@@ -456,23 +476,26 @@ impl Turn {
                         TurnExitReason::Cancelled,
                         history,
                         history_replaced,
+                        step_synced,
                         user_in_base,
                         committed,
                         last_usage,
                     );
                 }
-                let Some(result) = self.execute_tool_call(tools, &call).await else {
+                let Some((result, summary)) = self.execute_tool_call(tools, &call).await else {
                     committed.append(&mut unrecorded_systems);
                     return make_outcome(
                         TurnExitReason::Cancelled,
                         history,
                         history_replaced,
+                        step_synced,
                         user_in_base,
                         committed,
                         last_usage,
                     );
                 };
                 results.push(Message::ToolResult(result));
+                step_summaries.push(summary);
             }
 
             if self.cancellation.is_cancelled() {
@@ -481,6 +504,7 @@ impl Turn {
                     TurnExitReason::Cancelled,
                     history,
                     history_replaced,
+                    step_synced,
                     user_in_base,
                     committed,
                     last_usage,
@@ -499,6 +523,23 @@ impl Turn {
                     delta_since_usage.saturating_add(estimate_message_tokens(result));
             }
             committed.extend(results);
+            on_step_committed(&history, &committed, last_usage);
+            step_synced = true;
+            let snapshot = match &step_hook {
+                Some(hook) => {
+                    let hook = Arc::clone(hook);
+                    tokio::task::spawn_blocking(move || hook())
+                        .await
+                        .ok()
+                        .flatten()
+                }
+                None => None,
+            };
+            self.emit(TurnEventKind::StepCompleted {
+                summary: step_summaries.join("; "),
+                history_len: history.len() + committed.len(),
+                snapshot,
+            });
         }
     }
 
@@ -518,7 +559,7 @@ impl Turn {
         &self,
         tools: &[Arc<dyn Tool>],
         call: &ToolCallContent,
-    ) -> Option<ToolResultMessage> {
+    ) -> Option<(ToolResultMessage, String)> {
         self.emit(TurnEventKind::ToolCallStarted {
             call_id: call.call_id.clone(),
             name: call.name.clone(),
@@ -553,17 +594,21 @@ impl Turn {
             return None;
         }
 
+        let summary = execution.summary;
         self.emit(TurnEventKind::ToolCallFinished {
             call_id: call.call_id.clone(),
-            summary: execution.summary,
+            summary: summary.clone(),
             is_error: execution.is_error,
         });
 
-        Some(ToolResultMessage::text(
-            call.call_id.clone(),
-            call.name.clone(),
-            execution.output,
-            execution.is_error,
+        Some((
+            ToolResultMessage::text(
+                call.call_id.clone(),
+                call.name.clone(),
+                execution.output,
+                execution.is_error,
+            ),
+            summary,
         ))
     }
 
