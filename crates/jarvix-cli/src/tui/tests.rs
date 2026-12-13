@@ -467,9 +467,9 @@ fn tool_cards_differentiate_tools_cap_output_and_copy_clean_text() {
     assert!(rows.iter().any(|r| r.contains("line-14")));
     assert!(
         rows.iter()
-            .any(|r| r.contains("┌─ ↪ session #1") && r.contains("running…"))
+            .any(|r| r.contains("╭─ $ shell #1") && r.contains("running…"))
     );
-    assert!(rows.iter().any(|r| r.contains("^C")));
+    assert!(rows.iter().any(|r| r.contains("stdin › ^C")));
 
     // Selecting inside a bordered tool card must copy raw output without box borders.
     let payload_row = find_row(buffer, "interrupted_payload").unwrap();
@@ -694,11 +694,7 @@ proptest! {
             prop_assert!(rows.iter().any(|r| r.contains(&last_line)));
             prop_assert!(!rows.iter().any(|r| r.contains("│ L0 ")));
 
-            let (tl, tr, bl, br) = if is_stdin {
-                ("┌", "┐", "└", "┘")
-            } else {
-                ("╭", "╮", "╰", "╯")
-            };
+            let (tl, tr, bl, br) = ("╭", "╮", "╰", "╯");
             let top_y = (area.top()..area.bottom()).find(|&y| {
                 buffer[(area.left(), y)].symbol() == tl
             });
