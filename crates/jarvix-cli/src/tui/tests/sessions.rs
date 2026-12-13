@@ -108,11 +108,12 @@ fn restores_history_into_exchanges_while_hiding_system_messages() {
     assert!(rendered.contains("Working tree is clean."));
     assert!(rendered.contains("aborted task"));
     assert!(rendered.contains("· Cancelled"));
+    let last = rendered.lines().last().unwrap_or_default().trim_end();
+    assert!(last.ends_with("42%"), "rendered:\n{rendered}");
     assert!(
-        rendered
+        !rendered
             .lines()
-            .any(|line| line.contains('╰') && line.contains("42%")),
-        "expected context usage percentage on composer bottom border:\n{rendered}"
+            .any(|l| l.contains('╰') && l.contains("42%"))
     );
 }
 

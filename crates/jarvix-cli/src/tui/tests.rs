@@ -775,13 +775,75 @@ proptest! {
 }
 
 #[test]
-fn context_badge_warn_highlight_tracks_compaction_prune_threshold() {
+fn context_usage_hides_on_empty_session_and_renders_below_composer_bottom_right() {
     let mut chat = Chat::new("test-model".into());
+    chat.set_compaction_config(CompactionConfig {
+        context_window: Some(100_000),
+        max_output_tokens: Some(8_192),
+    });
+    chat.set_context_tokens(42_000);
+    assert_eq!(chat.view.context_tokens, 0);
+
+    chat.view.context_tokens = 42_000;
+    let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
+    let draw_screen = |term: &mut Terminal<TestBackend>, chat: &mut Chat| {
+        term.draw(|frame| view::render(frame, chat, SETTLE))
+            .unwrap();
+        let buf = term.backend().buffer().clone();
+        let text = (0..16)
+            .map(|y| row_text(&buf, y))
+            .collect::<Vec<_>>()
+            .join("\n");
+        (buf, text)
+    };
+    let fg_of = |buf: &Buffer, y: u16, token: &str| {
+        let row = row_text(buf, y);
+        let x = row[..row.find(token).unwrap()].chars().count() as u16;
+        buf[(x, y)].fg
+    };
+
+    assert!(!draw_screen(&mut terminal, &mut chat).1.contains("42%"));
+    chat.show_error("empty session error".into());
+    assert!(!draw_screen(&mut terminal, &mut chat).1.contains("42%"));
+
+    let reply = (0..30)
+        .map(|i| format!("Line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    chat.view.submit_error = None;
     chat.view.exchanges.push(Exchange {
         prompt: "hello".into(),
-        items: vec![ExchangeItem::Reply("ok".into())],
+        items: vec![ExchangeItem::Reply(reply)],
         ..Exchange::default()
     });
+    chat.set_context_tokens(42_000);
+    assert_eq!(chat.view.context_tokens, 42_000);
+
+    let (buf, _) = draw_screen(&mut terminal, &mut chat);
+    let composer_bottom_y = (0..16)
+        .find(|&y| row_text(&buf, y).contains('╰'))
+        .expect("composer bottom border");
+    let composer_bottom = row_text(&buf, composer_bottom_y);
+    let status_y = composer_bottom_y + 1;
+    let status_row = row_text(&buf, status_y);
+    assert!(!composer_bottom.contains("42%"));
+    assert!(status_row.trim_end().ends_with("42%"));
+    assert_eq!(
+        status_row.trim_end().chars().count() - 1,
+        composer_bottom.chars().position(|ch| ch == '╯').unwrap()
+    );
+
+    for _ in 0..3 {
+        chat.view.transcript.scroll_page(ScrollDirection::Backward);
+    }
+    let (scrolled_buf, _) = draw_screen(&mut terminal, &mut chat);
+    assert!(
+        row_text(&scrolled_buf, status_y)
+            .trim_end()
+            .ends_with("↑ 0% · 42%")
+    );
+
+    chat.view.transcript.follow_latest();
     let config = CompactionConfig {
         context_window: Some(1_000_000),
         max_output_tokens: Some(64_000),
@@ -789,25 +851,20 @@ fn context_badge_warn_highlight_tracks_compaction_prune_threshold() {
     let prune_at = config.thresholds().unwrap().prune_at;
     chat.set_compaction_config(config);
 
-    let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
-    let badge_fg = |term: &mut Terminal<TestBackend>, chat: &mut Chat, token: &str| {
-        term.draw(|frame| view::render(frame, chat, SETTLE))
-            .unwrap();
-        let buf = term.backend().buffer();
-        let y = (0..16)
-            .find(|&y| row_text(buf, y).contains('╰'))
-            .expect("composer bottom border");
-        let row = row_text(buf, y);
-        let x = row[..row.find(token).unwrap()].chars().count() as u16;
-        buf[(x, y)].fg
-    };
-
     chat.set_context_tokens(prune_at - 1);
-    assert_eq!(badge_fg(&mut terminal, &mut chat, "83%"), theme::INK_DIM);
+    let (dim_buf, _) = draw_screen(&mut terminal, &mut chat);
+    assert_eq!(fg_of(&dim_buf, status_y, "83%"), theme::INK_DIM);
+
     chat.set_context_tokens(prune_at);
-    assert_eq!(badge_fg(&mut terminal, &mut chat, "83%"), theme::INK_STRONG);
+    let (warn_buf, _) = draw_screen(&mut terminal, &mut chat);
+    assert_eq!(fg_of(&warn_buf, status_y, "83%"), theme::INK_STRONG);
+
     chat.begin_compaction();
-    assert_eq!(badge_fg(&mut terminal, &mut chat, "83%"), theme::INK_DIM);
+    let (busy_buf, _) = draw_screen(&mut terminal, &mut chat);
+    let busy_row = row_text(&busy_buf, status_y);
+    assert!(busy_row.contains("· Compacting…") && busy_row.trim_end().ends_with("83%"));
+    assert_eq!(fg_of(&busy_buf, status_y, "83%"), theme::INK_DIM);
+
     chat.finish_compaction(CompactionOutcome {
         kind: CompactionKind::Drop,
         before_tokens: 910_000,
