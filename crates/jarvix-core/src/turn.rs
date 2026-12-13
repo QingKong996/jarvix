@@ -407,45 +407,15 @@ impl Turn {
 
                 if current_tokens >= thresholds.summary_at {
                     let est_before = estimate_tokens(system.as_deref(), &request_messages);
-                    let dropped = if !user_committed {
-                        let res = drop_oldest_exponential(
-                            &history,
-                            current_tokens,
-                            thresholds.summary_at,
-                            false,
-                        );
-                        if res.dropped_units > 0 {
-                            history = res.messages;
-                            history_replaced = true;
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        let mut all_msgs = Vec::with_capacity(
-                            history.len() + committed.len() + unrecorded_systems.len(),
-                        );
-                        all_msgs.extend(history.iter().cloned());
-                        all_msgs.extend(committed.iter().cloned());
-                        all_msgs.extend(unrecorded_systems.iter().cloned());
-                        let res = drop_oldest_exponential(
-                            &all_msgs,
-                            current_tokens,
-                            thresholds.summary_at,
-                            true,
-                        );
-                        if res.dropped_units > 0 {
-                            history = res.messages;
-                            committed.clear();
-                            unrecorded_systems.clear();
-                            history_replaced = true;
-                            user_in_base = true;
-                            true
-                        } else {
-                            false
-                        }
-                    };
-                    if dropped {
+                    let res = drop_oldest_exponential(
+                        &history,
+                        current_tokens,
+                        thresholds.summary_at,
+                        user_committed,
+                    );
+                    if res.dropped_units > 0 {
+                        history = res.messages;
+                        history_replaced = true;
                         request_messages = build_request_messages(
                             &history,
                             &committed,

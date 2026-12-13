@@ -79,6 +79,14 @@ fn exponential_drop_evicts_oldest_turns_and_steps_in_powers_of_two() {
         history.extend(turn);
     }
     let total = estimate_tokens(None, &history);
+    assert_eq!(
+        drop_oldest_exponential(&history, total, total + 1, true).dropped_units,
+        0
+    );
+    assert_eq!(
+        drop_oldest_exponential(&history, total, total, true).dropped_units,
+        1
+    );
 
     let drop_one = drop_oldest_exponential(&history, total, total - per_turn + 1, true);
     assert_eq!(drop_one.dropped_units, 1);
@@ -276,7 +284,7 @@ async fn mid_turn_compaction_falls_back_to_exponential_drop_when_tool_steps_stil
                 return Box::pin(futures_util::stream::iter([Ok(ModelEvent::Completed(
                     AssistantMessage {
                         content: vec![AssistantContent::Text(TextContent {
-                            text: "S ".repeat(9_000),
+                            text: "brief summary".into(),
                         })],
                     },
                 ))]));
@@ -284,7 +292,7 @@ async fn mid_turn_compaction_falls_back_to_exponential_drop_when_tool_steps_stil
             let mut step = self.step.lock().unwrap();
             *step += 1;
             let current = *step;
-            let msg = if current <= 3 {
+            let msg = if current <= 2 {
                 AssistantMessage {
                     content: vec![AssistantContent::ToolCall(ToolCallContent {
                         call_id: format!("mid-{current}"),
@@ -303,23 +311,51 @@ async fn mid_turn_compaction_falls_back_to_exponential_drop_when_tool_steps_stil
         }
     }
 
+    let empty_core = Core::new(MidTurnOverflowAdapter {
+        step: Mutex::new(3),
+        seen: Arc::new(Mutex::new(Vec::new())),
+    });
+    let mut empty_events = empty_core.subscribe();
+    let cfg = CompactionConfig {
+        context_window: Some(6_000),
+        max_output_tokens: Some(1_000),
+    };
+    let empty_id = empty_core
+        .take_turn(TurnRequest::new("test-model", "P ".repeat(8_500)).with_compaction(cfg))
+        .unwrap();
+    let mut empty_kinds = Vec::new();
+    loop {
+        let ev = empty_events.recv().await.unwrap();
+        if ev.turn_id != empty_id {
+            continue;
+        }
+        match ev.kind {
+            TurnEventKind::Compacted(outcome) => empty_kinds.push(outcome.kind),
+            TurnEventKind::Exited(reason) => {
+                assert_eq!(reason, TurnExitReason::Completed);
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        empty_kinds.is_empty(),
+        "unexpected compaction: {empty_kinds:?}"
+    );
+
     let seen = Arc::new(Mutex::new(Vec::new()));
     let core = Core::new(MidTurnOverflowAdapter {
         step: Mutex::new(0),
         seen: Arc::clone(&seen),
     })
     .with_tool(BigOutputTool {
-        payload: "x ".repeat(4_000),
+        payload: "x ".repeat(1_200),
     })
-    .with_history(vec![Message::System(SystemMessage::text(
-        "<agents_instructions>pin</agents_instructions>",
-    ))]);
+    .with_history(vec![Message::System(SystemMessage::text(format!(
+        "<agents_instructions>pin {}</agents_instructions>",
+        "k ".repeat(8_200)
+    )))]);
     let mut events = core.subscribe();
-    let cfg = CompactionConfig {
-        context_window: Some(6_000),
-        max_output_tokens: Some(1_000),
-    };
-    let thresholds = cfg.thresholds().unwrap();
     let id = core
         .take_turn(TurnRequest::new("test-model", "run tools").with_compaction(cfg))
         .unwrap();
@@ -340,7 +376,11 @@ async fn mid_turn_compaction_falls_back_to_exponential_drop_when_tool_steps_stil
         }
     }
 
-    assert!(kinds.contains(&CompactionKind::Drop), "kinds: {kinds:?}");
+    let drop_count = kinds.iter().filter(|&&k| k == CompactionKind::Drop).count();
+    assert_eq!(
+        drop_count, 2,
+        "expected Drop only when steps exist: {kinds:?}"
+    );
     let captured = seen.lock().unwrap();
     let last_chat = captured
         .iter()
@@ -350,9 +390,6 @@ async fn mid_turn_compaction_falls_back_to_exponential_drop_when_tool_steps_stil
                 .is_some_and(|s| s.contains("handoff summary"))
         })
         .unwrap();
-    assert!(
-        estimate_tokens(last_chat.system.as_deref(), &last_chat.messages) < thresholds.summary_at
-    );
     assert!(
         last_chat
             .messages

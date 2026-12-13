@@ -428,14 +428,6 @@ pub(crate) fn drop_oldest_exponential(
     target_tokens: u64,
     protect_last_user: bool,
 ) -> DropResult {
-    if current_tokens < target_tokens || messages.is_empty() {
-        return DropResult {
-            messages: messages.to_vec(),
-            dropped_units: 0,
-            saved_tokens: 0,
-        };
-    }
-
     let non_pinned: Vec<&Message> = messages
         .iter()
         .filter(|message| !is_pinned_system(message))
@@ -463,15 +455,15 @@ pub(crate) fn drop_oldest_exponential(
 
     let mut dropped = 0usize;
     let mut saved = 0u64;
-    let mut exp = 0u32;
-    while dropped < units.len() && current_tokens.saturating_sub(saved) >= target_tokens {
-        let batch = 1usize.checked_shl(exp).unwrap_or(usize::MAX);
-        let next = dropped.saturating_add(batch).min(units.len());
+    for exp in 0..usize::BITS {
+        if current_tokens.saturating_sub(saved) < target_tokens {
+            break;
+        }
+        let next = dropped.saturating_add(1usize << exp).min(units.len());
         for unit in &units[dropped..next] {
             saved = saved.saturating_add(unit.tokens);
         }
         dropped = next;
-        exp = exp.saturating_add(1);
     }
 
     if dropped == 0 {
@@ -541,23 +533,16 @@ fn group_turn_units(slice: &[&Message]) -> Vec<DroppableUnit> {
 
 fn group_step_units(slice: &[&Message]) -> Vec<DroppableUnit> {
     let mut units = Vec::new();
-    let mut idx = 0;
-    while idx < slice.len() {
-        match slice[idx] {
-            Message::Assistant(assistant) if assistant.has_tool_calls() => {
-                let mut group = vec![slice[idx].clone()];
-                idx += 1;
-                while idx < slice.len() && matches!(slice[idx], Message::ToolResult(_)) {
-                    group.push(slice[idx].clone());
-                    idx += 1;
-                }
-                units.push(make_unit(group));
+    let mut iter = slice.iter().copied().peekable();
+    while let Some(message) = iter.next() {
+        let mut group = vec![message.clone()];
+        while let Some(next) = iter.peek() {
+            if !matches!(next, Message::ToolResult(_)) {
+                break;
             }
-            message => {
-                units.push(make_unit(vec![message.clone()]));
-                idx += 1;
-            }
+            group.push(iter.next().unwrap().clone());
         }
+        units.push(make_unit(group));
     }
     units
 }
@@ -578,17 +563,10 @@ pub(crate) async fn generate_summary(
         instruction.push_str(focus);
     }
     if let Some(limit) = max_input_tokens {
-        let overhead = estimate_text_tokens(SUMMARY_SYSTEM_PROMPT)
-            + 4
-            + estimate_text_tokens(&instruction)
-            + 4;
-        let est = overhead + input.iter().map(estimate_message_tokens).sum::<u64>();
-        if est >= limit {
-            let trimmed = drop_oldest_exponential(&input, est, limit, true);
-            if trimmed.dropped_units > 0 {
-                input = trimmed.messages;
-            }
-        }
+        let est = estimate_tokens(Some(SUMMARY_SYSTEM_PROMPT), &input)
+            .saturating_add(estimate_text_tokens(&instruction))
+            .saturating_add(4);
+        input = drop_oldest_exponential(&input, est, limit, true).messages;
     }
     input.push(Message::User(UserMessage::text(instruction)));
 
