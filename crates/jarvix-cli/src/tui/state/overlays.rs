@@ -8,10 +8,12 @@ use termina::event::{KeyCode, Modifiers};
 use super::{Exchange, ExchangeItem, KeyAction, ToolCard, ToolCardStatus};
 use crate::skills::{SkillEntry, is_dollar_blocker, is_skill_name_char};
 
-const BUILTIN_SLASH_COMMANDS: [(&str, &str); 7] = [
+const BUILTIN_SLASH_COMMANDS: [(&str, &str); 9] = [
     ("/archive", "Manage archived sessions"),
+    ("/clear", "Start a new session"),
     ("/compact", "Compact conversation history"),
     ("/models", "Switch model and reasoning effort"),
+    ("/new", "Start a new session"),
     ("/provider", "Configure providers and sync models"),
     ("/rewind", "Rewind conversation or files to a checkpoint"),
     ("/sessions", "Manage workspace sessions"),
@@ -164,6 +166,9 @@ pub(super) fn resolve_slash_command(prompt: &str) -> Option<KeyAction> {
     let trimmed = prompt.trim();
     if trimmed == "/archive" {
         return Some(KeyAction::OpenArchive);
+    }
+    if trimmed == "/clear" || trimmed == "/new" {
+        return Some(KeyAction::NewSession);
     }
     if trimmed == "/compact" {
         return Some(KeyAction::Compact(None));

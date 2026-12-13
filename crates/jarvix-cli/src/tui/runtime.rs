@@ -164,6 +164,11 @@ impl SessionRuntime {
         }
     }
 
+    pub(crate) fn new_session(&mut self, chat: &mut Chat, core: &Core) {
+        self.sync(core);
+        self.reset_active_session(chat, core);
+    }
+
     pub(crate) fn open_sessions(&mut self, chat: &mut Chat, core: &Core) {
         self.sync(core);
         match self.store.list_for_workspace(&self.cwd) {

@@ -196,67 +196,24 @@ async fn slash_completion_aligns_filters_accepts_and_ignores_non_commands() {
         .and_then(|line| line.chars().position(|ch| ch == '/'));
     assert_eq!(prompt_slash_col, item_slash_col, "screen:\n{screen}");
 
-    chat.handle_key(KeyCode::Tab.into(), &core);
-    let after_compact_tab = render_text(&mut chat, 80, 20);
-    assert!(
-        !after_compact_tab.contains('\t') && after_compact_tab.contains("▸ /compact"),
-        "First Tab should cycle completion to /compact:\n{after_compact_tab}"
-    );
-    assert!(
-        after_compact_tab.contains("Compact conversation history"),
-        "screen:\n{after_compact_tab}"
-    );
-
-    chat.handle_key(KeyCode::Tab.into(), &core);
-    let after_first_tab = render_text(&mut chat, 80, 20);
-    assert!(
-        after_first_tab.contains("▸ /models"),
-        "Second Tab should cycle completion to /models:\n{after_first_tab}"
-    );
-    assert!(
-        after_first_tab.contains("Switch model and reasoning effort"),
-        "screen:\n{after_first_tab}"
-    );
-
-    chat.handle_key(KeyCode::Tab.into(), &core);
-    let after_second_tab = render_text(&mut chat, 80, 20);
-    assert!(
-        after_second_tab.contains("▸ /provider"),
-        "Third Tab should cycle completion to /provider:\n{after_second_tab}"
-    );
-
-    chat.handle_key(KeyCode::Tab.into(), &core);
-    let after_third_tab = render_text(&mut chat, 80, 20);
-    assert!(
-        after_third_tab.contains("▸ /rewind"),
-        "Fourth Tab should cycle completion to /rewind:\n{after_third_tab}"
-    );
-    assert!(
-        after_third_tab.contains("Rewind conversation or files to a checkpoint"),
-        "screen:\n{after_third_tab}"
-    );
-
-    chat.handle_key(KeyCode::Tab.into(), &core);
-    let after_fourth_tab = render_text(&mut chat, 80, 20);
-    assert!(
-        after_fourth_tab.contains("▸ /sessions"),
-        "Fifth Tab should cycle completion to /sessions:\n{after_fourth_tab}"
-    );
-    assert!(
-        after_fourth_tab.contains("Manage workspace sessions"),
-        "screen:\n{after_fourth_tab}"
-    );
-
-    chat.handle_key(KeyCode::Tab.into(), &core);
-    let after_fifth_tab = render_text(&mut chat, 80, 20);
-    assert!(
-        after_fifth_tab.contains("▸ /skills"),
-        "Fifth Tab should cycle to /skills:\n{after_fifth_tab}"
-    );
-    assert!(
-        after_fifth_tab.contains("Enable or disable skills"),
-        "screen:\n{after_fifth_tab}"
-    );
+    for (cmd, desc) in [
+        ("/clear", "Start a new session"),
+        ("/compact", "Compact conversation history"),
+        ("/models", "Switch model and reasoning effort"),
+        ("/new", "Start a new session"),
+        ("/provider", "Configure providers and sync models"),
+        ("/rewind", "Rewind conversation or files to a checkpoint"),
+        ("/sessions", "Manage workspace sessions"),
+        ("/skills", "Enable or disable skills"),
+    ] {
+        chat.handle_key(KeyCode::Tab.into(), &core);
+        let screen = render_text(&mut chat, 80, 20);
+        assert!(
+            !screen.contains('\t') && screen.contains(&format!("▸ {cmd}")),
+            "expected {cmd} selected:\n{screen}"
+        );
+        assert!(screen.contains(desc), "screen:\n{screen}");
+    }
 
     chat.handle_key(KeyCode::BackTab.into(), &core);
     let after_backtab = render_text(&mut chat, 80, 20);
@@ -457,10 +414,9 @@ fn dollar_completion_tags_user_invocable_skills_and_replaces_inline() {
     chat.handle_key(KeyCode::Char('/').into(), &core);
     let slash_screen = render_text(&mut chat, 96, 20);
     assert!(
-        slash_screen.contains("/sessions"),
+        slash_screen.contains("/archive") && slash_screen.contains("/sessions"),
         "screen:\n{slash_screen}"
     );
-    assert!(slash_screen.contains("/skills"), "screen:\n{slash_screen}");
     assert!(!slash_screen.contains("deploy"), "screen:\n{slash_screen}");
     assert!(!slash_screen.contains("tdd"), "screen:\n{slash_screen}");
     chat.handle_key(KeyCode::Backspace.into(), &core);

@@ -6,7 +6,10 @@ use std::{
 
 use chrono::Utc;
 use jarvix_adapter::ProviderProtocol;
-use jarvix_core::{Core, Message, TurnEventKind, UserMessage};
+use jarvix_core::{
+    AssistantContent, AssistantMessage, Core, Message, TextContent, TurnEventKind, UserContent,
+    UserMessage,
+};
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, style::Color};
 use termina::event::{KeyCode, KeyEvent, Modifiers};
 
@@ -704,4 +707,78 @@ fn runtime_tool_finished_syncs_agents_and_save_model_detail_updates_active_only_
             .unwrap()
             .contains("[providers.custom-p]")
     );
+}
+
+#[test]
+fn runtime_new_and_clear_commands_save_current_and_start_fresh_session() {
+    let home = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let cp_root = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(home.path().join("sessions"), home.path().join("archive"));
+    let session = store.create(ws.path(), "test-model");
+    let first_id = session.id().to_owned();
+    let history = vec![
+        Message::User(UserMessage {
+            content: vec![UserContent::Text(TextContent {
+                text: "First session prompt".into(),
+            })],
+        }),
+        Message::Assistant(AssistantMessage {
+            content: vec![AssistantContent::Text(TextContent {
+                text: "First reply".into(),
+            })],
+        }),
+    ];
+    let core = Core::new(PendingAdapter);
+    core.replace_history(history.clone()).unwrap();
+    let models = ModelManager::load(
+        ws.path(),
+        ConfigPaths {
+            jarvix_home: Some(home.path().to_path_buf()),
+            models_dev_url: Some("http://127.0.0.1:1/unused".into()),
+        },
+    );
+    let checkpoints = Arc::new(Mutex::new(CheckpointManager::with_roots(
+        ws.path().to_path_buf(),
+        cp_root.path().to_path_buf(),
+    )));
+    let mut runtime = SessionRuntime::new(
+        SessionStore::new(home.path().join("sessions"), home.path().join("archive")),
+        ws.path().to_path_buf(),
+        session,
+        AgentsTracker::new(ws.path().to_path_buf(), AgentsDirs::default()),
+        SkillsTracker::new(ws.path().to_path_buf(), SkillsDirs::default()),
+        models,
+        checkpoints,
+        history.clone(),
+    );
+    let mut chat = Chat::from_history("test-model".into(), &history);
+    chat.set_context_tokens(1200);
+
+    chat.view.paste("/new");
+    assert!(matches!(
+        chat.handle_key(KeyCode::Enter.into(), &core),
+        KeyAction::NewSession
+    ));
+    runtime.new_session(&mut chat, &core);
+
+    let second_id = runtime.session.id().to_owned();
+    assert_ne!(second_id, first_id);
+    assert!(core.history().is_empty());
+    assert!(chat.view.exchanges.is_empty());
+    assert_eq!(chat.view.context_tokens, 0);
+    let saved = store.list_for_workspace(ws.path()).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].id, first_id);
+
+    chat.view.paste("/clear ");
+    assert!(chat.pending_submit_prompt(KeyCode::Enter.into()).is_none());
+    assert!(matches!(
+        chat.handle_key(KeyCode::Enter.into(), &core),
+        KeyAction::NewSession
+    ));
+    runtime.new_session(&mut chat, &core);
+
+    assert_ne!(runtime.session.id(), second_id);
+    assert_eq!(store.list_for_workspace(ws.path()).unwrap().len(), 1);
 }
