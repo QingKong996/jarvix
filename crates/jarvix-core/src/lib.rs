@@ -487,6 +487,7 @@ async fn run_compact_inner(
         &request.options,
         &split.to_summarize,
         request.focus.as_deref(),
+        request.config.thresholds().map(|t| t.usable),
     )
     .await
     .map_err(CompactError::Model)?;

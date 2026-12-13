@@ -461,3 +461,24 @@ fn checkpoints_and_rewinds_persist_interleaved_and_replay_across_compaction_and_
     assert_eq!(reopened.checkpoints().len(), 3);
     assert_eq!(reopened.next_turn_seq(), 3);
 }
+
+#[test]
+fn mark_compacted_prioritizes_drop_and_summary_over_prune() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf());
+    let mut session = store.create(ws.path(), "mock::m1");
+    let history = vec![Message::User(UserMessage::text("hi"))];
+
+    session.mark_compacted(CompactionKind::Summary);
+    session.mark_compacted(CompactionKind::Prune);
+    session.sync(&history).unwrap();
+    let raw = fs::read_to_string(dir.path().join(format!("{}.jsonl", session.id()))).unwrap();
+    assert!(raw.contains("\"kind\":\"summary\""), "raw:\n{raw}");
+
+    session.mark_compacted(CompactionKind::Summary);
+    session.mark_compacted(CompactionKind::Drop);
+    session.sync(&history).unwrap();
+    let raw2 = fs::read_to_string(dir.path().join(format!("{}.jsonl", session.id()))).unwrap();
+    assert!(raw2.contains("\"kind\":\"drop\""), "raw2:\n{raw2}");
+}

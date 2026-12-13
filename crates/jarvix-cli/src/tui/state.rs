@@ -124,6 +124,7 @@ pub(crate) struct ViewState {
     pub(super) submit_error: Option<String>,
     pub(super) context_tokens: u64,
     pub(super) context_window: Option<u64>,
+    pub(super) context_warn_at: Option<u64>,
     pub(super) transcript: TranscriptViewport,
     pub(super) motion: Motion,
 }
@@ -153,6 +154,7 @@ impl Chat {
                 submit_error: None,
                 context_tokens: 0,
                 context_window: None,
+                context_warn_at: None,
                 transcript: TranscriptViewport::default(),
                 motion: Motion::default(),
             },
@@ -199,6 +201,7 @@ impl Chat {
     pub(crate) fn set_compaction_config(&mut self, config: CompactionConfig) {
         self.compaction_config = config;
         self.view.context_window = config.context_window;
+        self.view.context_warn_at = config.thresholds().map(|t| t.prune_at);
     }
 
     pub(crate) fn active_compaction_config(&self) -> CompactionConfig {

@@ -19,10 +19,11 @@ const COMPACTION_SUMMARY_SUFFIX: &str = "\n</compaction_summary>";
 const OMITTED_TOOL_OUTPUT_PREFIX: &str = "[omitted earlier ";
 
 const DEFAULT_OUTPUT_RESERVE: u64 = 16_384;
-const MIN_PRUNE_THRESHOLD: u64 = 4_000;
-const MIN_SUMMARY_THRESHOLD: u64 = 6_000;
-const MAX_PRUNE_THRESHOLD: u64 = 140_000;
-const MAX_SUMMARY_THRESHOLD: u64 = 200_000;
+const MAX_OUTPUT_RESERVE: u64 = 32_768;
+const MIN_PRUNE_HEADROOM: u64 = 8_000;
+const MAX_PRUNE_HEADROOM: u64 = 128_000;
+const MIN_SUMMARY_HEADROOM: u64 = 4_000;
+const MAX_SUMMARY_HEADROOM: u64 = 64_000;
 const MAX_TAIL_BUDGET: u64 = 20_000;
 const MAX_DIRECTION_BUDGET: u64 = 6_000;
 const PRUNE_KEEP_RECENT_TOOL_RESULTS: usize = 4;
@@ -53,14 +54,19 @@ impl CompactionConfig {
             .max_output_tokens
             .map(u64::from)
             .unwrap_or(DEFAULT_OUTPUT_RESERVE)
+            .min(MAX_OUTPUT_RESERVE)
             .min(ctx / 4);
         let usable = ctx.saturating_sub(reserve).max(1);
-        let summary_at = (usable.saturating_mul(85) / 100)
-            .min(MAX_SUMMARY_THRESHOLD)
-            .max(MIN_SUMMARY_THRESHOLD.min(usable));
-        let prune_at = (usable.saturating_mul(70) / 100)
-            .min(MAX_PRUNE_THRESHOLD)
-            .max(MIN_PRUNE_THRESHOLD.min(usable))
+        let summary_headroom = (usable.saturating_mul(15) / 100)
+            .clamp(MIN_SUMMARY_HEADROOM.min(usable / 5), MAX_SUMMARY_HEADROOM);
+        let prune_headroom = (usable.saturating_mul(30) / 100).clamp(
+            MIN_PRUNE_HEADROOM.min(usable.saturating_mul(35) / 100),
+            MAX_PRUNE_HEADROOM,
+        );
+        let summary_at = usable.saturating_sub(summary_headroom).max(1);
+        let prune_at = usable
+            .saturating_sub(prune_headroom)
+            .max(1)
             .min(summary_at.saturating_sub(1).max(1));
         let tail_budget = (usable.saturating_mul(20) / 100).min(MAX_TAIL_BUDGET);
         Some(CompactionThresholds {
@@ -81,6 +87,7 @@ impl CompactionConfig {
 pub enum CompactionKind {
     Prune,
     Summary,
+    Drop,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -403,12 +410,165 @@ pub(crate) fn assemble_compacted_history(
     out
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DropResult {
+    pub(crate) messages: Vec<Message>,
+    pub(crate) dropped_units: usize,
+    pub(crate) saved_tokens: u64,
+}
+
+struct DroppableUnit {
+    messages: Vec<Message>,
+    tokens: u64,
+}
+
+pub(crate) fn drop_oldest_exponential(
+    messages: &[Message],
+    current_tokens: u64,
+    target_tokens: u64,
+    protect_last_user: bool,
+) -> DropResult {
+    if current_tokens < target_tokens || messages.is_empty() {
+        return DropResult {
+            messages: messages.to_vec(),
+            dropped_units: 0,
+            saved_tokens: 0,
+        };
+    }
+
+    let non_pinned: Vec<&Message> = messages
+        .iter()
+        .filter(|message| !is_pinned_system(message))
+        .collect();
+    let split_at = if protect_last_user {
+        non_pinned
+            .iter()
+            .rposition(|message| matches!(message, Message::User(_)))
+    } else {
+        None
+    };
+
+    let (prior_slice, protected_user, inner_slice) = match split_at {
+        Some(idx) => (
+            &non_pinned[..idx],
+            Some(non_pinned[idx].clone()),
+            &non_pinned[idx + 1..],
+        ),
+        None => (&non_pinned[..], None, &[][..]),
+    };
+
+    let mut units = group_turn_units(prior_slice);
+    let prior_unit_count = units.len();
+    units.extend(group_step_units(inner_slice));
+
+    let mut dropped = 0usize;
+    let mut saved = 0u64;
+    let mut exp = 0u32;
+    while dropped < units.len() && current_tokens.saturating_sub(saved) >= target_tokens {
+        let batch = 1usize.checked_shl(exp).unwrap_or(usize::MAX);
+        let next = dropped.saturating_add(batch).min(units.len());
+        for unit in &units[dropped..next] {
+            saved = saved.saturating_add(unit.tokens);
+        }
+        dropped = next;
+        exp = exp.saturating_add(1);
+    }
+
+    if dropped == 0 {
+        return DropResult {
+            messages: messages.to_vec(),
+            dropped_units: 0,
+            saved_tokens: 0,
+        };
+    }
+
+    let mut out = Vec::with_capacity(messages.len());
+    for system in collect_pinned_systems(messages) {
+        if !system.text.trim().is_empty() {
+            out.push(Message::System(system));
+        }
+    }
+    for unit in &units[dropped.min(prior_unit_count)..prior_unit_count] {
+        out.extend(unit.messages.iter().cloned());
+    }
+    if let Some(user) = protected_user {
+        out.push(user);
+    }
+    for unit in &units[dropped.max(prior_unit_count)..] {
+        out.extend(unit.messages.iter().cloned());
+    }
+
+    DropResult {
+        messages: out,
+        dropped_units: dropped,
+        saved_tokens: saved,
+    }
+}
+
+fn is_pinned_system(message: &Message) -> bool {
+    matches!(
+        message,
+        Message::System(system)
+            if system.text != TURN_CANCELLED_NOTICE && !is_compaction_summary(&system.text)
+    )
+}
+
+fn make_unit(messages: Vec<Message>) -> DroppableUnit {
+    let tokens = messages.iter().map(estimate_message_tokens).sum();
+    DroppableUnit { messages, tokens }
+}
+
+fn group_turn_units(slice: &[&Message]) -> Vec<DroppableUnit> {
+    let Some(first_user) = slice
+        .iter()
+        .position(|message| matches!(message, Message::User(_)))
+    else {
+        return group_step_units(slice);
+    };
+    let mut units = group_step_units(&slice[..first_user]);
+    let mut current: Vec<Message> = Vec::new();
+    for &message in &slice[first_user..] {
+        if matches!(message, Message::User(_)) && !current.is_empty() {
+            units.push(make_unit(std::mem::take(&mut current)));
+        }
+        current.push(message.clone());
+    }
+    if !current.is_empty() {
+        units.push(make_unit(current));
+    }
+    units
+}
+
+fn group_step_units(slice: &[&Message]) -> Vec<DroppableUnit> {
+    let mut units = Vec::new();
+    let mut idx = 0;
+    while idx < slice.len() {
+        match slice[idx] {
+            Message::Assistant(assistant) if assistant.has_tool_calls() => {
+                let mut group = vec![slice[idx].clone()];
+                idx += 1;
+                while idx < slice.len() && matches!(slice[idx], Message::ToolResult(_)) {
+                    group.push(slice[idx].clone());
+                    idx += 1;
+                }
+                units.push(make_unit(group));
+            }
+            message => {
+                units.push(make_unit(vec![message.clone()]));
+                idx += 1;
+            }
+        }
+    }
+    units
+}
+
 pub(crate) async fn generate_summary(
     adapter: &dyn ModelAdapter,
     model: &str,
     options: &ModelOptions,
     messages: &[Message],
     focus: Option<&str>,
+    max_input_tokens: Option<u64>,
 ) -> Result<String, String> {
     let mut input = sanitize_for_summarizer(messages);
     let mut instruction =
@@ -416,6 +576,19 @@ pub(crate) async fn generate_summary(
     if let Some(focus) = focus.map(str::trim).filter(|text| !text.is_empty()) {
         instruction.push_str("\nPay special attention to preserving: ");
         instruction.push_str(focus);
+    }
+    if let Some(limit) = max_input_tokens {
+        let overhead = estimate_text_tokens(SUMMARY_SYSTEM_PROMPT)
+            + 4
+            + estimate_text_tokens(&instruction)
+            + 4;
+        let est = overhead + input.iter().map(estimate_message_tokens).sum::<u64>();
+        if est >= limit {
+            let trimmed = drop_oldest_exponential(&input, est, limit, true);
+            if trimmed.dropped_units > 0 {
+                input = trimmed.messages;
+            }
+        }
     }
     input.push(Message::User(UserMessage::text(instruction)));
 

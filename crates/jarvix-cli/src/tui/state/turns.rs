@@ -13,6 +13,7 @@ pub(super) fn format_compaction_notice(outcome: &CompactionOutcome) -> String {
     let label = match outcome.kind {
         CompactionKind::Prune => "Compacted tool outputs",
         CompactionKind::Summary => "Compacted context",
+        CompactionKind::Drop => "Trimmed oldest messages",
     };
     format!(
         "· {label} ({} → {})",
