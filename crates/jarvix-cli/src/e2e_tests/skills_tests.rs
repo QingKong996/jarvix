@@ -108,10 +108,12 @@ async fn e2e_tui_skills_discovery_lazy_load_and_batched_toggle_injection() {
         AgentsTracker::new(repo.path().to_path_buf(), AgentsDirs::default()),
         SkillsTracker::new(repo.path().to_path_buf(), skills_dirs.clone()),
         ModelManager::load(repo.path(), ConfigPaths::default()),
-        crate::checkpoint::CheckpointManager::with_roots(
-            repo.path().to_path_buf(),
-            checkpoints_dir.path().to_path_buf(),
-        ),
+        std::sync::Arc::new(std::sync::Mutex::new(
+            crate::checkpoint::CheckpointManager::with_roots(
+                repo.path().to_path_buf(),
+                checkpoints_dir.path().to_path_buf(),
+            ),
+        )),
         Vec::new(),
     );
     let mut chat = Chat::new("deepseek::deepseek-chat".into());

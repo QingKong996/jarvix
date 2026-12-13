@@ -17,9 +17,11 @@ use std::{
     future::Future,
     io::{self, IsTerminal, Write},
     process::ExitCode,
+    sync::{Arc, Mutex},
 };
 
 use anstyle::{AnsiColor, Style};
+use chrono::Utc;
 use clap::{Parser, Subcommand};
 use jarvix_adapter::GenaiAdapter;
 use jarvix_core::{Core, ReasoningEffort, TurnEventKind, TurnExitReason, TurnRequest};
@@ -135,12 +137,19 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
             let model = args.model.unwrap_or_else(|| session.model().to_owned());
             let agents = AgentsTracker::from_history(cwd.clone(), agents_dirs, &history);
             let skills = SkillsTracker::from_history(cwd.clone(), skills_dirs, &history);
+            let checkpoints = Arc::new(Mutex::new(CheckpointManager::for_workspace(&cwd)));
+            let step_checkpoints = Arc::clone(&checkpoints);
             let core = Core::new(GenaiAdapter::with_router(models.router())?)
                 .with_system(shell.system_prompt())
                 .with_tools(shell.tools())
                 .with_tool(ApplyPatchTool::from_current_dir())
+                .with_step_hook(move || {
+                    step_checkpoints
+                        .lock()
+                        .ok()?
+                        .capture_active_step_if_changed(Utc::now().timestamp_millis())
+                })
                 .with_history(history.clone());
-            let checkpoints = CheckpointManager::for_workspace(&cwd);
             tui::run(
                 &core,
                 model,
@@ -165,10 +174,18 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
             let mut session = store.create(&cwd, &model);
             let mut agents = AgentsTracker::new(cwd.clone(), agents_dirs);
             let mut skills = SkillsTracker::new(cwd.clone(), skills_dirs);
+            let checkpoints = Arc::new(Mutex::new(CheckpointManager::for_workspace(&cwd)));
+            let step_checkpoints = Arc::clone(&checkpoints);
             let core = Core::new(GenaiAdapter::with_router(models.router())?)
                 .with_system(shell.system_prompt())
                 .with_tools(shell.tools())
-                .with_tool(ApplyPatchTool::from_current_dir());
+                .with_tool(ApplyPatchTool::from_current_dir())
+                .with_step_hook(move || {
+                    step_checkpoints
+                        .lock()
+                        .ok()?
+                        .capture_active_step_if_changed(Utc::now().timestamp_millis())
+                });
             if let Some(prompt) = prompt {
                 let options = models.model_options(&model, reasoning_effort);
                 let compaction = models.compaction_config(&model);
@@ -186,7 +203,6 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
                 }
                 return Ok(exit);
             }
-            let checkpoints = CheckpointManager::for_workspace(&cwd);
             tui::run(
                 &core,
                 model,

@@ -1,5 +1,7 @@
 use std::{
-    env, fs,
+    env,
+    ffi::OsStr,
+    fs,
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
@@ -160,18 +162,16 @@ pub(super) fn remove_workspace_file(project_root: &Path, rel: &str) -> io::Resul
     Ok(())
 }
 
-pub(super) fn git_available() -> bool {
-    Command::new("git")
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+pub(super) fn default_checkpoints_dir(home: Option<&Path>) -> Option<PathBuf> {
+    let custom = env::var_os(JARVIX_HOME_ENV);
+    resolve_checkpoints_dir(custom.as_deref(), home)
 }
 
-pub(super) fn default_checkpoints_dir(home: Option<&Path>) -> Option<PathBuf> {
-    if let Some(custom) = env::var_os(JARVIX_HOME_ENV)
+pub(super) fn resolve_checkpoints_dir(
+    jarvix_home: Option<&OsStr>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(custom) = jarvix_home
         && !custom.is_empty()
     {
         return Some(PathBuf::from(custom).join(CHECKPOINTS_SUBDIR));

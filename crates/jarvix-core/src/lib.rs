@@ -56,10 +56,13 @@ pub enum ReplaceHistoryError {
     Busy,
 }
 
+type StepSnapshotHook = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
 pub struct Core {
     adapter: Arc<dyn ModelAdapter>,
     system: Option<String>,
     tools: Arc<Vec<Arc<dyn Tool>>>,
+    step_hook: Option<StepSnapshotHook>,
     events: broadcast::Sender<TurnEvent>,
     state: Arc<Mutex<CoreState>>,
 }
@@ -116,6 +119,7 @@ impl Core {
             adapter: Arc::new(adapter),
             system: None,
             tools: Arc::new(Vec::new()),
+            step_hook: None,
             events,
             state: Arc::default(),
         }
@@ -139,6 +143,14 @@ impl Core {
 
     pub fn with_history(self, history: Vec<Message>) -> Self {
         self.state.lock().expect("core state lock poisoned").history = history;
+        self
+    }
+
+    pub fn with_step_hook(
+        mut self,
+        hook: impl Fn() -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.step_hook = Some(Arc::new(hook));
         self
     }
 
@@ -308,6 +320,7 @@ impl Core {
 
         let adapter = Arc::clone(&self.adapter);
         let tools = Arc::clone(&self.tools);
+        let step_hook = self.step_hook.clone();
         let state = Arc::clone(&self.state);
         runtime.spawn(async move {
             let mut turn_guard = ActiveTurnGuard {
@@ -336,6 +349,7 @@ impl Core {
                             state.last_usage_history_len = state.history.len();
                         }
                     },
+                    step_hook,
                 )
                 .await;
             let mut state = state.lock().expect("core state lock poisoned");

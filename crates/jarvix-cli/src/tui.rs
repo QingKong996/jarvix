@@ -13,15 +13,14 @@ use std::{
     future::pending,
     io::{self, IsTerminal, Write},
     path::PathBuf,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
 use arboard::Clipboard;
-use chrono::Utc;
 use futures_util::StreamExt;
 use jarvix_core::{
     CompactError, CompactRequest, CompactionOutcome, Core, Message, ReasoningEffort, TurnEventKind,
-    TurnExitReason,
 };
 use ratatui::{Terminal, backend::TerminaBackend};
 use termina::{
@@ -54,7 +53,7 @@ pub(crate) struct SessionRuntime {
     pub(crate) agents: AgentsTracker,
     pub(crate) skills: SkillsTracker,
     pub(crate) models: ModelManager,
-    pub(crate) checkpoints: CheckpointManager,
+    pub(crate) checkpoints: Arc<Mutex<CheckpointManager>>,
     pub(crate) initial_history: Vec<Message>,
     active_turn_seq: Option<u64>,
 }
@@ -77,16 +76,10 @@ impl SessionRuntime {
         agents: AgentsTracker,
         skills: SkillsTracker,
         models: ModelManager,
-        mut checkpoints: CheckpointManager,
+        checkpoints: Arc<Mutex<CheckpointManager>>,
         initial_history: Vec<Message>,
     ) -> Self {
-        checkpoints.set_last_tree_hash(
-            session
-                .checkpoints()
-                .iter()
-                .rev()
-                .find_map(|cp| cp.tree_hash.clone()),
-        );
+        runtime::sync_last_tree_hash(&session, &checkpoints, false);
         Self {
             store,
             cwd,
@@ -105,12 +98,13 @@ impl SessionRuntime {
         self.skills.sync_changes(core);
         self.skills.inject_prompt_invocations(core, prompt)?;
         self.sync(core);
-        let turn_seq = runtime::capture_turn_checkpoint(
-            &mut self.session,
-            &mut self.checkpoints,
-            core,
-            prompt,
-        );
+        let turn_seq = {
+            let mut guard = self
+                .checkpoints
+                .lock()
+                .expect("checkpoint manager lock poisoned");
+            runtime::capture_turn_checkpoint(&mut self.session, &mut guard, core, prompt)
+        };
         self.active_turn_seq = Some(turn_seq);
         Ok(())
     }
@@ -130,28 +124,28 @@ impl SessionRuntime {
             TurnEventKind::StepCompleted {
                 summary,
                 history_len,
+                snapshot,
             } => {
                 if let Some(turn_seq) = self.active_turn_seq {
-                    runtime::capture_step_checkpoint(
+                    runtime::record_step_checkpoint(
                         &mut self.session,
-                        &mut self.checkpoints,
                         core,
                         turn_seq,
                         summary,
                         *history_len,
+                        snapshot.as_deref(),
                     );
                 }
             }
             TurnEventKind::Compacted(outcome) => self.session.mark_compacted(outcome.kind),
             TurnEventKind::Exited(reason) => {
                 self.sync(core);
-                if let Some(turn_seq) = self.active_turn_seq.take()
-                    && *reason == TurnExitReason::Completed
-                {
-                    self.checkpoints.mark_turn_completed(
-                        self.session.id(),
+                if let Some(turn_seq) = self.active_turn_seq.take() {
+                    runtime::finish_turn_checkpoint(
+                        &self.session,
+                        &self.checkpoints,
                         turn_seq,
-                        Utc::now().timestamp_millis(),
+                        reason,
                     );
                 }
             }
@@ -161,7 +155,13 @@ impl SessionRuntime {
 
     pub(crate) fn open_rewind(&mut self, chat: &mut Chat, core: &Core) {
         self.sync(core);
-        let entries = runtime::build_rewind_entries(&self.session, &self.checkpoints);
+        let entries = {
+            let guard = self
+                .checkpoints
+                .lock()
+                .expect("checkpoint manager lock poisoned");
+            runtime::build_rewind_entries(&self.session, &guard)
+        };
         chat.open_rewind(entries);
     }
 
@@ -173,10 +173,14 @@ impl SessionRuntime {
         mode: RewindMode,
     ) {
         self.sync(core);
+        let mut guard = self
+            .checkpoints
+            .lock()
+            .expect("checkpoint manager lock poisoned");
         runtime::execute_rewind(
             &self.cwd,
             &mut self.session,
-            &mut self.checkpoints,
+            &mut guard,
             &mut self.agents,
             &mut self.skills,
             chat,
@@ -462,13 +466,7 @@ impl SessionRuntime {
                     );
                     self.session = session;
                     self.active_turn_seq = None;
-                    self.checkpoints.set_last_tree_hash(
-                        self.session
-                            .checkpoints()
-                            .iter()
-                            .rev()
-                            .find_map(|cp| cp.tree_hash.clone()),
-                    );
+                    runtime::sync_last_tree_hash(&self.session, &self.checkpoints, true);
                     let label = self.models.model_display_name(&model);
                     let compaction = self.models.compaction_config(&model);
                     chat.load_session(model, &history);

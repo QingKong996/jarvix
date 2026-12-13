@@ -132,7 +132,7 @@ impl RewindPicker {
                     }
                     (KeyCode::Enter, Modifiers::NONE) => {
                         let entry = self.entries[self.selected].clone();
-                        let mode = modes[mode_index.min(modes.len() - 1)];
+                        let mode = modes[mode_index];
                         (
                             true,
                             KeyAction::ApplyRewind {

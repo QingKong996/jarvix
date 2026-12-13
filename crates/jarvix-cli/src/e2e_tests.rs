@@ -590,10 +590,12 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
         AgentsTracker::new(ws_current.path().to_path_buf(), AgentsDirs::default()),
         SkillsTracker::new(ws_current.path().to_path_buf(), SkillsDirs::default()),
         ModelManager::load(ws_current.path(), ConfigPaths::default()),
-        crate::checkpoint::CheckpointManager::with_roots(
-            ws_current.path().to_path_buf(),
-            checkpoints_dir.path().to_path_buf(),
-        ),
+        std::sync::Arc::new(std::sync::Mutex::new(
+            crate::checkpoint::CheckpointManager::with_roots(
+                ws_current.path().to_path_buf(),
+                checkpoints_dir.path().to_path_buf(),
+            ),
+        )),
         Vec::new(),
     );
     let mut chat = Chat::from_history("deepseek::deepseek-chat".into(), &runtime.initial_history);

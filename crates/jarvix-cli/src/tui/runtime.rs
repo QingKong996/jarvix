@@ -1,7 +1,10 @@
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use jarvix_core::{Core, Message};
+use jarvix_core::{Core, Message, TurnExitReason};
 use tracing::warn;
 use uuid::Uuid;
 
@@ -12,6 +15,40 @@ use crate::{
     session::{Session, SessionCheckpoint},
     skills::SkillsTracker,
 };
+
+pub(super) fn sync_last_tree_hash(
+    session: &Session,
+    checkpoints: &Arc<Mutex<CheckpointManager>>,
+    clear_active: bool,
+) {
+    if let Ok(mut guard) = checkpoints.lock() {
+        if clear_active {
+            guard.clear_active_step_turn();
+        }
+        guard.set_last_tree_hash(
+            session
+                .checkpoints()
+                .iter()
+                .rev()
+                .find_map(|cp| cp.tree_hash.clone()),
+        );
+    }
+}
+
+pub(super) fn finish_turn_checkpoint(
+    session: &Session,
+    checkpoints: &Arc<Mutex<CheckpointManager>>,
+    turn_seq: u64,
+    reason: &TurnExitReason,
+) {
+    let mut guard = checkpoints
+        .lock()
+        .expect("checkpoint manager lock poisoned");
+    guard.clear_active_step_turn();
+    if *reason == TurnExitReason::Completed {
+        guard.mark_turn_completed(session.id(), turn_seq, Utc::now().timestamp_millis());
+    }
+}
 
 pub(super) fn capture_turn_checkpoint(
     session: &mut Session,
@@ -39,32 +76,29 @@ pub(super) fn capture_turn_checkpoint(
     turn_seq
 }
 
-pub(super) fn capture_step_checkpoint(
+pub(super) fn record_step_checkpoint(
     session: &mut Session,
-    checkpoints: &mut CheckpointManager,
     core: &Core,
     turn_seq: u64,
     summary: &str,
     history_len: usize,
+    tree_hash: Option<&str>,
 ) {
     let full = core.history();
     let prefix_len = history_len.min(full.len());
     if let Err(error) = session.sync(&full[..prefix_len]) {
         warn!("failed to save session: {error}");
     }
-    let now = Utc::now();
-    if let Some(tree_hash) =
-        checkpoints.capture_step_if_changed(session.id(), turn_seq, now.timestamp_millis())
-    {
+    if let Some(tree_hash) = tree_hash {
         let checkpoint = SessionCheckpoint {
             id: Uuid::new_v4().to_string(),
             kind: CheckpointKind::Step,
             turn_seq,
             history_len: prefix_len,
-            tree_hash: Some(tree_hash),
+            tree_hash: Some(tree_hash.to_owned()),
             label: collapse_preview(summary),
             prompt: None,
-            created_at: now.to_rfc3339_opts(SecondsFormat::Secs, true),
+            created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
         };
         if let Err(error) = session.record_checkpoint(checkpoint) {
             warn!("failed to record step checkpoint: {error}");

@@ -23,9 +23,9 @@ use self::{
     },
     git::{
         base_git_command, calibrate_baseline_bytes, clean_path, default_checkpoints_dir,
-        dir_size_bytes, find_project_root, git_available, is_dangerous_root,
-        next_global_turn_ordinal, parse_diff_tree_z, read_or_init_baseline_bytes,
-        remove_workspace_file, run_command_with_timeout,
+        dir_size_bytes, find_project_root, is_dangerous_root, next_global_turn_ordinal,
+        parse_diff_tree_z, read_or_init_baseline_bytes, remove_workspace_file,
+        run_command_with_timeout,
     },
 };
 
@@ -142,7 +142,7 @@ impl CheckpointManager {
     pub(crate) fn for_workspace(cwd: &Path) -> Self {
         let project_root = find_project_root(cwd);
         let home = env::home_dir();
-        if is_dangerous_root(&project_root, home.as_deref()) || !git_available() {
+        if is_dangerous_root(&project_root, home.as_deref()) {
             return Self::disabled(project_root);
         }
         match default_checkpoints_dir(home.as_deref()) {
@@ -204,6 +204,16 @@ impl CheckpointManager {
         }
         self.last_tree_hash = Some(tree_hash.clone());
         Some(tree_hash)
+    }
+
+    pub(crate) fn clear_active_step_turn(&mut self) {
+        self.active_step_turn = None;
+        self.step_ordinal = 0;
+    }
+
+    pub(crate) fn capture_active_step_if_changed(&mut self, now_ms: i64) -> Option<String> {
+        let (session_id, turn_seq) = self.active_step_turn.clone()?;
+        self.capture_step_if_changed(&session_id, turn_seq, now_ms)
     }
 
     pub(crate) fn capture_step_if_changed(

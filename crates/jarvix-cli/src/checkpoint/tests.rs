@@ -1,5 +1,6 @@
 use std::{
     collections::HashSet,
+    ffi::OsStr,
     fs,
     path::Path,
     process::{Command, Stdio},
@@ -15,7 +16,7 @@ use super::{
         format_checkpoint_ref, format_done_ref, parse_checkpoint_ref, parse_done_ref,
         pick_binary_ruler_victim, select_refs_to_prune,
     },
-    git::{BASELINE_BYTES_FILE, is_dangerous_root, workspace_hash},
+    git::{BASELINE_BYTES_FILE, is_dangerous_root, resolve_checkpoints_dir, workspace_hash},
 };
 
 fn git_in(dir: &Path, args: &[&str]) -> String {
@@ -51,9 +52,10 @@ fn entry(session_id: &str, turn_seq: u64, kind: CheckpointKind, ordinal: u64) ->
 
 #[test]
 fn retention_limits_uses_baseline_plus_budget_without_fixed_upper_cap() {
+    assert_eq!(MIN_BUDGET_BYTES, 67_108_864);
     let tiny = RetentionLimits::from_baseline_bytes(20 * 1024);
     assert_eq!(tiny.max_checkpoints, DEFAULT_MAX_CHECKPOINTS);
-    assert_eq!(tiny.max_bytes, 20 * 1024 + MIN_BUDGET_BYTES);
+    assert_eq!(tiny.max_bytes, 20 * 1024 + 67_108_864);
 
     let medium = RetentionLimits::from_baseline_bytes(100 * 1024 * 1024);
     assert_eq!(medium.max_bytes, 300 * 1024 * 1024);
@@ -553,6 +555,23 @@ fn prune_stale_with_limits_deletes_excess_refs_and_calibrates_baseline_when_floo
         mgr.mark_turn_completed("s1", turn, 1_700_000_000_900 + turn as i64 * 1_000);
     }
 
+    // Verify per-turn step ordinals reset to 1 on each new turn of the same session.
+    let shadow_dir = cp_root
+        .path()
+        .join(format!("{}.git", workspace_hash(ws.path())));
+    let step_refs = git_in(
+        &shadow_dir,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/checkpoints/s1/t2/",
+        ],
+    );
+    assert!(
+        step_refs.contains("refs/checkpoints/s1/t2/step-00000001"),
+        "expected turn 2 step ordinal to reset to 1, got: {step_refs}"
+    );
+
     let removed = mgr
         .prune_stale_with_limits(
             None,
@@ -565,9 +584,6 @@ fn prune_stale_with_limits_deletes_excess_refs_and_calibrates_baseline_when_floo
     assert_eq!(removed, 7);
 
     // Force size overflow with max_bytes=1 until only protected anchor remains, triggering baseline calibration.
-    let shadow_dir = cp_root
-        .path()
-        .join(format!("{}.git", workspace_hash(ws.path())));
     fs::write(shadow_dir.join(BASELINE_BYTES_FILE), "1").unwrap();
     let _ = mgr
         .prune_stale_with_limits(
@@ -587,6 +603,44 @@ fn prune_stale_with_limits_deletes_excess_refs_and_calibrates_baseline_when_floo
         calibrated > 1,
         "expected baseline to calibrate upward from 1, got {calibrated}"
     );
+
+    // Populate > DEFAULT_MAX_CHECKPOINTS refs quickly and verify prune_stale uses default cap.
+    let seed_commit = git_in(
+        &shadow_dir,
+        &[
+            "for-each-ref",
+            "--count=1",
+            "--format=%(objectname)",
+            "refs/checkpoints/",
+        ],
+    );
+    let mut batch = String::new();
+    for ord in 10..=112u64 {
+        batch.push_str(&format!(
+            "update refs/checkpoints/s-bulk/t{ord}/turn-{ord:08} {seed_commit}\n"
+        ));
+    }
+    let mut updater = Command::new("git")
+        .current_dir(&shadow_dir)
+        .args(["update-ref", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    use std::io::Write as _;
+    updater
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(batch.as_bytes())
+        .unwrap();
+    assert!(updater.wait().unwrap().success());
+    let default_removed = mgr.prune_stale(None).unwrap();
+    assert!(
+        default_removed >= 3,
+        "expected default prune_stale to trim >100 refs, got {default_removed}"
+    );
 }
 
 #[test]
@@ -599,6 +653,20 @@ fn dangerous_root_detection_blocks_home_and_root_and_workspace_hash_is_stable() 
     assert!(!is_dangerous_root(&project, Some(home.path())));
     let fs_root = project.ancestors().last().unwrap();
     assert!(is_dangerous_root(fs_root, Some(home.path())));
+    assert!(matches!(
+        CheckpointManager::for_workspace(fs_root).capture_current_tree(),
+        Err(CheckpointError::Unavailable)
+    ));
+
+    assert_eq!(
+        resolve_checkpoints_dir(Some(OsStr::new("")), Some(home.path())),
+        Some(home.path().join(".jarvix").join("checkpoints"))
+    );
+    assert_eq!(
+        resolve_checkpoints_dir(Some(OsStr::new("custom-home")), Some(home.path())),
+        Some(Path::new("custom-home").join("checkpoints"))
+    );
+    assert_eq!(resolve_checkpoints_dir(None, None), None);
 
     let h1 = workspace_hash(&project);
     let h2 = workspace_hash(&project);

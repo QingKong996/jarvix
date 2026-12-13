@@ -386,6 +386,7 @@ fn skills_management_page_toggles_multiple_skills_and_applies_on_escape() {
     ]);
     chat.handle_key(KeyCode::Char(' ').into(), &core);
     chat.handle_key(KeyCode::Down.into(), &core);
+    chat.handle_key(KeyCode::Down.into(), &core);
     chat.handle_key(KeyCode::Enter.into(), &core);
     let toggled = render_text(&mut chat, 80, 16);
     assert!(toggled.contains("  [ ] alpha"), "screen:\n{toggled}");
@@ -533,8 +534,9 @@ fn rewind_picker_navigates_unified_modes_and_handles_chat_only_and_empty() {
         "screen:\n{mode_view}"
     );
 
-    // Backspace returns to checkpoint list; j moves to chat-only Turn checkpoint.
+    // Backspace returns to checkpoint list; j twice clamps at last entry (index 1).
     chat.handle_key(KeyCode::Backspace.into(), &core);
+    chat.handle_key(KeyCode::Char('j').into(), &core);
     chat.handle_key(KeyCode::Char('j').into(), &core);
     chat.handle_key(KeyCode::Enter.into(), &core);
     let chat_only_view = render_text(&mut chat, 96, 16);
@@ -555,7 +557,14 @@ fn rewind_picker_navigates_unified_modes_and_handles_chat_only_and_empty() {
         } if checkpoint_id == "turn-1"
     ));
 
-    // Reopen and pick CodeOnly on step-1 via Down/k/Down/Enter.
+    assert!(RewindMode::ChatAndCode.restores_chat());
+    assert!(RewindMode::ChatAndCode.restores_code());
+    assert!(RewindMode::CodeOnly.restores_code());
+    assert!(!RewindMode::CodeOnly.restores_chat());
+    assert!(RewindMode::ChatOnly.restores_chat());
+    assert!(!RewindMode::ChatOnly.restores_code());
+
+    // Reopen and press Down 3x (clamps at index 2) then k -> index 1 (CodeOnly).
     chat.open_rewind(vec![RewindEntry {
         id: "step-1".into(),
         kind: CheckpointKind::Step,
@@ -568,6 +577,7 @@ fn rewind_picker_navigates_unified_modes_and_handles_chat_only_and_empty() {
         }),
     }]);
     chat.handle_key(KeyCode::Enter.into(), &core);
+    chat.handle_key(KeyCode::Down.into(), &core);
     chat.handle_key(KeyCode::Down.into(), &core);
     chat.handle_key(KeyCode::Down.into(), &core);
     chat.handle_key(KeyCode::Char('k').into(), &core);
@@ -588,16 +598,29 @@ fn rewind_picker_navigates_unified_modes_and_handles_chat_only_and_empty() {
     chat.handle_key(KeyCode::Enter.into(), &core);
     assert!(!render_text(&mut chat, 80, 14).contains("No checkpoints"));
 
-    // Overlay gates completion/submit and clears prior overlays & errors.
-    chat.view.paste("/re");
+    // Escape closes checkpoint list; overlays gate normal submit & completion independently.
+    chat.view.paste("plain prompt");
     chat.open_sessions(Vec::new(), "none".into());
+    assert!(chat.pending_submit_prompt(KeyCode::Enter.into()).is_none());
     chat.open_rewind(Vec::new());
     let stacked = render_text(&mut chat, 80, 14);
     assert!(stacked.contains("No checkpoints"), "screen:\n{stacked}");
     assert!(!stacked.contains("No sessions"), "screen:\n{stacked}");
-    assert!(!stacked.contains("▸ /rewind"), "screen:\n{stacked}");
     assert!(chat.pending_submit_prompt(KeyCode::Enter.into()).is_none());
     chat.handle_key(KeyCode::Escape.into(), &core);
+    assert!(!render_text(&mut chat, 80, 14).contains("No checkpoints"));
+    assert_eq!(
+        chat.pending_submit_prompt(KeyCode::Enter.into()).as_deref(),
+        Some("plain prompt")
+    );
+
+    chat.view.paste("\n");
+    let mut slash_chat = Chat::new("test-model".into());
+    slash_chat.view.paste("/re");
+    assert!(slash_chat.view.completion(false).is_some());
+    slash_chat.open_rewind(Vec::new());
+    assert!(slash_chat.view.completion(false).is_none());
+
     chat.show_error("boom rewind".into());
     assert!(render_text(&mut chat, 80, 14).contains("boom rewind"));
 }
@@ -631,8 +654,10 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
             models_dev_url: Some("http://127.0.0.1:1/unused".into()),
         },
     );
-    let checkpoints =
-        CheckpointManager::with_roots(ws.path().to_path_buf(), home.path().join("checkpoints"));
+    let checkpoints = std::sync::Arc::new(std::sync::Mutex::new(CheckpointManager::with_roots(
+        ws.path().to_path_buf(),
+        home.path().join("checkpoints"),
+    )));
     let mut runtime = SessionRuntime::new(
         store,
         ws.path().to_path_buf(),
@@ -652,6 +677,12 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
 
     // Simulate Step 1 modifying app.txt -> v2 and committing Step 1 messages.
     std::fs::write(ws.path().join("app.txt"), "v2\n").unwrap();
+    let step1_snapshot = runtime
+        .checkpoints
+        .lock()
+        .unwrap()
+        .capture_active_step_if_changed(Utc::now().timestamp_millis());
+    assert!(step1_snapshot.is_some());
     let step1_msgs = vec![
         Message::User(UserMessage::text("rewrite app to v2")),
         Message::Assistant(AssistantMessage {
@@ -669,6 +700,7 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
         &jarvix_core::TurnEventKind::StepCompleted {
             summary: "apply_patch: app.txt".into(),
             history_len: step1_msgs.len(),
+            snapshot: step1_snapshot,
         },
     );
     let step1_id = runtime.session.checkpoints()[1].id.clone();
@@ -744,8 +776,17 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
             .any(|m| matches!(m, Message::System(s) if s.text.contains("rewound") || s.text.contains("restored")))
     );
 
-    // 4. Cancelled turn must not mark the turn completed in shadow git.
-    runtime.prepare_turn(&core, "cancelled turn").unwrap();
+    // 4. Cancelled turn must not mark the turn completed in shadow git; unknown checkpoint surfaces error.
+    runtime.apply_rewind(&mut chat, &core, "missing-cp", RewindMode::ChatOnly);
+    assert!(render_text(&mut chat, 80, 14).contains("checkpoint not found: missing-cp"));
+
+    runtime
+        .prepare_turn(&core, "  cancelled   turn\nline ")
+        .unwrap();
+    assert_eq!(
+        runtime.session.checkpoints().last().unwrap().label,
+        "cancelled turn line"
+    );
     let cancelled_turn_seq = runtime.session.checkpoints().last().unwrap().turn_seq;
     runtime.observe_turn_event(
         &core,

@@ -359,7 +359,8 @@ async fn commits_completed_steps_incrementally_and_avoids_duplication_on_exit() 
         round2_gate: Some(Arc::clone(&round2_gate)),
         cancel_gate: None,
     })
-    .with_tool(EchoTool);
+    .with_tool(EchoTool)
+    .with_step_hook(|| Some("snap-1".into()));
     let mut events = core.subscribe();
     let id = core
         .take_turn(TurnRequest::new("test-model", "run tools"))
@@ -376,8 +377,9 @@ async fn commits_completed_steps_incrementally_and_avoids_duplication_on_exit() 
             TurnEventKind::StepCompleted {
                 summary,
                 history_len,
+                snapshot,
             } => {
-                step_event = Some((summary, history_len));
+                step_event = Some((summary, history_len, snapshot));
                 step_snapshot = Some((core.history(), core.last_usage()));
                 round2_gate.notify_one();
             }
@@ -391,7 +393,11 @@ async fn commits_completed_steps_incrementally_and_avoids_duplication_on_exit() 
 
     assert_eq!(
         step_event,
-        Some(("echo:first; echo:second".to_owned(), 4usize))
+        Some((
+            "echo:first; echo:second".to_owned(),
+            4usize,
+            Some("snap-1".to_owned())
+        ))
     );
     let (mid_history, mid_usage) = step_snapshot.expect("expected StepCompleted event");
     assert_eq!(mid_history.len(), 4);

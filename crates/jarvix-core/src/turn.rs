@@ -79,6 +79,7 @@ pub enum TurnEventKind {
     StepCompleted {
         summary: String,
         history_len: usize,
+        snapshot: Option<String>,
     },
     Usage(TokenUsage),
     Compacted(CompactionOutcome),
@@ -136,6 +137,7 @@ impl Turn {
         run: TurnRun,
         mut drain_pending_systems: impl FnMut() -> Vec<SystemMessage>,
         mut on_step_committed: impl FnMut(&[Message], &[Message], Option<TokenUsage>),
+        step_hook: Option<Arc<dyn Fn() -> Option<String> + Send + Sync>>,
     ) -> TurnOutcome {
         let TurnRun {
             model,
@@ -523,9 +525,20 @@ impl Turn {
             committed.extend(results);
             on_step_committed(&history, &committed, last_usage);
             step_synced = true;
+            let snapshot = match &step_hook {
+                Some(hook) => {
+                    let hook = Arc::clone(hook);
+                    tokio::task::spawn_blocking(move || hook())
+                        .await
+                        .ok()
+                        .flatten()
+                }
+                None => None,
+            };
             self.emit(TurnEventKind::StepCompleted {
                 summary: step_summaries.join("; "),
                 history_len: history.len() + committed.len(),
+                snapshot,
             });
         }
     }
