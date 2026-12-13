@@ -152,9 +152,6 @@ fn render_landing(
     }
 
     let composer_area = center_horizontally(composer_row, composer_width);
-    let context_usage = view
-        .context_window
-        .map(|window| (view.context_tokens, window, view.context_warn_at));
     composer::render(
         frame,
         composer_area,
@@ -162,7 +159,6 @@ fn render_landing(
         false,
         active_model,
         active_effort,
-        context_usage,
     );
 
     if let Some(popup) = &view.model_popup {
@@ -172,7 +168,7 @@ fn render_landing(
     }
 
     view.motion.record_landing();
-    render_status(frame, status, view, None, dt);
+    render_status(frame, status, view, None, None, dt);
 }
 
 fn render_conversation(
@@ -210,9 +206,6 @@ fn render_conversation(
 
     view.motion.process_transcript_enter(frame, transcript, dt);
 
-    let context_usage = view
-        .context_window
-        .map(|window| (view.context_tokens, window, view.context_warn_at));
     composer::render(
         frame,
         composer_area,
@@ -220,14 +213,17 @@ fn render_conversation(
         activity.is_some(),
         active_model,
         active_effort,
-        context_usage,
     );
     if let Some(popup) = &view.model_popup {
         model_popup::render(frame, inner, composer_area, popup, false);
     } else if let Some(completion) = view.completion(activity.is_some()) {
         render_completion_popup(frame, inner, composer_area, &completion, false);
     }
-    render_status(frame, status, view, activity, dt);
+    let context_usage = (!view.exchanges.is_empty())
+        .then_some(view.context_window)
+        .flatten()
+        .map(|window| (view.context_tokens, window, view.context_warn_at));
+    render_status(frame, status, view, activity, context_usage, dt);
 }
 
 fn render_completion_popup(
@@ -484,7 +480,7 @@ fn render_skills_picker(frame: &mut Frame, inner: Rect, view: &mut ViewState, dt
         }
     }
 
-    render_status(frame, status, view, None, dt);
+    render_status(frame, status, view, None, None, dt);
 }
 
 pub(super) fn truncate_preview(text: &str, max_width: usize) -> String {
@@ -547,6 +543,7 @@ fn render_status(
     area: Rect,
     view: &mut ViewState,
     activity: Option<Activity>,
+    context_usage: Option<(u64, u64, Option<u64>)>,
     dt: Duration,
 ) {
     if area.is_empty() {
@@ -576,24 +573,22 @@ fn render_status(
         (line, pulsing)
     };
 
-    let scroll = view
-        .transcript
-        .scroll_percent()
-        .map(|percent| format!("↑ {percent}%"));
+    let right_line = status_right_line(
+        view.transcript.scroll_percent(),
+        context_usage,
+        activity.is_some(),
+    );
 
-    let left_area = match (left_line, scroll) {
-        (Some(left_content), Some(scroll_label)) => {
-            let right_width = Span::raw(scroll_label.as_str()).width() as u16;
+    let left_area = match (left_line, right_line) {
+        (Some(left_content), Some(right_content)) => {
+            let right_width = right_content.width() as u16;
             let left_width = left_content.width() as u16;
             if left_width.saturating_add(right_width).saturating_add(2) <= area.width {
                 let [left, right] =
                     Layout::horizontal([Constraint::Min(0), Constraint::Length(right_width)])
                         .areas(area);
                 frame.render_widget(left_content, left);
-                frame.render_widget(
-                    Line::styled(scroll_label, theme::dim()).right_aligned(),
-                    right,
-                );
+                frame.render_widget(right_content.right_aligned(), right);
                 Some(left)
             } else {
                 frame.render_widget(left_content, area);
@@ -604,11 +599,8 @@ fn render_status(
             frame.render_widget(left_content, area);
             Some(area)
         }
-        (None, Some(scroll_label)) => {
-            frame.render_widget(
-                Line::styled(scroll_label, theme::dim()).right_aligned(),
-                area,
-            );
+        (None, Some(right_content)) => {
+            frame.render_widget(right_content.right_aligned(), area);
             None
         }
         (None, None) => None,
@@ -616,5 +608,44 @@ fn render_status(
 
     if pulse_activity && let Some(area) = left_area {
         view.motion.process_activity(frame, area, dt);
+    }
+}
+
+fn context_usage_span(
+    tokens: u64,
+    window: u64,
+    warn_at: Option<u64>,
+    busy: bool,
+) -> Option<Span<'static>> {
+    if tokens == 0 || window == 0 {
+        return None;
+    }
+    let percent = ((tokens.saturating_mul(100)) / window).min(999);
+    let warn = warn_at.is_some_and(|threshold| tokens >= threshold);
+    let style = if !busy && warn {
+        theme::notice()
+    } else {
+        theme::dim()
+    };
+    Some(Span::styled(format!("{percent}%"), style))
+}
+
+fn status_right_line(
+    scroll_percent: Option<u8>,
+    context_usage: Option<(u64, u64, Option<u64>)>,
+    busy: bool,
+) -> Option<Line<'static>> {
+    let scroll = scroll_percent.map(|percent| Span::styled(format!("↑ {percent}%"), theme::dim()));
+    let context = context_usage
+        .and_then(|(tokens, window, warn_at)| context_usage_span(tokens, window, warn_at, busy));
+    match (scroll, context) {
+        (Some(scroll), Some(context)) => Some(Line::from(vec![
+            scroll,
+            Span::styled(" · ", theme::dim()),
+            context,
+        ])),
+        (Some(scroll), None) => Some(Line::from(scroll)),
+        (None, Some(context)) => Some(Line::from(context)),
+        (None, None) => None,
     }
 }

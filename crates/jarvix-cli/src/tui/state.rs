@@ -220,7 +220,11 @@ impl Chat {
     }
 
     pub(crate) fn set_context_tokens(&mut self, tokens: u64) {
-        self.view.context_tokens = tokens;
+        self.view.context_tokens = if self.view.exchanges.is_empty() {
+            0
+        } else {
+            tokens
+        };
     }
 
     pub(crate) fn begin_compaction(&mut self) {
