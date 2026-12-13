@@ -80,6 +80,14 @@ async fn keeps_transport_frames_and_provider_error_details_in_the_adapter() {
         "model provider returned an invalid response"
     );
     assert_eq!(
+        model_error(::genai::Error::StreamParse {
+            model_iden: ModelIden::new(AdapterKind::OpenAI, "fixture"),
+            serde_error: serde_json::from_str::<serde_json::Value>("{").unwrap_err(),
+        })
+        .0,
+        "model provider returned an invalid response"
+    );
+    assert_eq!(
         model_error(::genai::Error::RequiresApiKey {
             model_iden: ModelIden::new(AdapterKind::OpenAI, "gpt-4o"),
         })
