@@ -1,6 +1,17 @@
-use std::{fs, process::Command};
+mod common;
 
-use serde_json::json;
+use std::{
+    fs,
+    io::Write,
+    net::TcpListener,
+    path::Path,
+    process::{Command, Stdio},
+    thread,
+    time::Duration,
+};
+
+use common::{PtySession, read_http_request, sse_reply, wait_until};
+use serde_json::{Value, json};
 
 #[test]
 fn non_tty_interactive_and_blank_prompt_exit_nonzero_with_guidance() {
@@ -160,4 +171,246 @@ fn resume_loads_workspace_and_prefix_sessions_and_reports_missing_errors() {
         stderr.contains("session not found: missing-id"),
         "unexpected stderr: {stderr:?}",
     );
+
+    let archive_dir = home.path().join("archive");
+    fs::create_dir_all(&archive_dir).unwrap();
+    let archived_id = "deadbeef-1111-4222-8333-000000000003";
+    let archived_header = json!({
+        "version": 1,
+        "id": archived_id,
+        "cwd": ws_current.path().display().to_string(),
+        "model": "deepseek::deepseek-flash",
+        "created_at": "2026-12-11T00:00:02Z",
+    });
+    let archive_rec = json!({
+        "role": "archive",
+        "archived_at": "2026-12-11T00:05:00.000Z",
+    });
+    fs::write(
+        archive_dir.join(format!("{archived_id}.jsonl")),
+        format!("{archived_header}\n{user_msg}\n{archive_rec}\n"),
+    )
+    .unwrap();
+    let archived_res = Command::new(bin)
+        .current_dir(ws_current.path())
+        .env("JARVIX_HOME", home.path())
+        .args(["resume", "deadbeef"])
+        .output()
+        .expect("failed to execute jarvix resume deadbeef");
+    assert!(!archived_res.status.success());
+    let stderr = String::from_utf8_lossy(&archived_res.stderr);
+    assert!(
+        stderr.contains("is archived; restore it via /archive first"),
+        "unexpected archived resume stderr: {stderr:?}",
+    );
+}
+
+fn list_shadow_refs(home: &Path) -> Vec<String> {
+    let cp_dir = home.join("checkpoints");
+    let Ok(entries) = fs::read_dir(&cp_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.join("HEAD").is_file() {
+            continue;
+        }
+        let res = Command::new("git")
+            .env("GIT_DIR", &path)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .args(["for-each-ref", "--format=%(refname)"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(res.status.success());
+        out.extend(
+            String::from_utf8_lossy(&res.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned),
+        );
+    }
+    out
+}
+
+#[test]
+fn cli_e2e_tui_sessions_archive_restore_and_confirmed_delete() {
+    let home = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    fs::write(ws.path().join("app.txt"), "hello\n").unwrap();
+
+    let api = TcpListener::bind("127.0.0.1:0").unwrap();
+    let api_addr = api.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = api.accept().unwrap();
+        let raw = read_http_request(&mut stream);
+        let (_, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+        let payload: Value = serde_json::from_str(body).unwrap();
+        let sse = sse_reply("Ack first turn");
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+            sse.len()
+        );
+        stream.write_all(response.as_bytes()).unwrap();
+        payload
+    });
+
+    fs::write(
+        home.path().join("config.toml"),
+        format!(
+            r#"
+model = "mock::m1"
+
+[providers.mock]
+name = "Mock"
+protocol = "openai"
+base_url = "http://{api_addr}/v1"
+api_key = "sk-e2e"
+
+[providers.mock.models.m1]
+context_window = 64000
+max_output_tokens = 2048
+"#
+        ),
+    )
+    .unwrap();
+
+    let mut pty = PtySession::spawn(
+        ws.path(),
+        home.path(),
+        &format!("http://{api_addr}/models-dev.json"),
+        None,
+        None,
+    );
+    assert!(
+        wait_until(Duration::from_secs(10), || pty.screen().contains("m1")),
+        "TUI landing did not render: {}",
+        pty.screen()
+    );
+
+    pty.send(b"first saved chat\r");
+    assert!(
+        wait_until(Duration::from_secs(15), || {
+            pty.screen().contains("Ack first turn")
+        }),
+        "turn 1 reply did not render: {}",
+        pty.screen()
+    );
+    let _ = server.join().unwrap();
+
+    let sessions_dir = home.path().join("sessions");
+    let archive_dir = home.path().join("archive");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            fs::read_dir(&sessions_dir)
+                .ok()
+                .and_then(|mut it| it.next())
+                .is_some()
+        }),
+        "expected persisted session file"
+    );
+    assert!(
+        !list_shadow_refs(home.path()).is_empty(),
+        "expected shadow checkpoint ref after turn 1"
+    );
+
+    // Open /sessions, verify inline row action buttons, select [Archive] with Right + Enter.
+    pty.send(b"/sessions\r");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let s = pty.screen();
+            s.contains("[Archive]") && s.contains("[Delete]")
+        }),
+        "sessions overlay with inline buttons did not render: {}",
+        pty.screen()
+    );
+    pty.send(b"\x1b[C\r");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            fs::read_dir(&archive_dir)
+                .map(|it| it.count() == 1)
+                .unwrap_or(false)
+                && fs::read_dir(&sessions_dir)
+                    .map(|it| it.count() == 0)
+                    .unwrap_or(false)
+        }),
+        "expected active session to move to archive/: {}",
+        pty.screen()
+    );
+    assert!(
+        !list_shadow_refs(home.path()).is_empty(),
+        "archiving must preserve shadow checkpoint refs"
+    );
+
+    // Close /sessions, open /archive via /arc completion, restore & open via default [Restore & Open].
+    pty.send(b"\x1b");
+    thread::sleep(Duration::from_millis(100));
+    pty.send(b"/arc\r");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let s = pty.screen();
+            s.contains("[Restore]") && s.contains("[Delete]")
+        }),
+        "archive overlay with inline buttons did not render: {}",
+        pty.screen()
+    );
+    pty.send(b"\r");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            fs::read_dir(&sessions_dir)
+                .map(|it| it.count() == 1)
+                .unwrap_or(false)
+                && fs::read_dir(&archive_dir)
+                    .map(|it| it.count() == 0)
+                    .unwrap_or(false)
+        }),
+        "expected restore & open to move session back to sessions/: {}",
+        pty.screen()
+    );
+
+    // Open /sessions, trigger delete confirm, verify default [Cancel] is safe, then confirm with 'y'.
+    pty.send(b"/sessions\r");
+    thread::sleep(Duration::from_millis(120));
+    pty.send(b"d");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let s = pty.screen();
+            s.contains("Confirm") && s.contains("Cancel")
+        }),
+        "delete confirmation buttons did not render: {}",
+        pty.screen()
+    );
+    pty.send(b"\r");
+    thread::sleep(Duration::from_millis(120));
+    assert_eq!(
+        fs::read_dir(&sessions_dir).unwrap().count(),
+        1,
+        "pressing Enter on default [Cancel] must not delete session"
+    );
+
+    pty.send(b"dy");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            fs::read_dir(&sessions_dir)
+                .map(|it| it.count() == 0)
+                .unwrap_or(false)
+        }),
+        "confirmed delete did not remove session file: {}",
+        pty.screen()
+    );
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            list_shadow_refs(home.path()).is_empty()
+        }),
+        "confirmed delete must clean shadow checkpoint refs"
+    );
+
+    pty.send(b"\x1b");
+    pty.exit();
 }

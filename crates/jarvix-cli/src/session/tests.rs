@@ -16,7 +16,7 @@ use crate::{Args, Command, checkpoint::CheckpointKind};
 fn writes_meta_header_on_first_line_and_appends_messages_lazily() {
     let dir = tempdir().unwrap();
     let workspace = tempdir().unwrap();
-    let store = SessionStore::new(dir.path().to_path_buf());
+    let store = SessionStore::new(dir.path().to_path_buf(), dir.path().join("archive"));
     let mut session = store.create(workspace.path(), "deepseek::deepseek-flash");
 
     session.sync(&[]).unwrap();
@@ -70,7 +70,7 @@ fn lists_and_opens_latest_sessions_scoped_to_workspace() {
     let dir = tempdir().unwrap();
     let ws_a = tempdir().unwrap();
     let ws_b = tempdir().unwrap();
-    let store = SessionStore::new(dir.path().to_path_buf());
+    let store = SessionStore::new(dir.path().to_path_buf(), dir.path().join("archive"));
 
     let mut older = store.create(ws_a.path(), "model-a");
     older
@@ -117,7 +117,7 @@ fn lists_and_opens_latest_sessions_scoped_to_workspace() {
 fn rejects_unknown_ambiguous_traversal_and_unsupported_version_sessions() {
     let dir = tempdir().unwrap();
     let empty_ws = tempdir().unwrap();
-    let store = SessionStore::new(dir.path().to_path_buf());
+    let store = SessionStore::new(dir.path().to_path_buf(), dir.path().join("archive"));
 
     assert!(matches!(
         store.open_latest_for_workspace(empty_ws.path()),
@@ -241,7 +241,7 @@ fn parses_prompt_and_resume_cli_arguments() {
 fn compaction_checkpoint_appends_to_jsonl_preserves_preview_and_replays_cleanly() {
     let dir = tempdir().unwrap();
     let ws = tempdir().unwrap();
-    let store = SessionStore::new(dir.path().to_path_buf());
+    let store = SessionStore::new(dir.path().to_path_buf(), dir.path().join("archive"));
     let mut session = store.create(ws.path(), "deepseek::deepseek-chat");
 
     let initial = vec![
@@ -323,7 +323,7 @@ fn compaction_checkpoint_appends_to_jsonl_preserves_preview_and_replays_cleanly(
 fn checkpoints_and_rewinds_persist_interleaved_and_replay_across_compaction_and_backup() {
     let dir = tempdir().unwrap();
     let ws = tempdir().unwrap();
-    let store = SessionStore::new(dir.path().to_path_buf());
+    let store = SessionStore::new(dir.path().to_path_buf(), dir.path().join("archive"));
     let mut session = store.create(ws.path(), "mock::m1");
 
     let initial_sys = Message::System(SystemMessage::text("agents policy"));
@@ -463,10 +463,162 @@ fn checkpoints_and_rewinds_persist_interleaved_and_replay_across_compaction_and_
 }
 
 #[test]
+fn archive_restore_ordering_and_delete_preserve_history_and_reject_direct_open() {
+    let dir = tempdir().unwrap();
+    let ws_a = tempdir().unwrap();
+    let ws_b = tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf(), dir.path().join("archive"));
+
+    assert!(
+        store
+            .list_archived_for_workspace(ws_a.path())
+            .unwrap()
+            .is_empty()
+    );
+
+    let mut s1 = store.create(ws_a.path(), "mock::m1");
+    let cp = SessionCheckpoint {
+        id: "cp-1".into(),
+        kind: CheckpointKind::Turn,
+        turn_seq: 1,
+        history_len: 0,
+        tree_hash: Some("tree-1".into()),
+        label: "first task".into(),
+        prompt: Some("first task".into()),
+        created_at: Utc::now().to_rfc3339(),
+    };
+    s1.record_checkpoint(cp).unwrap();
+    s1.sync(&[Message::User(UserMessage::text("first task"))])
+        .unwrap();
+
+    let mut s2 = store.create(ws_a.path(), "mock::m1");
+    s2.sync(&[Message::User(UserMessage::text("second task"))])
+        .unwrap();
+
+    let mut s_other = store.create(ws_b.path(), "mock::m1");
+    s_other
+        .sync(&[Message::User(UserMessage::text("other ws task"))])
+        .unwrap();
+
+    let t1 = store.archive(s1.id()).unwrap();
+    thread::sleep(Duration::from_millis(15));
+    let t2 = store.archive(s2.id()).unwrap();
+    assert!(t2 > t1);
+    store.archive(s_other.id()).unwrap();
+
+    assert!(store.list_for_workspace(ws_a.path()).unwrap().is_empty());
+    let archived = store.list_archived_for_workspace(ws_a.path()).unwrap();
+    assert_eq!(archived.len(), 2);
+    assert_eq!(archived[0].id, s2.id());
+    assert_eq!(archived[0].preview, "second task");
+    assert_eq!(archived[0].turns, 1);
+    assert_eq!(archived[1].id, s1.id());
+    assert_eq!(archived[1].preview, "first task");
+    assert!(archived[0].archived_at >= archived[1].archived_at);
+
+    // Direct open (exact or prefix) reports Archived instead of NotFound.
+    assert!(matches!(
+        store.open(s1.id()),
+        Err(SessionError::Archived(ref id)) if id == s1.id()
+    ));
+    assert!(matches!(
+        store.open(&s1.id()[..8]),
+        Err(SessionError::Archived(ref id)) if id == s1.id()
+    ));
+
+    // Restoring s1 returns it to active sessions with messages & checkpoints intact.
+    store.restore(s1.id()).unwrap();
+    let active = store.list_for_workspace(ws_a.path()).unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].id, s1.id());
+    assert_eq!(active[0].turns, 1);
+    assert_eq!(active[0].preview, "first task");
+
+    let (reopened, history) = store.open(s1.id()).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(reopened.checkpoints().len(), 1);
+    assert!(
+        reopened
+            .history_at_checkpoint("cp-1", &history)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Re-archiving s1 later places it ahead of s2 by latest archived_at.
+    thread::sleep(Duration::from_millis(15));
+    let t3 = store.archive(s1.id()).unwrap();
+    assert!(t3 > t2);
+    let reordered = store.list_archived_for_workspace(ws_a.path()).unwrap();
+    assert_eq!(reordered.len(), 2);
+    assert_eq!(reordered[0].id, s1.id());
+    assert_eq!(reordered[1].id, s2.id());
+
+    // Restore collision returns AlreadyExists without overwriting.
+    fs::write(dir.path().join(format!("{}.jsonl", s1.id())), "occupied").unwrap();
+    assert!(matches!(
+        store.restore(s1.id()),
+        Err(SessionError::AlreadyExists(ref id)) if id == s1.id()
+    ));
+    store.delete_active(s1.id()).unwrap();
+
+    // Permanent delete removes archived & active files and rejects invalid/missing IDs.
+    store.delete_archived(s1.id()).unwrap();
+    assert_eq!(
+        store
+            .list_archived_for_workspace(ws_a.path())
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(matches!(
+        store.delete_archived(s1.id()),
+        Err(SessionError::NotFound(_))
+    ));
+    assert!(matches!(
+        super::io::exact_session_path(dir.path(), "../escape"),
+        Err(SessionError::NotFound(_))
+    ));
+    assert!(matches!(
+        super::io::exact_session_path(dir.path(), "foo..bar"),
+        Err(SessionError::NotFound(_))
+    ));
+    assert!(matches!(
+        super::io::exact_session_path(dir.path(), "sub\\escape"),
+        Err(SessionError::NotFound(_))
+    ));
+    assert!(matches!(
+        store.archive("missing"),
+        Err(SessionError::NotFound(_))
+    ));
+    assert!(matches!(
+        store.restore("missing"),
+        Err(SessionError::NotFound(_))
+    ));
+
+    let mut compacted_first = store.create(ws_a.path(), "mock::m1");
+    compacted_first
+        .record_compaction(
+            CompactionKind::Summary,
+            &[
+                Message::User(UserMessage::text("   ")),
+                Message::User(UserMessage::text("preview from compaction")),
+            ],
+        )
+        .unwrap();
+    compacted_first.record_rewind(&[]).unwrap();
+    let active_after = store.list_for_workspace(ws_a.path()).unwrap();
+    assert!(
+        active_after
+            .iter()
+            .any(|s| s.id == compacted_first.id() && s.preview == "preview from compaction")
+    );
+}
+
+#[test]
 fn mark_compacted_prioritizes_drop_and_summary_over_prune() {
     let dir = tempfile::tempdir().unwrap();
     let ws = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(dir.path().to_path_buf());
+    let store = SessionStore::new(dir.path().to_path_buf(), dir.path().join("archive"));
     let mut session = store.create(ws.path(), "mock::m1");
     let history = vec![Message::User(UserMessage::text("hi"))];
 

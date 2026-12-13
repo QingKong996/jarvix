@@ -78,7 +78,10 @@ async fn e2e_agents_loads_hierarchy_lazy_injects_on_patch_and_updates_on_resume(
         agents_home: Some(agents_home.path().to_path_buf()),
         jarvix_home: Some(jarvix_home.path().to_path_buf()),
     };
-    let store = SessionStore::new(store_dir.path().to_path_buf());
+    let store = SessionStore::new(
+        store_dir.path().to_path_buf(),
+        store_dir.path().join("archive"),
+    );
     let mut session = store.create(repo.path(), "deepseek::deepseek-chat");
     let core = build_repo_core(endpoint.clone());
     let mut agents = AgentsTracker::new(repo.path().to_path_buf(), dirs.clone());

@@ -5,6 +5,7 @@ mod overlays;
 mod provider_models;
 mod provider_picker;
 mod rewind;
+mod sessions;
 mod turns;
 
 use std::time::Duration;
@@ -25,10 +26,13 @@ pub(super) use self::{
     items::{Exchange, ExchangeItem, ToolCard, ToolCardKind, ToolCardStatus},
     model_form::ModelFormState,
     model_popup::{ModelPopup, ModelPopupStep},
-    overlays::{CompletionMenu, SessionPicker, SkillsPicker},
+    overlays::{CompletionMenu, SkillsPicker},
     provider_models::{ProviderModelRow, ProviderModelsState},
     provider_picker::{ProviderFormState, ProviderMode, ProviderPicker},
     rewind::{RewindEntry, RewindMode, RewindPicker, RewindStep},
+    sessions::{
+        ArchiveActionButton, ArchivePicker, DeleteConfirm, SessionActionButton, SessionPicker,
+    },
 };
 use self::{
     overlays::{CompletionKind, detect_completion, exchanges_from_history, resolve_slash_command},
@@ -38,7 +42,6 @@ use super::{composer, motion::Motion, transcript::TranscriptViewport};
 use crate::{
     config::ModelConfig,
     models::{ModelChoice, ModelsSnapshot, ProviderDraft},
-    session::SessionSummary,
     skills::SkillEntry,
 };
 
@@ -60,6 +63,12 @@ pub(crate) enum KeyAction {
     Compact(Option<String>),
     OpenSessions,
     ResumeSession(String),
+    ArchiveSession(String),
+    DeleteSession(String),
+    OpenArchive,
+    RestoreSession(String),
+    RestoreAndOpenSession(String),
+    DeleteArchivedSession(String),
     OpenRewind,
     ApplyRewind {
         checkpoint_id: String,
@@ -113,6 +122,7 @@ pub(crate) struct ViewState {
     pub(super) input: TextArea<'static>,
     pub(super) exchanges: Vec<Exchange>,
     pub(super) sessions: Option<SessionPicker>,
+    pub(super) archive: Option<ArchivePicker>,
     pub(super) rewind: Option<RewindPicker>,
     pub(super) skills: Option<SkillsPicker>,
     pub(super) model_popup: Option<ModelPopup>,
@@ -143,6 +153,7 @@ impl Chat {
                 input: composer::new_editor(),
                 exchanges: Vec::new(),
                 sessions: None,
+                archive: None,
                 rewind: None,
                 skills: None,
                 model_popup: None,
@@ -242,19 +253,6 @@ impl Chat {
         self.view.submit_error = Some(error);
     }
 
-    pub(crate) fn open_sessions(&mut self, entries: Vec<SessionSummary>, current_id: String) {
-        let selected = entries
-            .iter()
-            .position(|entry| entry.id == current_id)
-            .unwrap_or(0);
-        self.view.clear_overlays();
-        self.view.sessions = Some(SessionPicker {
-            entries,
-            selected,
-            current_id,
-        });
-    }
-
     pub(crate) fn open_rewind(&mut self, entries: Vec<RewindEntry>) {
         self.view.clear_overlays();
         self.view.rewind = Some(RewindPicker::new(entries));
@@ -289,10 +287,6 @@ impl Chat {
             });
         }
         self.view.transcript.follow_latest();
-    }
-
-    pub(crate) fn close_sessions(&mut self) {
-        self.view.sessions = None;
     }
 
     pub(crate) fn set_skills(&mut self, entries: Vec<SkillEntry>) {
@@ -393,7 +387,7 @@ impl Chat {
         matches!(self.turns.state(), TurnState::Running { .. })
     }
 
-    fn is_busy(&self) -> bool {
+    pub(crate) fn is_busy(&self) -> bool {
         self.is_running() || self.compacting
     }
 
@@ -510,6 +504,13 @@ impl Chat {
             }
             return action;
         }
+        if let Some(picker) = view.archive.as_mut() {
+            let (close, action) = picker.handle_key(shortcut);
+            if close {
+                view.archive = None;
+            }
+            return action;
+        }
         if let Some(picker) = view.sessions.as_mut() {
             let (close, action) = picker.handle_key(shortcut);
             if close {
@@ -618,16 +619,18 @@ impl ViewState {
 
     pub(super) fn has_overlay(&self) -> bool {
         self.sessions.is_some()
+            || self.archive.is_some()
             || self.rewind.is_some()
             || self.skills.is_some()
             || self.model_popup.is_some()
             || self.providers.is_some()
     }
 
-    fn clear_overlays(&mut self) {
+    pub(super) fn clear_overlays(&mut self) {
         self.transcript.clear_selection();
         self.submit_error = None;
         self.sessions = None;
+        self.archive = None;
         self.rewind = None;
         self.skills = None;
         self.model_popup = None;

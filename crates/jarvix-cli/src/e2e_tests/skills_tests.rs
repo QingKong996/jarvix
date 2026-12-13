@@ -98,7 +98,10 @@ async fn e2e_tui_skills_discovery_lazy_load_and_batched_toggle_injection() {
         agents_home: Some(agents_home.path().to_path_buf()),
         jarvix_home: Some(jarvix_home.path().to_path_buf()),
     };
-    let store = SessionStore::new(store_dir.path().to_path_buf());
+    let store = SessionStore::new(
+        store_dir.path().to_path_buf(),
+        store_dir.path().join("archive"),
+    );
     let session = store.create(repo.path(), "deepseek::deepseek-chat");
     let checkpoints_dir = tempfile::tempdir().unwrap();
     let mut runtime = SessionRuntime::new(
@@ -140,6 +143,7 @@ async fn e2e_tui_skills_discovery_lazy_load_and_batched_toggle_injection() {
     runtime.sync_chat_skills(&mut chat);
 
     chat.handle_key(KeyCode::Char('/').into(), &core);
+    chat.handle_key(KeyCode::Tab.into(), &core);
     chat.handle_key(KeyCode::Tab.into(), &core);
     chat.handle_key(KeyCode::Tab.into(), &core);
     chat.handle_key(KeyCode::Tab.into(), &core);
