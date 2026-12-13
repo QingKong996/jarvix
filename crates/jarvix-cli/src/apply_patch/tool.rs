@@ -12,7 +12,10 @@ use serde_json::{Value, json};
 
 use super::{
     AffectedPaths, ApplyPatchError, apply_patch,
-    parser::{Hunk, parse_patch},
+    parser::{
+        ADD_FILE_MARKER, BEGIN_PATCH_MARKER, DELETE_FILE_MARKER, END_PATCH_MARKER, EOF_MARKER,
+        Hunk, MOVE_TO_MARKER, UPDATE_FILE_MARKER, parse_patch,
+    },
 };
 
 pub(crate) const APPLY_PATCH_TOOL: &str = "apply_patch";
@@ -216,28 +219,42 @@ impl Tool for ApplyPatchTool {
     }
 }
 
-pub(crate) fn preview_patch_operations(patch: &str) -> Vec<String> {
-    let Ok(parsed) = parse_patch(patch) else {
-        return Vec::new();
-    };
-    parsed
-        .hunks
-        .into_iter()
-        .map(|hunk| match hunk {
-            Hunk::AddFile { path, .. } => format!("A {}", path.display()),
-            Hunk::DeleteFile { path } => format!("D {}", path.display()),
-            Hunk::UpdateFile {
-                path,
-                move_path: Some(dest),
-                ..
-            } => format!("M {} -> {}", path.display(), dest.display()),
-            Hunk::UpdateFile {
-                path,
-                move_path: None,
-                ..
-            } => format!("M {}", path.display()),
-        })
-        .collect()
+pub(crate) fn preview_patch_diff(patch: &str) -> String {
+    if parse_patch(patch).is_err() {
+        return String::new();
+    }
+    let mut out = Vec::new();
+    let mut in_patch = false;
+    for line in patch.lines() {
+        let trimmed = line.trim();
+        if !in_patch {
+            if trimmed == BEGIN_PATCH_MARKER {
+                in_patch = true;
+            }
+            continue;
+        }
+        if trimmed == END_PATCH_MARKER {
+            break;
+        }
+        if trimmed == EOF_MARKER {
+            continue;
+        }
+        if let Some(path) = trimmed.strip_prefix(ADD_FILE_MARKER) {
+            out.push(format!("A {path}"));
+        } else if let Some(path) = trimmed.strip_prefix(DELETE_FILE_MARKER) {
+            out.push(format!("D {path}"));
+        } else if let Some(path) = trimmed.strip_prefix(UPDATE_FILE_MARKER) {
+            out.push(format!("M {path}"));
+        } else if let Some(dest) = trimmed.strip_prefix(MOVE_TO_MARKER) {
+            if let Some(last) = out.last_mut() {
+                last.push_str(" -> ");
+                last.push_str(dest);
+            }
+        } else {
+            out.push(line.to_owned());
+        }
+    }
+    out.join("\n")
 }
 
 pub(crate) fn patch_target_paths(patch: &str) -> Vec<PathBuf> {

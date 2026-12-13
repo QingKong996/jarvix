@@ -115,19 +115,7 @@ pub(super) fn push_tool_card<'a>(
                 );
             }
         }
-        ToolCardKind::ApplyPatch { operations } => {
-            if card.output.is_empty() {
-                for op in operations.iter().take(MAX_TOOL_OUTPUT_LINES) {
-                    push_card_row(
-                        rows,
-                        Span::styled(truncate_to_width(op, inner_width), theme::body()),
-                        inner_width,
-                        border,
-                        None,
-                    );
-                }
-            }
-        }
+        ToolCardKind::ApplyPatch { .. } => {}
         ToolCardKind::ViewImage { path } => {
             if !path.is_empty() {
                 push_card_row(
@@ -153,7 +141,8 @@ pub(super) fn push_tool_card<'a>(
     }
 
     let has_header_rows = rows.len() > rows_before_body;
-    if !card.output.is_empty() {
+    let (body_text, is_patch_diff) = card.body_text();
+    if !body_text.is_empty() {
         if has_header_rows {
             rows.push(TranscriptRow {
                 line: Line::from(vec![
@@ -166,48 +155,67 @@ pub(super) fn push_tool_card<'a>(
             });
         }
 
-        let source = card.output.strip_suffix('\n').unwrap_or(&card.output);
-        let mut wrapped: Vec<(Cow<'a, str>, usize)> = Vec::new();
+        let source = body_text.strip_suffix('\n').unwrap_or(body_text);
+        let mut wrapped: Vec<(Cow<'a, str>, usize, Style)> = Vec::new();
         let mut paragraph_start = 0;
         for paragraph in source.split('\n') {
-            let mut byte = paragraph_start;
+            let style = if is_patch_diff {
+                diff_line_style(paragraph)
+            } else {
+                theme::body()
+            };
             for segment in textwrap::wrap(paragraph, inner_width) {
-                if !segment.is_empty() {
-                    byte = segment.as_ptr() as usize - card.output.as_ptr() as usize;
-                }
-                let end = byte + segment.len();
-                wrapped.push((segment, byte));
-                byte = end;
+                let byte = if segment.is_empty() {
+                    paragraph_start
+                } else {
+                    segment.as_ptr() as usize - body_text.as_ptr() as usize
+                };
+                wrapped.push((segment, byte, style));
             }
             paragraph_start += paragraph.len() + 1;
         }
 
-        let start = if wrapped.len() > MAX_TOOL_OUTPUT_LINES {
-            let omitted = wrapped.len() - MAX_TOOL_OUTPUT_LINES;
-            let notice = if omitted == 1 {
+        let omitted = wrapped.len().saturating_sub(MAX_TOOL_OUTPUT_LINES);
+        let notice = (omitted > 0).then(|| {
+            let text = if omitted == 1 {
                 "… 1 line omitted".to_owned()
             } else {
                 format!("… {omitted} lines omitted")
             };
+            truncate_to_width(&text, inner_width)
+        });
+        if !is_patch_diff && let Some(notice) = notice.as_deref() {
             push_card_row(
                 rows,
-                Span::styled(truncate_to_width(&notice, inner_width), theme::dim()),
+                Span::styled(notice.to_owned(), theme::dim()),
                 inner_width,
                 border,
                 None,
             );
-            wrapped.len() - MAX_TOOL_OUTPUT_LINES
-        } else {
-            0
-        };
+        }
 
-        for (segment, byte) in wrapped.into_iter().skip(start) {
+        let visible = if is_patch_diff {
+            &wrapped[..wrapped.len().min(MAX_TOOL_OUTPUT_LINES)]
+        } else {
+            &wrapped[omitted..]
+        };
+        for &(ref segment, byte, style) in visible {
             push_card_row(
                 rows,
-                Span::styled(segment, theme::body()),
+                Span::styled(segment.clone(), style),
                 inner_width,
                 border,
                 Some(TextPosition { block: id, byte }),
+            );
+        }
+
+        if is_patch_diff && let Some(notice) = notice.as_deref() {
+            push_card_row(
+                rows,
+                Span::styled(notice.to_owned(), theme::dim()),
+                inner_width,
+                border,
+                None,
             );
         }
     }
@@ -280,6 +288,20 @@ fn push_card_row<'a>(
         selectable_spans: text.map(|_| 1..2),
         text,
     });
+}
+
+fn diff_line_style(line: &str) -> Style {
+    if line.starts_with('+') || line.starts_with("A ") {
+        theme::diff_add()
+    } else if line.starts_with('-') || line.starts_with("D ") {
+        theme::diff_remove()
+    } else if line.starts_with("M ") {
+        theme::user_line()
+    } else if line.starts_with("@@") {
+        theme::dim()
+    } else {
+        theme::body()
+    }
 }
 
 fn format_inline_input(input: &str) -> String {

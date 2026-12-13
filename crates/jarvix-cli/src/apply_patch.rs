@@ -26,7 +26,7 @@ use self::{
 };
 
 pub(crate) use self::tool::{
-    APPLY_PATCH_TOOL, ApplyPatchTool, patch_target_paths, preview_patch_operations,
+    APPLY_PATCH_TOOL, ApplyPatchTool, patch_target_paths, preview_patch_diff,
 };
 
 #[derive(Debug, Error)]

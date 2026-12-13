@@ -12,6 +12,7 @@ use termina::event::{KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, Mous
 
 use super::{PendingAdapter, SETTLE, find_row, row_text};
 use crate::{
+    apply_patch::APPLY_PATCH_TOOL,
     shell::{EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL},
     tui::{
         state::{Chat, Exchange, ExchangeItem, KeyAction, ToolCard, ToolCardStatus},
@@ -522,4 +523,172 @@ async fn running_turn_marks_lagged_output() {
 
     chat.mark_lagged();
     assert!(chat.view.exchanges[0].skipped_output);
+}
+
+#[test]
+fn apply_patch_card_highlights_diff_colors_caps_head_and_shows_errors() {
+    let core = Core::new(PendingAdapter);
+    let mut chat = Chat::new("test-model".into());
+
+    let mut diff_card = ToolCard::from_call(
+        "p1".into(),
+        APPLY_PATCH_TOOL,
+        &json!({
+            "input": "*** Begin Patch\n*** Add File: src/new.rs\n+fn added() {}\n*** Update File: src/app.rs\n@@ fn run()\n keep()\n-old()\n+new()\n*** Delete File: src/old.rs\n*** End Patch"
+        }),
+    );
+    diff_card.output = "A src/new.rs\nM src/app.rs\nD src/old.rs\n".into();
+    diff_card.status = ToolCardStatus::Finished {
+        summary: "3 files".into(),
+        is_error: false,
+    };
+
+    let long_lines: String = (0..11).map(|i| format!("+line-{i}\n")).collect();
+    let mut long_card = ToolCard::from_call(
+        "p2".into(),
+        APPLY_PATCH_TOOL,
+        &json!({
+            "input": format!("*** Begin Patch\n*** Add File: src/long.rs\n{long_lines}*** End Patch")
+        }),
+    );
+    long_card.status = ToolCardStatus::Finished {
+        summary: "1 file".into(),
+        is_error: false,
+    };
+
+    let eleven_lines: String = (0..10).map(|i| format!("+one-{i}\n")).collect();
+    let mut one_omitted = ToolCard::from_call(
+        "p3".into(),
+        APPLY_PATCH_TOOL,
+        &json!({
+            "input": format!("*** Begin Patch\n*** Add File: src/eleven.rs\n{eleven_lines}*** End Patch")
+        }),
+    );
+    one_omitted.status = ToolCardStatus::Finished {
+        summary: "1 file".into(),
+        is_error: false,
+    };
+
+    let mut err_card = ToolCard::from_call(
+        "p4".into(),
+        APPLY_PATCH_TOOL,
+        &json!({
+            "input": "*** Begin Patch\n*** Add File: src/fail.rs\n+should_not_show\n*** End Patch"
+        }),
+    );
+    err_card.output = "Failed to find expected lines\n".into();
+    err_card.status = ToolCardStatus::Finished {
+        summary: "patch failed".into(),
+        is_error: true,
+    };
+
+    let mut fallback_card = ToolCard::from_call(
+        "p5".into(),
+        APPLY_PATCH_TOOL,
+        &json!({ "input": "invalid patch" }),
+    );
+    fallback_card.output = "\nfirst_long_segment_value_alpha second_wrapped_token\n".into();
+
+    chat.view.exchanges.push(Exchange {
+        prompt: "Apply patches".into(),
+        items: vec![
+            ExchangeItem::ToolCall(diff_card),
+            ExchangeItem::ToolCall(long_card),
+            ExchangeItem::ToolCall(one_omitted),
+            ExchangeItem::ToolCall(err_card),
+            ExchangeItem::ToolCall(fallback_card),
+        ],
+        ..Exchange::default()
+    });
+
+    let mut terminal = Terminal::new(TestBackend::new(72, 64)).unwrap();
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    let buf = terminal.backend().buffer();
+    let rows: Vec<_> = (0..buf.area.bottom()).map(|y| row_text(buf, y)).collect();
+    let screen = rows.join("\n");
+
+    let fg_of = |needle: &str, ch: &str| {
+        let y = find_row(buf, needle)
+            .unwrap_or_else(|| panic!("expected {needle:?} in screen:\n{screen}"));
+        let x = (buf.area.left()..buf.area.right())
+            .find(|&x| buf[(x, y)].symbol() == ch)
+            .unwrap();
+        buf[(x, y)].fg
+    };
+
+    assert_eq!(fg_of("A src/new.rs", "A"), theme::DIFF_ADD);
+    assert_eq!(fg_of("+fn added() {}", "+"), theme::DIFF_ADD);
+    assert_eq!(fg_of("M src/app.rs", "M"), theme::user_line().fg.unwrap());
+    assert_eq!(fg_of("@@ fn run()", "@"), theme::dim().fg.unwrap());
+    assert_eq!(fg_of("keep()", "k"), theme::body().fg.unwrap());
+    assert_eq!(fg_of("-old()", "-"), theme::DIFF_REMOVE);
+    assert_eq!(fg_of("+new()", "+"), theme::DIFF_ADD);
+    assert_eq!(fg_of("D src/old.rs", "D"), theme::DIFF_REMOVE);
+
+    let old_row = find_row(buf, "-old()").unwrap();
+    let start_col = (buf.area.left()..buf.area.right())
+        .find(|&x| buf[(x, old_row)].symbol() == "-")
+        .unwrap();
+    let end_col = start_col + "-old()".len() as u16 - 1;
+    for (kind, column) in [
+        (MouseEventKind::Down(MouseButton::Left), start_col),
+        (MouseEventKind::Drag(MouseButton::Left), end_col),
+        (MouseEventKind::Up(MouseButton::Left), end_col),
+    ] {
+        assert!(chat.view.handle_mouse(MouseEvent {
+            kind,
+            column,
+            row: old_row,
+            modifiers: Modifiers::NONE,
+        }));
+    }
+    assert!(matches!(
+        chat.handle_key(KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL), &core),
+        KeyAction::Copy(text) if text == "-old()"
+    ));
+
+    let long_head_y = find_row(buf, "A src/long.rs").unwrap();
+    let long_last_y = find_row(buf, "+line-8").unwrap();
+    let long_omit_y = find_row(buf, "… 2 lines omitted").unwrap();
+    assert!(long_head_y < long_last_y);
+    assert_eq!(long_omit_y, long_last_y + 1);
+    assert!(!screen.contains("+line-9"), "screen:\n{screen}");
+
+    let one_last_y = find_row(buf, "+one-8").unwrap();
+    let one_omit_y = find_row(buf, "… 1 line omitted").unwrap();
+    assert_eq!(one_omit_y, one_last_y + 1);
+    assert!(!screen.contains("+one-9"), "screen:\n{screen}");
+
+    assert!(screen.contains("Failed to find expected lines"));
+    assert!(!screen.contains("+should_not_show"));
+    assert!(!screen.contains("0 lines omitted"), "screen:\n{screen}");
+
+    let mut narrow_term = Terminal::new(TestBackend::new(36, 64)).unwrap();
+    narrow_term
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    let narrow_buf = narrow_term.backend().buffer();
+    let wrapped_row = find_row(narrow_buf, "second_wrapped_token").unwrap();
+    let w_start = (narrow_buf.area.left()..narrow_buf.area.right())
+        .find(|&x| narrow_buf[(x, wrapped_row)].symbol() == "s")
+        .unwrap();
+    let w_end = w_start + "second_wrapped_token".len() as u16 - 1;
+    for (kind, column) in [
+        (MouseEventKind::Down(MouseButton::Left), w_start),
+        (MouseEventKind::Drag(MouseButton::Left), w_end),
+        (MouseEventKind::Up(MouseButton::Left), w_end),
+    ] {
+        assert!(chat.view.handle_mouse(MouseEvent {
+            kind,
+            column,
+            row: wrapped_row,
+            modifiers: Modifiers::NONE,
+        }));
+    }
+    assert!(matches!(
+        chat.handle_key(KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL), &core),
+        KeyAction::Copy(text) if text == "second_wrapped_token"
+    ));
 }

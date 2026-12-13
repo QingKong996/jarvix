@@ -20,7 +20,7 @@ use tempfile::tempdir;
 use super::{
     APPLY_PATCH_TOOL, ApplyPatchArgs, ApplyPatchTool, apply_patch,
     parser::{Hunk, ParseError, ParseMode, UpdateFileChunk, parse_patch, parse_patch_text},
-    preview_patch_operations,
+    preview_patch_diff,
     seek_sequence::seek_sequence,
     streaming_parser::StreamingPatchParser,
 };
@@ -349,16 +349,17 @@ fn apply_patch_rejects_empty_patch_missing_context_and_deleting_directories() {
 }
 
 #[test]
-fn preview_patch_operations_lists_add_update_move_and_delete() {
-    let patch = wrap_patch(
-        "*** Add File: a.txt\n+hi\n*** Update File: b.txt\n*** Move to: c.txt\n@@\n-x\n+y\n*** Delete File: d.txt",
-    );
+fn preview_patch_diff_formats_hunks_and_rejects_invalid_patches() {
+    let patch = "<<'EOF'\n*** Begin Patch\n*** Add File: a.txt\n+hi\n*** Update File: b.txt\n*** Move to: c.txt\n@@ fn f()\n keep\n-x\n+y\n*** End of File\n*** Delete File: d.txt\n*** End Patch\nEOF";
     assert_eq!(
-        preview_patch_operations(&patch),
-        vec!["A a.txt", "M b.txt -> c.txt", "D d.txt"]
+        preview_patch_diff(patch),
+        "A a.txt\n+hi\nM b.txt -> c.txt\n@@ fn f()\n keep\n-x\n+y\nD d.txt"
     );
-    assert!(preview_patch_operations("not a patch").is_empty());
-    assert!(parse_patch(&patch).is_ok());
+    assert!(preview_patch_diff("not a patch").is_empty());
+    assert!(
+        preview_patch_diff("*** Begin Patch\n*** Update File: empty.rs\n*** End Patch").is_empty()
+    );
+    assert!(parse_patch(patch).is_ok());
 }
 
 struct RecordingToolAdapter {
