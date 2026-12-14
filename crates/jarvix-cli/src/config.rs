@@ -16,6 +16,7 @@ const JARVIX_HOME_ENV: &str = "JARVIX_HOME";
 const MODELS_DEV_URL_ENV: &str = "JARVIX_MODELS_DEV_URL";
 const JARVIX_DIR: &str = ".jarvix";
 const CONFIG_FILE: &str = "config.toml";
+const HISTORY_FILE: &str = "history.jsonl";
 const CACHE_DIR: &str = "cache";
 const MODELS_DEV_CACHE_FILE: &str = "models-dev.json";
 
@@ -43,6 +44,10 @@ impl ConfigPaths {
 
     pub(crate) fn global_config_file(&self) -> Option<PathBuf> {
         self.jarvix_home.as_ref().map(|dir| dir.join(CONFIG_FILE))
+    }
+
+    pub(crate) fn history_file(&self) -> Option<PathBuf> {
+        self.jarvix_home.as_ref().map(|dir| dir.join(HISTORY_FILE))
     }
 
     pub(crate) fn models_dev_cache_file(&self) -> Option<PathBuf> {

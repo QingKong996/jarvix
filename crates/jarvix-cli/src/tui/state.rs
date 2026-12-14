@@ -1,3 +1,4 @@
+pub(super) mod history;
 mod items;
 pub(super) mod model_form;
 mod model_popup;
@@ -15,13 +16,14 @@ use jarvix_core::{
     TurnRequest,
 };
 use ratatui::{layout::Position, widgets::ScrollDirection};
-use ratatui_textarea::{CursorMove, Input, Key, TextArea};
+use ratatui_textarea::{CursorMove, TextArea};
 use statig::blocking::{IntoStateMachineExt as _, StateMachine};
 use termina::event::{
     KeyCode, KeyEvent, KeyEventKind, Modifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use tokio::time::Instant;
 
+pub(crate) use self::history::{InputHistory, PromptHistoryStore};
 pub(super) use self::{
     items::{Exchange, ExchangeItem, ToolCard, ToolCardKind, ToolCardStatus},
     model_form::ModelFormState,
@@ -35,7 +37,10 @@ pub(super) use self::{
     },
 };
 use self::{
-    overlays::{CompletionKind, detect_completion, exchanges_from_history, resolve_slash_command},
+    overlays::{
+        CompletionKind, detect_completion, exchanges_from_history, resolve_slash_command,
+        should_record_slash_action,
+    },
     turns::{TurnInput, TurnState, Turns, format_compaction_notice},
 };
 use super::{composer, motion::Motion, transcript::TranscriptViewport};
@@ -129,6 +134,7 @@ pub(crate) struct ViewState {
     pub(super) model_popup: Option<ModelPopup>,
     pub(super) providers: Option<ProviderPicker>,
     available_skills: Vec<SkillEntry>,
+    input_history: InputHistory,
     slash_selected: usize,
     slash_dismissed: bool,
     status: Option<(Status, Instant)>,
@@ -160,6 +166,7 @@ impl Chat {
                 model_popup: None,
                 providers: None,
                 available_skills: Vec::new(),
+                input_history: InputHistory::default(),
                 slash_selected: 0,
                 slash_dismissed: false,
                 status: None,
@@ -288,6 +295,10 @@ impl Chat {
             });
         }
         self.view.transcript.follow_latest();
+    }
+
+    pub(crate) fn set_input_history(&mut self, history: InputHistory) {
+        self.view.input_history = history;
     }
 
     pub(crate) fn set_skills(&mut self, entries: Vec<SkillEntry>) {
@@ -574,6 +585,9 @@ impl Chat {
                 if !busy {
                     let prompt = view.input.lines().join("\n");
                     if let Some(action) = resolve_slash_command(&prompt) {
+                        if should_record_slash_action(&action) {
+                            view.record_input_history(&prompt);
+                        }
                         view.clear_input();
                         view.submit_error = None;
                         return action;
@@ -592,7 +606,15 @@ impl Chat {
             | (KeyCode::Enter, Modifiers::ALT)
             | (KeyCode::Char('j' | 'J'), Modifiers::CONTROL) => {
                 view.input.insert_newline();
-                view.reset_slash();
+                view.reset_composer_state();
+            }
+            (KeyCode::Up, Modifiers::NONE) => {
+                view.transcript.clear_selection();
+                view.navigate_history(true);
+            }
+            (KeyCode::Down, Modifiers::NONE) => {
+                view.transcript.clear_selection();
+                view.navigate_history(false);
             }
             (KeyCode::PageUp, Modifiers::NONE) => {
                 view.transcript.scroll_page(ScrollDirection::Backward);
@@ -605,8 +627,8 @@ impl Chat {
             }
             _ => {
                 view.transcript.clear_selection();
-                if view.input.input(editor_input(key)) {
-                    view.reset_slash();
+                if view.input.input(composer::editor_input(key)) {
+                    view.reset_composer_state();
                 }
             }
         }
@@ -662,17 +684,29 @@ impl ViewState {
             self.input.insert_str(token);
             self.input.move_cursor(CursorMove::Forward);
         }
-        self.reset_slash();
+        self.reset_composer_state();
     }
 
-    fn reset_slash(&mut self) {
+    fn reset_composer_state(&mut self) {
         self.slash_selected = 0;
         self.slash_dismissed = false;
+        self.input_history.reset_navigation();
+    }
+
+    pub(super) fn record_input_history(&mut self, prompt: &str) {
+        self.input_history.record(prompt);
+    }
+
+    fn navigate_history(&mut self, up: bool) {
+        if self.input_history.navigate(&mut self.input, up) {
+            self.slash_selected = 0;
+            self.slash_dismissed = true;
+        }
     }
 
     fn clear_input(&mut self) {
         self.input = composer::new_editor();
-        self.reset_slash();
+        self.reset_composer_state();
     }
 
     fn set_input(&mut self, text: &str) {
@@ -713,7 +747,7 @@ impl ViewState {
         self.transcript.clear_selection();
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
         self.input.insert_str(normalized);
-        self.reset_slash();
+        self.reset_composer_state();
     }
 
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent) -> bool {
@@ -754,33 +788,4 @@ fn default_model_label(spec: &str) -> String {
     spec.split_once("::")
         .map_or(spec, |(_, model_id)| model_id)
         .to_owned()
-}
-
-fn editor_input(
-    KeyEvent {
-        code, modifiers, ..
-    }: KeyEvent,
-) -> Input {
-    let key = match code {
-        KeyCode::Char(c) => Key::Char(c),
-        KeyCode::Backspace => Key::Backspace,
-        KeyCode::Left => Key::Left,
-        KeyCode::Right => Key::Right,
-        KeyCode::Up => Key::Up,
-        KeyCode::Down => Key::Down,
-        KeyCode::Tab | KeyCode::BackTab => Key::Tab,
-        KeyCode::Delete => Key::Delete,
-        KeyCode::Home => Key::Home,
-        KeyCode::End => Key::End,
-        KeyCode::PageUp => Key::PageUp,
-        KeyCode::PageDown => Key::PageDown,
-        KeyCode::Function(n) => Key::F(n),
-        _ => Key::Null,
-    };
-    Input {
-        key,
-        ctrl: modifiers.contains(Modifiers::CONTROL),
-        alt: modifiers.contains(Modifiers::ALT),
-        shift: modifiers.contains(Modifiers::SHIFT) || code == KeyCode::BackTab,
-    }
 }

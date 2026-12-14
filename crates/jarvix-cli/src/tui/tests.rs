@@ -1,5 +1,6 @@
 mod archive;
 mod collapse;
+mod history;
 mod markdown;
 mod models;
 mod sessions;
@@ -859,11 +860,8 @@ fn context_usage_hides_on_empty_session_and_renders_below_composer_bottom_right(
         chat.view.transcript.scroll_page(ScrollDirection::Backward);
     }
     let (scrolled_buf, _) = draw_screen(&mut terminal, &mut chat);
-    assert!(
-        row_text(&scrolled_buf, status_y)
-            .trim_end()
-            .ends_with("↑ 0% · 42%")
-    );
+    let scrolled_row = row_text(&scrolled_buf, status_y);
+    assert!(scrolled_row.trim_end().ends_with("↑ 0% · 42%"));
 
     chat.view.transcript.follow_latest();
     let config = CompactionConfig {

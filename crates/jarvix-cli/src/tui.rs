@@ -30,9 +30,9 @@ use tokio::{
 };
 
 pub(crate) use self::runtime::SessionRuntime;
-use self::state::{Chat, KeyAction};
+use self::state::{Chat, InputHistory, KeyAction, PromptHistoryStore};
 use crate::{
-    config::ModelConfig,
+    config::{ConfigPaths, ModelConfig},
     models::{CatalogRefreshJob, ProviderSyncJob, catalog::ModelsCatalog},
 };
 
@@ -85,6 +85,9 @@ pub(crate) async fn run(
     chat.set_context_tokens(
         core.estimated_context_tokens(chat.active_model(), &chat.active_model_options()),
     );
+    if let Some(path) = ConfigPaths::default_locations().history_file() {
+        chat.set_input_history(InputHistory::from_store(PromptHistoryStore::new(path)));
+    }
     runtime.sync_chat_skills(&mut chat);
 
     let result = match enable_terminal(terminal.backend_mut()) {
