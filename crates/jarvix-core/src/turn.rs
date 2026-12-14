@@ -12,8 +12,9 @@ use crate::{
         split_between_turns, split_mid_turn,
     },
     model::{
-        AssistantMessage, Message, ModelAdapter, ModelEvent, ModelOptions, ModelRequest,
-        SystemMessage, TokenUsage, ToolCallContent, ToolResultMessage,
+        AssistantMessage, ImageContent, Message, ModelAdapter, ModelEvent, ModelOptions,
+        ModelRequest, SystemMessage, TokenUsage, ToolCallContent, ToolResultMessage, UserContent,
+        UserMessage,
     },
     tool::{Tool, ToolContext, ToolDefinition, ToolExecution},
 };
@@ -25,6 +26,7 @@ pub struct TurnId(pub(crate) u64);
 pub struct TurnRequest {
     pub model: String,
     pub prompt: String,
+    pub content: Vec<UserContent>,
     pub options: ModelOptions,
     pub compaction: Option<CompactionConfig>,
 }
@@ -34,9 +36,22 @@ impl TurnRequest {
         Self {
             model: model.into(),
             prompt: prompt.into(),
+            content: Vec::new(),
             options: ModelOptions::default(),
             compaction: None,
         }
+    }
+
+    pub fn with_content(mut self, content: Vec<UserContent>) -> Self {
+        self.content = content;
+        self
+    }
+
+    pub fn with_images(mut self, images: Vec<ImageContent>) -> Self {
+        if !images.is_empty() {
+            self.content = UserMessage::with_images(self.prompt.clone(), images).content;
+        }
+        self
     }
 
     pub fn with_options(mut self, options: ModelOptions) -> Self {

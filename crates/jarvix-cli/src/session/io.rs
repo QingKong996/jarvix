@@ -5,7 +5,7 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
-use jarvix_core::{Message, UserContent};
+use jarvix_core::Message;
 
 use super::{SESSION_VERSION, Session, SessionError, SessionMeta, SessionRecord, SessionSummary};
 
@@ -216,9 +216,8 @@ pub(super) fn summarize(
 }
 
 fn first_line_preview(user: &jarvix_core::UserMessage) -> String {
-    user.content
-        .iter()
-        .flat_map(|UserContent::Text(content)| content.text.split_whitespace())
+    user.inline_text(|idx| format!("[Image #{idx}]"))
+        .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
 }

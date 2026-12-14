@@ -12,12 +12,15 @@ mod tests;
 use std::{
     future::pending,
     io::{self, IsTerminal, Write},
+    path::PathBuf,
     time::Duration,
 };
 
 use arboard::Clipboard;
 use futures_util::StreamExt;
-use jarvix_core::{CompactError, CompactionOutcome, Core, ReasoningEffort, TurnEventKind};
+use jarvix_core::{
+    CompactError, CompactionOutcome, Core, ImageContent, ReasoningEffort, TurnEventKind,
+};
 use ratatui::{Terminal, backend::TerminaBackend};
 use termina::{
     Event, EventStream, PlatformTerminal, Terminal as _,
@@ -34,6 +37,7 @@ use self::state::{Chat, InputHistory, KeyAction, PromptHistoryStore};
 use crate::{
     config::{ConfigPaths, ModelConfig},
     models::{CatalogRefreshJob, ProviderSyncJob, catalog::ModelsCatalog},
+    view_image,
 };
 
 enum AsyncModelEvent {
@@ -61,6 +65,7 @@ pub(crate) async fn run(
     model: String,
     reasoning_effort: Option<ReasoningEffort>,
     mut runtime: SessionRuntime,
+    initial_images: Vec<ImageContent>,
 ) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other(
@@ -79,6 +84,7 @@ pub(crate) async fn run(
     let compaction = runtime.models.compaction_config(&model);
     let label = runtime.models.model_display_name(&model);
     let mut chat = Chat::from_history(model, &runtime.initial_history);
+    chat.set_cwd(runtime.cwd.clone());
     chat.set_model_label(label);
     chat.set_model_options(options);
     chat.set_compaction_config(compaction);
@@ -88,6 +94,7 @@ pub(crate) async fn run(
     if let Some(path) = ConfigPaths::default_locations().history_file() {
         chat.set_input_history(InputHistory::from_store(PromptHistoryStore::new(path)));
     }
+    attach_initial_images(&mut chat, initial_images);
     runtime.sync_chat_skills(&mut chat);
 
     let result = match enable_terminal(terminal.backend_mut()) {
@@ -170,8 +177,9 @@ async fn event_loop(
             event = terminal_events.next() => {
                 match event.transpose()? {
                     Some(Event::Key(key)) if key.kind != KeyEventKind::Release => {
-                        if let Some(prompt) = chat.pending_submit_prompt(key)
-                            && let Err(error) = runtime.prepare_turn(core, &prompt)
+                        if let Some((prompt, prefill)) = chat.pending_submit(key)
+                            && let Err(error) =
+                                runtime.prepare_turn(core, &prompt, prefill.as_deref())
                         {
                             chat.show_error(error);
                             redraw = true;
@@ -182,6 +190,16 @@ async fn event_loop(
                             KeyAction::Quit => return Ok(()),
                             KeyAction::Copy(text) => {
                                 chat.view.show_copy_result(copy_text(&mut clipboard, text).is_ok());
+                            }
+                            KeyAction::PasteClipboard {
+                                allow_text_fallback,
+                            } => {
+                                handle_clipboard_paste(
+                                    &mut clipboard,
+                                    chat,
+                                    &runtime.cwd,
+                                    allow_text_fallback,
+                                );
                             }
                             KeyAction::NewSession => {
                                 runtime.new_session(chat, core);
@@ -365,4 +383,101 @@ fn copy_text(clipboard: &mut Option<Clipboard>, text: String) -> Result<(), arbo
         Some(clipboard) => clipboard.set_text(text),
         slot => slot.insert(Clipboard::new()?).set_text(text),
     }
+}
+
+pub(super) fn attach_initial_images(chat: &mut Chat, initial_images: Vec<ImageContent>) {
+    for image in initial_images {
+        if let Err(error) = chat.view.attach_image_content(image) {
+            chat.show_error(error);
+            break;
+        }
+    }
+}
+
+pub(super) trait ClipboardReader {
+    fn file_list(&mut self) -> Result<Vec<PathBuf>, String>;
+    fn image(&mut self) -> Result<(u32, u32, Vec<u8>), String>;
+    fn text(&mut self) -> Result<String, String>;
+}
+
+struct SystemClipboard<'a>(&'a mut Option<Clipboard>);
+
+impl SystemClipboard<'_> {
+    fn get_or_init(&mut self) -> Result<&mut Clipboard, String> {
+        match &mut *self.0 {
+            Some(cb) => Ok(cb),
+            slot => Clipboard::new()
+                .map(|cb| slot.insert(cb))
+                .map_err(|e| e.to_string()),
+        }
+    }
+}
+
+impl ClipboardReader for SystemClipboard<'_> {
+    fn file_list(&mut self) -> Result<Vec<PathBuf>, String> {
+        self.get_or_init()?
+            .get()
+            .file_list()
+            .map_err(|e| e.to_string())
+    }
+
+    fn image(&mut self) -> Result<(u32, u32, Vec<u8>), String> {
+        let img = self.get_or_init()?.get_image().map_err(|e| e.to_string())?;
+        Ok((
+            u32::try_from(img.width).unwrap_or(0),
+            u32::try_from(img.height).unwrap_or(0),
+            img.bytes.into_owned(),
+        ))
+    }
+
+    fn text(&mut self) -> Result<String, String> {
+        self.get_or_init()?.get_text().map_err(|e| e.to_string())
+    }
+}
+
+fn handle_clipboard_paste(
+    clipboard: &mut Option<Clipboard>,
+    chat: &mut Chat,
+    cwd: &std::path::Path,
+    allow_text_fallback: bool,
+) {
+    let mut reader = SystemClipboard(clipboard);
+    handle_clipboard_paste_with(&mut reader, chat, cwd, allow_text_fallback);
+}
+
+pub(super) fn handle_clipboard_paste_with(
+    reader: &mut impl ClipboardReader,
+    chat: &mut Chat,
+    cwd: &std::path::Path,
+    allow_text_fallback: bool,
+) {
+    if let Ok(paths) = reader.file_list() {
+        let image_paths: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|path| view_image::has_image_extension(path) && path.is_file())
+            .collect();
+        if !image_paths.is_empty() {
+            chat.view.attach_image_paths(cwd, &image_paths);
+            return;
+        }
+    }
+    if let Ok((width, height, rgba)) = reader.image() {
+        match view_image::encode_rgba_image(width, height, rgba) {
+            Ok(loaded) => {
+                if let Err(error) = chat.view.attach_image_content(loaded.content) {
+                    chat.show_error(error);
+                }
+            }
+            Err(error) => chat.show_error(error),
+        }
+        return;
+    }
+    if allow_text_fallback
+        && let Ok(text) = reader.text()
+        && !text.is_empty()
+    {
+        chat.view.paste(&text);
+        return;
+    }
+    chat.view.show_no_clipboard_image();
 }

@@ -10,7 +10,7 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::future::BoxFuture;
 use image::{
-    DynamicImage, GenericImageView, ImageFormat, ImageReader, Rgb, RgbImage,
+    DynamicImage, GenericImageView, ImageFormat, ImageReader, Rgb, RgbImage, RgbaImage,
     codecs::jpeg::JpegEncoder, imageops::FilterType,
 };
 use jarvix_core::{ImageContent, Tool, ToolContext, ToolDefinition, ToolExecution};
@@ -84,13 +84,64 @@ impl SupportedFormat {
     }
 }
 
-struct LoadedImage {
-    content: ImageContent,
+pub(crate) struct LoadedImage {
+    pub(crate) content: ImageContent,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) original_width: u32,
+    pub(crate) original_height: u32,
+    pub(crate) encoded_bytes: usize,
+}
+
+pub(crate) fn has_image_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "gif"
+            )
+        })
+}
+
+pub(crate) fn load_image_from_path(cwd: &Path, path: &Path) -> Result<LoadedImage, String> {
+    let resolved = resolve_path(cwd, path);
+    load_image(&resolved, ImageLimits::default())
+}
+
+pub(crate) fn encode_rgba_image(
     width: u32,
     height: u32,
-    original_width: u32,
-    original_height: u32,
-    encoded_bytes: usize,
+    rgba: Vec<u8>,
+) -> Result<LoadedImage, String> {
+    encode_rgba_image_with_limits(width, height, rgba, ImageLimits::default())
+}
+
+fn encode_rgba_image_with_limits(
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    limits: ImageLimits,
+) -> Result<LoadedImage, String> {
+    if width == 0 || height == 0 {
+        return Err("clipboard image is empty".into());
+    }
+    if width > limits.max_decode_dimension || height > limits.max_decode_dimension {
+        return Err(format!(
+            "image dimensions {width}x{height} exceed maximum allowed {}px per side",
+            limits.max_decode_dimension
+        ));
+    }
+    let image = RgbaImage::from_raw(width, height, rgba)
+        .ok_or_else(|| "clipboard image buffer size did not match dimensions".to_owned())?;
+    compress_dynamic_image(
+        DynamicImage::ImageRgba8(image),
+        width,
+        height,
+        SupportedFormat::Png,
+        limits,
+        "clipboard image",
+    )
 }
 
 #[derive(Deserialize)]
@@ -265,7 +316,7 @@ fn load_image(path: &Path, limits: ImageLimits) -> Result<LoadedImage, String> {
         ));
     }
 
-    let mut current = ImageReader::with_format(Cursor::new(&raw), format.to_image_format())
+    let current = ImageReader::with_format(Cursor::new(&raw), format.to_image_format())
         .decode()
         .map_err(|error| format!("failed to decode image: {error}"))?;
 
@@ -289,11 +340,31 @@ fn load_image(path: &Path, limits: ImageLimits) -> Result<LoadedImage, String> {
         });
     }
 
-    current = current.resize(
-        orig_w.min(limits.max_edge),
-        orig_h.min(limits.max_edge),
-        FilterType::Lanczos3,
-    );
+    compress_dynamic_image(
+        current,
+        orig_w,
+        orig_h,
+        format,
+        limits,
+        &format!("`{}`", path.display()),
+    )
+}
+
+fn compress_dynamic_image(
+    mut current: DynamicImage,
+    orig_w: u32,
+    orig_h: u32,
+    format: SupportedFormat,
+    limits: ImageLimits,
+    label: &str,
+) -> Result<LoadedImage, String> {
+    if orig_w > limits.max_edge || orig_h > limits.max_edge {
+        current = current.resize(
+            orig_w.min(limits.max_edge),
+            orig_h.min(limits.max_edge),
+            FilterType::Lanczos3,
+        );
+    }
 
     if format != SupportedFormat::Jpeg {
         let png = encode_png(&current)?;
@@ -335,7 +406,8 @@ fn load_image(path: &Path, limits: ImageLimits) -> Result<LoadedImage, String> {
 
     for _ in 0..DOWNSCALE_ROUNDS {
         let (w, h) = current.dimensions();
-        let next_edge = (w.max(h) * 3 / 4).max(1);
+        let edge = w.max(h);
+        let next_edge = (edge * 3 / 4).clamp(1, edge);
         current = current.resize(next_edge, next_edge, FilterType::Lanczos3);
         if let Some((jpeg, width, height)) =
             try_jpeg_qualities(&current, DOWNSCALE_JPEG_QUALITIES, limits.max_base64_bytes)?
@@ -357,8 +429,7 @@ fn load_image(path: &Path, limits: ImageLimits) -> Result<LoadedImage, String> {
     }
 
     Err(format!(
-        "image `{}` could not be compressed below {} base64 limit",
-        path.display(),
+        "image {label} could not be compressed below {} base64 limit",
         format_byte_size(limits.max_base64_bytes)
     ))
 }
@@ -404,7 +475,7 @@ fn try_jpeg_qualities(
     Ok(None)
 }
 
-fn format_byte_size(bytes: usize) -> String {
+pub(crate) fn format_byte_size(bytes: usize) -> String {
     if bytes >= 1024 * 1024 {
         format!("{:.2} MB", bytes as f64 / (1024.0 * 1024.0))
     } else if bytes >= 1024 {

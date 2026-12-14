@@ -71,7 +71,10 @@ impl CollapseState {
                         exchange,
                         slot: BlockSlot::Prompt,
                     },
-                    content: BlockContent::Prompt(&entry.prompt),
+                    content: BlockContent::Prompt {
+                        text: &entry.prompt,
+                        image_count: entry.image_count,
+                    },
                     nested: false,
                 });
             }

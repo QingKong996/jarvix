@@ -1,3 +1,5 @@
+mod actions;
+pub(super) mod attachments;
 pub(super) mod history;
 mod items;
 pub(super) mod model_form;
@@ -9,7 +11,7 @@ mod rewind;
 mod sessions;
 mod turns;
 
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use jarvix_core::{
     CompactionConfig, CompactionOutcome, Core, Message, ModelOptions, ReasoningEffort, TurnEvent,
@@ -23,7 +25,18 @@ use termina::event::{
 };
 use tokio::time::Instant;
 
-pub(crate) use self::history::{InputHistory, PromptHistoryStore};
+pub(crate) use self::{
+    actions::{Activity, KeyAction, Status},
+    history::{InputHistory, PromptHistoryStore},
+};
+use self::{
+    attachments::PendingImage,
+    overlays::{
+        CompletionKind, detect_completion, exchanges_from_history, resolve_slash_command,
+        should_record_slash_action,
+    },
+    turns::{TurnInput, TurnState, Turns, format_compaction_notice},
+};
 pub(super) use self::{
     items::{Exchange, ExchangeItem, ToolCard, ToolCardKind, ToolCardStatus},
     model_form::ModelFormState,
@@ -36,83 +49,14 @@ pub(super) use self::{
         ArchiveActionButton, ArchivePicker, DeleteConfirm, SessionActionButton, SessionPicker,
     },
 };
-use self::{
-    overlays::{
-        CompletionKind, detect_completion, exchanges_from_history, resolve_slash_command,
-        should_record_slash_action,
-    },
-    turns::{TurnInput, TurnState, Turns, format_compaction_notice},
-};
 use super::{composer, motion::Motion, transcript::TranscriptViewport};
 use crate::{
-    config::ModelConfig,
-    models::{ModelChoice, ModelsSnapshot, ProviderDraft},
+    models::{ModelChoice, ModelsSnapshot},
     skills::SkillEntry,
 };
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 const MOUSE_SCROLL_LINES: isize = 3;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Status {
-    Quit,
-    Stop,
-    Copied,
-    CopyFailed,
-}
-
-pub(crate) enum KeyAction {
-    Continue,
-    Quit,
-    Copy(String),
-    NewSession,
-    Compact(Option<String>),
-    OpenSessions,
-    ResumeSession(String),
-    ArchiveSession(String),
-    DeleteSession(String),
-    OpenArchive,
-    RestoreSession(String),
-    RestoreAndOpenSession(String),
-    DeleteArchivedSession(String),
-    OpenRewind,
-    ApplyRewind {
-        checkpoint_id: String,
-        mode: RewindMode,
-    },
-    OpenSkills,
-    ApplySkills(Vec<SkillEntry>),
-    OpenModels,
-    OpenProvider,
-    SelectModel {
-        spec: String,
-        reasoning_effort: Option<ReasoningEffort>,
-    },
-    SaveProvider {
-        draft: ProviderDraft,
-    },
-    OpenProviderModels {
-        draft: ProviderDraft,
-        save_first: bool,
-    },
-    SaveModelDetail {
-        provider_id: String,
-        original_model_id: Option<String>,
-        model_id: String,
-        detail: Box<ModelConfig>,
-    },
-    SyncProviderModels(String),
-    RefreshCatalog,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Activity {
-    Waiting,
-    Thinking,
-    RunningTool,
-    Streaming,
-    Compacting,
-}
 
 pub(crate) struct Chat {
     model: String,
@@ -126,6 +70,9 @@ pub(crate) struct Chat {
 
 pub(crate) struct ViewState {
     pub(super) input: TextArea<'static>,
+    pub(super) attachments: Vec<PendingImage>,
+    pub(super) next_image_id: usize,
+    pub(super) cwd: Option<PathBuf>,
     pub(super) exchanges: Vec<Exchange>,
     pub(super) sessions: Option<SessionPicker>,
     pub(super) archive: Option<ArchivePicker>,
@@ -158,6 +105,9 @@ impl Chat {
             turns: Turns.state_machine(),
             view: ViewState {
                 input: composer::new_editor(),
+                attachments: Vec::new(),
+                next_image_id: 1,
+                cwd: None,
                 exchanges: Vec::new(),
                 sessions: None,
                 archive: None,
@@ -278,6 +228,7 @@ impl Chat {
         if let Some(history) = history {
             self.turns = Turns.state_machine();
             self.view.exchanges = exchanges_from_history(history);
+            self.view.clear_attachments();
             self.view.transcript.clear_area();
             if let Some(prompt) = prefill_prompt
                 && !prompt.trim().is_empty()
@@ -299,6 +250,10 @@ impl Chat {
 
     pub(crate) fn set_input_history(&mut self, history: InputHistory) {
         self.view.input_history = history;
+    }
+
+    pub(crate) fn set_cwd(&mut self, cwd: PathBuf) {
+        self.view.cwd = Some(cwd);
     }
 
     pub(crate) fn set_skills(&mut self, entries: Vec<SkillEntry>) {
@@ -385,6 +340,7 @@ impl Chat {
         self.model = model;
         self.turns = Turns.state_machine();
         self.view.clear_overlays();
+        self.view.clear_attachments();
         self.view.exchanges = exchanges_from_history(history);
         self.view.transcript.clear_area();
         self.view.transcript.follow_latest();
@@ -403,7 +359,7 @@ impl Chat {
         self.is_running() || self.compacting
     }
 
-    pub(crate) fn pending_submit_prompt(&self, key: KeyEvent) -> Option<String> {
+    pub(crate) fn pending_submit(&self, key: KeyEvent) -> Option<(String, Option<String>)> {
         if self.is_busy() || self.view.has_overlay() {
             return None;
         }
@@ -414,11 +370,19 @@ impl Chat {
         if !submit || self.view.completion(false).is_some() {
             return None;
         }
-        let prompt = self.view.input.lines().join("\n");
-        if prompt.trim().is_empty() || resolve_slash_command(&prompt).is_some() {
+        let raw = self.view.input.lines().join("\n");
+        if resolve_slash_command(&raw).is_some() {
             return None;
         }
-        Some(prompt)
+        let prepared = self.view.build_submission();
+        if prepared.display_prompt.trim().is_empty() && prepared.image_count == 0 {
+            return None;
+        }
+        if prepared.image_count > 0 && !self.model_options.supports_images {
+            return None;
+        }
+        let prefill = (!prepared.history_text.trim().is_empty()).then_some(prepared.history_text);
+        Some((prepared.display_prompt, prefill))
     }
 
     pub(crate) fn activity(&self) -> Option<Activity> {
@@ -592,15 +556,47 @@ impl Chat {
                         view.submit_error = None;
                         return action;
                     }
+                    let prepared = view.build_submission();
                     let request = TurnRequest {
                         model: self.model.clone(),
-                        prompt,
+                        prompt: prepared.display_prompt.clone(),
+                        content: prepared.content,
                         options: self.model_options.clone(),
                         compaction: Some(self.compaction_config),
                     };
-                    self.turns
-                        .handle_with_context(&TurnInput::Submit(core, request), view);
+                    self.turns.handle_with_context(
+                        &TurnInput::Submit {
+                            core,
+                            request,
+                            display_prompt: prepared.display_prompt,
+                            history_text: prepared.history_text,
+                            image_count: prepared.image_count,
+                        },
+                        view,
+                    );
                 }
+            }
+            (KeyCode::Char('v' | 'V'), Modifiers::ALT) => {
+                return KeyAction::PasteClipboard {
+                    allow_text_fallback: false,
+                };
+            }
+            (KeyCode::Char('v' | 'V'), Modifiers::CONTROL) => {
+                return KeyAction::PasteClipboard {
+                    allow_text_fallback: true,
+                };
+            }
+            (KeyCode::Backspace, Modifiers::NONE) if view.delete_attachment_before_cursor() => {
+                view.transcript.clear_selection();
+            }
+            (KeyCode::Delete, Modifiers::NONE) if view.delete_attachment_after_cursor() => {
+                view.transcript.clear_selection();
+            }
+            (KeyCode::Left, Modifiers::NONE) if view.move_cursor_over_attachment(true) => {
+                view.transcript.clear_selection();
+            }
+            (KeyCode::Right, Modifiers::NONE) if view.move_cursor_over_attachment(false) => {
+                view.transcript.clear_selection();
             }
             (KeyCode::Enter, Modifiers::SHIFT)
             | (KeyCode::Enter, Modifiers::ALT)
@@ -628,6 +624,7 @@ impl Chat {
             _ => {
                 view.transcript.clear_selection();
                 if view.input.input(composer::editor_input(key)) {
+                    view.reconcile_attachments();
                     view.reset_composer_state();
                 }
             }
@@ -687,7 +684,7 @@ impl ViewState {
         self.reset_composer_state();
     }
 
-    fn reset_composer_state(&mut self) {
+    pub(super) fn reset_composer_state(&mut self) {
         self.slash_selected = 0;
         self.slash_dismissed = false;
         self.input_history.reset_navigation();
@@ -699,6 +696,7 @@ impl ViewState {
 
     fn navigate_history(&mut self, up: bool) {
         if self.input_history.navigate(&mut self.input, up) {
+            self.reconcile_attachments();
             self.slash_selected = 0;
             self.slash_dismissed = true;
         }
@@ -706,6 +704,7 @@ impl ViewState {
 
     fn clear_input(&mut self) {
         self.input = composer::new_editor();
+        self.clear_attachments();
         self.reset_composer_state();
     }
 
@@ -734,20 +733,8 @@ impl ViewState {
         });
     }
 
-    pub(crate) fn paste(&mut self, text: &str) {
-        self.clear_status();
-        if let Some(picker) = self.providers.as_mut() {
-            picker.paste(text);
-            return;
-        }
-        if let Some(popup) = self.model_popup.as_mut() {
-            popup.paste(text);
-            return;
-        }
-        self.transcript.clear_selection();
-        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-        self.input.insert_str(normalized);
-        self.reset_composer_state();
+    pub(super) fn show_no_clipboard_image(&mut self) {
+        self.show_status(Status::NoClipboardImage);
     }
 
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent) -> bool {

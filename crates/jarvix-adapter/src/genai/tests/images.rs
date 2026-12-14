@@ -9,8 +9,9 @@ use ::genai::{
 use futures_util::future::BoxFuture;
 use jarvix_core::{
     Core, DEFAULT_IMAGE_TOKENS, ImageContent, Message, ModelAdapter, ModelOptions, SystemMessage,
-    Tool, ToolContext, ToolDefinition, ToolExecution, ToolResultMessage, TurnEventKind,
-    TurnExitReason, TurnRequest, UserMessage, estimate_message_tokens_with_image,
+    TextContent, Tool, ToolContext, ToolDefinition, ToolExecution, ToolResultMessage,
+    TurnEventKind, TurnExitReason, TurnRequest, UserContent, UserMessage,
+    estimate_message_tokens_with_image,
 };
 use serde_json::{Value, json};
 
@@ -499,4 +500,167 @@ async fn sends_valid_wire_image_json_for_openai_and_anthropic() {
     assert_eq!(content[2]["source"]["type"], "base64");
     assert_eq!(content[2]["source"]["media_type"], "image/png");
     assert_eq!(content[2]["source"]["data"], "iVBORw0KGgo=");
+}
+
+#[tokio::test]
+async fn encodes_degrades_estimates_and_wires_user_message_images() {
+    let openai_model = ModelIden::new(AdapterKind::OpenAI, "gpt-4o");
+    let anth_model = ModelIden::new(AdapterKind::Anthropic, "claude-sonnet-4-5");
+    let img1 = sample_image(Some(1000), Some(1000));
+    let img2 = sample_image(Some(512), Some(512));
+
+    let vision_msgs = build_chat_messages(
+        vec![
+            Message::User(UserMessage {
+                content: vec![
+                    UserContent::Text(TextContent {
+                        text: "compare ".into(),
+                    }),
+                    UserContent::Image(img1.clone()),
+                    UserContent::Text(TextContent { text: " ".into() }),
+                    UserContent::Image(img2.clone()),
+                ],
+            }),
+            Message::User(UserMessage {
+                content: vec![
+                    UserContent::Text(TextContent {
+                        text: String::new(),
+                    }),
+                    UserContent::Image(img2.clone()),
+                ],
+            }),
+            Message::User(UserMessage::text("")),
+        ],
+        &openai_model,
+        true,
+    );
+    assert_eq!(vision_msgs.len(), 3);
+    assert!(matches!(
+        vision_msgs[0].content.parts().as_slice(),
+        [
+            ContentPart::Text(t),
+            ContentPart::Binary(b1),
+            ContentPart::Binary(b2)
+        ] if t == "compare " && b1.content_type == "image/png" && b2.content_type == "image/png"
+    ));
+    assert!(matches!(
+        vision_msgs[1].content.parts().as_slice(),
+        [ContentPart::Binary(b)] if b.content_type == "image/png"
+    ));
+    assert!(matches!(
+        vision_msgs[2].content.parts().as_slice(),
+        [ContentPart::Text(t)] if t.is_empty()
+    ));
+
+    let degraded = build_chat_messages(
+        vec![
+            Message::User(UserMessage::with_images("describe", vec![img1.clone()])),
+            Message::User(UserMessage::with_images(
+                "",
+                vec![img1.clone(), img2.clone()],
+            )),
+        ],
+        &openai_model,
+        false,
+    );
+    assert_eq!(degraded.len(), 2);
+    assert!(matches!(
+        degraded[0].content.parts().as_slice(),
+        [ContentPart::Text(text)] if text == "describe [Image #1 omitted]"
+    ));
+    assert!(matches!(
+        degraded[1].content.parts().as_slice(),
+        [ContentPart::Text(note)] if note == "[Image #1 omitted] [Image #2 omitted]"
+    ));
+
+    let anth_degraded = build_chat_messages(
+        vec![Message::User(UserMessage::with_images(
+            "",
+            vec![img1.clone()],
+        ))],
+        &anth_model,
+        false,
+    );
+    assert!(matches!(
+        anth_degraded[0].content.parts().as_slice(),
+        [ContentPart::Text(note)] if note == "[Image #1 omitted]"
+    ));
+
+    let adapter = GenaiAdapter::new().unwrap();
+    let user_msg = Message::User(UserMessage::with_images("hi", vec![img1.clone()]));
+    let text_base = estimate_message_tokens_with_image(&user_msg, |_| 0);
+    let vision_opts = ModelOptions {
+        supports_images: true,
+        ..ModelOptions::default()
+    };
+    assert_eq!(
+        adapter.estimate_message_tokens("gpt-4o", &ModelOptions::default(), &user_msg),
+        text_base
+    );
+    assert_eq!(
+        adapter.estimate_message_tokens("gpt-4o", &vision_opts, &user_msg) - text_base,
+        765
+    );
+    assert_eq!(
+        adapter.estimate_message_tokens("anthropic::claude-sonnet-4-5", &vision_opts, &user_msg)
+            - text_base,
+        1334
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = Endpoint::from_owned(format!("http://{}/", listener.local_addr().unwrap()));
+    let server = thread::spawn(move || {
+        serve_sse(
+            &listener,
+            concat!(
+                "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":10,\"output_tokens\":0}}}\n\n",
+                "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"seen\"}}\n\n",
+                "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+                "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n",
+                "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+            ),
+        )
+        .unwrap()
+    });
+    let router = ProviderRouter::new([ProviderRoute {
+        id: "mock-anth".into(),
+        protocol: ProviderProtocol::Anthropic,
+        base_url: Some(endpoint.base_url().to_owned()),
+        api_key: Some("key".into()),
+        api_key_env: None,
+        env_fallbacks: Vec::new(),
+        headers: Vec::new(),
+    }]);
+    let core = Core::new(GenaiAdapter::with_router(router).unwrap());
+    let mut events = core.subscribe();
+    let turn_id = core
+        .take_turn(
+            TurnRequest::new("mock-anth::claude-sonnet-4-5", "what is this")
+                .with_images(vec![img1])
+                .with_options(ModelOptions {
+                    supports_images: true,
+                    prompt_cache_key: Some("sess-img".into()),
+                    ..ModelOptions::default()
+                }),
+        )
+        .unwrap();
+    loop {
+        let ev = events.recv().await.unwrap();
+        if ev.turn_id == turn_id
+            && let TurnEventKind::Exited(reason) = ev.kind
+        {
+            assert_eq!(reason, TurnExitReason::Completed);
+            break;
+        }
+    }
+    let req = server.join().unwrap();
+    let content = req["messages"][0]["content"].as_array().unwrap();
+    assert_eq!(content[0]["type"], "text");
+    assert_eq!(content[0]["text"], "what is this");
+    assert_eq!(content[1]["type"], "image");
+    assert_eq!(content[1]["source"]["type"], "base64");
+    assert_eq!(content[1]["source"]["media_type"], "image/png");
+    assert_eq!(content[1]["source"]["data"], "iVBORw0KGgo=");
+    assert_eq!(content[1]["cache_control"]["type"], "ephemeral");
 }

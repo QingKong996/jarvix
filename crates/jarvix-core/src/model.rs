@@ -144,12 +144,76 @@ impl UserMessage {
             content: vec![UserContent::Text(TextContent { text: text.into() })],
         }
     }
+
+    pub fn with_images(text: impl Into<String>, images: Vec<ImageContent>) -> Self {
+        let text = text.into();
+        let mut content = Vec::with_capacity(1 + images.len());
+        if !text.trim().is_empty() || images.is_empty() {
+            content.push(UserContent::Text(TextContent { text }));
+        }
+        content.extend(images.into_iter().map(UserContent::Image));
+        Self { content }
+    }
+
+    pub fn has_images(&self) -> bool {
+        self.content
+            .iter()
+            .any(|part| matches!(part, UserContent::Image(_)))
+    }
+
+    pub fn images(&self) -> impl Iterator<Item = &ImageContent> {
+        self.content.iter().filter_map(|part| match part {
+            UserContent::Image(image) => Some(image),
+            UserContent::Text(_) => None,
+        })
+    }
+
+    pub fn text_body(&self) -> String {
+        let mut out = String::new();
+        for part in &self.content {
+            if let UserContent::Text(TextContent { text }) = part {
+                if !out.is_empty() && !text.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(text);
+            }
+        }
+        out
+    }
+
+    pub fn inline_text(&self, mut image_label: impl FnMut(usize) -> String) -> String {
+        let mut out = String::new();
+        let mut image_index = 0_usize;
+        let mut prev_was_image = false;
+        for part in &self.content {
+            match part {
+                UserContent::Text(TextContent { text }) if !text.is_empty() => {
+                    if prev_was_image && !text.starts_with(char::is_whitespace) {
+                        out.push(' ');
+                    }
+                    out.push_str(text);
+                    prev_was_image = false;
+                }
+                UserContent::Text(_) => {}
+                UserContent::Image(_) => {
+                    image_index += 1;
+                    if !out.is_empty() && !out.ends_with(char::is_whitespace) {
+                        out.push(' ');
+                    }
+                    out.push_str(&image_label(image_index));
+                    prev_was_image = true;
+                }
+            }
+        }
+        out
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UserContent {
     Text(TextContent),
+    Image(ImageContent),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

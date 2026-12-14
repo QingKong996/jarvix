@@ -12,6 +12,7 @@ use crate::{
 #[derive(Default)]
 pub(crate) struct Exchange {
     pub(crate) prompt: String,
+    pub(crate) image_count: usize,
     pub(crate) items: Vec<ExchangeItem>,
     pub(crate) exit: Option<TurnExitReason>,
     pub(crate) skipped_output: bool,

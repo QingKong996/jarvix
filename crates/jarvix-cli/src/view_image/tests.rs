@@ -15,7 +15,8 @@ use tempfile::tempdir;
 
 use super::{
     ImageLimits, MAX_BASE64_BYTES, MAX_DECODE_DIMENSION, MAX_EDGE, MAX_FILE_BYTES, VIEW_IMAGE_TOOL,
-    ViewImageTool, base64_encoded_len, format_byte_size, load_image, resolve_path,
+    ViewImageTool, base64_encoded_len, encode_rgba_image, encode_rgba_image_with_limits,
+    format_byte_size, has_image_extension, load_image, load_image_from_path, resolve_path,
     to_rgb8_flattened,
 };
 
@@ -382,4 +383,82 @@ async fn view_image_tool_executes_and_validates_through_core_and_renders_card() 
     assert!(results[2].is_error);
     assert!(results[3].is_error);
     assert!(results[4].is_error);
+}
+
+#[test]
+fn shared_image_helpers_handle_extensions_media_types_paths_and_clipboard_rgba() {
+    assert!(has_image_extension(Path::new("a.png")));
+    assert!(has_image_extension(Path::new("a.JPG")));
+    assert!(has_image_extension(Path::new("a.jpeg")));
+    assert!(has_image_extension(Path::new("a.WebP")));
+    assert!(has_image_extension(Path::new("a.gif")));
+    assert!(!has_image_extension(Path::new("a.txt")));
+    assert!(!has_image_extension(Path::new("no_ext")));
+
+    let dir = tempdir().unwrap();
+    write_png(&dir.path().join("rel.png"), 20, 12);
+    let loaded = load_image_from_path(dir.path(), Path::new("rel.png")).unwrap();
+    assert_eq!((loaded.width, loaded.height), (20, 12));
+    assert_eq!(loaded.content.media_type, "image/png");
+
+    let rgba = vec![255_u8; 4 * 16 * 12];
+    let cb = encode_rgba_image(16, 12, rgba).unwrap();
+    assert_eq!(cb.content.media_type, "image/png");
+    assert_eq!((cb.width, cb.height), (16, 12));
+    assert_eq!((cb.original_width, cb.original_height), (16, 12));
+
+    let wide_rgba = vec![128_u8; 4 * 40 * 20];
+    let resized = encode_rgba_image_with_limits(
+        40,
+        20,
+        wide_rgba,
+        ImageLimits {
+            max_edge: 20,
+            ..ImageLimits::default()
+        },
+    )
+    .unwrap();
+    assert_eq!((resized.width, resized.height), (20, 10));
+    assert_eq!((resized.original_width, resized.original_height), (40, 20));
+
+    let tall_rgba = vec![128_u8; 4 * 20 * 40];
+    let resized_tall = encode_rgba_image_with_limits(
+        20,
+        40,
+        tall_rgba,
+        ImageLimits {
+            max_edge: 20,
+            ..ImageLimits::default()
+        },
+    )
+    .unwrap();
+    assert_eq!((resized_tall.width, resized_tall.height), (10, 20));
+
+    assert!(encode_rgba_image(0, 10, Vec::new()).is_err());
+    assert!(encode_rgba_image(10, 0, Vec::new()).is_err());
+    assert!(encode_rgba_image(4, 4, vec![0; 10]).is_err());
+    assert!(
+        encode_rgba_image_with_limits(
+            32,
+            8,
+            vec![0; 4 * 32 * 8],
+            ImageLimits {
+                max_decode_dimension: 16,
+                ..ImageLimits::default()
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        encode_rgba_image_with_limits(
+            8,
+            32,
+            vec![0; 4 * 8 * 32],
+            ImageLimits {
+                max_decode_dimension: 16,
+                ..ImageLimits::default()
+            }
+        )
+        .is_err()
+    );
 }

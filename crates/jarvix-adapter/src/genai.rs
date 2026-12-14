@@ -359,7 +359,7 @@ fn build_chat_messages(
     let mut iter = messages.into_iter().peekable();
     while let Some(message) = iter.next() {
         let Message::ToolResult(first) = message else {
-            let converted = to_chat_message(message, inline_system);
+            let converted = to_chat_message(message, inline_system, supports_images);
             push_or_merge(&mut out, converted, inline_system);
             continue;
         };
@@ -413,7 +413,7 @@ fn to_genai_tool(definition: ToolDefinition) -> Tool {
         .with_schema(definition.parameters)
 }
 
-fn to_chat_message(message: Message, inline_system: bool) -> ChatMessage {
+fn to_chat_message(message: Message, inline_system: bool, supports_images: bool) -> ChatMessage {
     match message {
         Message::System(system) => {
             if inline_system {
@@ -426,14 +426,36 @@ fn to_chat_message(message: Message, inline_system: bool) -> ChatMessage {
             }
         }
         Message::User(user) => {
-            let content: MessageContent = user
-                .content
-                .into_iter()
-                .map(|content| match content {
-                    UserContent::Text(TextContent { text }) => ContentPart::Text(text),
-                })
-                .collect();
-            ChatMessage::user(content)
+            let has_images = user.has_images();
+            let mut parts = Vec::with_capacity(user.content.len());
+            if supports_images {
+                for content in user.content {
+                    match content {
+                        UserContent::Text(TextContent { text })
+                            if !text.is_empty() && (!has_images || !text.trim().is_empty()) =>
+                        {
+                            parts.push(ContentPart::Text(text));
+                        }
+                        UserContent::Text(_) => {}
+                        UserContent::Image(image) => {
+                            parts.push(ContentPart::from_binary_base64(
+                                image.media_type,
+                                image.data,
+                                None,
+                            ));
+                        }
+                    }
+                }
+            } else {
+                let text = user.inline_text(|idx| format!("[Image #{idx} omitted]"));
+                if !text.is_empty() {
+                    parts.push(ContentPart::Text(text));
+                }
+            }
+            if parts.is_empty() {
+                parts.push(ContentPart::Text(String::new()));
+            }
+            ChatMessage::user(MessageContent::from_parts(parts))
         }
         Message::Assistant(assistant) => {
             let mut parts = Vec::new();

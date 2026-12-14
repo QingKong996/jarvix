@@ -622,3 +622,163 @@ max_output_tokens = 2048
         ]
     );
 }
+
+#[test]
+fn cli_e2e_image_flag_sends_user_image_in_single_shot_and_preattaches_in_tui() {
+    let bin = env!("CARGO_BIN_EXE_jarvix");
+    let home = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+
+    let shot_path = ws.path().join("shot.png");
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+        8,
+        6,
+        image::Rgb([20, 140, 220]),
+    ))
+    .save_with_format(&shot_path, image::ImageFormat::Png)
+    .unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}/v1");
+
+    let config = format!(
+        "[providers.mock]\nprotocol = \"openai\"\nbase_url = \"{base_url}\"\napi_key = \"test-key\"\n\n[providers.mock.models.vision]\ninput_modalities = [\"text\", \"image\"]\n\n[providers.mock.models.plain]\ninput_modalities = [\"text\"]\n"
+    );
+    fs::write(home.path().join("config.toml"), config).unwrap();
+
+    let missing_img = Command::new(bin)
+        .current_dir(ws.path())
+        .env("JARVIX_HOME", home.path())
+        .args(["--model", "mock::vision", "-i", "missing.png", "inspect"])
+        .output()
+        .expect("failed to run jarvix with missing image");
+    assert!(!missing_img.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing_img.stderr).contains("cannot read"),
+        "unexpected stderr: {:?}",
+        String::from_utf8_lossy(&missing_img.stderr)
+    );
+
+    let rejected = Command::new(bin)
+        .current_dir(ws.path())
+        .env("JARVIX_HOME", home.path())
+        .args(["--model", "mock::plain", "-i", "shot.png", "inspect"])
+        .output()
+        .expect("failed to run jarvix with non-vision model");
+    assert!(!rejected.status.success());
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        stderr.contains("does not support image inputs"),
+        "unexpected stderr: {stderr:?}"
+    );
+
+    let models_url = format!("http://{addr}/models-dev.json");
+    let server = thread::spawn(move || {
+        let mut captured = Vec::new();
+        for reply in ["Vision ok", "Image-only ok"] {
+            loop {
+                let (mut stream, _) = listener.accept().unwrap();
+                let raw = read_http_request(&mut stream);
+                if raw.starts_with("GET ") {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    );
+                    let _ = stream.flush();
+                    continue;
+                }
+                let body = raw.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+                let parsed: Value = serde_json::from_str(body).unwrap();
+                captured.push(parsed);
+                let sse = sse_reply(reply);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                    sse.len()
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+                stream.flush().unwrap();
+                break;
+            }
+        }
+        captured
+    });
+
+    let single = Command::new(bin)
+        .current_dir(ws.path())
+        .env("JARVIX_HOME", home.path())
+        .env("JARVIX_MODELS_DEV_URL", &models_url)
+        .args(["--model", "mock::vision", "-i", "shot.png", "inspect this"])
+        .output()
+        .expect("failed to run single-shot jarvix with image");
+    assert!(
+        single.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&single.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&single.stdout).contains("Vision ok"),
+        "stdout: {}",
+        String::from_utf8_lossy(&single.stdout)
+    );
+
+    let mut pty = PtySession::spawn_with_args(
+        ws.path(),
+        home.path(),
+        &models_url,
+        None,
+        None,
+        &["--model", "mock::vision", "-i", "shot.png"],
+    );
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            pty.screen().contains("[Image #1]")
+        }),
+        "TUI did not display pre-attached image placeholder: {}",
+        pty.screen()
+    );
+    let pos = pty.screen().len();
+    pty.send(b"\r");
+    assert!(
+        wait_until(Duration::from_secs(15), || {
+            let s = &pty.screen()[pos..];
+            s.contains("Image-only ok") && s.contains("[Image #1]")
+        }),
+        "TUI image-only turn did not complete: {}",
+        pty.screen()
+    );
+    pty.exit();
+
+    let reqs = server.join().unwrap();
+    assert_eq!(reqs.len(), 2);
+
+    let first_user = reqs[0]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "user")
+        .unwrap();
+    let first_parts = first_user["content"].as_array().unwrap();
+    assert_eq!(first_parts[0]["type"], "text");
+    assert_eq!(first_parts[0]["text"], "inspect this");
+    assert!(
+        first_parts[1]["image_url"]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
+
+    let second_user = reqs[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "user")
+        .unwrap();
+    let second_parts = second_user["content"].as_array().unwrap();
+    assert_eq!(second_parts.len(), 1);
+    assert!(
+        second_parts[0]["image_url"]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
+}

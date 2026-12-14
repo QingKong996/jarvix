@@ -55,6 +55,7 @@ pub(super) fn capture_turn_checkpoint(
     checkpoints: &mut CheckpointManager,
     core: &Core,
     prompt: &str,
+    prefill: Option<&str>,
 ) -> u64 {
     let turn_seq = session.next_turn_seq();
     let history_len = core.history().len();
@@ -67,7 +68,7 @@ pub(super) fn capture_turn_checkpoint(
         history_len,
         tree_hash,
         label: collapse_preview(prompt),
-        prompt: Some(prompt.to_owned()),
+        prompt: prefill.map(str::to_owned),
         created_at: now.to_rfc3339_opts(SecondsFormat::Secs, true),
     };
     if let Err(error) = session.record_checkpoint(checkpoint) {

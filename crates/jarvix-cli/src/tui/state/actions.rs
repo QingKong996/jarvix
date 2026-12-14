@@ -1,0 +1,69 @@
+use jarvix_core::ReasoningEffort;
+
+use super::RewindMode;
+use crate::{config::ModelConfig, models::ProviderDraft, skills::SkillEntry};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Activity {
+    Waiting,
+    Thinking,
+    RunningTool,
+    Streaming,
+    Compacting,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Status {
+    Quit,
+    Stop,
+    Copied,
+    CopyFailed,
+    NoClipboardImage,
+}
+
+pub(crate) enum KeyAction {
+    Continue,
+    Quit,
+    Copy(String),
+    PasteClipboard {
+        allow_text_fallback: bool,
+    },
+    NewSession,
+    Compact(Option<String>),
+    OpenSessions,
+    ResumeSession(String),
+    ArchiveSession(String),
+    DeleteSession(String),
+    OpenArchive,
+    RestoreSession(String),
+    RestoreAndOpenSession(String),
+    DeleteArchivedSession(String),
+    OpenRewind,
+    ApplyRewind {
+        checkpoint_id: String,
+        mode: RewindMode,
+    },
+    OpenSkills,
+    ApplySkills(Vec<SkillEntry>),
+    OpenModels,
+    OpenProvider,
+    SelectModel {
+        spec: String,
+        reasoning_effort: Option<ReasoningEffort>,
+    },
+    SaveProvider {
+        draft: ProviderDraft,
+    },
+    OpenProviderModels {
+        draft: ProviderDraft,
+        save_first: bool,
+    },
+    SaveModelDetail {
+        provider_id: String,
+        original_model_id: Option<String>,
+        model_id: String,
+        detail: Box<ModelConfig>,
+    },
+    SyncProviderModels(String),
+    RefreshCatalog,
+}

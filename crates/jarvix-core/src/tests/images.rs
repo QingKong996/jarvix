@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 use crate::{
     AssistantContent, AssistantMessage, CompactRequest, CompactionConfig, CompactionKind, Core,
     DEFAULT_IMAGE_TOKENS, ImageContent, Message, ModelAdapter, ModelEvent, ModelOptions,
-    ModelRequest, ModelStream, TextContent, TokenUsage, Tool, ToolCallContent, ToolContext,
-    ToolDefinition, ToolExecution, ToolResultContent, ToolResultMessage, TurnEventKind,
-    TurnExitReason, TurnRequest, UserMessage, estimate_message_tokens,
+    ModelRequest, ModelStream, TakeTurnError, TextContent, TokenUsage, Tool, ToolCallContent,
+    ToolContext, ToolDefinition, ToolExecution, ToolResultContent, ToolResultMessage,
+    TurnEventKind, TurnExitReason, TurnRequest, UserContent, UserMessage, estimate_message_tokens,
     estimate_message_tokens_with_image, prune_tool_outputs,
 };
 
@@ -470,4 +470,187 @@ async fn prune_and_summary_strip_images_and_adapter_estimation_triggers_compacti
             ));
         }
     }
+}
+
+#[tokio::test]
+async fn user_message_images_validate_roundtrip_estimate_and_sanitize_on_compact() {
+    let img1 = ImageContent {
+        media_type: "image/png".into(),
+        data: "AAAA".into(),
+        width: Some(800),
+        height: Some(600),
+    };
+    let img2 = ImageContent {
+        media_type: "image/jpeg".into(),
+        data: "BBBB".into(),
+        width: Some(640),
+        height: Some(480),
+    };
+
+    let plain = UserMessage::with_images("hi", Vec::new());
+    assert_eq!(plain, UserMessage::text("hi"));
+    assert!(!plain.has_images());
+    assert_eq!(plain.images().count(), 0);
+    assert_eq!(plain.text_body(), "hi");
+
+    let mixed = UserMessage::with_images("look", vec![img1.clone()]);
+    assert!(mixed.has_images());
+    assert_eq!(mixed.images().count(), 1);
+    assert_eq!(mixed.text_body(), "look");
+
+    let image_only = UserMessage::with_images("   ", vec![img1.clone(), img2.clone()]);
+    assert!(image_only.has_images());
+    assert_eq!(image_only.images().count(), 2);
+    assert_eq!(image_only.text_body(), "");
+    assert!(
+        image_only
+            .content
+            .iter()
+            .all(|part| matches!(part, UserContent::Image(_)))
+    );
+
+    let multi_text = UserMessage {
+        content: vec![
+            UserContent::Text(TextContent { text: "a".into() }),
+            UserContent::Text(TextContent {
+                text: String::new(),
+            }),
+            UserContent::Text(TextContent { text: "b".into() }),
+        ],
+    };
+    assert_eq!(multi_text.text_body(), "a\nb");
+
+    let interleaved = UserMessage {
+        content: vec![
+            UserContent::Text(TextContent {
+                text: "compare ".into(),
+            }),
+            UserContent::Image(img1.clone()),
+            UserContent::Text(TextContent { text: "and".into() }),
+            UserContent::Image(img2.clone()),
+        ],
+    };
+    assert_eq!(
+        interleaved.inline_text(|idx| format!("[Image #{idx}]")),
+        "compare [Image #1] and [Image #2]"
+    );
+    assert_eq!(
+        image_only.inline_text(|idx| format!("[Image #{idx}]")),
+        "[Image #1] [Image #2]"
+    );
+
+    let encoded = serde_json::to_string(&Message::User(mixed.clone())).unwrap();
+    let decoded: Message = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded, Message::User(mixed.clone()));
+
+    let est_with_img = estimate_message_tokens(&Message::User(mixed.clone()));
+    let est_text_only = estimate_message_tokens(&Message::User(UserMessage::text("look")));
+    assert_eq!(est_with_img - est_text_only, DEFAULT_IMAGE_TOKENS);
+    assert_eq!(
+        estimate_message_tokens_with_image(&Message::User(image_only.clone()), |_| 500)
+            - estimate_message_tokens_with_image(&Message::User(UserMessage::text("")), |_| 500),
+        1_000
+    );
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let core = Core::new(ScriptedVisionAdapter {
+        seen: Arc::clone(&seen),
+        call_view_image: false,
+        image_token_cost: 3_000,
+        report_usage: None,
+    });
+
+    assert!(matches!(
+        core.take_turn(TurnRequest::new("m", "   ")),
+        Err(TakeTurnError::EmptyPrompt)
+    ));
+    assert!(matches!(
+        core.take_turn(
+            TurnRequest::new("m", "")
+                .with_content(vec![UserContent::Text(TextContent { text: "   ".into() })])
+        ),
+        Err(TakeTurnError::EmptyPrompt)
+    ));
+    let unsupported = core
+        .take_turn(TurnRequest::new("text-only", "check").with_images(vec![img1.clone()]))
+        .unwrap_err();
+    assert!(matches!(unsupported, TakeTurnError::ImagesUnsupported));
+    assert!(unsupported.to_string().contains("does not support image"));
+
+    assert!(matches!(
+        core.take_turn(TurnRequest::new("text-only", "").with_images(vec![img1.clone()])),
+        Err(TakeTurnError::ImagesUnsupported)
+    ));
+
+    let vision_opts = ModelOptions {
+        supports_images: true,
+        ..ModelOptions::default()
+    };
+    let mut events = core.subscribe();
+    let turn_id = core
+        .take_turn(
+            TurnRequest::new("vision", "")
+                .with_images(vec![img1.clone()])
+                .with_options(vision_opts.clone()),
+        )
+        .unwrap();
+    loop {
+        let ev = events.recv().await.unwrap();
+        if ev.turn_id == turn_id
+            && let TurnEventKind::Exited(reason) = ev.kind
+        {
+            assert_eq!(reason, TurnExitReason::Completed);
+            break;
+        }
+    }
+    assert!(matches!(
+        core.history().first(),
+        Some(Message::User(user)) if user.has_images() && user.text_body().is_empty()
+    ));
+
+    let compact_seen = Arc::new(Mutex::new(Vec::new()));
+    let compact_core = Core::new(ScriptedVisionAdapter {
+        seen: Arc::clone(&compact_seen),
+        call_view_image: false,
+        image_token_cost: 2_000,
+        report_usage: None,
+    })
+    .with_history(vec![
+        Message::User(UserMessage::text("plain turn")),
+        Message::Assistant(AssistantMessage {
+            content: vec![AssistantContent::Text(TextContent { text: "r1".into() })],
+        }),
+        Message::User(UserMessage::with_images("explain", vec![img1.clone()])),
+        Message::Assistant(AssistantMessage {
+            content: vec![AssistantContent::Text(TextContent { text: "r2".into() })],
+        }),
+        Message::User(UserMessage::with_images("", vec![img1, img2])),
+        Message::Assistant(AssistantMessage {
+            content: vec![AssistantContent::Text(TextContent { text: "r3".into() })],
+        }),
+    ]);
+    let mut compact_req = CompactRequest::new("vision");
+    compact_req.options.supports_images = true;
+    compact_req.config = CompactionConfig {
+        context_window: Some(1_000),
+        max_output_tokens: Some(100),
+    };
+    compact_core.compact(compact_req).await.unwrap();
+
+    let summary_reqs = compact_seen.lock().unwrap();
+    assert_eq!(summary_reqs.len(), 1);
+    let user_texts: Vec<String> = summary_reqs[0]
+        .messages
+        .iter()
+        .filter_map(|msg| match msg {
+            Message::User(user) => {
+                assert!(!user.has_images());
+                Some(user.text_body())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(user_texts.iter().any(|t| t == "plain turn"));
+    assert!(user_texts.iter().any(|t| t == "explain [Image #1]"));
+    assert!(user_texts.iter().any(|t| t == "[Image #1] [Image #2]"));
 }

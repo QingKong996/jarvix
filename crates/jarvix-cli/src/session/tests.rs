@@ -3,8 +3,8 @@ use std::{fs, thread, time::Duration};
 use chrono::Utc;
 use clap::Parser;
 use jarvix_core::{
-    AssistantContent, AssistantMessage, CompactionKind, Message, SystemMessage, TextContent,
-    ToolCallContent, ToolResultMessage, UserMessage,
+    AssistantContent, AssistantMessage, CompactionKind, ImageContent, Message, SystemMessage,
+    TextContent, ToolCallContent, ToolResultMessage, UserMessage,
 };
 use serde_json::json;
 use tempfile::tempdir;
@@ -633,4 +633,51 @@ fn mark_compacted_prioritizes_drop_and_summary_over_prune() {
     session.sync(&history).unwrap();
     let raw2 = fs::read_to_string(dir.path().join(format!("{}.jsonl", session.id()))).unwrap();
     assert!(raw2.contains("\"kind\":\"drop\""), "raw2:\n{raw2}");
+}
+
+#[test]
+fn session_persists_user_images_and_summarizes_image_only_previews() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf(), dir.path().join("archive"));
+    let img = ImageContent {
+        media_type: "image/png".into(),
+        data: "iVBORw0KGgo=".into(),
+        width: Some(320),
+        height: Some(200),
+    };
+
+    let mut s1 = store.create(ws.path(), "mock::m1");
+    let h1 = vec![Message::User(UserMessage::with_images(
+        "",
+        vec![img.clone()],
+    ))];
+    s1.sync(&h1).unwrap();
+    let (_, loaded_h1) = store.open(s1.id()).unwrap();
+    assert_eq!(loaded_h1, h1);
+
+    let mut s2 = store.create(ws.path(), "mock::m1");
+    let h2 = vec![Message::User(UserMessage::with_images(
+        "",
+        vec![img.clone(), img.clone()],
+    ))];
+    s2.sync(&h2).unwrap();
+
+    let mut s3 = store.create(ws.path(), "mock::m1");
+    let h3 = vec![Message::User(UserMessage::with_images(
+        "  look   here  ",
+        vec![img],
+    ))];
+    s3.sync(&h3).unwrap();
+
+    let summaries = store.list_for_workspace(ws.path()).unwrap();
+    let find_preview = |id: &str| {
+        summaries
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.preview.as_str())
+    };
+    assert_eq!(find_preview(s1.id()), Some("[Image #1]"));
+    assert_eq!(find_preview(s2.id()), Some("[Image #1] [Image #2]"));
+    assert_eq!(find_preview(s3.id()), Some("look here [Image #1]"));
 }

@@ -27,7 +27,13 @@ pub(super) fn format_compaction_notice(outcome: &CompactionOutcome) -> String {
 pub(super) struct Turns;
 
 pub(super) enum TurnInput<'a> {
-    Submit(&'a Core, TurnRequest),
+    Submit {
+        core: &'a Core,
+        request: TurnRequest,
+        display_prompt: String,
+        history_text: String,
+        image_count: usize,
+    },
     Cancel(&'a Core),
     Event(TurnEvent),
     Lagged,
@@ -37,13 +43,19 @@ pub(super) enum TurnInput<'a> {
 impl Turns {
     #[state]
     fn idle(&self, event: &TurnInput<'_>, context: &mut ViewState) -> Outcome<TurnState> {
-        let TurnInput::Submit(core, request) = event else {
+        let TurnInput::Submit {
+            core,
+            request,
+            display_prompt,
+            history_text,
+            image_count,
+        } = event
+        else {
             return Handled;
         };
-        if request.prompt.trim().is_empty() {
+        if display_prompt.trim().is_empty() && *image_count == 0 {
             return Handled;
         }
-        let prompt = request.prompt.clone();
         let id = match core.take_turn(request.clone()) {
             Ok(id) => id,
             Err(error) => {
@@ -53,14 +65,16 @@ impl Turns {
             }
         };
         context.exchanges.push(Exchange {
-            prompt: prompt.clone(),
+            prompt: display_prompt.clone(),
+            image_count: *image_count,
             started_at: Some(Instant::now()),
             ..Exchange::default()
         });
         context.submit_error = None;
         context.transcript.follow_latest();
-        context.record_input_history(&prompt);
+        context.record_input_history(history_text);
         context.clear_input();
+        context.clear_attachments();
         Transition(TurnState::running(id))
     }
 

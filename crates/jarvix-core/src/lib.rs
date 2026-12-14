@@ -35,10 +35,12 @@ pub const TURN_CANCELLED_NOTICE: &str = "<turn_aborted>\nThe user interrupted an
 
 #[derive(Debug, Error)]
 pub enum TakeTurnError {
-    #[error("prompt must contain text")]
+    #[error("prompt must contain text or images")]
     EmptyPrompt,
     #[error("model must contain text")]
     EmptyModel,
+    #[error("current model does not support image inputs")]
+    ImagesUnsupported,
     #[error("a turn is already running")]
     Busy,
     #[error("taking a turn requires a Tokio runtime")]
@@ -287,11 +289,33 @@ impl Core {
     }
 
     pub fn take_turn(&self, request: TurnRequest) -> Result<TurnId, TakeTurnError> {
-        if request.prompt.trim().is_empty() {
+        let (user_content, has_text, has_images) = if request.content.is_empty() {
+            let has_text = !request.prompt.trim().is_empty();
+            (
+                vec![UserContent::Text(TextContent {
+                    text: request.prompt,
+                })],
+                has_text,
+                false,
+            )
+        } else {
+            let has_text = request.content.iter().any(|part| {
+                matches!(part, UserContent::Text(TextContent { text }) if !text.trim().is_empty())
+            });
+            let has_images = request
+                .content
+                .iter()
+                .any(|part| matches!(part, UserContent::Image(_)));
+            (request.content, has_text, has_images)
+        };
+        if !has_text && !has_images {
             return Err(TakeTurnError::EmptyPrompt);
         }
         if request.model.trim().is_empty() {
             return Err(TakeTurnError::EmptyModel);
+        }
+        if has_images && !request.options.supports_images {
+            return Err(TakeTurnError::ImagesUnsupported);
         }
 
         let runtime = Handle::try_current().map_err(|_| TakeTurnError::NoRuntime)?;
@@ -316,7 +340,9 @@ impl Core {
                 .saturating_add(usage.output_tokens)
                 .saturating_add(extra)
         });
-        let user_message = Message::User(UserMessage::text(request.prompt));
+        let user_message = Message::User(UserMessage {
+            content: user_content,
+        });
         let turn_run = TurnRun {
             model: request.model,
             options: request.options,
