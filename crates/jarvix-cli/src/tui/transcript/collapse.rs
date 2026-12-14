@@ -77,45 +77,36 @@ impl CollapseState {
             }
             if entry.exit.is_some() {
                 let groups = activity_groups(&entry.items);
-                let mut g_idx = 0;
-                let mut index = 0;
-                while index < entry.items.len() {
-                    if let Some(group) = groups.get(g_idx)
-                        && group.start == index
-                    {
-                        let worked = (g_idx + 1 == groups.len())
-                            .then_some(entry.worked)
-                            .flatten();
-                        let expanded = self.expanded_groups.contains(&(exchange, group.start));
-                        blocks.push(TranscriptBlock {
-                            id: BlockId {
-                                exchange,
-                                slot: BlockSlot::Group(group.start),
-                            },
-                            content: BlockContent::ActivityGroup {
-                                label: format_activity_group_label(group, worked),
-                                expanded,
-                                toggle: ToggleTarget::Group(exchange, group.start),
-                            },
-                            nested: false,
-                        });
-                        if expanded {
-                            for item_idx in group.start..group.end {
-                                self.push_exchange_item(
-                                    &mut blocks,
-                                    exchange,
-                                    entry,
-                                    item_idx,
-                                    true,
-                                );
-                            }
-                        }
-                        index = group.end;
-                        g_idx += 1;
-                    } else {
-                        self.push_exchange_item(&mut blocks, exchange, entry, index, false);
-                        index += 1;
+                let mut cursor = 0;
+                for (g_idx, group) in groups.iter().enumerate() {
+                    for item_idx in cursor..group.start {
+                        self.push_exchange_item(&mut blocks, exchange, entry, item_idx, false);
                     }
+                    let worked = (g_idx + 1 == groups.len())
+                        .then_some(entry.worked)
+                        .flatten();
+                    let expanded = self.expanded_groups.contains(&(exchange, group.start));
+                    blocks.push(TranscriptBlock {
+                        id: BlockId {
+                            exchange,
+                            slot: BlockSlot::Group(group.start),
+                        },
+                        content: BlockContent::ActivityGroup {
+                            label: format_activity_group_label(group, worked),
+                            expanded,
+                            toggle: ToggleTarget::Group(exchange, group.start),
+                        },
+                        nested: false,
+                    });
+                    if expanded {
+                        for item_idx in group.start..group.end {
+                            self.push_exchange_item(&mut blocks, exchange, entry, item_idx, true);
+                        }
+                    }
+                    cursor = group.end;
+                }
+                for item_idx in cursor..entry.items.len() {
+                    self.push_exchange_item(&mut blocks, exchange, entry, item_idx, false);
                 }
             } else {
                 for index in 0..entry.items.len() {
@@ -236,34 +227,32 @@ pub(super) struct ActivityGroup {
 
 pub(super) fn activity_groups(items: &[ExchangeItem]) -> Vec<ActivityGroup> {
     let mut groups = Vec::new();
-    let mut index = 0;
-    while index < items.len() {
-        if !matches!(
-            items[index],
-            ExchangeItem::Thinking(_) | ExchangeItem::ToolCall(_)
-        ) {
-            index += 1;
-            continue;
-        }
-        let start = index;
-        let mut tool_calls = 0;
-        let mut has_thinking = false;
-        while index < items.len() {
-            match &items[index] {
-                ExchangeItem::ToolCall(_) => tool_calls += 1,
-                ExchangeItem::Thinking(text) if !text.is_empty() => has_thinking = true,
-                ExchangeItem::Thinking(_) => {}
-                ExchangeItem::Reply(_) | ExchangeItem::Notice(_) => break,
+    let mut current: Option<ActivityGroup> = None;
+    for (index, item) in items.iter().map(Some).chain([None]).enumerate() {
+        match item {
+            Some(ExchangeItem::ToolCall(_) | ExchangeItem::Thinking(_)) => {
+                let group = current.get_or_insert(ActivityGroup {
+                    start: index,
+                    end: 0,
+                    tool_calls: 0,
+                    has_thinking: false,
+                });
+                group.end = index + 1;
+                match item {
+                    Some(ExchangeItem::ToolCall(_)) => group.tool_calls += 1,
+                    Some(ExchangeItem::Thinking(text)) if !text.is_empty() => {
+                        group.has_thinking = true;
+                    }
+                    _ => {}
+                }
             }
-            index += 1;
-        }
-        if tool_calls > 0 || has_thinking {
-            groups.push(ActivityGroup {
-                start,
-                end: index,
-                tool_calls,
-                has_thinking,
-            });
+            Some(ExchangeItem::Reply(_) | ExchangeItem::Notice(_)) | None => {
+                if let Some(group) = current.take()
+                    && (group.tool_calls > 0 || group.has_thinking)
+                {
+                    groups.push(group);
+                }
+            }
         }
     }
     groups

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use jarvix_core::{Core, TurnExitReason};
+use jarvix_core::{CompactionKind, CompactionOutcome, Core, TurnExitReason};
 use ratatui::{Terminal, backend::TestBackend, style::Modifier};
 use serde_json::json;
 use termina::event::{KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -127,7 +127,7 @@ fn duration_and_activity_group_labels_cover_all_scales_and_fallbacks() {
         let (rows, _) = render_rows(&mut chat, 72, 16);
         let screen = rows.join("\n");
         assert!(
-            screen.contains(expected),
+            rows.iter().any(|row| row.trim() == expected),
             "expected {expected:?} in:\n{screen}"
         );
     }
@@ -150,16 +150,27 @@ fn duration_and_activity_group_labels_cover_all_scales_and_fallbacks() {
         ..Exchange::default()
     });
     chat.view.exchanges.push(Exchange {
-        prompt: "Empty thinking only".into(),
+        prompt: "Empty items only".into(),
         items: vec![
             ExchangeItem::Thinking(String::new()),
+            ExchangeItem::Reply(String::new()),
+            ExchangeItem::Notice(String::new()),
             ExchangeItem::Reply("Plain reply".into()),
         ],
         exit: Some(TurnExitReason::Completed),
         worked: Some(Duration::from_secs(2)),
         ..Exchange::default()
     });
-    let (rows, _) = render_rows(&mut chat, 72, 28);
+    chat.view.exchanges.push(Exchange {
+        prompt: "Trailing activity".into(),
+        items: vec![ExchangeItem::ToolCall(finished_shell(
+            "c4", "true", "", "exit 0", false,
+        ))],
+        exit: Some(TurnExitReason::Completed),
+        worked: Some(Duration::from_secs(3)),
+        ..Exchange::default()
+    });
+    let (rows, buf) = render_rows(&mut chat, 72, 34);
     let screen = rows.join("\n");
     assert!(
         screen.contains("▸ 1 tool call · thought"),
@@ -175,8 +186,16 @@ fn duration_and_activity_group_labels_cover_all_scales_and_fallbacks() {
         "screen:\n{screen}"
     );
     assert!(
-        !screen.contains("Worked for 2s"),
-        "empty thinking must not form group:\n{screen}"
+        !screen.contains("Worked for 2s") && !screen.contains("│ Thinking"),
+        "empty items must not render:\n{screen}"
+    );
+    let empty_prompt_y = find_row(&buf, "Empty items only").unwrap();
+    let plain_y = find_row(&buf, "Plain reply").unwrap();
+    assert_eq!(plain_y, empty_prompt_y + 2);
+    assert!(
+        rows.iter()
+            .any(|r| r.trim() == "▸ Worked for 3s · 1 tool call"),
+        "screen:\n{screen}"
     );
 }
 
@@ -628,8 +647,8 @@ fn collapsed_card_summaries_cover_all_tool_kinds_and_width_boundaries() {
         exit: None,
         ..Exchange::default()
     });
-    // Narrow width (< 9 + 6 + 2 = 17 body width): truncated prefix only, no status.
-    let (narrow_rows, _) = render_rows(&mut single, 16, 12);
+    // Body width 16 (9 + 6 + 2 - 1): truncated prefix only, no status.
+    let (narrow_rows, _) = render_rows(&mut single, 20, 12);
     assert!(narrow_rows.iter().any(|r| r.contains("▸ $ shell")));
     assert!(!narrow_rows.iter().any(|r| r.contains("exit 0")));
 
@@ -665,4 +684,48 @@ fn collapsed_card_summaries_cover_all_tool_kinds_and_width_boundaries() {
     click_row(&mut single, tiny_y);
     let (collapsed_tiny, _) = render_rows(&mut single, 10, 12);
     assert!(collapsed_tiny.iter().any(|r| r.contains('▸')));
+}
+
+#[test]
+fn empty_chat_compaction_and_mouse_scroll_down_update_transcript() {
+    let mut chat = Chat::new("test-model".into());
+    chat.finish_compaction(CompactionOutcome {
+        kind: CompactionKind::Summary,
+        before_tokens: 1_000,
+        after_tokens: 200,
+    });
+    assert_eq!(chat.view.exchanges.len(), 1);
+    assert_eq!(chat.view.exchanges[0].items.len(), 1);
+
+    chat.view.exchanges.push(Exchange {
+        prompt: "Long".into(),
+        items: vec![ExchangeItem::Reply(
+            (1..=20)
+                .map(|n| format!("paragraph-{n}"))
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+        )],
+        exit: Some(TurnExitReason::Completed),
+        ..Exchange::default()
+    });
+    let _ = render_rows(&mut chat, 40, 14);
+    let pos = (
+        chat.view.transcript.area.left(),
+        chat.view.transcript.area.top(),
+    );
+    assert!(chat.view.handle_mouse(MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: pos.0,
+        row: pos.1,
+        modifiers: Modifiers::NONE,
+    }));
+    let scrolled_up = chat.view.transcript.scroll_percent();
+    assert!(scrolled_up.is_some());
+    assert!(chat.view.handle_mouse(MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: pos.0,
+        row: pos.1,
+        modifiers: Modifiers::NONE,
+    }));
+    assert_eq!(chat.view.transcript.scroll_percent(), None);
 }
