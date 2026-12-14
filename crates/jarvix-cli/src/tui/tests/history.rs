@@ -99,6 +99,15 @@ fn history_store_defaults_roundtrip_dedup_and_entry_size_limits() {
     history.record(&exact_entry);
     history.record(&oversized_entry);
 
+    let mut mem_ed = composer::new_editor();
+    assert!(history.navigate(&mut mem_ed, true));
+    assert_eq!(mem_ed.lines().join("\n"), exact_entry);
+    for expected in ["first", "line 1\nline 2", "first"] {
+        assert!(history.navigate(&mut mem_ed, true));
+        assert_eq!(mem_ed.lines().join("\n"), expected);
+    }
+    assert!(!history.navigate(&mut mem_ed, true));
+
     let mut reloaded = PromptHistoryStore::with_limits(path2, limits);
     assert_eq!(
         reloaded.load(),
@@ -256,6 +265,36 @@ fn history_store_enforces_entry_and_file_byte_caps_and_cleans_corrupt_lines() {
     assert_eq!(drop_oldest.load(), vec!["bb".to_owned()]);
     assert!(fs::read_to_string(&exact_path).unwrap().len() < exact_two);
 
+    let entry_trim_path = dir.path().join("entry_trim.jsonl");
+    fs::write(
+        &entry_trim_path,
+        concat!(
+            "{\"text\":\"e1\",\"ts\":1}\n",
+            "{\"text\":\"e2\",\"ts\":2}\n",
+            "{\"text\":\"e3\",\"ts\":3}\n",
+        ),
+    )
+    .unwrap();
+    let mut entry_trim_store = PromptHistoryStore::with_limits(
+        entry_trim_path.clone(),
+        HistoryLimits {
+            max_entries: 2,
+            max_entry_bytes: 64,
+            max_file_bytes: 4096,
+        },
+    );
+    assert_eq!(
+        entry_trim_store.load(),
+        vec!["e2".to_owned(), "e3".to_owned()]
+    );
+    assert_eq!(
+        fs::read_to_string(&entry_trim_path)
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+
     let dirty_path = dir.path().join("dirty.jsonl");
     fs::write(
         &dirty_path,
@@ -285,12 +324,14 @@ fn history_store_enforces_entry_and_file_byte_caps_and_cleans_corrupt_lines() {
 
     let mut mem = InputHistory::with_limits(HistoryLimits {
         max_entries: 2,
-        max_entry_bytes: 64,
+        max_entry_bytes: 8,
         max_file_bytes: 4096,
     });
+    mem.record("   ");
     mem.record("m1");
     mem.record("m2");
     mem.record("m3");
+    mem.record("123456789");
     let mut ed = composer::new_editor();
     assert!(mem.navigate(&mut ed, true));
     assert_eq!(ed.lines().join("\n"), "m3");
@@ -326,7 +367,14 @@ async fn chat_up_down_history_handles_multiline_drafts_slash_commands_and_busy_t
     chat.handle_key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE), &core);
     finish_active_turn(&mut chat, &core, &mut events).await;
 
-    for cmd in ["/models", "/sessions", "/new", "/clear", "/compact"] {
+    for cmd in [
+        "/models",
+        "/models ",
+        "/sessions",
+        "/new ",
+        "/clear",
+        "/compact ",
+    ] {
         type_text(&mut chat, &core, cmd);
         let action = chat.handle_key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE), &core);
         assert!(!matches!(action, KeyAction::Continue));
