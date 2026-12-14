@@ -75,7 +75,7 @@ pub(crate) async fn run(
     output.enter_raw_mode()?;
     let reader = output.event_reader();
     let mut terminal = Terminal::new(TerminaBackend::new(output))?;
-    let options = runtime.models.model_options(&model, reasoning_effort);
+    let options = runtime.session_model_options(&model, reasoning_effort);
     let compaction = runtime.models.compaction_config(&model);
     let label = runtime.models.model_display_name(&model);
     let mut chat = Chat::from_history(model, &runtime.initial_history);

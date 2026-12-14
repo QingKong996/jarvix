@@ -209,6 +209,7 @@ impl ModelManager {
             reasoning_effort: effort,
             max_output_tokens,
             supports_images,
+            prompt_cache_key: None,
         }
     }
 

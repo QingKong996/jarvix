@@ -101,6 +101,7 @@ pub struct ModelOptions {
     pub reasoning_effort: Option<ReasoningEffort>,
     pub max_output_tokens: Option<u32>,
     pub supports_images: bool,
+    pub prompt_cache_key: Option<String>,
 }
 
 #[derive(Debug, Clone)]

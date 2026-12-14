@@ -258,6 +258,7 @@ async fn manual_compact_summarizes_prefix_distills_tail_and_preserves_systems() 
     .with_history(initial_history);
 
     let mut req = CompactRequest::new("test-model");
+    req.options.prompt_cache_key = Some("sess-1".into());
     req.focus = Some("schema v2".into());
     req.config = CompactionConfig {
         context_window: Some(128_000),
@@ -277,6 +278,7 @@ async fn manual_compact_summarizes_prefix_distills_tail_and_preserves_systems() 
         assert_eq!(captured.len(), 1);
         assert!(captured[0].tools.is_empty());
         assert_eq!(captured[0].options.reasoning_effort, None);
+        assert_eq!(captured[0].options.prompt_cache_key, None);
         assert!(
             !captured[0]
                 .messages

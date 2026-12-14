@@ -689,6 +689,10 @@ fn runtime_tool_finished_syncs_agents_and_save_model_detail_updates_active_only_
     );
     assert_eq!(chat.active_model(), "mock::m1-renamed");
     assert_eq!(chat.active_model_label(), "Model One Renamed");
+    assert_eq!(
+        chat.active_model_options().prompt_cache_key.as_deref(),
+        Some(runtime.session.id())
+    );
 
     let _ = runtime.open_provider(&mut chat);
     runtime.save_provider(
@@ -753,6 +757,11 @@ fn runtime_new_and_clear_commands_save_current_and_start_fresh_session() {
         history.clone(),
     );
     let mut chat = Chat::from_history("test-model".into(), &history);
+    chat.set_model_options(runtime.session_model_options("test-model", None));
+    assert_eq!(
+        chat.active_model_options().prompt_cache_key.as_deref(),
+        Some(first_id.as_str())
+    );
     chat.set_context_tokens(1200);
 
     chat.view.paste("/new");
@@ -764,12 +773,27 @@ fn runtime_new_and_clear_commands_save_current_and_start_fresh_session() {
 
     let second_id = runtime.session.id().to_owned();
     assert_ne!(second_id, first_id);
+    assert_eq!(
+        chat.active_model_options().prompt_cache_key.as_deref(),
+        Some(second_id.as_str())
+    );
     assert!(core.history().is_empty());
     assert!(chat.view.exchanges.is_empty());
     assert_eq!(chat.view.context_tokens, 0);
     let saved = store.list_for_workspace(ws.path()).unwrap();
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].id, first_id);
+
+    runtime.resume_session(&mut chat, &core, &first_id);
+    assert_eq!(
+        chat.active_model_options().prompt_cache_key.as_deref(),
+        Some(first_id.as_str())
+    );
+    runtime.select_model(&mut chat, "test-model", None);
+    assert_eq!(
+        chat.active_model_options().prompt_cache_key.as_deref(),
+        Some(first_id.as_str())
+    );
 
     chat.view.paste("/clear ");
     assert!(chat.pending_submit_prompt(KeyCode::Enter.into()).is_none());
@@ -779,6 +803,10 @@ fn runtime_new_and_clear_commands_save_current_and_start_fresh_session() {
     ));
     runtime.new_session(&mut chat, &core);
 
-    assert_ne!(runtime.session.id(), second_id);
+    assert_ne!(runtime.session.id(), first_id);
+    assert_eq!(
+        chat.active_model_options().prompt_cache_key.as_deref(),
+        Some(runtime.session.id())
+    );
     assert_eq!(store.list_for_workspace(ws.path()).unwrap().len(), 1);
 }

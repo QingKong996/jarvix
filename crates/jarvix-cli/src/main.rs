@@ -191,7 +191,8 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
                         .capture_active_step_if_changed(Utc::now().timestamp_millis())
                 });
             if let Some(prompt) = prompt {
-                let options = models.model_options(&model, reasoning_effort);
+                let mut options = models.model_options(&model, reasoning_effort);
+                options.prompt_cache_key = Some(session.id().to_owned());
                 let compaction = models.compaction_config(&model);
                 let exit = run_prompt(
                     &core,
