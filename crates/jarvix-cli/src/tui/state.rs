@@ -243,10 +243,8 @@ impl Chat {
             exchange.items.push(notice);
         } else {
             self.view.exchanges.push(Exchange {
-                prompt: String::new(),
                 items: vec![notice],
-                exit: None,
-                skipped_output: false,
+                ..Exchange::default()
             });
         }
         self.view.transcript.follow_latest();
@@ -285,10 +283,8 @@ impl Chat {
             exchange.items.push(item);
         } else {
             self.view.exchanges.push(Exchange {
-                prompt: String::new(),
                 items: vec![item],
-                exit: None,
-                skipped_output: false,
+                ..Exchange::default()
             });
         }
         self.view.transcript.follow_latest();
@@ -604,6 +600,9 @@ impl Chat {
             (KeyCode::PageDown, Modifiers::NONE) => {
                 view.transcript.scroll_page(ScrollDirection::Forward);
             }
+            (KeyCode::Char('o' | 'O'), Modifiers::CONTROL) => {
+                view.transcript.toggle_all_collapsed(&view.exchanges);
+            }
             _ => {
                 view.transcript.clear_selection();
                 if view.input.input(editor_input(key)) {
@@ -725,13 +724,11 @@ impl ViewState {
         match mouse.kind {
             MouseEventKind::ScrollUp => self.transcript.scroll_at(position, -MOUSE_SCROLL_LINES),
             MouseEventKind::ScrollDown => self.transcript.scroll_at(position, MOUSE_SCROLL_LINES),
-            MouseEventKind::Down(MouseButton::Left) => self.transcript.start_selection(position),
+            MouseEventKind::Down(MouseButton::Left) => self.transcript.mouse_down(position),
             MouseEventKind::Drag(MouseButton::Left) => {
                 self.transcript.move_selection(position, true)
             }
-            MouseEventKind::Up(MouseButton::Left) => {
-                self.transcript.move_selection(position, false)
-            }
+            MouseEventKind::Up(MouseButton::Left) => self.transcript.mouse_up(position),
             _ => false,
         }
     }

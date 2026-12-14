@@ -250,6 +250,23 @@ async fn e2e_tui_runs_real_pty_background_session_and_multi_turn_history() {
         }
     }
 
+    let collapsed_screen = buffer_rows(terminal.backend().buffer()).join("\n");
+    assert!(
+        collapsed_screen.contains("▸ Worked for ") && collapsed_screen.contains("2 tool calls"),
+        "expected completed turn to auto-collapse, screen:\n{collapsed_screen}"
+    );
+    assert!(collapsed_screen.contains("Confirmed e2e_token"));
+    assert!(collapsed_screen.contains("All done"));
+    assert!(!collapsed_screen.contains("Start interactive command"));
+
+    chat.handle_key(
+        termina::event::KeyEvent::new(KeyCode::Char('o'), termina::event::Modifiers::CONTROL),
+        &core,
+    );
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, Duration::from_millis(16)))
+        .unwrap();
+
     let rows = buffer_rows(terminal.backend().buffer());
     let screen = rows.join("\n");
     let find_line = |needle: &str| {
@@ -259,8 +276,8 @@ async fn e2e_tui_runs_real_pty_background_session_and_multi_turn_history() {
     };
     let prompt1_y = find_line("Run interactive");
     let thinking_y = find_line("Start interactive command");
-    let exec_card_y = find_line("╭─ $ shell ─");
-    let stdin_card_y = find_line("╭─ $ shell #1");
+    let exec_card_y = find_line("╭─ ▾ $ shell ─");
+    let stdin_card_y = find_line("╭─ ▾ $ shell #1");
     let reply1_y = find_line("Confirmed e2e_token");
     let prompt2_y = find_line("Second turn");
     let reply2_y = find_line("All done");

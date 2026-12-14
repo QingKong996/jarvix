@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use jarvix_core::{
     CompactionKind, CompactionOutcome, Core, TurnEvent, TurnEventKind, TurnId, TurnRequest,
 };
@@ -52,6 +54,7 @@ impl Turns {
         };
         context.exchanges.push(Exchange {
             prompt: prompt.clone(),
+            started_at: Some(Instant::now()),
             ..Exchange::default()
         });
         context.submit_error = None;
@@ -110,7 +113,9 @@ impl Turns {
                         .push(ExchangeItem::Notice(format_compaction_notice(outcome)));
                 }
                 TurnEventKind::Exited(reason) => {
-                    current_exchange(context).exit = Some(reason.clone());
+                    let exchange = current_exchange(context);
+                    exchange.exit = Some(reason.clone());
+                    exchange.worked = exchange.started_at.map(|start| start.elapsed());
                     return Transition(TurnState::idle());
                 }
             },

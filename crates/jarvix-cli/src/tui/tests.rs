@@ -1,4 +1,5 @@
 mod archive;
+mod collapse;
 mod markdown;
 mod models;
 mod sessions;
@@ -354,6 +355,7 @@ fn composer_grows_with_multiline_input_and_caps_height() {
 
 #[test]
 fn renders_monochrome_hierarchy_for_prompt_thinking_reply_and_error() {
+    let core = Core::new(PendingAdapter);
     let mut terminal = Terminal::new(TestBackend::new(64, 22)).unwrap();
     let mut chat = Chat::new("deepseek::deepseek-flash".into());
     chat.view.exchanges.push(Exchange {
@@ -363,9 +365,19 @@ fn renders_monochrome_hierarchy_for_prompt_thinking_reply_and_error() {
             ExchangeItem::Reply("Receivers see RecvError::Lagged.".into()),
         ],
         exit: Some(TurnExitReason::Failed("network timeout".into())),
-        skipped_output: false,
+        ..Exchange::default()
     });
 
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    let collapsed = terminal.backend().buffer();
+    assert!(
+        (collapsed.area.top()..collapsed.area.bottom())
+            .any(|y| row_text(collapsed, y).contains("▸ Thought"))
+    );
+
+    chat.handle_key(KeyEvent::new(KeyCode::Char('o'), Modifiers::CONTROL), &core);
     terminal
         .draw(|frame| view::render(frame, &mut chat, SETTLE))
         .unwrap();
@@ -383,7 +395,7 @@ fn renders_monochrome_hierarchy_for_prompt_thinking_reply_and_error() {
     let full_transcript: Vec<_> = (area.top()..area.bottom())
         .map(|y| row_text(buffer, y))
         .collect();
-    assert!(full_transcript.iter().any(|r| r.contains("│ Thinking")));
+    assert!(full_transcript.iter().any(|r| r.contains("│ ▾ Thinking")));
     assert!(
         full_transcript
             .iter()
@@ -413,6 +425,17 @@ fn tool_cards_differentiate_tools_cap_output_and_copy_clean_text() {
     let core = Core::new(PendingAdapter);
     let mut chat = Chat::new("test-model".into());
 
+    let mut running_exec = ToolCard::from_call(
+        "c0".into(),
+        EXEC_COMMAND_TOOL,
+        &json!({
+            "command": "cargo build",
+            "working_dir": "/repo",
+            "timeout_ms": 5000
+        }),
+    );
+    running_exec.output = (1..=14).map(|n| format!("line-{n}\n")).collect();
+
     let mut exec_card = ToolCard::from_call(
         "c1".into(),
         EXEC_COMMAND_TOOL,
@@ -422,7 +445,7 @@ fn tool_cards_differentiate_tools_cap_output_and_copy_clean_text() {
             "timeout_ms": 5000
         }),
     );
-    exec_card.output = (1..=14).map(|n| format!("line-{n}\n")).collect();
+    exec_card.output = (1..=14).map(|n| format!("done-{n}\n")).collect();
     exec_card.status = super::state::ToolCardStatus::Finished {
         summary: "exit 1".into(),
         is_error: true,
@@ -442,13 +465,14 @@ fn tool_cards_differentiate_tools_cap_output_and_copy_clean_text() {
     chat.view.exchanges.push(Exchange {
         prompt: "Run checks".into(),
         items: vec![
+            ExchangeItem::ToolCall(running_exec),
             ExchangeItem::ToolCall(exec_card),
             ExchangeItem::ToolCall(stdin_card),
         ],
         ..Exchange::default()
     });
 
-    let mut terminal = Terminal::new(TestBackend::new(72, 34)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(72, 42)).unwrap();
     terminal
         .draw(|frame| view::render(frame, &mut chat, SETTLE))
         .unwrap();
@@ -459,12 +483,17 @@ fn tool_cards_differentiate_tools_cap_output_and_copy_clean_text() {
 
     assert!(
         rows.iter()
-            .any(|r| r.contains("╭─ $ shell") && r.contains("exit 1"))
+            .any(|r| r.contains("╭─ $ shell") && r.contains("running…"))
     );
     assert!(rows.iter().any(|r| r.contains("… 4 lines omitted")));
     assert!(!rows.iter().any(|r| r.contains("line-4")));
     assert!(rows.iter().any(|r| r.contains("line-5")));
     assert!(rows.iter().any(|r| r.contains("line-14")));
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("▸ $ shell · cargo test") && r.contains("exit 1"))
+    );
+    assert!(!rows.iter().any(|r| r.contains("done-14")));
     assert!(
         rows.iter()
             .any(|r| r.contains("╭─ $ shell #1") && r.contains("running…"))
@@ -542,6 +571,7 @@ fn apply_patch_tool_card_renders_operations_and_copies_output() {
     });
 
     let mut terminal = Terminal::new(TestBackend::new(64, 24)).unwrap();
+    chat.handle_key(KeyEvent::new(KeyCode::Char('o'), Modifiers::CONTROL), &core);
     terminal
         .draw(|frame| view::render(frame, &mut chat, SETTLE))
         .unwrap();
@@ -557,7 +587,7 @@ fn apply_patch_tool_card_renders_operations_and_copies_output() {
     assert!(rows.iter().any(|r| r.contains("A src/new.rs")));
     assert!(
         rows.iter()
-            .any(|r| r.contains("╭─ ± apply_patch") && r.contains("1 file"))
+            .any(|r| r.contains("╭─ ▾ ± apply_patch") && r.contains("1 file"))
     );
     assert!(!rows.iter().any(|r| r.contains("├")));
 
@@ -658,10 +688,6 @@ proptest! {
             )
         };
         card.output = (0..line_count).map(|i| format!("L{i}\n")).collect();
-        card.status = ToolCardStatus::Finished {
-            summary: "exit 0".into(),
-            is_error: false,
-        };
 
         let mut chat = Chat::new("test-model".into());
         chat.view.exchanges.push(Exchange {

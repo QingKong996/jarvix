@@ -5,7 +5,9 @@ use ratatui::{
     text::{Line, Span},
 };
 
-use super::{BlockId, MIN_CARD_WIDTH, TextPosition, TranscriptRow, truncate_to_width};
+use super::{
+    BlockId, MIN_CARD_WIDTH, TextPosition, TranscriptRow, collapse::ToggleTarget, truncate_to_width,
+};
 use crate::tui::{
     state::{ToolCard, ToolCardKind, ToolCardStatus},
     theme,
@@ -16,7 +18,10 @@ const MAX_TOOL_OUTPUT_LINES: usize = 10;
 pub(super) fn push_tool_card<'a>(
     id: BlockId,
     card: &'a ToolCard,
+    expanded: bool,
+    toggle: Option<ToggleTarget>,
     rows: &mut Vec<TranscriptRow<'a>>,
+    toggles: &mut Vec<(usize, ToggleTarget)>,
     width: usize,
 ) {
     let corners = ["╭", "╮", "╰", "╯"];
@@ -35,9 +40,34 @@ pub(super) fn push_tool_card<'a>(
     let badge_style = theme::card_badge(card.is_error());
     let status_style = theme::card_status(card.is_running(), card.is_error());
 
+    if !expanded {
+        if let Some(target) = toggle {
+            toggles.push((rows.len(), target));
+        }
+        push_collapsed_card(
+            &badge,
+            &collapsed_summary(card),
+            status_text,
+            width,
+            badge_style,
+            status_style,
+            rows,
+        );
+        return;
+    }
+
+    let display_badge = if toggle.is_some() {
+        format!("▾ {badge}")
+    } else {
+        badge
+    };
+
     if width < MIN_CARD_WIDTH {
+        if let Some(target) = toggle {
+            toggles.push((rows.len(), target));
+        }
         rows.push(TranscriptRow {
-            line: Line::styled(truncate_to_width(&badge, width), badge_style),
+            line: Line::styled(truncate_to_width(&display_badge, width), badge_style),
             text: None,
             selectable_spans: None,
         });
@@ -45,11 +75,14 @@ pub(super) fn push_tool_card<'a>(
     }
 
     let inner_width = width - 4;
+    if let Some(target) = toggle {
+        toggles.push((rows.len(), target));
+    }
     rows.push(TranscriptRow {
         line: card_top_border(
             corners[0],
             corners[1],
-            &badge,
+            &display_badge,
             status_text,
             width,
             border,
@@ -175,7 +208,11 @@ pub(super) fn push_tool_card<'a>(
             paragraph_start += paragraph.len() + 1;
         }
 
-        let omitted = wrapped.len().saturating_sub(MAX_TOOL_OUTPUT_LINES);
+        let omitted = if card.is_running() {
+            wrapped.len().saturating_sub(MAX_TOOL_OUTPUT_LINES)
+        } else {
+            0
+        };
         let notice = (omitted > 0).then(|| {
             let text = if omitted == 1 {
                 "… 1 line omitted".to_owned()
@@ -194,8 +231,10 @@ pub(super) fn push_tool_card<'a>(
             );
         }
 
-        let visible = if is_patch_diff {
-            &wrapped[..wrapped.len().min(MAX_TOOL_OUTPUT_LINES)]
+        let visible = if omitted == 0 {
+            &wrapped[..]
+        } else if is_patch_diff {
+            &wrapped[..MAX_TOOL_OUTPUT_LINES]
         } else {
             &wrapped[omitted..]
         };
@@ -288,6 +327,101 @@ fn push_card_row<'a>(
         selectable_spans: text.map(|_| 1..2),
         text,
     });
+}
+
+fn push_collapsed_card(
+    badge: &str,
+    summary: &str,
+    status: &str,
+    width: usize,
+    badge_style: Style,
+    status_style: Style,
+    rows: &mut Vec<TranscriptRow<'_>>,
+) {
+    let prefix = format!("▸ {badge}");
+    let prefix_w = Span::raw(&prefix).width();
+    let status_w = Span::raw(status).width();
+    if width < prefix_w + status_w + 2 {
+        rows.push(TranscriptRow {
+            line: Line::styled(truncate_to_width(&prefix, width), badge_style),
+            text: None,
+            selectable_spans: None,
+        });
+        return;
+    }
+    let mut spans = vec![Span::styled(prefix, badge_style)];
+    let mut used = prefix_w;
+    let avail = width - prefix_w - status_w - 2;
+    if !summary.is_empty() && avail > 3 {
+        let detail = format!(" · {}", truncate_to_width(summary, avail - 3));
+        used += Span::raw(&detail).width();
+        spans.push(Span::styled(detail, theme::muted()));
+    }
+    let pad = width - used - status_w;
+    spans.push(Span::raw(" ".repeat(pad)));
+    spans.push(Span::styled(status.to_owned(), status_style));
+    rows.push(TranscriptRow {
+        line: Line::from(spans),
+        text: None,
+        selectable_spans: None,
+    });
+}
+
+fn collapsed_summary(card: &ToolCard) -> String {
+    match &card.kind {
+        ToolCardKind::ExecCommand { command, .. } => single_line(command),
+        ToolCardKind::WriteStdin { command, input, .. } => {
+            if !input.is_empty() {
+                format!("stdin › {}", format_inline_input(input))
+            } else if let Some(cmd) = command {
+                format!("$ {}", single_line(cmd))
+            } else {
+                String::new()
+            }
+        }
+        ToolCardKind::ApplyPatch { diff } => {
+            if !diff.is_empty() {
+                patch_diff_summary(diff)
+            } else {
+                first_non_empty_line(&card.output)
+            }
+        }
+        ToolCardKind::ViewImage { path } => path.clone(),
+        ToolCardKind::Other { arguments, .. } => single_line(arguments),
+    }
+}
+
+fn patch_diff_summary(diff: &str) -> String {
+    let mut files = Vec::new();
+    let mut added = 0_usize;
+    let mut removed = 0_usize;
+    for line in diff.lines() {
+        if line.starts_with("A ") || line.starts_with("M ") || line.starts_with("D ") {
+            files.push(line);
+        } else if line.starts_with('+') {
+            added += 1;
+        } else if line.starts_with('-') {
+            removed += 1;
+        }
+    }
+    let head = files.join(", ");
+    if added == 0 && removed == 0 {
+        head
+    } else {
+        format!("{head} (+{added} -{removed})")
+    }
+}
+
+fn single_line(text: &str) -> String {
+    text.replace(['\r', '\n'], " ").trim().to_owned()
+}
+
+fn first_non_empty_line(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .to_owned()
 }
 
 fn diff_line_style(line: &str) -> Style {

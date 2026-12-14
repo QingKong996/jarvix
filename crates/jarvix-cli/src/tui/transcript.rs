@@ -1,9 +1,9 @@
+mod collapse;
 mod markdown;
 mod tool_card;
 
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, collections::HashMap, ops::Range};
 
-use jarvix_core::TurnExitReason;
 use ratatui::{
     Frame,
     buffer::CellWidth,
@@ -13,13 +13,18 @@ use ratatui::{
     widgets::{Paragraph, ScrollDirection, Scrollbar, ScrollbarOrientation, ScrollbarState},
 };
 
-use self::{markdown::MarkdownCache, tool_card::push_tool_card};
+use self::{
+    collapse::{CollapseState, ToggleTarget, push_activity_group_row, push_collapsed_thinking_row},
+    markdown::MarkdownCache,
+    tool_card::push_tool_card,
+};
 use super::{
-    state::{Exchange, ExchangeItem, ToolCard},
+    state::{Exchange, ToolCard},
     theme,
 };
 
 const RAIL_WIDTH: usize = 2;
+const GROUP_INDENT: usize = 2;
 const MIN_CARD_WIDTH: usize = 8;
 
 #[derive(Default)]
@@ -30,12 +35,15 @@ pub(super) struct TranscriptViewport {
     body: Rect,
     visible: Vec<VisibleRow>,
     selection: Option<Selection>,
+    collapse: CollapseState,
+    pressed_toggle: Option<ToggleTarget>,
     markdown_cache: MarkdownCache,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum BlockSlot {
     Prompt,
+    Group(usize),
     Item(usize),
     Notice,
     Cancelled,
@@ -64,6 +72,7 @@ struct Selection {
 struct VisibleRow {
     text: Option<TextPosition>,
     targets: Vec<MouseTarget>,
+    toggle: Option<ToggleTarget>,
 }
 
 struct MouseTarget {
@@ -134,7 +143,44 @@ impl TranscriptViewport {
         true
     }
 
-    pub(super) fn start_selection(&mut self, position: Position) -> bool {
+    pub(super) fn mouse_down(&mut self, position: Position) -> bool {
+        self.pressed_toggle = self.toggle_at(position);
+        let started = self.start_selection(position);
+        started || self.pressed_toggle.is_some()
+    }
+
+    pub(super) fn mouse_up(&mut self, position: Position) -> bool {
+        let pressed = self.pressed_toggle.take();
+        let moved = self.move_selection(position, false);
+        if !self.has_selection()
+            && let Some(target) = pressed
+            && self.toggle_at(position) == Some(target)
+        {
+            self.toggle(target);
+            return true;
+        }
+        moved
+    }
+
+    pub(super) fn toggle_all_collapsed(&mut self, exchanges: &[Exchange]) {
+        self.collapse.toggle_all(exchanges);
+        self.clear_selection();
+    }
+
+    fn toggle_at(&self, position: Position) -> Option<ToggleTarget> {
+        if !self.body.contains(position) {
+            return None;
+        }
+        let row = usize::from(position.y - self.body.y);
+        self.visible.get(row)?.toggle
+    }
+
+    fn toggle(&mut self, target: ToggleTarget) {
+        self.collapse.toggle(target);
+        self.clear_selection();
+    }
+
+    fn start_selection(&mut self, position: Position) -> bool {
         let cleared = self.clear_selection();
         if !self.body.contains(position) {
             return cleared;
@@ -194,9 +240,13 @@ impl TranscriptViewport {
         let Range { start, end } = range;
         let width = usize::from(self.body.width);
         let mut selected = String::new();
-        for block in transcript_blocks(exchanges, submit_error)
+        for block in self
+            .collapse
+            .transcript_blocks(exchanges, submit_error)
             .into_iter()
-            .filter(|block| (start.block..=end.block).contains(&block.id))
+            .filter(|block| {
+                !block.content.is_compact() && (start.block..=end.block).contains(&block.id)
+            })
         {
             if block.id != start.block {
                 selected.push_str("\n\n");
@@ -242,12 +292,14 @@ impl TranscriptViewport {
         .areas(area);
 
         self.body = body;
-        let lines = transcript_lines(
+        let (lines, toggles) = transcript_lines(
+            &self.collapse,
             exchanges,
             submit_error,
             usize::from(body.width),
             &mut self.markdown_cache,
         );
+        let toggle_map: HashMap<usize, ToggleTarget> = toggles.into_iter().collect();
         let page = usize::from(body.height);
         self.max_offset = lines.len().saturating_sub(page);
         self.offset = self.offset.filter(|&offset| offset < self.max_offset);
@@ -255,10 +307,13 @@ impl TranscriptViewport {
         self.visible.clear();
         let visible: Vec<_> = lines
             .into_iter()
+            .enumerate()
             .skip(first_row)
             .take(page)
-            .map(|row| {
-                self.visible.push(row.hit_targets(body.width));
+            .map(|(row_idx, row)| {
+                let mut visible_row = row.hit_targets(body.width);
+                visible_row.toggle = toggle_map.get(&row_idx).copied();
+                self.visible.push(visible_row);
                 row.line
             })
             .collect();
@@ -410,36 +465,118 @@ impl TranscriptRow<'_> {
 
 enum BlockContent<'a> {
     Prompt(&'a str),
-    Thinking(&'a str),
+    ActivityGroup {
+        label: String,
+        expanded: bool,
+        toggle: ToggleTarget,
+    },
+    Thinking {
+        text: &'a str,
+        expanded: bool,
+        toggle: Option<ToggleTarget>,
+    },
     Reply(&'a str),
-    ToolCard(&'a ToolCard),
+    ToolCard {
+        card: &'a ToolCard,
+        expanded: bool,
+        toggle: Option<ToggleTarget>,
+    },
     Notice(&'a str),
     Cancelled(&'a str),
     Error(&'a str),
 }
 
+impl BlockContent<'_> {
+    fn is_compact(&self) -> bool {
+        matches!(
+            self,
+            Self::ActivityGroup { .. }
+                | Self::Thinking {
+                    expanded: false,
+                    ..
+                }
+                | Self::ToolCard {
+                    expanded: false,
+                    ..
+                }
+        )
+    }
+}
+
 struct TranscriptBlock<'a> {
     id: BlockId,
     content: BlockContent<'a>,
+    nested: bool,
 }
 
 impl<'a> TranscriptBlock<'a> {
     fn text(&self, width: usize, cache: &MarkdownCache) -> Cow<'a, str> {
-        match self.content {
+        match &self.content {
             BlockContent::Prompt(text)
-            | BlockContent::Thinking(text)
+            | BlockContent::Thinking { text, .. }
             | BlockContent::Notice(text)
             | BlockContent::Cancelled(text)
             | BlockContent::Error(text) => Cow::Borrowed(text),
+            BlockContent::ActivityGroup { .. } => Cow::Borrowed(""),
             BlockContent::Reply(text) => Cow::Owned(cache.plain_text(self.id, text, width)),
-            BlockContent::ToolCard(card) => Cow::Borrowed(card.body_text().0),
+            BlockContent::ToolCard { card, .. } => Cow::Borrowed(card.body_text().0),
         }
     }
 
-    fn push_rows(self, rows: &mut Vec<TranscriptRow<'a>>, width: usize, cache: &mut MarkdownCache) {
+    fn push_rows(
+        self,
+        rows: &mut Vec<TranscriptRow<'a>>,
+        toggles: &mut Vec<(usize, ToggleTarget)>,
+        width: usize,
+        cache: &mut MarkdownCache,
+    ) {
+        let indent = if self.nested && width > GROUP_INDENT {
+            GROUP_INDENT
+        } else {
+            0
+        };
+        let start_row = rows.len();
+        self.push_unindented_rows(rows, toggles, width - indent, cache);
+        if indent > 0 {
+            for row in &mut rows[start_row..] {
+                row.line.spans.insert(0, Span::raw("  "));
+                if let Some(range) = &mut row.selectable_spans {
+                    *range = range.start + 1..range.end + 1;
+                }
+            }
+        }
+    }
+
+    fn push_unindented_rows(
+        self,
+        rows: &mut Vec<TranscriptRow<'a>>,
+        toggles: &mut Vec<(usize, ToggleTarget)>,
+        width: usize,
+        cache: &mut MarkdownCache,
+    ) {
         match self.content {
-            BlockContent::ToolCard(card) => {
-                push_tool_card(self.id, card, rows, width);
+            BlockContent::ActivityGroup {
+                label,
+                expanded,
+                toggle,
+            } => {
+                push_activity_group_row(&label, expanded, toggle, rows, toggles, width);
+                return;
+            }
+            BlockContent::ToolCard {
+                card,
+                expanded,
+                toggle,
+            } => {
+                push_tool_card(self.id, card, expanded, toggle, rows, toggles, width);
+                return;
+            }
+            BlockContent::Thinking {
+                text,
+                expanded: false,
+                toggle: Some(toggle),
+            } => {
+                push_collapsed_thinking_row(text, toggle, rows, toggles, width);
                 return;
             }
             BlockContent::Reply(markdown) => {
@@ -449,18 +586,27 @@ impl<'a> TranscriptBlock<'a> {
             _ => {}
         }
 
-        let (text, rail, label, style, unwrap_single) = match self.content {
+        let (text, rail, label, label_toggle, style, unwrap_single) = match self.content {
             BlockContent::Prompt(text) => (
                 text,
                 Some(Span::styled("┃ ", theme::user_rail())),
                 None,
+                None,
                 theme::user_line(),
                 false,
             ),
-            BlockContent::Thinking(text) => (
+            BlockContent::Thinking { text, toggle, .. } => (
                 text,
                 Some(Span::styled("│ ", theme::thinking_rail())),
-                Some(Span::styled("Thinking", theme::dim())),
+                Some(Span::styled(
+                    if toggle.is_some() {
+                        "▾ Thinking"
+                    } else {
+                        "Thinking"
+                    },
+                    theme::dim(),
+                )),
+                toggle,
                 theme::muted(),
                 false,
             ),
@@ -468,17 +614,23 @@ impl<'a> TranscriptBlock<'a> {
                 text,
                 Some(Span::styled("┃ ", theme::error_rail())),
                 Some(Span::styled("Error", theme::error_title())),
+                None,
                 theme::body(),
                 false,
             ),
-            BlockContent::Notice(text) => (text, None, None, theme::dim(), false),
-            BlockContent::Cancelled(text) => (text, None, None, theme::dim(), true),
-            BlockContent::Reply(_) | BlockContent::ToolCard(_) => unreachable!(),
+            BlockContent::Notice(text) => (text, None, None, None, theme::dim(), false),
+            BlockContent::Cancelled(text) => (text, None, None, None, theme::dim(), true),
+            BlockContent::ActivityGroup { .. }
+            | BlockContent::Reply(_)
+            | BlockContent::ToolCard { .. } => unreachable!(),
         };
         let rail = rail.filter(|_| width > RAIL_WIDTH);
         let content_width = width - rail.as_ref().map_or(0, |_| RAIL_WIDTH);
         let line = |content| Line::from_iter(rail.iter().cloned().chain([content]));
         if let Some(label) = label {
+            if let Some(target) = label_toggle {
+                toggles.push((rows.len(), target));
+            }
             rows.push(TranscriptRow {
                 line: line(label),
                 text: None,
@@ -518,95 +670,22 @@ impl<'a> TranscriptBlock<'a> {
     }
 }
 
-fn transcript_blocks<'a>(
-    exchanges: &'a [Exchange],
-    submit_error: Option<&'a str>,
-) -> Vec<TranscriptBlock<'a>> {
-    let mut blocks = Vec::new();
-    let mut push = |exchange, slot, content| {
-        blocks.push(TranscriptBlock {
-            id: BlockId { exchange, slot },
-            content,
-        });
-    };
-    for (exchange, entry) in exchanges.iter().enumerate() {
-        if !entry.prompt.is_empty() {
-            push(
-                exchange,
-                BlockSlot::Prompt,
-                BlockContent::Prompt(&entry.prompt),
-            );
-        }
-        for (index, item) in entry.items.iter().enumerate() {
-            match item {
-                ExchangeItem::Thinking(text) if !text.is_empty() => {
-                    push(
-                        exchange,
-                        BlockSlot::Item(index),
-                        BlockContent::Thinking(text),
-                    );
-                }
-                ExchangeItem::Reply(text) if !text.is_empty() => {
-                    push(exchange, BlockSlot::Item(index), BlockContent::Reply(text));
-                }
-                ExchangeItem::ToolCall(card) => {
-                    push(
-                        exchange,
-                        BlockSlot::Item(index),
-                        BlockContent::ToolCard(card),
-                    );
-                }
-                ExchangeItem::Notice(text) if !text.is_empty() => {
-                    push(exchange, BlockSlot::Item(index), BlockContent::Notice(text));
-                }
-                ExchangeItem::Thinking(_) | ExchangeItem::Reply(_) | ExchangeItem::Notice(_) => {}
-            }
-        }
-        if entry.skipped_output {
-            push(
-                exchange,
-                BlockSlot::Notice,
-                BlockContent::Notice("· Some streamed output was skipped"),
-            );
-        }
-        match &entry.exit {
-            Some(TurnExitReason::Cancelled) => {
-                push(
-                    exchange,
-                    BlockSlot::Cancelled,
-                    BlockContent::Cancelled("· Cancelled"),
-                );
-            }
-            Some(TurnExitReason::Failed(error)) => {
-                push(exchange, BlockSlot::Error, BlockContent::Error(error));
-            }
-            _ => {}
-        }
-    }
-    if let Some(error) = submit_error {
-        push(
-            exchanges.len(),
-            BlockSlot::Error,
-            BlockContent::Error(error),
-        );
-    }
-    blocks
-}
-
 fn transcript_lines<'a>(
+    collapse: &CollapseState,
     exchanges: &'a [Exchange],
     submit_error: Option<&'a str>,
     width: usize,
     cache: &mut MarkdownCache,
-) -> Vec<TranscriptRow<'a>> {
+) -> (Vec<TranscriptRow<'a>>, Vec<(usize, ToggleTarget)>) {
     let mut rows = Vec::new();
-    for block in transcript_blocks(exchanges, submit_error) {
+    let mut toggles = Vec::new();
+    for block in collapse.transcript_blocks(exchanges, submit_error) {
         if !rows.is_empty() {
             rows.push(TranscriptRow::default());
         }
-        block.push_rows(&mut rows, width, cache);
+        block.push_rows(&mut rows, &mut toggles, width, cache);
     }
-    rows
+    (rows, toggles)
 }
 
 pub(super) fn truncate_to_width(text: &str, max_width: usize) -> String {
