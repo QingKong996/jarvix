@@ -53,7 +53,7 @@ impl Turns {
         else {
             return Handled;
         };
-        if display_prompt.trim().is_empty() && *image_count == 0 {
+        if display_prompt.trim().is_empty() {
             return Handled;
         }
         let id = match core.take_turn(request.clone()) {

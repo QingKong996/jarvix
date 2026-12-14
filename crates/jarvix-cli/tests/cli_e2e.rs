@@ -638,18 +638,21 @@ fn cli_e2e_image_flag_sends_user_image_in_single_shot_and_preattaches_in_tui() {
     .save_with_format(&shot_path, image::ImageFormat::Png)
     .unwrap();
 
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let base_url = format!("http://{addr}/v1");
-
-    let config = format!(
-        "[providers.mock]\nprotocol = \"openai\"\nbase_url = \"{base_url}\"\napi_key = \"test-key\"\n\n[providers.mock.models.vision]\ninput_modalities = [\"text\", \"image\"]\n\n[providers.mock.models.plain]\ninput_modalities = [\"text\"]\n"
-    );
-    fs::write(home.path().join("config.toml"), config).unwrap();
+    let write_config = |url: &str| {
+        let config = format!(
+            "[providers.mock]\nprotocol = \"openai\"\nbase_url = \"{url}\"\napi_key = \"test-key\"\n\n[providers.mock.models.vision]\ninput_modalities = [\"text\", \"image\"]\n\n[providers.mock.models.plain]\ninput_modalities = [\"text\"]\n"
+        );
+        fs::write(home.path().join("config.toml"), config).unwrap();
+    };
+    write_config("http://127.0.0.1:1/v1");
 
     let missing_img = Command::new(bin)
         .current_dir(ws.path())
         .env("JARVIX_HOME", home.path())
+        .env(
+            "JARVIX_MODELS_DEV_URL",
+            "http://127.0.0.1:1/models-dev.json",
+        )
         .args(["--model", "mock::vision", "-i", "missing.png", "inspect"])
         .output()
         .expect("failed to run jarvix with missing image");
@@ -663,6 +666,10 @@ fn cli_e2e_image_flag_sends_user_image_in_single_shot_and_preattaches_in_tui() {
     let rejected = Command::new(bin)
         .current_dir(ws.path())
         .env("JARVIX_HOME", home.path())
+        .env(
+            "JARVIX_MODELS_DEV_URL",
+            "http://127.0.0.1:1/models-dev.json",
+        )
         .args(["--model", "mock::plain", "-i", "shot.png", "inspect"])
         .output()
         .expect("failed to run jarvix with non-vision model");
@@ -672,6 +679,11 @@ fn cli_e2e_image_flag_sends_user_image_in_single_shot_and_preattaches_in_tui() {
         stderr.contains("does not support image inputs"),
         "unexpected stderr: {stderr:?}"
     );
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}/v1");
+    write_config(&base_url);
 
     let models_url = format!("http://{addr}/models-dev.json");
     let server = thread::spawn(move || {

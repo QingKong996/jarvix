@@ -434,9 +434,29 @@ fn shared_image_helpers_handle_extensions_media_types_paths_and_clipboard_rgba()
     .unwrap();
     assert_eq!((resized_tall.width, resized_tall.height), (10, 20));
 
-    assert!(encode_rgba_image(0, 10, Vec::new()).is_err());
-    assert!(encode_rgba_image(10, 0, Vec::new()).is_err());
+    assert!(
+        encode_rgba_image(0, 10, Vec::new())
+            .err()
+            .is_some_and(|e| e.contains("clipboard image is empty"))
+    );
+    assert!(
+        encode_rgba_image(10, 0, Vec::new())
+            .err()
+            .is_some_and(|e| e.contains("clipboard image is empty"))
+    );
     assert!(encode_rgba_image(4, 4, vec![0; 10]).is_err());
+    assert!(
+        encode_rgba_image_with_limits(
+            16,
+            16,
+            vec![0; 4 * 16 * 16],
+            ImageLimits {
+                max_decode_dimension: 16,
+                ..ImageLimits::default()
+            }
+        )
+        .is_ok()
+    );
     assert!(
         encode_rgba_image_with_limits(
             32,

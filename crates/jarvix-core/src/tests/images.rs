@@ -428,6 +428,7 @@ async fn prune_and_summary_strip_images_and_adapter_estimation_triggers_compacti
         "adapter image token estimate should trigger Stage 1 prune"
     );
 
+    let long_tool_body = format!("{}{}", "a".repeat(12_005), "z".repeat(12_005));
     let summary_seen = Arc::new(Mutex::new(Vec::new()));
     let summary_core = Core::new(ScriptedVisionAdapter {
         seen: Arc::clone(&summary_seen),
@@ -447,6 +448,12 @@ async fn prune_and_summary_strip_images_and_adapter_estimation_triggers_compacti
                 width: Some(800),
                 height: Some(600),
             }],
+            false,
+        )),
+        Message::ToolResult(ToolResultMessage::text(
+            "long_1",
+            "shell",
+            long_tool_body,
             false,
         )),
         Message::Assistant(AssistantMessage {
@@ -470,6 +477,20 @@ async fn prune_and_summary_strip_images_and_adapter_estimation_triggers_compacti
             ));
         }
     }
+    let truncated_tool = summary_reqs[0]
+        .messages
+        .iter()
+        .find_map(|msg| match msg {
+            Message::ToolResult(result) if result.call_id == "long_1" => Some(result.text_body()),
+            _ => None,
+        })
+        .expect("expected truncated tool result in summary request");
+    let (head, tail) = truncated_tool
+        .split_once("\n… [10 chars omitted] …\n")
+        .expect("expected omission marker");
+    assert_eq!(head.len(), 12_000);
+    assert_eq!(tail.len(), 12_000);
+    assert!(tail.bytes().all(|b| b == b'z'));
 }
 
 #[tokio::test]
@@ -509,12 +530,27 @@ async fn user_message_images_validate_roundtrip_estimate_and_sanitize_on_compact
             .all(|part| matches!(part, UserContent::Image(_)))
     );
 
-    let multi_text = UserMessage {
+    let trailing_empty = UserMessage {
         content: vec![
             UserContent::Text(TextContent { text: "a".into() }),
             UserContent::Text(TextContent {
                 text: String::new(),
             }),
+        ],
+    };
+    assert_eq!(trailing_empty.text_body(), "a");
+    let leading_empty = UserMessage {
+        content: vec![
+            UserContent::Text(TextContent {
+                text: String::new(),
+            }),
+            UserContent::Text(TextContent { text: "a".into() }),
+        ],
+    };
+    assert_eq!(leading_empty.text_body(), "a");
+    let multi_text = UserMessage {
+        content: vec![
+            UserContent::Text(TextContent { text: "a".into() }),
             UserContent::Text(TextContent { text: "b".into() }),
         ],
     };
@@ -537,6 +573,18 @@ async fn user_message_images_validate_roundtrip_estimate_and_sanitize_on_compact
     assert_eq!(
         image_only.inline_text(|idx| format!("[Image #{idx}]")),
         "[Image #1] [Image #2]"
+    );
+    let image_then_empty_text = UserMessage {
+        content: vec![
+            UserContent::Image(img1.clone()),
+            UserContent::Text(TextContent {
+                text: String::new(),
+            }),
+        ],
+    };
+    assert_eq!(
+        image_then_empty_text.inline_text(|idx| format!("[Image #{idx}]")),
+        "[Image #1]"
     );
 
     let encoded = serde_json::to_string(&Message::User(mixed.clone())).unwrap();
@@ -606,6 +654,46 @@ async fn user_message_images_validate_roundtrip_estimate_and_sanitize_on_compact
     assert!(matches!(
         core.history().first(),
         Some(Message::User(user)) if user.has_images() && user.text_body().is_empty()
+    ));
+
+    let content_turn_id = core
+        .take_turn(
+            TurnRequest::new("vision", "")
+                .with_content(vec![
+                    UserContent::Text(TextContent { text: "hi ".into() }),
+                    UserContent::Image(img1.clone()),
+                ])
+                .with_options(vision_opts),
+        )
+        .unwrap();
+    loop {
+        let ev = events.recv().await.unwrap();
+        if ev.turn_id == content_turn_id
+            && let TurnEventKind::Exited(reason) = ev.kind
+        {
+            assert_eq!(reason, TurnExitReason::Completed);
+            break;
+        }
+    }
+    let last_req_user = seen
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .messages
+        .iter()
+        .rev()
+        .find_map(|msg| match msg {
+            Message::User(user) => Some(user.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(matches!(
+        last_req_user.content.as_slice(),
+        [
+            UserContent::Text(TextContent { text }),
+            UserContent::Image(img),
+        ] if text == "hi " && img == &img1
     ));
 
     let compact_seen = Arc::new(Mutex::new(Vec::new()));

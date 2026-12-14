@@ -375,7 +375,7 @@ impl Chat {
             return None;
         }
         let prepared = self.view.build_submission();
-        if prepared.display_prompt.trim().is_empty() && prepared.image_count == 0 {
+        if prepared.display_prompt.trim().is_empty() {
             return None;
         }
         if prepared.image_count > 0 && !self.model_options.supports_images {

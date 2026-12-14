@@ -197,6 +197,10 @@ fn parses_dragged_and_pasted_image_paths_across_quoting_uri_and_multiline_format
     );
 
     assert_eq!(strip_windows_uri_leading_slash("/C:/foo.png"), "C:/foo.png");
+    assert_eq!(
+        strip_windows_uri_leading_slash("/1:/foo.png"),
+        "/1:/foo.png"
+    );
     assert_eq!(strip_windows_uri_leading_slash("/tmp/a.png"), "/tmp/a.png");
     assert_eq!(strip_windows_uri_leading_slash("/a"), "/a");
     assert_eq!(strip_windows_uri_leading_slash("C:/foo.png"), "C:/foo.png");
@@ -268,14 +272,17 @@ fn inline_placeholders_handle_spacing_atomic_cursor_delete_reconcile_and_shortcu
 
     chat.handle_key(KeyCode::End.into(), &core);
     chat.handle_key(KeyCode::Backspace.into(), &core);
-    chat.view.paste("look");
+    chat.view.paste("look end");
+    chat.handle_key(KeyCode::Home.into(), &core);
+    for _ in 0..4 {
+        chat.handle_key(KeyCode::Right.into(), &core);
+    }
     chat.view
         .attach_image_content(sample_image("A", 10, 10))
         .unwrap();
     assert_eq!(chat.view.attachments[0].id, 1);
-    assert_eq!(chat.view.input.lines(), &["look [Image #1] "]);
+    assert_eq!(chat.view.input.lines(), &["look [Image #1] end"]);
 
-    chat.view.paste("end");
     chat.handle_key(KeyCode::Home.into(), &core);
     for _ in 0..5 {
         chat.handle_key(KeyCode::Right.into(), &core);
@@ -309,7 +316,12 @@ fn inline_placeholders_handle_spacing_atomic_cursor_delete_reconcile_and_shortcu
 
     chat.view.submit_error = None;
     chat.view.input = super::super::composer::new_editor();
-    for i in 1..=MAX_PENDING_IMAGES {
+    assert_eq!(
+        chat.view
+            .attach_image_paths(dir.path(), std::slice::from_ref(&img_path)),
+        1
+    );
+    for i in 2..=MAX_PENDING_IMAGES {
         chat.view
             .attach_image_content(sample_image(&format!("img{i}"), 10, 10))
             .unwrap();
@@ -619,11 +631,19 @@ async fn interleaved_submission_renumbering_transcript_styling_selection_and_res
 
     let history = core.history();
     let mut resumed = Chat::from_history("vision-model".into(), &history);
-    let (_, resumed_screen) = draw_screen(&mut terminal, &mut resumed);
+    let (resumed_buf, resumed_screen) = draw_screen(&mut terminal, &mut resumed);
     assert!(
         resumed_screen.contains("┃ [Image #1]")
             && resumed_screen.contains("┃ Compare [Image #1] and [Image #2] please"),
         "resumed:\n{resumed_screen}"
+    );
+    let resumed_y = (0..20)
+        .find(|&y| row_text(&resumed_buf, y).contains("Compare [Image #1]"))
+        .unwrap();
+    let resumed_img_col = col_of(&row_text(&resumed_buf, resumed_y), "[Image #1]");
+    assert_eq!(
+        resumed_buf[(resumed_img_col, resumed_y)].fg,
+        theme::INK_MUTED
     );
 
     let literal_history = vec![Message::User(UserMessage::text("literal [Image #1] text"))];

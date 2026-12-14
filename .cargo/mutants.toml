@@ -11,4 +11,5 @@ exclude_globs = [
 ]
 exclude_re = [
     '^crates/jarvix-cli/src/view_image\.rs:\d+:\d+: replace / with \* in load_image$',
+    "^crates/jarvix-cli/src/tui\\.rs:\\d+:\\d+: replace <impl ClipboardReader for SystemClipboard<'_>>::",
 ]

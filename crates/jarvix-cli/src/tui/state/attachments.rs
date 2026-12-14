@@ -28,7 +28,7 @@ pub(crate) struct PreparedSubmission {
 impl ViewState {
     pub(crate) fn attach_image_content(&mut self, content: ImageContent) -> Result<(), String> {
         self.reconcile_attachments();
-        if self.attachments.len() >= MAX_PENDING_IMAGES {
+        if self.attachments.len() == MAX_PENDING_IMAGES {
             return Err(format!(
                 "cannot attach more than {MAX_PENDING_IMAGES} images per message"
             ));
@@ -41,8 +41,11 @@ impl ViewState {
         let (row, col) = (cursor.0, cursor.1);
         let line = self.input.lines().get(row).map_or("", String::as_str);
         let chars: Vec<char> = line.chars().collect();
-        let need_leading = col > 0 && !chars[col - 1].is_whitespace();
-        let need_trailing = col >= chars.len() || !chars[col].is_whitespace();
+        let need_leading = col
+            .checked_sub(1)
+            .and_then(|idx| chars.get(idx))
+            .is_some_and(|ch| !ch.is_whitespace());
+        let need_trailing = chars.get(col).is_none_or(|ch| !ch.is_whitespace());
         let mut inserted = String::new();
         if need_leading {
             inserted.push(' ');
@@ -63,12 +66,6 @@ impl ViewState {
         let mut attached = 0;
         let mut error = None;
         for path in paths {
-            if self.attachments.len() >= MAX_PENDING_IMAGES {
-                error = Some(format!(
-                    "cannot attach more than {MAX_PENDING_IMAGES} images per message"
-                ));
-                break;
-            }
             match load_image_from_path(cwd, path) {
                 Ok(loaded) => match self.attach_image_content(loaded.content) {
                     Ok(()) => attached += 1,
@@ -231,15 +228,15 @@ pub(crate) fn parse_inline_submission(
     let tokens: Vec<(String, &ImageContent)> = attachments
         .iter()
         .map(|img| (image_placeholder(img.id), &img.content))
+        .filter(|(token, _)| !token.is_empty())
         .collect();
 
     let mut content = Vec::new();
     let mut history_raw = String::new();
     let mut image_count = 0_usize;
-    let mut cursor = 0_usize;
+    let mut rest = raw;
 
-    while cursor < raw.len() {
-        let rest = &raw[cursor..];
+    while !rest.is_empty() {
         let next = tokens
             .iter()
             .filter_map(|(token, img)| {
@@ -248,16 +245,15 @@ pub(crate) fn parse_inline_submission(
             })
             .min_by_key(|(pos, _, _)| *pos);
         let Some((rel_pos, token_len, img)) = next else {
-            let tail = &raw[cursor..];
-            history_raw.push_str(tail);
-            if !tail.trim().is_empty() {
+            history_raw.push_str(rest);
+            if !rest.trim().is_empty() {
                 content.push(UserContent::Text(TextContent {
-                    text: tail.to_owned(),
+                    text: rest.to_owned(),
                 }));
             }
             break;
         };
-        let before = &rest[..rel_pos];
+        let (before, after_start) = rest.split_at(rel_pos);
         history_raw.push_str(before);
         if !before.trim().is_empty() {
             content.push(UserContent::Text(TextContent {
@@ -266,7 +262,8 @@ pub(crate) fn parse_inline_submission(
         }
         content.push(UserContent::Image(img.clone()));
         image_count += 1;
-        cursor += rel_pos + token_len;
+        let (_, tail) = after_start.split_at(token_len);
+        rest = tail;
     }
 
     if image_count == 0 {
@@ -308,7 +305,7 @@ pub(crate) fn parse_pasted_image_paths(text: &str, cwd: &Path) -> Option<Vec<Pat
     if let Some(path) = resolve_existing_image(trimmed, cwd) {
         return Some(vec![path]);
     }
-    if trimmed.contains('\n') || trimmed.contains('\r') {
+    if trimmed.contains(['\n', '\r']) {
         let mut out = Vec::new();
         for raw_line in trimmed.lines() {
             let line = raw_line.trim();
@@ -347,9 +344,7 @@ fn resolve_existing_image(raw: &str, cwd: &Path) -> Option<PathBuf> {
     }
     if cleaned.contains('\\') {
         let unescaped = unescape_shell_path(&cleaned);
-        if unescaped != cleaned {
-            return existing_image_file(Path::new(&unescaped), cwd);
-        }
+        return existing_image_file(Path::new(&unescaped), cwd);
     }
     None
 }
@@ -364,11 +359,11 @@ fn existing_image_file(path: &Path, cwd: &Path) -> Option<PathBuf> {
 }
 
 fn strip_matching_quotes(raw: &str) -> String {
-    if raw.len() >= 2 && raw.starts_with('\'') && raw.ends_with('\'') {
-        return raw[1..raw.len() - 1].replace("''", "'");
+    if let Some(inner) = raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        return inner.replace("''", "'");
     }
-    if raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"') {
-        return raw[1..raw.len() - 1].to_owned();
+    if let Some(inner) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return inner.to_owned();
     }
     raw.to_owned()
 }
@@ -392,20 +387,19 @@ pub(crate) fn strip_windows_uri_leading_slash(path: &str) -> &str {
 }
 
 pub(crate) fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut idx = 0;
-    while idx < bytes.len() {
-        if bytes[idx] == b'%'
-            && idx + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_val(bytes[idx + 1]), hex_val(bytes[idx + 2]))
+    let mut slice = input.as_bytes();
+    let mut out = Vec::with_capacity(slice.len());
+    while let Some((&first, rest)) = slice.split_first() {
+        if first == b'%'
+            && rest.len() >= 2
+            && let (Some(hi), Some(lo)) = (hex_val(rest[0]), hex_val(rest[1]))
         {
-            out.push((hi << 4) | lo);
-            idx += 3;
+            out.push(hi * 16 + lo);
+            slice = &rest[2..];
             continue;
         }
-        out.push(bytes[idx]);
-        idx += 1;
+        out.push(first);
+        slice = rest;
     }
     String::from_utf8_lossy(&out).into_owned()
 }

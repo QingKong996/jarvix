@@ -558,10 +558,6 @@ impl<'a> TranscriptBlock<'a> {
         cache: &mut MarkdownCache,
     ) {
         match self.content {
-            BlockContent::Prompt { text, image_count } => {
-                push_prompt_rows(self.id, text, image_count, rows, width);
-                return;
-            }
             BlockContent::ActivityGroup {
                 label,
                 expanded,
@@ -593,37 +589,48 @@ impl<'a> TranscriptBlock<'a> {
             _ => {}
         }
 
-        let (text, rail, label, label_toggle, style, unwrap_single) = match self.content {
-            BlockContent::Thinking { text, toggle, .. } => (
-                text,
-                Some(Span::styled("│ ", theme::thinking_rail())),
-                Some(Span::styled(
-                    if toggle.is_some() {
-                        "▾ Thinking"
-                    } else {
-                        "Thinking"
-                    },
-                    theme::dim(),
-                )),
-                toggle,
-                theme::muted(),
-                false,
-            ),
-            BlockContent::Error(text) => (
-                text,
-                Some(Span::styled("┃ ", theme::error_rail())),
-                Some(Span::styled("Error", theme::error_title())),
-                None,
-                theme::body(),
-                false,
-            ),
-            BlockContent::Notice(text) => (text, None, None, None, theme::dim(), false),
-            BlockContent::Cancelled(text) => (text, None, None, None, theme::dim(), true),
-            BlockContent::Prompt { .. }
-            | BlockContent::ActivityGroup { .. }
-            | BlockContent::Reply(_)
-            | BlockContent::ToolCard { .. } => unreachable!(),
-        };
+        let (text, rail, label, label_toggle, style, unwrap_single, prompt_images) =
+            match self.content {
+                BlockContent::Prompt { text, image_count } => (
+                    text,
+                    Some(Span::styled("┃ ", theme::user_rail())),
+                    None,
+                    None,
+                    theme::user_line(),
+                    false,
+                    image_count,
+                ),
+                BlockContent::Thinking { text, toggle, .. } => (
+                    text,
+                    Some(Span::styled("│ ", theme::thinking_rail())),
+                    Some(Span::styled(
+                        if toggle.is_some() {
+                            "▾ Thinking"
+                        } else {
+                            "Thinking"
+                        },
+                        theme::dim(),
+                    )),
+                    toggle,
+                    theme::muted(),
+                    false,
+                    0,
+                ),
+                BlockContent::Error(text) => (
+                    text,
+                    Some(Span::styled("┃ ", theme::error_rail())),
+                    Some(Span::styled("Error", theme::error_title())),
+                    None,
+                    theme::body(),
+                    false,
+                    0,
+                ),
+                BlockContent::Notice(text) => (text, None, None, None, theme::dim(), false, 0),
+                BlockContent::Cancelled(text) => (text, None, None, None, theme::dim(), true, 0),
+                BlockContent::ActivityGroup { .. }
+                | BlockContent::Reply(_)
+                | BlockContent::ToolCard { .. } => unreachable!(),
+            };
         let rail = rail.filter(|_| width > RAIL_WIDTH);
         let content_width = width - rail.as_ref().map_or(0, |_| RAIL_WIDTH);
         let line = |content| Line::from_iter(rail.iter().cloned().chain([content]));
@@ -638,14 +645,19 @@ impl<'a> TranscriptBlock<'a> {
             });
         }
 
-        let mut push = |segment, byte| {
+        let mut push = |segment: Cow<'a, str>, byte| {
+            let (line, selectable_spans) = if prompt_images != 0 {
+                prompt_segment_line(rail.as_ref(), segment.as_ref(), prompt_images)
+            } else {
+                (line(Span::styled(segment, style)), None)
+            };
             rows.push(TranscriptRow {
-                line: line(Span::styled(segment, style)),
+                line,
                 text: Some(TextPosition {
                     block: self.id,
                     byte,
                 }),
-                selectable_spans: None,
+                selectable_spans,
             });
         };
         if unwrap_single {
@@ -670,77 +682,35 @@ impl<'a> TranscriptBlock<'a> {
     }
 }
 
-fn push_prompt_rows<'a>(
-    id: BlockId,
-    text: &'a str,
-    image_count: usize,
-    rows: &mut Vec<TranscriptRow<'a>>,
-    width: usize,
-) {
-    let rail = (width > RAIL_WIDTH).then(|| Span::styled("┃ ", theme::user_rail()));
-    let content_width = width - rail.as_ref().map_or(0, |_| RAIL_WIDTH);
-    let mut paragraph_start = 0;
-    for paragraph in text.split('\n') {
-        let mut byte = paragraph_start;
-        for segment in textwrap::wrap(paragraph, content_width) {
-            if !segment.is_empty() {
-                byte = segment.as_ptr() as usize - text.as_ptr() as usize;
-            }
-            let end = byte + segment.len();
-            let (line, selectable_spans) = prompt_segment_line(rail.as_ref(), segment, image_count);
-            rows.push(TranscriptRow {
-                line,
-                text: Some(TextPosition { block: id, byte }),
-                selectable_spans,
-            });
-            byte = end;
-        }
-        paragraph_start += paragraph.len() + 1;
-    }
-}
-
 fn prompt_segment_line<'a>(
     rail: Option<&Span<'static>>,
-    segment: Cow<'a, str>,
+    segment: &str,
     image_count: usize,
 ) -> (Line<'a>, Option<Range<usize>>) {
-    if image_count == 0 {
-        let line = Line::from_iter(
-            rail.cloned()
-                .into_iter()
-                .chain([Span::styled(segment, theme::user_line())]),
-        );
-        return (line, None);
-    }
     let mut spans: Vec<Span<'a>> = rail.cloned().into_iter().collect();
     let content_start = spans.len();
-    let make_span = |from: usize, to: usize, style: Style| match &segment {
-        Cow::Borrowed(text) => Span::styled(&text[from..to], style),
-        Cow::Owned(text) => Span::styled(text[from..to].to_owned(), style),
-    };
-    let mut cursor = 0_usize;
-    while let Some((rel, len)) = find_image_tag(&segment[cursor..], image_count) {
-        let start = cursor + rel;
-        if start > cursor {
-            spans.push(make_span(cursor, start, theme::user_line()));
+    let tags: Vec<String> = (1..=image_count)
+        .map(|idx| format!("[Image #{idx}]"))
+        .collect();
+    let mut rest = segment;
+    while let Some((pos, len)) = tags
+        .iter()
+        .filter_map(|tag| rest.find(tag.as_str()).map(|pos| (pos, tag.len())))
+        .min_by_key(|(pos, _)| *pos)
+    {
+        let (before, after_start) = rest.split_at(pos);
+        if !before.is_empty() {
+            spans.push(Span::styled(before.to_owned(), theme::user_line()));
         }
-        spans.push(make_span(start, start + len, theme::muted()));
-        cursor = start + len;
+        let (tag, next) = after_start.split_at(len);
+        spans.push(Span::styled(tag.to_owned(), theme::muted()));
+        rest = next;
     }
-    if cursor < segment.len() || spans.len() == content_start {
-        spans.push(make_span(cursor, segment.len(), theme::user_line()));
+    if !rest.is_empty() {
+        spans.push(Span::styled(rest.to_owned(), theme::user_line()));
     }
     let content_end = spans.len();
     (Line::from(spans), Some(content_start..content_end))
-}
-
-fn find_image_tag(text: &str, image_count: usize) -> Option<(usize, usize)> {
-    (1..=image_count)
-        .filter_map(|idx| {
-            let tag = format!("[Image #{idx}]");
-            text.find(&tag).map(|pos| (pos, tag.len()))
-        })
-        .min_by_key(|(pos, _)| *pos)
 }
 
 fn transcript_lines<'a>(

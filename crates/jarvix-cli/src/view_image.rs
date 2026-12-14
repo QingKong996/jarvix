@@ -358,13 +358,11 @@ fn compress_dynamic_image(
     limits: ImageLimits,
     label: &str,
 ) -> Result<LoadedImage, String> {
-    if orig_w > limits.max_edge || orig_h > limits.max_edge {
-        current = current.resize(
-            orig_w.min(limits.max_edge),
-            orig_h.min(limits.max_edge),
-            FilterType::Lanczos3,
-        );
-    }
+    current = current.resize(
+        orig_w.min(limits.max_edge),
+        orig_h.min(limits.max_edge),
+        FilterType::Lanczos3,
+    );
 
     if format != SupportedFormat::Jpeg {
         let png = encode_png(&current)?;

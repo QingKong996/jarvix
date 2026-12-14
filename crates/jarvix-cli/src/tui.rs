@@ -194,8 +194,9 @@ async fn event_loop(
                             KeyAction::PasteClipboard {
                                 allow_text_fallback,
                             } => {
-                                handle_clipboard_paste(
-                                    &mut clipboard,
+                                let mut reader = SystemClipboard(&mut clipboard);
+                                handle_clipboard_paste_with(
+                                    &mut reader,
                                     chat,
                                     &runtime.cwd,
                                     allow_text_fallback,
@@ -433,16 +434,6 @@ impl ClipboardReader for SystemClipboard<'_> {
     fn text(&mut self) -> Result<String, String> {
         self.get_or_init()?.get_text().map_err(|e| e.to_string())
     }
-}
-
-fn handle_clipboard_paste(
-    clipboard: &mut Option<Clipboard>,
-    chat: &mut Chat,
-    cwd: &std::path::Path,
-    allow_text_fallback: bool,
-) {
-    let mut reader = SystemClipboard(clipboard);
-    handle_clipboard_paste_with(&mut reader, chat, cwd, allow_text_fallback);
 }
 
 pub(super) fn handle_clipboard_paste_with(
