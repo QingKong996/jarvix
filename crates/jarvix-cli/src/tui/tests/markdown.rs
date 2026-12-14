@@ -232,9 +232,24 @@ fn view_image_tool_card_renders_badge_and_path() {
     let rows: Vec<_> = (0..buf.area.bottom()).map(|y| row_text(buf, y)).collect();
     assert!(
         rows.iter()
-            .any(|r| r.contains("╭─ ▣ view_image") && r.contains("640x480"))
+            .any(|r| r.contains("▸ ▣ view_image · ui.png") && r.contains("640x480"))
     );
-    assert!(rows.iter().any(|r| r.contains("ui.png")));
+
+    let core = Core::new(PendingAdapter);
+    chat.handle_key(KeyEvent::new(KeyCode::Char('o'), Modifiers::CONTROL), &core);
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    let expanded = terminal.backend().buffer();
+    let expanded_rows: Vec<_> = (0..expanded.area.bottom())
+        .map(|y| row_text(expanded, y))
+        .collect();
+    assert!(
+        expanded_rows
+            .iter()
+            .any(|r| r.contains("╭─ ▾ ▣ view_image") && r.contains("640x480"))
+    );
+    assert!(expanded_rows.iter().any(|r| r.contains("ui.png")));
 }
 
 #[tokio::test]
@@ -364,7 +379,8 @@ async fn live_write_stdin_cards_link_shell_commands_and_order_input_before_outpu
         kind: TurnEventKind::Exited(TurnExitReason::Completed),
     });
 
-    let mut terminal = Terminal::new(TestBackend::new(72, 60)).unwrap();
+    chat.handle_key(KeyEvent::new(KeyCode::Char('o'), Modifiers::CONTROL), &core);
+    let mut terminal = Terminal::new(TestBackend::new(72, 72)).unwrap();
     terminal
         .draw(|frame| view::render(frame, &mut chat, SETTLE))
         .unwrap();
@@ -375,7 +391,7 @@ async fn live_write_stdin_cards_link_shell_commands_and_order_input_before_outpu
     assert!(!screen.contains("poll output"), "screen:\n{screen}");
     assert!(!screen.contains("↪"), "screen:\n{screen}");
 
-    let card1_y = find_row(buf, "╭─ $ shell #1").expect("card #1 header");
+    let card1_y = find_row(buf, "╭─ ▾ $ shell #1").expect("card #1 header");
     assert!(rows[card1_y as usize].contains("running · session 1"));
     let card1_cmd_y = find_row(buf, "$ sleep 10").expect("card #1 command");
     let card1_out_y = find_row(buf, "still sleeping").expect("card #1 output");
@@ -385,7 +401,7 @@ async fn live_write_stdin_cards_link_shell_commands_and_order_input_before_outpu
         assert!(!row.contains("stdin ›"), "unexpected stdin row: {row}");
     }
 
-    let card2_y = find_row(buf, "╭─ $ shell #2").expect("card #2 header");
+    let card2_y = find_row(buf, "╭─ ▾ $ shell #2").expect("card #2 header");
     assert!(rows[card2_y as usize].contains("exit 0"));
     let card2_cmd_y = find_row(buf, "$ cargo run --release").expect("card #2 command");
     let card2_stdin_y = find_row(buf, "stdin › yes\\n").expect("card #2 stdin");
@@ -409,7 +425,7 @@ async fn live_write_stdin_cards_link_shell_commands_and_order_input_before_outpu
         theme::user_line().fg.unwrap()
     );
 
-    let card3_y = find_row(buf, "╭─ $ shell #3").expect("card #3 header");
+    let card3_y = find_row(buf, "╭─ ▾ $ shell #3").expect("card #3 header");
     let card3_out_y = find_row(buf, "orphan output").expect("card #3 output");
     assert_eq!(card3_out_y, card3_y + 1);
 }
@@ -487,8 +503,10 @@ fn history_replay_links_write_stdin_cards_from_running_tool_results() {
         Message::ToolResult(ToolResultMessage::text("w9", WRITE_STDIN_TOOL, "", false)),
     ];
 
+    let core = Core::new(PendingAdapter);
     let mut chat = Chat::from_history("test-model".into(), &history);
-    let mut terminal = Terminal::new(TestBackend::new(72, 48)).unwrap();
+    chat.handle_key(KeyEvent::new(KeyCode::Char('o'), Modifiers::CONTROL), &core);
+    let mut terminal = Terminal::new(TestBackend::new(72, 54)).unwrap();
     terminal
         .draw(|frame| view::render(frame, &mut chat, SETTLE))
         .unwrap();
@@ -496,7 +514,7 @@ fn history_replay_links_write_stdin_cards_from_running_tool_results() {
     let rows: Vec<_> = (0..buf.area.bottom()).map(|y| row_text(buf, y)).collect();
     let screen = rows.join("\n");
 
-    let card2_y = find_row(buf, "╭─ $ shell #2").expect("replayed card #2");
+    let card2_y = find_row(buf, "╭─ ▾ $ shell #2").expect("replayed card #2");
     let card2_cmd_y = find_row(buf, "$ cargo test").expect("linked command");
     let card2_stdin_y = find_row(buf, "stdin › ^C").expect("ctrl-c stdin row");
     let card2_out_y = find_row(buf, "interrupted").expect("replayed output");
@@ -507,7 +525,7 @@ fn history_replay_links_write_stdin_cards_from_running_tool_results() {
     assert!(!screen.contains("$ echo fake"), "screen:\n{screen}");
     assert!(!screen.contains("$ python app.py"), "screen:\n{screen}");
 
-    let card9_y = find_row(buf, "╭─ $ shell #9").expect("compact unmatched card #9");
+    let card9_y = find_row(buf, "╭─ ▾ $ shell #9").expect("compact unmatched card #9");
     assert!(rows[(card9_y + 1) as usize].contains('╰'));
     assert!(!screen.contains("poll output"), "screen:\n{screen}");
 }
@@ -544,30 +562,22 @@ fn apply_patch_card_highlights_diff_colors_caps_head_and_shows_errors() {
     };
 
     let long_lines: String = (0..11).map(|i| format!("+line-{i}\n")).collect();
-    let mut long_card = ToolCard::from_call(
+    let long_card = ToolCard::from_call(
         "p2".into(),
         APPLY_PATCH_TOOL,
         &json!({
             "input": format!("*** Begin Patch\n*** Add File: src/long.rs\n{long_lines}*** End Patch")
         }),
     );
-    long_card.status = ToolCardStatus::Finished {
-        summary: "1 file".into(),
-        is_error: false,
-    };
 
     let eleven_lines: String = (0..10).map(|i| format!("+one-{i}\n")).collect();
-    let mut one_omitted = ToolCard::from_call(
+    let one_omitted = ToolCard::from_call(
         "p3".into(),
         APPLY_PATCH_TOOL,
         &json!({
             "input": format!("*** Begin Patch\n*** Add File: src/eleven.rs\n{eleven_lines}*** End Patch")
         }),
     );
-    one_omitted.status = ToolCardStatus::Finished {
-        summary: "1 file".into(),
-        is_error: false,
-    };
 
     let mut err_card = ToolCard::from_call(
         "p4".into(),
@@ -600,6 +610,7 @@ fn apply_patch_card_highlights_diff_colors_caps_head_and_shows_errors() {
         ],
         ..Exchange::default()
     });
+    chat.handle_key(KeyEvent::new(KeyCode::Char('o'), Modifiers::CONTROL), &core);
 
     let mut terminal = Terminal::new(TestBackend::new(72, 64)).unwrap();
     terminal

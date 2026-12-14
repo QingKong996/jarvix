@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use jarvix_core::TurnExitReason;
 use serde_json::Value;
 
@@ -13,6 +15,8 @@ pub(crate) struct Exchange {
     pub(crate) items: Vec<ExchangeItem>,
     pub(crate) exit: Option<TurnExitReason>,
     pub(crate) skipped_output: bool,
+    pub(crate) started_at: Option<Instant>,
+    pub(crate) worked: Option<Duration>,
 }
 
 pub(crate) enum ExchangeItem {

@@ -216,10 +216,8 @@ pub(super) fn exchanges_from_history(history: &[Message]) -> Vec<Exchange> {
                         exchange.items.push(note);
                     } else {
                         exchanges.push(Exchange {
-                            prompt: String::new(),
                             items: vec![note],
-                            exit: None,
-                            skipped_output: false,
+                            ..Exchange::default()
                         });
                     }
                 }
@@ -238,9 +236,8 @@ pub(super) fn exchanges_from_history(history: &[Message]) -> Vec<Exchange> {
                 }
                 exchanges.push(Exchange {
                     prompt,
-                    items: Vec::new(),
                     exit: Some(TurnExitReason::Completed),
-                    skipped_output: false,
+                    ..Exchange::default()
                 });
             }
             Message::Assistant(assistant) => {

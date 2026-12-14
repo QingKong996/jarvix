@@ -8,7 +8,7 @@ use jarvix_core::{
 };
 use ratatui::{Terminal, backend::TestBackend};
 use serde_json::json;
-use termina::event::KeyCode;
+use termina::event::{KeyCode, KeyEvent, Modifiers};
 
 use super::{
     super::{
@@ -89,13 +89,19 @@ fn restores_history_into_exchanges_while_hiding_system_messages() {
         Message::System(SystemMessage::text(TURN_CANCELLED_NOTICE)),
     ];
 
+    let core = Core::new(PendingAdapter);
     let mut chat = Chat::from_history("test-model".into(), &history);
     chat.set_compaction_config(CompactionConfig {
         context_window: Some(100_000),
         max_output_tokens: Some(8_192),
     });
     chat.set_context_tokens(42_000);
-    let rendered = render_text(&mut chat, 80, 30);
+    let collapsed = render_text(&mut chat, 80, 30);
+    assert!(collapsed.contains("▸ 2 tool calls · thought"));
+    assert!(collapsed.contains("Working tree is clean."));
+
+    chat.handle_key(KeyEvent::new(KeyCode::Char('o'), Modifiers::CONTROL), &core);
+    let rendered = render_text(&mut chat, 80, 36);
     assert!(!rendered.contains("hidden policy"));
     assert!(!rendered.contains("hidden summary body"));
     assert!(!rendered.contains(TURN_CANCELLED_NOTICE));
