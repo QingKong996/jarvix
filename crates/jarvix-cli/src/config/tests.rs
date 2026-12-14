@@ -58,6 +58,11 @@ max_output_tokens = 32768
         jarvix_home: Some(jarvix_home.path().to_path_buf()),
         models_dev_url: None,
     };
+    assert_eq!(
+        paths.history_file(),
+        Some(jarvix_home.path().join("history.jsonl"))
+    );
+    assert_eq!(ConfigPaths::default().history_file(), None);
     let mut store = ConfigStore::load(repo.path(), paths.clone());
     assert_eq!(store.effective().model.as_deref(), Some("relay::gpt-5"));
     assert_eq!(

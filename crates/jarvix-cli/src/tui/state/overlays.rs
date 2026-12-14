@@ -201,6 +201,13 @@ pub(super) fn resolve_slash_command(prompt: &str) -> Option<KeyAction> {
     None
 }
 
+pub(super) fn should_record_slash_action(action: &KeyAction) -> bool {
+    matches!(
+        action,
+        KeyAction::Compact(Some(_)) | KeyAction::ResumeSession(_)
+    )
+}
+
 pub(super) fn exchanges_from_history(history: &[Message]) -> Vec<Exchange> {
     let mut exchanges: Vec<Exchange> = Vec::new();
     for message in history {

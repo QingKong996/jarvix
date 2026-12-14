@@ -59,6 +59,7 @@ impl Turns {
         });
         context.submit_error = None;
         context.transcript.follow_latest();
+        context.record_input_history(&prompt);
         context.clear_input();
         Transition(TurnState::running(id))
     }

@@ -6,7 +6,8 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, BorderType, Padding},
 };
-use ratatui_textarea::{TextArea, WrapMode};
+use ratatui_textarea::{Input, Key, TextArea, WrapMode};
+use termina::event::{KeyCode, KeyEvent, Modifiers};
 
 use super::theme;
 
@@ -172,4 +173,33 @@ fn wrapped_line_count(input: &TextArea<'_>, width: usize) -> u16 {
         }
     }
     total.max(1) as u16
+}
+
+pub(super) fn editor_input(
+    KeyEvent {
+        code, modifiers, ..
+    }: KeyEvent,
+) -> Input {
+    let key = match code {
+        KeyCode::Char(c) => Key::Char(c),
+        KeyCode::Backspace => Key::Backspace,
+        KeyCode::Left => Key::Left,
+        KeyCode::Right => Key::Right,
+        KeyCode::Up => Key::Up,
+        KeyCode::Down => Key::Down,
+        KeyCode::Tab | KeyCode::BackTab => Key::Tab,
+        KeyCode::Delete => Key::Delete,
+        KeyCode::Home => Key::Home,
+        KeyCode::End => Key::End,
+        KeyCode::PageUp => Key::PageUp,
+        KeyCode::PageDown => Key::PageDown,
+        KeyCode::Function(n) => Key::F(n),
+        _ => Key::Null,
+    };
+    Input {
+        key,
+        ctrl: modifiers.contains(Modifiers::CONTROL),
+        alt: modifiers.contains(Modifiers::ALT),
+        shift: modifiers.contains(Modifiers::SHIFT) || code == KeyCode::BackTab,
+    }
 }

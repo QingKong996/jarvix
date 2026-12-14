@@ -414,3 +414,211 @@ max_output_tokens = 2048
     pty.send(b"\x1b");
     pty.exit();
 }
+
+#[test]
+fn cli_e2e_tui_input_history_persists_globally_across_restarts_and_workspaces() {
+    let home = tempfile::tempdir().unwrap();
+    let ws1 = tempfile::tempdir().unwrap();
+    let ws2 = tempfile::tempdir().unwrap();
+
+    let api = TcpListener::bind("127.0.0.1:0").unwrap();
+    let api_addr = api.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let mut prompts = Vec::new();
+        while prompts.len() < 4 {
+            let (mut stream, _) = api.accept().unwrap();
+            let raw = read_http_request(&mut stream);
+            if raw.starts_with("GET ") {
+                let body = "{}";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                continue;
+            }
+            let (_, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+            let payload: Value = serde_json::from_str(body).unwrap();
+            let last_user = payload["messages"]
+                .as_array()
+                .and_then(|msgs| {
+                    msgs.iter()
+                        .rev()
+                        .find(|m| m["role"] == "user")
+                        .and_then(|m| m["content"].as_str())
+                })
+                .unwrap_or_default()
+                .to_owned();
+            prompts.push(last_user);
+            let idx = prompts.len();
+            let sse = sse_reply(&format!("Ack turn {idx}"));
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                sse.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+        prompts
+    });
+
+    fs::write(
+        home.path().join("config.toml"),
+        format!(
+            r#"
+model = "mock::m1"
+
+[providers.mock]
+name = "Mock"
+protocol = "openai"
+base_url = "http://{api_addr}/v1"
+api_key = "sk-e2e"
+
+[providers.mock.models.m1]
+context_window = 64000
+max_output_tokens = 2048
+"#
+        ),
+    )
+    .unwrap();
+
+    let models_url = format!("http://{api_addr}/models-dev.json");
+    let mut pty1 = PtySession::spawn(ws1.path(), home.path(), &models_url, None, None);
+    assert!(
+        wait_until(Duration::from_secs(10), || pty1.screen().contains("m1")),
+        "launch 1 landing did not render: {}",
+        pty1.screen()
+    );
+
+    pty1.send(b"alpha-one\r");
+    assert!(
+        wait_until(Duration::from_secs(15), || {
+            pty1.screen().contains("Ack turn 1")
+        }),
+        "turn 1 reply did not render: {}",
+        pty1.screen()
+    );
+
+    pty1.send(b"row1-beta\x0arow2-beta\r");
+    assert!(
+        wait_until(Duration::from_secs(15), || {
+            pty1.screen().contains("Ack turn 2")
+        }),
+        "turn 2 reply did not render: {}",
+        pty1.screen()
+    );
+
+    pty1.send(b"/models\r");
+    thread::sleep(Duration::from_millis(120));
+    pty1.send(b"\x1b");
+    thread::sleep(Duration::from_millis(80));
+    pty1.exit();
+
+    let history_raw = fs::read_to_string(home.path().join("history.jsonl")).unwrap();
+    assert!(history_raw.contains("alpha-one"));
+    assert!(history_raw.contains("row1-beta\\nrow2-beta"));
+    assert!(!history_raw.contains("/models"));
+
+    let mut pty2 = PtySession::spawn(ws2.path(), home.path(), &models_url, None, None);
+    assert!(
+        wait_until(Duration::from_secs(10), || pty2.screen().contains("m1")),
+        "launch 2 landing did not render: {}",
+        pty2.screen()
+    );
+
+    let pos = pty2.screen().len();
+    pty2.send(b"draft-xyz");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            pty2.screen()[pos..].contains('z')
+        }),
+        "draft did not render: {}",
+        pty2.screen()
+    );
+
+    let pos = pty2.screen().len();
+    pty2.send(b"\x1b[A");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let s = &pty2.screen()[pos..];
+            s.contains("row1-beta") && s.contains("row2-beta")
+        }),
+        "first Up did not recall multiline history: {}",
+        pty2.screen()
+    );
+
+    let pos = pty2.screen().len();
+    pty2.send(b"\x1b[A");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            pty2.screen()[pos..].contains("alpha-one")
+        }),
+        "second Up did not chain past multiline history: {}",
+        pty2.screen()
+    );
+
+    let pos = pty2.screen().len();
+    pty2.send(b"\x1b[B");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let s = &pty2.screen()[pos..];
+            s.contains("row1-beta") && s.contains("row2-beta")
+        }),
+        "first Down did not return to multiline history: {}",
+        pty2.screen()
+    );
+
+    let pos = pty2.screen().len();
+    pty2.send(b"\x1b[B");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            pty2.screen()[pos..].contains("draft-xyz")
+        }),
+        "second Down did not restore draft: {}",
+        pty2.screen()
+    );
+
+    pty2.send(b"\r");
+    assert!(
+        wait_until(Duration::from_secs(15), || {
+            pty2.screen().contains("Ack turn 3")
+        }),
+        "restored draft prompt did not complete: {}",
+        pty2.screen()
+    );
+
+    let pos = pty2.screen().len();
+    pty2.send(b"\x1b[A");
+    assert!(wait_until(Duration::from_secs(5), || {
+        pty2.screen()[pos..].contains("draft-xyz")
+    }));
+    let pos = pty2.screen().len();
+    pty2.send(b"\x1b[A");
+    assert!(wait_until(Duration::from_secs(5), || {
+        pty2.screen()[pos..].contains("row1-beta")
+    }));
+    let pos = pty2.screen().len();
+    pty2.send(b"\x1b[A");
+    assert!(wait_until(Duration::from_secs(5), || {
+        pty2.screen()[pos..].contains("alpha-one")
+    }));
+    pty2.send(b"\r");
+    assert!(
+        wait_until(Duration::from_secs(15), || {
+            pty2.screen().contains("Ack turn 4")
+        }),
+        "resubmitted history prompt did not complete: {}",
+        pty2.screen()
+    );
+    pty2.exit();
+
+    let prompts = server.join().unwrap();
+    assert_eq!(
+        prompts,
+        vec![
+            "alpha-one".to_owned(),
+            "row1-beta\nrow2-beta".to_owned(),
+            "draft-xyz".to_owned(),
+            "alpha-one".to_owned(),
+        ]
+    );
+}
