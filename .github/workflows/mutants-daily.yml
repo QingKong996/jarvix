@@ -1,0 +1,212 @@
+name: Daily Diff Mutation Audit
+
+run-name: >-
+  Daily Diff Mutation Audit${{ github.event_name == 'workflow_dispatch' && inputs.open_issue == false && ' (dry-run)' || '' }}
+
+on:
+  schedule:
+    - cron: '0 20 * * *'
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: Optional base git ref/SHA (defaults to last completed audit or 24h ago)
+        type: string
+        default: ''
+      open_issue:
+        description: Open a GitHub issue when mutants survive, time out, or shards fail
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+concurrency:
+  group: mutants-daily
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan Daily Diff Mutants
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      RUSTUP_TOOLCHAIN: 1.94.0
+    outputs:
+      base_sha: ${{ steps.plan.outputs.base_sha }}
+      head_sha: ${{ steps.plan.outputs.head_sha }}
+      base_source: ${{ steps.plan.outputs.base_source }}
+      has_mutants: ${{ steps.plan.outputs.has_mutants }}
+      shards: ${{ steps.plan.outputs.shards }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+
+      - name: Resolve daily baseline and shard plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.base_ref || '' }}
+        run: |
+          args=(scripts/mutate-daily.mjs --plan --workflow mutants-daily.yml --branch master --max-shards 16 --target-per-shard 15)
+          if [ -n "$BASE_REF" ]; then
+            args+=(--base-ref "$BASE_REF")
+          fi
+          node "${args[@]}"
+
+  shard:
+    name: Mutants Shard ${{ matrix.shard }}/${{ needs.plan.outputs.shards }}
+    needs: plan
+    if: needs.plan.outputs.has_mutants == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      RUSTUP_TOOLCHAIN: 1.94.0
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.head_sha }}
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install fast linker
+        run: |
+          sudo apt-get update -qq
+          if sudo apt-get install -y -qq mold && printf 'int main(){return 0;}\n' | cc -fuse-ld=mold -x c - -o /tmp/ld-check 2>/dev/null; then
+            rm -f /tmp/ld-check
+            echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+            echo "Using mold linker."
+          elif sudo apt-get install -y -qq lld && printf 'int main(){return 0;}\n' | cc -fuse-ld=lld -x c - -o /tmp/ld-check 2>/dev/null; then
+            rm -f /tmp/ld-check
+            echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "Using lld linker."
+          fi
+
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install mutation testing tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants,nextest
+
+      - name: Run daily diff mutation shard
+        env:
+          BASE_SHA: ${{ needs.plan.outputs.base_sha }}
+          HEAD_SHA: ${{ needs.plan.outputs.head_sha }}
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ needs.plan.outputs.shards }}
+        run: |
+          node scripts/mutate.mjs --base "$BASE_SHA" --head "$HEAD_SHA" --shard "$SHARD_INDEX/$SHARD_TOTAL" --jobs 2 --allow-missed
+
+      - name: Upload shard report
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-shard-${{ matrix.shard }}-a${{ github.run_attempt }}
+          path: |
+            target/mutants/**/caught.txt
+            target/mutants/**/missed.txt
+            target/mutants/**/timeout.txt
+            target/mutants/**/unviable.txt
+            target/mutants/**/outcomes.json
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
+
+  report:
+    name: Merge Report & File Issue
+    needs: [plan, shard]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.head_sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Download shard artifacts
+        if: needs.plan.result == 'success' && needs.plan.outputs.has_mutants == 'true' && needs.shard.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: mutants-shard-*
+          path: target/mutants-shards
+
+      - name: Merge shard reports and open issue on findings
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ needs.plan.outputs.base_sha }}
+          HEAD_SHA: ${{ needs.plan.outputs.head_sha }}
+          BASE_SOURCE: ${{ needs.plan.outputs.base_source }}
+          PLAN_RESULT: ${{ needs.plan.result }}
+          SHARD_RESULT: ${{ needs.shard.result }}
+          HAS_MUTANTS: ${{ needs.plan.outputs.has_mutants }}
+          SHARD_TOTAL: ${{ needs.plan.outputs.shards }}
+          OPEN_ISSUE: ${{ github.event_name == 'workflow_dispatch' && inputs.open_issue == false && 'false' || 'true' }}
+        run: |
+          args=(
+            scripts/mutate-daily.mjs
+            --report
+            --base-sha "$BASE_SHA"
+            --head-sha "$HEAD_SHA"
+            --base-source "$BASE_SOURCE"
+            --plan-result "$PLAN_RESULT"
+            --shard-result "$SHARD_RESULT"
+            --has-mutants "$HAS_MUTANTS"
+            --merge target/mutants-shards
+            --output target/mutants-merged
+            --open-issue "$OPEN_ISSUE"
+          )
+          if [ -n "$SHARD_TOTAL" ] && [ "$SHARD_TOTAL" != "0" ]; then
+            args+=(--expected-shards "$SHARD_TOTAL")
+          fi
+          node "${args[@]}"
+
+      - name: Upload merged mutation report
+        if: always() && needs.plan.result == 'success' && needs.plan.outputs.has_mutants == 'true' && needs.shard.result == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-daily-report
+          path: target/mutants-merged
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 14
