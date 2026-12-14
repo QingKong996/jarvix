@@ -432,7 +432,7 @@ pub(crate) fn unescape_shell_path(raw: &str) -> String {
     out
 }
 
-fn tokenize_paths(input: &str) -> Option<Vec<String>> {
+pub(crate) fn tokenize_paths(input: &str) -> Option<Vec<String>> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut chars = input.chars().peekable();

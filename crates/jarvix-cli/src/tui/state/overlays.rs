@@ -233,7 +233,7 @@ pub(super) fn exchanges_from_history(history: &[Message]) -> Vec<Exchange> {
             }
             Message::User(user) => {
                 let image_count = user.images().count();
-                let prompt = if image_count > 0 {
+                let prompt = if image_count != 0 {
                     user.inline_text(image_placeholder)
                 } else {
                     user.text_body()

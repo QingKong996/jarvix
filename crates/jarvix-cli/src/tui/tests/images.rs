@@ -22,7 +22,7 @@ use super::super::{
         attachments::{
             MAX_PENDING_IMAGES, image_placeholder, parse_inline_submission,
             parse_pasted_image_paths, percent_decode, strip_windows_uri_leading_slash,
-            unescape_shell_path,
+            tokenize_paths, unescape_shell_path,
         },
     },
     theme, view,
@@ -212,6 +212,14 @@ fn parses_dragged_and_pasted_image_paths_across_quoting_uri_and_multiline_format
     assert_eq!(
         unescape_shell_path(r"a\ b\'c\(d\)e\[f\]\\g\x"),
         r"a b'c(d)e[f]\g\x"
+    );
+    assert_eq!(
+        tokenize_paths(r"C:\dir\a.png my\ shot.jpg bob's.webp"),
+        Some(vec![
+            r"C:\dir\a.png".into(),
+            "my shot.jpg".into(),
+            "bob's.webp".into(),
+        ])
     );
 }
 
