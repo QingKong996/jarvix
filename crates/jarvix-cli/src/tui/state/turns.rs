@@ -82,11 +82,16 @@ impl Turns {
     fn running(id: &TurnId, event: &TurnInput<'_>, context: &mut ViewState) -> Outcome<TurnState> {
         match event {
             TurnInput::Event(event) if event.turn_id == *id => match &event.kind {
-                TurnEventKind::Started | TurnEventKind::StepCompleted { .. } => {}
+                TurnEventKind::Started | TurnEventKind::StepCompleted { .. } => {
+                    context.retrying = None;
+                    current_exchange(context).mark_step_boundary();
+                }
                 TurnEventKind::ThinkingDelta(delta) => {
+                    context.retrying = None;
                     current_exchange(context).append_thinking(delta);
                 }
                 TurnEventKind::TextDelta(delta) => {
+                    context.retrying = None;
                     current_exchange(context).append_reply(delta);
                 }
                 TurnEventKind::ToolCallStarted {
@@ -94,6 +99,7 @@ impl Turns {
                     name,
                     arguments,
                 } => {
+                    context.retrying = None;
                     let mut card = ToolCard::from_call(call_id.clone(), name, arguments);
                     card.link_shell_command(&context.exchanges);
                     current_exchange(context)
@@ -122,12 +128,29 @@ impl Turns {
                     context.context_tokens = usage.input_tokens.saturating_add(usage.output_tokens);
                 }
                 TurnEventKind::Compacted(outcome) => {
+                    context.retrying = None;
                     context.context_tokens = outcome.after_tokens;
-                    current_exchange(context)
+                    let exchange = current_exchange(context);
+                    exchange
                         .items
                         .push(ExchangeItem::Notice(format_compaction_notice(outcome)));
+                    exchange.mark_step_boundary();
+                }
+                TurnEventKind::Retrying {
+                    attempt,
+                    max_attempts,
+                    delay,
+                    ..
+                } => {
+                    let delay_secs = delay
+                        .as_secs()
+                        .saturating_add(u64::from(delay.subsec_millis() >= 500))
+                        .max(1);
+                    context.retrying = Some((*attempt, *max_attempts, delay_secs));
+                    current_exchange(context).rollback_step_output();
                 }
                 TurnEventKind::Exited(reason) => {
+                    context.retrying = None;
                     let exchange = current_exchange(context);
                     exchange.exit = Some(reason.clone());
                     exchange.worked = exchange.started_at.map(|start| start.elapsed());
@@ -150,6 +173,7 @@ impl Turns {
 
     #[action]
     fn stop_activity(context: &mut ViewState) {
+        context.retrying = None;
         context.motion.stop_activity();
         if context.status() == Some(Status::Stop) {
             context.clear_status();

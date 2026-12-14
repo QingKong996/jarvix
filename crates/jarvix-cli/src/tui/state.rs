@@ -85,6 +85,7 @@ pub(crate) struct ViewState {
     slash_selected: usize,
     slash_dismissed: bool,
     status: Option<(Status, Instant)>,
+    pub(super) retrying: Option<(u32, u32, u64)>,
     pub(super) submit_error: Option<String>,
     pub(super) context_tokens: u64,
     pub(super) context_window: Option<u64>,
@@ -120,6 +121,7 @@ impl Chat {
                 slash_selected: 0,
                 slash_dismissed: false,
                 status: None,
+                retrying: None,
                 submit_error: None,
                 context_tokens: 0,
                 context_window: None,
@@ -227,6 +229,7 @@ impl Chat {
         self.view.clear_overlays();
         if let Some(history) = history {
             self.turns = Turns.state_machine();
+            self.view.retrying = None;
             self.view.exchanges = exchanges_from_history(history);
             self.view.clear_attachments();
             self.view.transcript.clear_area();
@@ -339,6 +342,7 @@ impl Chat {
         self.model_label = default_model_label(&model);
         self.model = model;
         self.turns = Turns.state_machine();
+        self.view.retrying = None;
         self.view.clear_overlays();
         self.view.clear_attachments();
         self.view.exchanges = exchanges_from_history(history);
@@ -391,6 +395,13 @@ impl Chat {
         }
         if !self.is_running() {
             return None;
+        }
+        if let Some((attempt, max_attempts, delay_secs)) = self.view.retrying {
+            return Some(Activity::Retrying {
+                attempt,
+                max_attempts,
+                delay_secs,
+            });
         }
         let exchange = self.view.exchanges.last()?;
         match exchange.items.last() {

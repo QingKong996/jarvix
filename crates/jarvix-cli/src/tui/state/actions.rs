@@ -3,12 +3,17 @@ use jarvix_core::ReasoningEffort;
 use super::RewindMode;
 use crate::{config::ModelConfig, models::ProviderDraft, skills::SkillEntry};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Activity {
     Waiting,
     Thinking,
     RunningTool,
     Streaming,
+    Retrying {
+        attempt: u32,
+        max_attempts: u32,
+        delay_secs: u64,
+    },
     Compacting,
 }
 

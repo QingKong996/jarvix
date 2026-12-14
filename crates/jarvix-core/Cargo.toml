@@ -11,12 +11,11 @@ futures-util = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = "2"
-tokio = { workspace = true, features = ["macros", "rt", "sync"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tokio-util = "0.7"
 
 [dev-dependencies]
 proptest = { workspace = true }
-tokio = { workspace = true, features = ["time"] }
 
 [lints]
 workspace = true

@@ -4,6 +4,7 @@ mod history;
 mod images;
 mod markdown;
 mod models;
+mod retry;
 mod sessions;
 
 use std::time::Duration;

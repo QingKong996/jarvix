@@ -18,7 +18,11 @@ use jarvix_core::{
 use serde_json::json;
 
 use super::super::{
-    GenaiAdapter, MAX_PROVIDER_ERROR_CHARS, assistant_message, clean_error_snippet, model_error,
+    GenaiAdapter, assistant_message,
+    error::{
+        MAX_PROVIDER_ERROR_CHARS, clean_error_snippet, is_retryable_status, model_error,
+        parse_retry_after_ms, parse_retry_after_value, parse_should_retry,
+    },
     model_events, to_chat_message, to_token_usage,
 };
 use super::read_request_body;
@@ -60,7 +64,7 @@ async fn keeps_transport_frames_and_provider_error_details_in_the_adapter() {
             .collect()
             .await;
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].as_ref().unwrap_err().0, expected);
+        assert_eq!(events[0].as_ref().unwrap_err().message, expected);
     }
 
     assert_eq!(
@@ -68,7 +72,7 @@ async fn keeps_transport_frames_and_provider_error_details_in_the_adapter() {
             model_iden: ModelIden::new(AdapterKind::OpenAI, "fixture"),
             body: json!({"error": "raw response body"}),
         })
-        .0,
+        .message,
         "model request failed: raw response body"
     );
     assert_eq!(
@@ -76,7 +80,7 @@ async fn keeps_transport_frames_and_provider_error_details_in_the_adapter() {
             model_iden: ModelIden::new(AdapterKind::OpenAI, "fixture"),
             body: json!({"code": 123}),
         })
-        .0,
+        .message,
         "model provider returned an invalid response"
     );
     assert_eq!(
@@ -84,14 +88,14 @@ async fn keeps_transport_frames_and_provider_error_details_in_the_adapter() {
             model_iden: ModelIden::new(AdapterKind::OpenAI, "fixture"),
             serde_error: serde_json::from_str::<serde_json::Value>("{").unwrap_err(),
         })
-        .0,
+        .message,
         "model provider returned an invalid response"
     );
     assert_eq!(
         model_error(::genai::Error::RequiresApiKey {
             model_iden: ModelIden::new(AdapterKind::OpenAI, "gpt-4o"),
         })
-        .0,
+        .message,
         "could not resolve model provider configuration"
     );
     assert_eq!(
@@ -100,7 +104,7 @@ async fn keeps_transport_frames_and_provider_error_details_in_the_adapter() {
             cause: "connection reset".into(),
             error: "eof".into(),
         })
-        .0,
+        .message,
         "model connection was interrupted"
     );
 
@@ -116,7 +120,7 @@ async fn keeps_transport_frames_and_provider_error_details_in_the_adapter() {
             cause: boxed_http.to_string(),
             error: Box::new(boxed_http),
         })
-        .0,
+        .message,
         "model request failed with HTTP 400: invalid image payload"
     );
 
@@ -131,7 +135,7 @@ async fn keeps_transport_frames_and_provider_error_details_in_the_adapter() {
             cause: boxed_not_sse.to_string(),
             error: Box::new(boxed_not_sse),
         })
-        .0,
+        .message,
         "model request failed with HTTP 429: quota exceeded"
     );
 
@@ -144,7 +148,7 @@ async fn keeps_transport_frames_and_provider_error_details_in_the_adapter() {
                 headers: Box::default(),
             },
         })
-        .0,
+        .message,
         "model request failed with HTTP 502"
     );
     assert_eq!(
@@ -156,7 +160,7 @@ async fn keeps_transport_frames_and_provider_error_details_in_the_adapter() {
                 headers: Box::default(),
             },
         })
-        .0,
+        .message,
         "model request failed with HTTP 422: bad field"
     );
     assert_eq!(
@@ -166,7 +170,7 @@ async fn keeps_transport_frames_and_provider_error_details_in_the_adapter() {
             body: r#"{"message":"bad key"}"#.into(),
             headers: Box::default(),
         })
-        .0,
+        .message,
         "model request failed with HTTP 401: bad key"
     );
     assert_eq!(
@@ -176,7 +180,7 @@ async fn keeps_transport_frames_and_provider_error_details_in_the_adapter() {
             body: r#"{"message":"   "}"#.into(),
             headers: Box::default(),
         })
-        .0,
+        .message,
         "model request failed with HTTP 400"
     );
 
@@ -226,6 +230,199 @@ async fn keeps_transport_frames_and_provider_error_details_in_the_adapter() {
         TurnExitReason::Failed(
             "model request failed with HTTP 400: You have uploaded an invalid image.".into()
         )
+    );
+}
+
+#[tokio::test]
+async fn classifies_retryable_errors_and_honors_retry_after_and_should_retry_headers() {
+    use std::time::Duration;
+
+    use chrono::{TimeZone, Utc};
+    use jarvix_core::RetryPolicy;
+
+    for status in [408, 409, 429, 500, 502, 503, 504, 529] {
+        assert!(is_retryable_status(status), "status {status} should retry");
+    }
+    for status in [200, 400, 401, 403, 404, 413, 422] {
+        assert!(
+            !is_retryable_status(status),
+            "status {status} should not retry"
+        );
+    }
+
+    assert_eq!(parse_should_retry("true"), Some(true));
+    assert_eq!(parse_should_retry(" TRUE "), Some(true));
+    assert_eq!(parse_should_retry("false"), Some(false));
+    assert_eq!(parse_should_retry("maybe"), None);
+
+    assert_eq!(
+        parse_retry_after_ms("1500"),
+        Some(Duration::from_millis(1_500))
+    );
+    assert_eq!(parse_retry_after_ms("0"), None);
+    assert_eq!(parse_retry_after_ms("-5"), None);
+    assert_eq!(parse_retry_after_ms("NaN"), None);
+
+    let now = Utc.with_ymd_and_hms(2026, 12, 14, 12, 0, 0).unwrap();
+    assert_eq!(
+        parse_retry_after_value("3", now),
+        Some(Duration::from_secs(3))
+    );
+    assert_eq!(
+        parse_retry_after_value("1.5", now),
+        Some(Duration::from_millis(1_500))
+    );
+    assert_eq!(parse_retry_after_value("0", now), None);
+    assert_eq!(
+        parse_retry_after_value("Mon, 14 Dec 2026 12:00:10 GMT", now),
+        Some(Duration::from_secs(10))
+    );
+    assert_eq!(
+        parse_retry_after_value("Mon, 14 Dec 2026 11:59:50 GMT", now),
+        None
+    );
+    assert_eq!(parse_retry_after_value("not-a-date", now), None);
+
+    assert!(
+        model_error(::genai::Error::ChatResponse {
+            model_iden: ModelIden::new(AdapterKind::Anthropic, "claude"),
+            body: json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}),
+        })
+        .retryable
+    );
+    assert!(
+        !model_error(::genai::Error::ChatResponse {
+            model_iden: ModelIden::new(AdapterKind::Anthropic, "claude"),
+            body: json!({"type": "error", "error": {"type": "invalid_request_error", "message": "bad"}}),
+        })
+        .retryable
+    );
+    assert!(
+        model_error(::genai::Error::WebStream {
+            model_iden: ModelIden::new(AdapterKind::OpenAI, "gpt"),
+            cause: "reset".into(),
+            error: "eof".into(),
+        })
+        .retryable
+    );
+    assert!(
+        !model_error(::genai::Error::RequiresApiKey {
+            model_iden: ModelIden::new(AdapterKind::OpenAI, "gpt"),
+        })
+        .retryable
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = Endpoint::from_owned(format!("http://{}/", listener.local_addr().unwrap()));
+    let server = thread::spawn(move || {
+        for attempt in 0..3 {
+            let (mut socket, _) = listener.accept().unwrap();
+            let _ = read_request_body(&mut socket).unwrap();
+            match attempt {
+                0 => {
+                    let body = r#"{"error":{"message":"slow down"}}"#;
+                    write!(
+                        socket,
+                        "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After-Ms: 5\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                }
+                1 => {
+                    let body = r#"{"error":{"message":"overloaded"}}"#;
+                    write!(
+                        socket,
+                        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nRetry-After: 0.01\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                }
+                _ => {
+                    let sse = concat!(
+                        "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"recovered\"},\"finish_reason\":null}]}\n\n",
+                        "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: [DONE]\n\n"
+                    );
+                    write!(
+                        socket,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                        sse.len()
+                    )
+                    .unwrap();
+                }
+            }
+        }
+
+        let (mut socket, _) = listener.accept().unwrap();
+        let _ = read_request_body(&mut socket).unwrap();
+        let body = r#"{"error":{"message":"do not retry"}}"#;
+        write!(
+            socket,
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nX-Should-Retry: false\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    });
+
+    let router = ProviderRouter::new([ProviderRoute {
+        id: "mock-retry".into(),
+        protocol: ProviderProtocol::OpenAi,
+        base_url: Some(endpoint.base_url().to_owned()),
+        api_key: Some("k".into()),
+        api_key_env: None,
+        env_fallbacks: Vec::new(),
+        headers: Vec::new(),
+    }]);
+    let core =
+        Core::new(GenaiAdapter::with_router(router).unwrap()).with_retry_policy(RetryPolicy {
+            max_retries: 5,
+            base_delay: Duration::from_millis(50),
+            max_delay: Duration::from_millis(100),
+            max_retry_after: Duration::from_secs(1),
+            jitter_percent: 0,
+        });
+    let mut events = core.subscribe();
+    let t1 = core
+        .take_turn(TurnRequest::new("mock-retry::m", "hello"))
+        .unwrap();
+    let mut retry_delays = Vec::new();
+    let exit1 = loop {
+        let ev = events.recv().await.unwrap();
+        if ev.turn_id != t1 {
+            continue;
+        }
+        match ev.kind {
+            TurnEventKind::Retrying { delay, .. } => retry_delays.push(delay),
+            TurnEventKind::Exited(reason) => break reason,
+            _ => {}
+        }
+    };
+    assert_eq!(exit1, TurnExitReason::Completed);
+    assert_eq!(
+        retry_delays,
+        vec![Duration::from_millis(5), Duration::from_millis(10)]
+    );
+
+    let t2 = core
+        .take_turn(TurnRequest::new("mock-retry::m", "no retry"))
+        .unwrap();
+    let mut t2_retries = 0;
+    let exit2 = loop {
+        let ev = events.recv().await.unwrap();
+        if ev.turn_id != t2 {
+            continue;
+        }
+        match ev.kind {
+            TurnEventKind::Retrying { .. } => t2_retries += 1,
+            TurnEventKind::Exited(reason) => break reason,
+            _ => {}
+        }
+    };
+    server.join().unwrap();
+    assert_eq!(t2_retries, 0);
+    assert_eq!(
+        exit2,
+        TurnExitReason::Failed("model request failed with HTTP 503: do not retry".into())
     );
 }
 

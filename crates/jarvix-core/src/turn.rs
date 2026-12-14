@@ -1,6 +1,5 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
-use futures_util::StreamExt;
 use serde_json::Value;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
@@ -12,10 +11,10 @@ use crate::{
         split_between_turns, split_mid_turn,
     },
     model::{
-        AssistantMessage, ImageContent, Message, ModelAdapter, ModelEvent, ModelOptions,
-        ModelRequest, SystemMessage, TokenUsage, ToolCallContent, ToolResultMessage, UserContent,
-        UserMessage,
+        ImageContent, Message, ModelAdapter, ModelOptions, ModelRequest, SystemMessage, TokenUsage,
+        ToolCallContent, ToolResultMessage, UserContent, UserMessage,
     },
+    retry::{RetryPolicy, stream_step_with_retry},
     tool::{Tool, ToolContext, ToolDefinition, ToolExecution},
 };
 
@@ -98,6 +97,12 @@ pub enum TurnEventKind {
     },
     Usage(TokenUsage),
     Compacted(CompactionOutcome),
+    Retrying {
+        attempt: u32,
+        max_attempts: u32,
+        delay: Duration,
+        reason: String,
+    },
     Exited(TurnExitReason),
 }
 
@@ -111,6 +116,7 @@ pub(crate) struct TurnRun {
     pub(crate) model: String,
     pub(crate) options: ModelOptions,
     pub(crate) compaction: Option<CompactionConfig>,
+    pub(crate) retry_policy: RetryPolicy,
     pub(crate) known_tokens_before_turn: Option<u64>,
     pub(crate) system: Option<String>,
     pub(crate) history: Vec<Message>,
@@ -158,6 +164,7 @@ impl Turn {
             model,
             options,
             compaction,
+            retry_policy,
             known_tokens_before_turn,
             system,
             mut history,
@@ -313,6 +320,8 @@ impl Turn {
                                         &split.to_summarize,
                                         None,
                                         Some(thresholds.usable),
+                                        retry_policy,
+                                        Some(&self.cancellation),
                                     ) => res,
                                 };
                                 match summary {
@@ -397,6 +406,8 @@ impl Turn {
                                         &split.to_summarize,
                                         None,
                                         Some(thresholds.usable),
+                                        retry_policy,
+                                        Some(&self.cancellation),
                                     ) => res,
                                 };
                                 match summary {
@@ -497,11 +508,14 @@ impl Turn {
                 messages: request_messages,
                 tools: definitions.clone(),
             };
-            let (reason, assistant, step_usage) = tokio::select! {
-                biased;
-                _ = self.cancellation.cancelled() => (TurnExitReason::Cancelled, None, None),
-                outcome = self.consume_model_stream(adapter, request) => outcome,
-            };
+            let (reason, assistant, step_usage) = stream_step_with_retry(
+                adapter,
+                request,
+                retry_policy,
+                &self.cancellation,
+                |kind| self.emit(kind),
+            )
+            .await;
             if let Some(usage) = step_usage {
                 last_usage = Some(usage);
                 known_input_tokens = Some(usage.input_tokens.saturating_add(usage.output_tokens));
@@ -700,43 +714,6 @@ impl Turn {
             ),
             summary,
         ))
-    }
-
-    async fn consume_model_stream(
-        &self,
-        adapter: &dyn ModelAdapter,
-        request: ModelRequest,
-    ) -> (TurnExitReason, Option<AssistantMessage>, Option<TokenUsage>) {
-        let mut events = adapter.stream(request);
-        let mut usage = None;
-        while let Some(event) = events.next().await {
-            if self.cancellation.is_cancelled() {
-                return (TurnExitReason::Cancelled, None, usage);
-            }
-            match event {
-                Ok(ModelEvent::ThinkingDelta(delta)) if !delta.is_empty() => {
-                    self.emit(TurnEventKind::ThinkingDelta(delta));
-                }
-                Ok(ModelEvent::TextDelta(delta)) if !delta.is_empty() => {
-                    self.emit(TurnEventKind::TextDelta(delta));
-                }
-                Ok(ModelEvent::ThinkingDelta(_) | ModelEvent::TextDelta(_)) => {}
-                Ok(ModelEvent::Usage(reported)) => {
-                    usage = Some(reported);
-                    self.emit(TurnEventKind::Usage(reported));
-                }
-                Ok(ModelEvent::Completed(message)) => {
-                    return (TurnExitReason::Completed, Some(message), usage);
-                }
-                Err(error) => return (TurnExitReason::Failed(error.to_string()), None, usage),
-            }
-        }
-
-        (
-            TurnExitReason::Failed("model stream closed unexpectedly".into()),
-            None,
-            usage,
-        )
     }
 
     fn emit(&self, kind: TurnEventKind) {
