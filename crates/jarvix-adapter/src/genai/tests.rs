@@ -1,3 +1,4 @@
+mod cache;
 mod edge_cases;
 mod images;
 
@@ -613,6 +614,7 @@ async fn routes_custom_provider_with_reasoning_effort_max_tokens_and_headers() {
                 reasoning_effort: Some(ReasoningEffort::High),
                 max_output_tokens: Some(2048),
                 supports_images: false,
+                prompt_cache_key: None,
             }),
         )
         .unwrap();

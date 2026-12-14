@@ -1,10 +1,10 @@
 use ::genai::{
-    self, ModelIden,
+    self, ModelIden, ServiceTarget,
     adapter::AdapterKind,
     chat::{
-        ChatMessage, ChatOptions, ChatRequest, ChatRole, ChatStreamEvent, ContentPart,
-        MessageContent, ReasoningEffort as GenaiReasoningEffort, StopReason, StreamEnd, Tool,
-        ToolCall, ToolResponse, Usage,
+        CacheControl, ChatMessage, ChatOptions, ChatRequest, ChatRole, ChatStreamEvent,
+        ContentPart, MessageContent, MessageOptions, ReasoningEffort as GenaiReasoningEffort,
+        StopReason, StreamEnd, Tool, ToolCall, ToolResponse, Usage,
     },
 };
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
@@ -60,17 +60,42 @@ impl ModelAdapter for GenaiAdapter {
                 .resolve_target(&self.client, request.model.trim())
                 .await
                 .map_err(model_error)?;
-            let messages = build_chat_messages(
+            let cache_key = request
+                .options
+                .prompt_cache_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|key| !key.is_empty());
+            let anthropic_cache =
+                cache_key.is_some() && supports_anthropic_prompt_cache(&target.model);
+            let mut messages = build_chat_messages(
                 request.messages,
                 &target.model,
                 request.options.supports_images,
             );
-            let mut chat = ChatRequest::from_messages(messages);
-            if let Some(system) = request.system {
-                chat = chat.with_system(system);
+            if anthropic_cache {
+                apply_anthropic_cache_breakpoints(&mut messages);
             }
-            if !request.tools.is_empty() {
-                chat = chat.with_tools(request.tools.into_iter().map(to_genai_tool));
+            let mut tools: Vec<Tool> = request.tools.into_iter().map(to_genai_tool).collect();
+            let mut chat = if anthropic_cache {
+                if let Some(system) = request.system.filter(|text| !text.trim().is_empty()) {
+                    messages.insert(
+                        0,
+                        ChatMessage::system(system).with_options(CacheControl::Ephemeral),
+                    );
+                } else if let Some(last_tool) = tools.last_mut() {
+                    last_tool.cache_control = Some(CacheControl::Ephemeral);
+                }
+                ChatRequest::from_messages(messages)
+            } else {
+                let mut chat = ChatRequest::from_messages(messages);
+                if let Some(system) = request.system {
+                    chat = chat.with_system(system);
+                }
+                chat
+            };
+            if !tools.is_empty() {
+                chat = chat.with_tools(tools);
             }
             let mut options = ChatOptions::default()
                 .with_capture_usage(true)
@@ -82,6 +107,11 @@ impl ModelAdapter for GenaiAdapter {
             }
             if let Some(max_tokens) = request.options.max_output_tokens {
                 options = options.with_max_tokens(max_tokens);
+            }
+            if let Some(key) = cache_key
+                && supports_openai_prompt_cache_key(&target)
+            {
+                options = options.with_prompt_cache_key(key);
             }
             if !extra_headers.is_empty() {
                 options = options.with_extra_headers(extra_headers);
@@ -206,6 +236,56 @@ fn supports_inline_system(model: &ModelIden) -> bool {
         | AdapterKind::Llmtr
         | AdapterKind::Morse
         | AdapterKind::Custom(_) => true,
+    }
+}
+
+fn supports_anthropic_prompt_cache(model: &ModelIden) -> bool {
+    match model.adapter_kind {
+        AdapterKind::Anthropic | AdapterKind::MiniMax => true,
+        AdapterKind::Baidu => model.model_name.namespace_is("baidu-coding-anthropic"),
+        AdapterKind::OpenCodeGo => model
+            .model_name
+            .namespace_and_name()
+            .1
+            .to_ascii_lowercase()
+            .starts_with("minimax-"),
+        _ => false,
+    }
+}
+
+fn supports_openai_prompt_cache_key(target: &ServiceTarget) -> bool {
+    match target.model.adapter_kind {
+        AdapterKind::OpenAIResp => true,
+        AdapterKind::OpenAI => is_openai_official_endpoint(target.endpoint.base_url()),
+        _ => false,
+    }
+}
+
+fn is_openai_official_endpoint(base_url: &str) -> bool {
+    base_url
+        .strip_prefix("https://api.openai.com")
+        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('/'))
+}
+
+fn apply_anthropic_cache_breakpoints(messages: &mut [ChatMessage]) {
+    let mut marked = 0_usize;
+    let mut armed = true;
+    for msg in messages.iter_mut().rev() {
+        match msg.role {
+            ChatRole::User | ChatRole::Tool if armed => {
+                msg.options =
+                    Some(MessageOptions::default().with_cache_control(CacheControl::Ephemeral));
+                marked += 1;
+                armed = false;
+                if marked == 2 {
+                    break;
+                }
+            }
+            ChatRole::Assistant => {
+                armed = true;
+            }
+            _ => {}
+        }
     }
 }
 

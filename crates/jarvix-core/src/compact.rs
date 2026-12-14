@@ -595,6 +595,7 @@ pub(crate) async fn generate_summary(
                 }),
         ),
         supports_images: false,
+        prompt_cache_key: None,
     };
     let instruction_msg = Message::User(UserMessage::text(instruction));
     if let Some(limit) = max_input_tokens {

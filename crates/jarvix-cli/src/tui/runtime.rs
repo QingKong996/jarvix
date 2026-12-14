@@ -6,7 +6,8 @@ use std::{
 };
 
 use jarvix_core::{
-    CompactError, CompactRequest, CompactionOutcome, Core, Message, ReasoningEffort, TurnEventKind,
+    CompactError, CompactRequest, CompactionOutcome, Core, Message, ModelOptions, ReasoningEffort,
+    TurnEventKind,
 };
 use tokio::sync::oneshot;
 use tracing::warn;
@@ -158,6 +159,16 @@ impl SessionRuntime {
         );
     }
 
+    pub(crate) fn session_model_options(
+        &self,
+        spec: &str,
+        effort: Option<ReasoningEffort>,
+    ) -> ModelOptions {
+        let mut options = self.models.model_options(spec, effort);
+        options.prompt_cache_key = Some(self.session.id().to_owned());
+        options
+    }
+
     pub(crate) fn sync(&mut self, core: &Core) {
         if let Err(error) = self.session.sync(&core.history()) {
             warn!("failed to save session: {error}");
@@ -279,7 +290,6 @@ impl SessionRuntime {
             Ok((loaded, history)) => match core.replace_history(history.clone()) {
                 Ok(()) => {
                     let model = loaded.model().to_owned();
-                    let options = self.models.model_options(&model, chat.active_effort());
                     self.agents = AgentsTracker::from_history(
                         self.cwd.clone(),
                         self.agents.dirs().clone(),
@@ -291,6 +301,7 @@ impl SessionRuntime {
                         &history,
                     );
                     self.session = loaded;
+                    let options = self.session_model_options(&model, chat.active_effort());
                     self.active_turn_seq = None;
                     rewind::sync_last_tree_hash(&self.session, &self.checkpoints, true);
                     let label = self.models.model_display_name(&model);
@@ -359,7 +370,7 @@ impl SessionRuntime {
             chat.show_error(error);
             return;
         }
-        let options = self.models.model_options(spec, effort);
+        let options = self.session_model_options(spec, effort);
         chat.set_model_config(spec.to_owned(), options);
         chat.set_model_label(self.models.model_display_name(spec));
         chat.set_compaction_config(self.models.compaction_config(spec));
@@ -472,7 +483,7 @@ impl SessionRuntime {
                 let spec = format!("{provider_id}::{model_id}");
                 let old_spec = original_model_id.map(|old| format!("{provider_id}::{old}"));
                 if chat.active_model() == spec || old_spec.as_deref() == Some(chat.active_model()) {
-                    let options = self.models.model_options(&spec, chat.active_effort());
+                    let options = self.session_model_options(&spec, chat.active_effort());
                     let label = self.models.model_display_name(&spec);
                     let compaction = self.models.compaction_config(&spec);
                     chat.set_model_config(spec, options);
@@ -573,6 +584,9 @@ impl SessionRuntime {
         self.agents = AgentsTracker::new(self.cwd.clone(), self.agents.dirs().clone());
         self.skills = SkillsTracker::new(self.cwd.clone(), self.skills.dirs().clone());
         chat.reset_to_empty_session();
+        chat.set_model_options(
+            self.session_model_options(chat.active_model(), chat.active_effort()),
+        );
         self.sync_chat_skills(chat);
     }
 }
