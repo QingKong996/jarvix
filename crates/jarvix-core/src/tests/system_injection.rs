@@ -63,7 +63,7 @@ async fn injects_system_between_turns_and_preserves_it_across_failed_turns() {
                 content: vec![AssistantContent::Text(TextContent { text: "ok".into() })],
             })),
         ],
-        vec![Err(ModelError("transient".into()))],
+        vec![Err(ModelError::permanent("transient"))],
         vec![
             Ok(ModelEvent::TextDelta("recovered".into())),
             Ok(ModelEvent::Completed(AssistantMessage {

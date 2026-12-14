@@ -1,5 +1,6 @@
 mod compact;
 mod model;
+mod retry;
 mod tool;
 mod turn;
 
@@ -19,6 +20,10 @@ pub use model::{
     ModelEvent, ModelOptions, ModelRequest, ModelStream, ReasoningEffort, SystemMessage,
     TextContent, ThinkingContent, TokenUsage, ToolCallContent, ToolResultContent,
     ToolResultMessage, UserContent, UserMessage,
+};
+pub use retry::{
+    DEFAULT_BASE_DELAY, DEFAULT_MAX_DELAY, DEFAULT_MAX_RETRIES, DEFAULT_MAX_RETRY_AFTER,
+    RetryPolicy,
 };
 pub use tool::{Tool, ToolContext, ToolDefinition, ToolExecution};
 pub use turn::{TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest};
@@ -66,6 +71,7 @@ pub struct Core {
     system: Option<String>,
     tools: Arc<Vec<Arc<dyn Tool>>>,
     step_hook: Option<StepSnapshotHook>,
+    retry_policy: RetryPolicy,
     events: broadcast::Sender<TurnEvent>,
     state: Arc<Mutex<CoreState>>,
 }
@@ -123,6 +129,7 @@ impl Core {
             system: None,
             tools: Arc::new(Vec::new()),
             step_hook: None,
+            retry_policy: RetryPolicy::default(),
             events,
             state: Arc::default(),
         }
@@ -154,6 +161,11 @@ impl Core {
         hook: impl Fn() -> Option<String> + Send + Sync + 'static,
     ) -> Self {
         self.step_hook = Some(Arc::new(hook));
+        self
+    }
+
+    pub fn with_retry_policy(mut self, retry_policy: RetryPolicy) -> Self {
+        self.retry_policy = retry_policy;
         self
     }
 
@@ -210,6 +222,7 @@ impl Core {
             request,
             snapshot,
             before_tokens,
+            self.retry_policy,
         )
         .await
     }
@@ -224,6 +237,7 @@ impl Core {
         let adapter = Arc::clone(&self.adapter);
         let system = self.system.clone();
         let state = Arc::clone(&self.state);
+        let retry_policy = self.retry_policy;
         let (tx, rx) = tokio::sync::oneshot::channel();
         runtime.spawn(async move {
             let _guard = CompactGuard {
@@ -236,6 +250,7 @@ impl Core {
                 request,
                 snapshot,
                 before_tokens,
+                retry_policy,
             )
             .await;
             let _ = tx.send(result);
@@ -347,6 +362,7 @@ impl Core {
             model: request.model,
             options: request.options,
             compaction: request.compaction,
+            retry_policy: self.retry_policy,
             known_tokens_before_turn,
             system: self.system.clone(),
             history: state.history.clone(),
@@ -518,6 +534,7 @@ async fn run_compact_inner(
     request: CompactRequest,
     snapshot: Vec<Message>,
     before_tokens: u64,
+    retry_policy: RetryPolicy,
 ) -> Result<CompactionOutcome, CompactError> {
     let model = request.model.trim();
     let tail_budget = request.config.manual_tail_budget();
@@ -539,6 +556,8 @@ async fn run_compact_inner(
         &split.to_summarize,
         request.focus.as_deref(),
         request.config.thresholds().map(|t| t.usable),
+        retry_policy,
+        None,
     )
     .await
     .map_err(CompactError::Model)?;

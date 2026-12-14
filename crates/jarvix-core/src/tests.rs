@@ -1,5 +1,6 @@
 mod history;
 mod images;
+mod retry;
 mod system_injection;
 
 use futures_util::future::BoxFuture;
@@ -21,7 +22,7 @@ impl ModelAdapter for InterruptedAdapter {
         Box::pin(futures_util::stream::iter([
             Ok(ModelEvent::ThinkingDelta(request.model)),
             Ok(ModelEvent::TextDelta(prompt.clone())),
-            Err(ModelError("stream interrupted".into())),
+            Err(ModelError::permanent("stream interrupted")),
         ]))
     }
 }
@@ -243,7 +244,7 @@ impl ModelAdapter for ToolLoopAdapter {
                     }),
                 ],
             }))],
-            2 if self.fail_second_step => vec![Err(ModelError("transient error".into()))],
+            2 if self.fail_second_step => vec![Err(ModelError::permanent("transient error"))],
             _ => vec![
                 Ok(ModelEvent::TextDelta("done".into())),
                 Ok(ModelEvent::Completed(AssistantMessage {
@@ -698,7 +699,7 @@ proptest! {
                         })),
                     ],
                     Some(TurnOutcomeScript::ImmediateFailure) => {
-                        vec![Err(ModelError("boom".into()))]
+                        vec![Err(ModelError::permanent("boom"))]
                     }
                     Some(TurnOutcomeScript::ImmediateCancel) => {
                         let notify = Arc::clone(&self.cancel_ready);

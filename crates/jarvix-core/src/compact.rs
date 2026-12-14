@@ -5,15 +5,17 @@ mod tests;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
 
 use self::messages::{extract_assistant_text, sanitize_for_summarizer, strip_thinking};
 use crate::{
     TURN_CANCELLED_NOTICE,
     model::{
-        AssistantContent, AssistantMessage, ImageContent, Message, ModelAdapter, ModelEvent,
-        ModelOptions, ModelRequest, SystemMessage, TextContent, ToolResultContent, UserContent,
-        UserMessage,
+        AssistantContent, AssistantMessage, ImageContent, Message, ModelAdapter, ModelError,
+        ModelEvent, ModelOptions, ModelRequest, SystemMessage, TextContent, ToolResultContent,
+        UserContent, UserMessage,
     },
+    retry::{RetryPolicy, sleep_with_cancel},
 };
 
 pub const COMPACTION_SUMMARY_PREFIX: &str = "<compaction_summary>\n";
@@ -572,6 +574,7 @@ fn group_step_units(slice: &[&Message], estimate: &dyn Fn(&Message) -> u64) -> V
     units
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn generate_summary(
     adapter: &dyn ModelAdapter,
     model: &str,
@@ -579,6 +582,8 @@ pub(crate) async fn generate_summary(
     messages: &[Message],
     focus: Option<&str>,
     max_input_tokens: Option<u64>,
+    retry_policy: RetryPolicy,
+    cancel: Option<&CancellationToken>,
 ) -> Result<String, String> {
     let mut input = sanitize_for_summarizer(messages);
     let mut instruction =
@@ -623,30 +628,48 @@ pub(crate) async fn generate_summary(
         tools: Vec::new(),
     };
 
-    let mut stream = adapter.stream(request);
-    let mut completed: Option<AssistantMessage> = None;
-    let mut streamed = String::new();
-    while let Some(event) = stream.next().await {
-        match event {
-            Ok(ModelEvent::TextDelta(delta)) => streamed.push_str(&delta),
-            Ok(ModelEvent::Completed(message)) => {
-                completed = Some(message);
-                break;
+    let mut attempt = 0_u32;
+    loop {
+        let mut stream = adapter.stream(request.clone());
+        let mut completed: Option<AssistantMessage> = None;
+        let mut streamed = String::new();
+        let mut stream_err: Option<ModelError> = None;
+        while let Some(event) = stream.next().await {
+            match event {
+                Ok(ModelEvent::TextDelta(delta)) => streamed.push_str(&delta),
+                Ok(ModelEvent::Completed(message)) => {
+                    completed = Some(message);
+                    break;
+                }
+                Ok(ModelEvent::ThinkingDelta(_) | ModelEvent::Usage(_)) => {}
+                Err(error) => {
+                    stream_err = Some(error);
+                    break;
+                }
             }
-            Ok(ModelEvent::ThinkingDelta(_) | ModelEvent::Usage(_)) => {}
-            Err(error) => return Err(error.to_string()),
         }
-    }
+        if let Some(error) = stream_err {
+            if !error.retryable || attempt >= retry_policy.max_retries {
+                return Err(error.message);
+            }
+            attempt += 1;
+            let delay = retry_policy.delay_for(attempt, error.retry_after);
+            if !sleep_with_cancel(delay, cancel).await {
+                return Err("compaction cancelled".into());
+            }
+            continue;
+        }
 
-    let text = completed
-        .as_ref()
-        .map(extract_assistant_text)
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| streamed.trim().to_owned());
-    if text.is_empty() {
-        return Err("compaction summary returned empty text".into());
+        let text = completed
+            .as_ref()
+            .map(extract_assistant_text)
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| streamed.trim().to_owned());
+        if text.is_empty() {
+            return Err("compaction summary returned empty text".into());
+        }
+        return Ok(text);
     }
-    Ok(text)
 }
 
 fn distill_completed_turn(slice: &[Message]) -> Vec<Message> {

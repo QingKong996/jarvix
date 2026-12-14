@@ -14,6 +14,7 @@ pub(crate) struct Exchange {
     pub(crate) prompt: String,
     pub(crate) image_count: usize,
     pub(crate) items: Vec<ExchangeItem>,
+    pub(crate) step_items_mark: usize,
     pub(crate) exit: Option<TurnExitReason>,
     pub(crate) skipped_output: bool,
     pub(crate) started_at: Option<Instant>,
@@ -212,6 +213,14 @@ impl Exchange {
         } else {
             self.items.push(ExchangeItem::Reply(delta.to_owned()));
         }
+    }
+
+    pub(crate) fn mark_step_boundary(&mut self) {
+        self.step_items_mark = self.items.len();
+    }
+
+    pub(crate) fn rollback_step_output(&mut self) {
+        self.items.truncate(self.step_items_mark);
     }
 
     pub(crate) fn tool_card_mut(&mut self, call_id: &str) -> Option<&mut ToolCard> {

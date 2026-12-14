@@ -343,6 +343,18 @@ async fn run_prompt_with_io(
                     answer.finish_line()?;
                     answer.write(&format!("[{summary}]\n"))?;
                 }
+                TurnEventKind::Retrying {
+                    attempt,
+                    max_attempts,
+                    delay,
+                    reason,
+                } => {
+                    let secs = delay
+                        .as_secs()
+                        .saturating_add(u64::from(delay.subsec_millis() >= 500))
+                        .max(1);
+                    warn!("retrying ({attempt}/{max_attempts}) in {secs}s: {reason}");
+                }
                 TurnEventKind::Exited(reason) => break reason,
                 TurnEventKind::Started
                 | TurnEventKind::StepCompleted { .. }

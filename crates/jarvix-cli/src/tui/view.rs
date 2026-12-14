@@ -4,7 +4,7 @@ mod provider;
 mod rewind;
 mod sessions;
 
-use std::time::Duration;
+use std::{borrow::Cow, time::Duration};
 
 use jarvix_core::ReasoningEffort;
 use ratatui::{
@@ -561,12 +561,17 @@ fn render_status(
         (Some(Line::styled(message, theme::notice())), false)
     } else {
         let line = activity.map(|activity| {
-            let label = match activity {
-                Activity::Waiting => "· Waiting…",
-                Activity::Thinking => "· Thinking…",
-                Activity::RunningTool => "· Running…",
-                Activity::Streaming => "· Generating…",
-                Activity::Compacting => "· Compacting…",
+            let label: Cow<'static, str> = match activity {
+                Activity::Waiting => "· Waiting…".into(),
+                Activity::Thinking => "· Thinking…".into(),
+                Activity::RunningTool => "· Running…".into(),
+                Activity::Streaming => "· Generating…".into(),
+                Activity::Retrying {
+                    attempt,
+                    max_attempts,
+                    delay_secs,
+                } => format!("· Retrying ({attempt}/{max_attempts}) in {delay_secs}s…").into(),
+                Activity::Compacting => "· Compacting…".into(),
             };
             Line::styled(label, theme::muted())
         });
