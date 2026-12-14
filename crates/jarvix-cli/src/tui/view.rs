@@ -556,6 +556,7 @@ fn render_status(
             Status::Stop => "Press Esc again to stop",
             Status::Copied => "Copied to clipboard",
             Status::CopyFailed => "Could not copy to clipboard",
+            Status::NoClipboardImage => "No image in clipboard",
         };
         (Some(Line::styled(message, theme::notice())), false)
     } else {

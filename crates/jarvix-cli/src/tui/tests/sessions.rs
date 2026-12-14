@@ -459,7 +459,7 @@ fn dollar_completion_tags_user_invocable_skills_and_replaces_inline() {
     chat.view.paste("use $td");
     let mid_screen = render_text(&mut chat, 96, 20);
     assert!(mid_screen.contains("▸ $tdd"), "screen:\n{mid_screen}");
-    assert!(chat.pending_submit_prompt(KeyCode::Enter.into()).is_none());
+    assert!(chat.pending_submit(KeyCode::Enter.into()).is_none());
     chat.handle_key(KeyCode::Enter.into(), &core);
     let after_first = render_text(&mut chat, 96, 20);
     assert!(after_first.contains("use $tdd "), "screen:\n{after_first}");
@@ -469,8 +469,11 @@ fn dollar_completion_tags_user_invocable_skills_and_replaces_inline() {
     chat.handle_key(KeyCode::Tab.into(), &core);
     chat.view.paste("prod");
     assert_eq!(
-        chat.pending_submit_prompt(KeyCode::Enter.into()).as_deref(),
-        Some("use $tdd and $deploy prod")
+        chat.pending_submit(KeyCode::Enter.into()),
+        Some((
+            "use $tdd and $deploy prod".into(),
+            Some("use $tdd and $deploy prod".into()),
+        ))
     );
 }
 
@@ -599,23 +602,23 @@ fn rewind_picker_navigates_unified_modes_and_handles_chat_only_and_empty() {
     // Escape closes checkpoint list; overlays gate normal submit & completion independently.
     chat.view.paste("plain prompt");
     chat.open_sessions(Vec::new(), "none".into());
-    assert!(chat.pending_submit_prompt(KeyCode::Enter.into()).is_none());
+    assert!(chat.pending_submit(KeyCode::Enter.into()).is_none());
     chat.open_provider(crate::models::ModelsSnapshot {
         models: Vec::new(),
         providers: Vec::new(),
         catalog_stale: false,
     });
-    assert!(chat.pending_submit_prompt(KeyCode::Enter.into()).is_none());
+    assert!(chat.pending_submit(KeyCode::Enter.into()).is_none());
     chat.open_rewind(Vec::new());
     let stacked = render_text(&mut chat, 80, 14);
     assert!(stacked.contains("No checkpoints"), "screen:\n{stacked}");
     assert!(!stacked.contains("No sessions"), "screen:\n{stacked}");
-    assert!(chat.pending_submit_prompt(KeyCode::Enter.into()).is_none());
+    assert!(chat.pending_submit(KeyCode::Enter.into()).is_none());
     chat.handle_key(KeyCode::Escape.into(), &core);
     assert!(!render_text(&mut chat, 80, 14).contains("No checkpoints"));
     assert_eq!(
-        chat.pending_submit_prompt(KeyCode::Enter.into()).as_deref(),
-        Some("plain prompt")
+        chat.pending_submit(KeyCode::Enter.into()),
+        Some(("plain prompt".into(), Some("plain prompt".into())))
     );
 
     chat.view.paste("\n");
@@ -676,7 +679,9 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
     let mut chat = Chat::new("test-model".into());
 
     // Turn 1 starts at v1.
-    runtime.prepare_turn(&core, "rewrite app to v2").unwrap();
+    runtime
+        .prepare_turn(&core, "rewrite app to v2", Some("rewrite app to v2"))
+        .unwrap();
     let turn1_id = runtime.session.checkpoints()[0].id.clone();
 
     // Simulate Step 1 modifying app.txt -> v2 and committing Step 1 messages.
@@ -774,8 +779,8 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
         Some(Message::System(sys)) if sys.text.contains("Conversation history was rewound")
     ));
     assert_eq!(
-        chat.pending_submit_prompt(KeyCode::Enter.into()).as_deref(),
-        Some("rewrite app to v2")
+        chat.pending_submit(KeyCode::Enter.into()),
+        Some(("rewrite app to v2".into(), Some("rewrite app to v2".into()),))
     );
 
     // 3. ChatAndCode to step1 then turn1: verifies tracker/token refresh and Turn-only prompt prefill.
@@ -801,8 +806,8 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
     );
     runtime.apply_rewind(&mut chat, &core, &turn1_id, RewindMode::ChatAndCode);
     assert_eq!(
-        chat.pending_submit_prompt(KeyCode::Enter.into()).as_deref(),
-        Some("rewrite app to v2")
+        chat.pending_submit(KeyCode::Enter.into()),
+        Some(("rewrite app to v2".into(), Some("rewrite app to v2".into()),))
     );
 
     // Reopening session in a fresh runtime restores last_tree_hash for immediate step dedup.
@@ -856,7 +861,11 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
     assert!(render_text(&mut chat, 80, 14).contains("checkpoint not found: missing-cp"));
 
     runtime
-        .prepare_turn(&core, "  cancelled   turn\nline ")
+        .prepare_turn(
+            &core,
+            "  cancelled   turn\nline ",
+            Some("  cancelled   turn\nline "),
+        )
         .unwrap();
     assert_eq!(
         runtime.session.checkpoints().last().unwrap().label,

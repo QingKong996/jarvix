@@ -62,7 +62,12 @@ impl SessionRuntime {
         }
     }
 
-    pub(crate) fn prepare_turn(&mut self, core: &Core, prompt: &str) -> Result<(), String> {
+    pub(crate) fn prepare_turn(
+        &mut self,
+        core: &Core,
+        prompt: &str,
+        prefill: Option<&str>,
+    ) -> Result<(), String> {
         self.agents.sync_changes(core);
         self.skills.sync_changes(core);
         self.skills.inject_prompt_invocations(core, prompt)?;
@@ -72,7 +77,7 @@ impl SessionRuntime {
                 .checkpoints
                 .lock()
                 .expect("checkpoint manager lock poisoned");
-            rewind::capture_turn_checkpoint(&mut self.session, &mut guard, core, prompt)
+            rewind::capture_turn_checkpoint(&mut self.session, &mut guard, core, prompt, prefill)
         };
         self.active_turn_seq = Some(turn_seq);
         Ok(())

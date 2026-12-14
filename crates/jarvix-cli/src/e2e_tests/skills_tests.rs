@@ -125,8 +125,10 @@ async fn e2e_tui_skills_discovery_lazy_load_and_batched_toggle_injection() {
 
     chat.view.paste("edit sub note");
     let enter = KeyCode::Enter.into();
-    let prompt = chat.pending_submit_prompt(enter).unwrap();
-    runtime.prepare_turn(&core, &prompt).unwrap();
+    let (prompt, prefill) = chat.pending_submit(enter).unwrap();
+    runtime
+        .prepare_turn(&core, &prompt, prefill.as_deref())
+        .unwrap();
     chat.handle_key(enter, &core);
     loop {
         let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
@@ -212,9 +214,15 @@ async fn e2e_tui_skills_discovery_lazy_load_and_batched_toggle_injection() {
     chat.view.paste("with $sub");
     chat.handle_key(KeyCode::Char(' ').into(), &core);
     chat.view.paste("prod");
-    let submit_prompt = chat.pending_submit_prompt(enter).unwrap();
+    let (submit_prompt, submit_prefill) = chat.pending_submit(enter).unwrap();
     assert_eq!(submit_prompt, "run $deploy with $sub-skill prod");
-    runtime.prepare_turn(&core, &submit_prompt).unwrap();
+    assert_eq!(
+        submit_prefill.as_deref(),
+        Some("run $deploy with $sub-skill prod")
+    );
+    runtime
+        .prepare_turn(&core, &submit_prompt, submit_prefill.as_deref())
+        .unwrap();
     chat.handle_key(enter, &core);
     loop {
         let event = tokio::time::timeout(Duration::from_secs(10), events.recv())

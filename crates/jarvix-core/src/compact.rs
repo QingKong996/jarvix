@@ -1,3 +1,4 @@
+mod messages;
 #[cfg(test)]
 mod tests;
 
@@ -5,12 +6,13 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use self::messages::{extract_assistant_text, sanitize_for_summarizer, strip_thinking};
 use crate::{
     TURN_CANCELLED_NOTICE,
     model::{
         AssistantContent, AssistantMessage, ImageContent, Message, ModelAdapter, ModelEvent,
-        ModelOptions, ModelRequest, SystemMessage, TextContent, ToolResultContent,
-        ToolResultMessage, UserMessage,
+        ModelOptions, ModelRequest, SystemMessage, TextContent, ToolResultContent, UserContent,
+        UserMessage,
     },
 };
 
@@ -28,7 +30,6 @@ const MAX_TAIL_BUDGET: u64 = 20_000;
 const MAX_DIRECTION_BUDGET: u64 = 6_000;
 const PRUNE_KEEP_RECENT_TOOL_RESULTS: usize = 4;
 const PRUNE_MIN_TOOL_RESULT_CHARS: usize = 1_000;
-const SUMMARIZER_MAX_TOOL_RESULT_CHARS: usize = 24_000;
 const SUMMARY_MAX_OUTPUT_TOKENS: u32 = 4_096;
 
 const SUMMARY_SYSTEM_PROMPT: &str = "You are compacting a coding-assistant conversation so work can continue seamlessly in a shorter context window. Write a concise, factual handoff summary in plain text or short bullets covering: the user's goal and constraints, work completed so far, key files/symbols/decisions and current workspace state, and remaining issues or next steps. Do not call tools, do not invent facts, and do not add boilerplate headings for empty topics.";
@@ -168,7 +169,8 @@ pub fn estimate_message_tokens_with_image(
             .content
             .iter()
             .map(|part| match part {
-                crate::model::UserContent::Text(TextContent { text }) => estimate_text_tokens(text),
+                UserContent::Text(TextContent { text }) => estimate_text_tokens(text),
+                UserContent::Image(image) => image_cost(image),
             })
             .sum(),
         Message::Assistant(assistant) => assistant
@@ -728,71 +730,4 @@ fn collect_tool_steps(messages: &[Message]) -> Vec<Vec<Message>> {
         steps.push(step);
     }
     steps
-}
-
-fn sanitize_for_summarizer(messages: &[Message]) -> Vec<Message> {
-    let mut out = Vec::with_capacity(messages.len());
-    for message in messages {
-        match message {
-            Message::Assistant(assistant) => {
-                let stripped = strip_thinking(assistant);
-                if !stripped.content.is_empty() {
-                    out.push(Message::Assistant(stripped));
-                }
-            }
-            Message::ToolResult(result) => {
-                out.push(Message::ToolResult(truncate_tool_result_for_summary(
-                    result,
-                )));
-            }
-            Message::User(_) | Message::System(_) => out.push(message.clone()),
-        }
-    }
-    out
-}
-
-fn strip_thinking(assistant: &AssistantMessage) -> AssistantMessage {
-    let content = assistant
-        .content
-        .iter()
-        .filter(|part| !matches!(part, AssistantContent::Thinking(_)))
-        .cloned()
-        .collect();
-    AssistantMessage { content }
-}
-
-fn truncate_tool_result_for_summary(result: &ToolResultMessage) -> ToolResultMessage {
-    let body = result.text_body();
-    let chars: Vec<char> = body.chars().collect();
-    if chars.len() <= SUMMARIZER_MAX_TOOL_RESULT_CHARS {
-        return ToolResultMessage::text(
-            result.call_id.clone(),
-            result.tool_name.clone(),
-            body,
-            result.is_error,
-        );
-    }
-    let keep = SUMMARIZER_MAX_TOOL_RESULT_CHARS / 2;
-    let omitted = chars.len() - keep * 2;
-    let head: String = chars[..keep].iter().collect();
-    let tail: String = chars[chars.len() - keep..].iter().collect();
-    ToolResultMessage::text(
-        result.call_id.clone(),
-        result.tool_name.clone(),
-        format!("{head}\n… [{omitted} chars omitted] …\n{tail}"),
-        result.is_error,
-    )
-}
-
-fn extract_assistant_text(assistant: &AssistantMessage) -> String {
-    let mut parts = Vec::new();
-    for content in &assistant.content {
-        if let AssistantContent::Text(TextContent { text }) = content {
-            let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                parts.push(trimmed);
-            }
-        }
-    }
-    parts.join("\n")
 }

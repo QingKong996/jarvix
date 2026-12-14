@@ -13,7 +13,7 @@ path = "src/main.rs"
 [dependencies]
 anstream = "1"
 anstyle = "1"
-arboard = { version = "3.7", default-features = false }
+arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }

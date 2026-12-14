@@ -17,6 +17,7 @@ use std::{
     error::Error,
     future::Future,
     io::{self, IsTerminal, Write},
+    path::PathBuf,
     process::ExitCode,
     sync::{Arc, Mutex},
 };
@@ -25,7 +26,9 @@ use anstyle::{AnsiColor, Style};
 use chrono::Utc;
 use clap::{Parser, Subcommand};
 use jarvix_adapter::GenaiAdapter;
-use jarvix_core::{Core, ReasoningEffort, TurnEventKind, TurnExitReason, TurnRequest};
+use jarvix_core::{
+    Core, ImageContent, ReasoningEffort, TurnEventKind, TurnExitReason, TurnRequest,
+};
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 use tracing::{error, warn};
@@ -41,7 +44,7 @@ use crate::{
     shell::{EXEC_COMMAND_TOOL, ShellRuntime, WRITE_STDIN_TOOL},
     skills::{SkillsDirs, SkillsTracker},
     tui::SessionRuntime,
-    view_image::{VIEW_IMAGE_TOOL, ViewImageTool},
+    view_image::{VIEW_IMAGE_TOOL, ViewImageTool, load_image_from_path},
 };
 
 #[derive(Parser)]
@@ -56,6 +59,14 @@ struct Args {
     model: Option<String>,
     #[arg(long, global = true, value_parser = parse_reasoning_effort)]
     reasoning_effort: Option<ReasoningEffort>,
+    #[arg(
+        short = 'i',
+        long = "image",
+        value_name = "PATH",
+        global = true,
+        help = "Attach a local image file (repeatable)"
+    )]
+    images: Vec<PathBuf>,
     #[command(subcommand)]
     command: Option<Command>,
     #[arg(help = "Prompt to run once. Omit it to open the interactive chat")]
@@ -129,6 +140,7 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
     let models = ModelManager::load(&cwd, ConfigPaths::default_locations());
     let reasoning_effort = models.default_reasoning_effort(args.reasoning_effort);
     let shell = ShellRuntime::new();
+    let initial_images = load_cli_images(&cwd, &args.images)?;
 
     match args.command {
         Some(Command::Resume { session_id }) => {
@@ -167,6 +179,7 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
                     checkpoints,
                     history,
                 ),
+                initial_images,
             )
             .await?;
             Ok(TurnExitReason::Completed)
@@ -197,6 +210,7 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
                 let exit = run_prompt(
                     &core,
                     TurnRequest::new(model, prompt)
+                        .with_images(initial_images)
                         .with_options(options)
                         .with_compaction(compaction),
                     &mut agents,
@@ -222,11 +236,24 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
                     checkpoints,
                     Vec::new(),
                 ),
+                initial_images,
             )
             .await?;
             Ok(TurnExitReason::Completed)
         }
     }
+}
+
+fn load_cli_images(
+    cwd: &std::path::Path,
+    paths: &[PathBuf],
+) -> Result<Vec<ImageContent>, Box<dyn Error>> {
+    let mut out = Vec::with_capacity(paths.len());
+    for path in paths {
+        let loaded = load_image_from_path(cwd, path).map_err(io::Error::other)?;
+        out.push(loaded.content);
+    }
+    Ok(out)
 }
 
 async fn run_prompt(

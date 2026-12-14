@@ -77,7 +77,7 @@ async fn preserves_signed_thinking_blocks_and_stream_fallbacks_across_adapter_bo
         ],
     );
 
-    let message = to_chat_message(Message::Assistant(expected_assistant), true);
+    let message = to_chat_message(Message::Assistant(expected_assistant), true, false);
     let parts = message.content.parts();
     assert!(matches!(&parts[0], ContentPart::ThoughtSignature(sig) if sig == "sig-1"));
     assert!(matches!(&parts[1], ContentPart::ReasoningContent(text) if text == "Plan"));
@@ -788,7 +788,7 @@ proptest! {
         content in prop::collection::vec(assistant_content_strategy(), 0..=8),
     ) {
         let original = AssistantMessage { content };
-        let chat_message = to_chat_message(Message::Assistant(original.clone()), true);
+        let chat_message = to_chat_message(Message::Assistant(original.clone()), true, false);
         let end = StreamEnd {
             captured_stop_reason: Some(StopReason::Completed("stop".into())),
             captured_content: Some(chat_message.content),

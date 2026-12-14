@@ -1,6 +1,7 @@
 mod archive;
 mod collapse;
 mod history;
+mod images;
 mod markdown;
 mod models;
 mod sessions;

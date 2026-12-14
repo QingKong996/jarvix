@@ -1,11 +1,13 @@
 use jarvix_core::{
-    AssistantContent, Message, TURN_CANCELLED_NOTICE, TextContent, TurnExitReason, UserContent,
+    AssistantContent, Message, TURN_CANCELLED_NOTICE, TextContent, TurnExitReason,
     is_compaction_summary,
 };
 
 use termina::event::{KeyCode, Modifiers};
 
-use super::{Exchange, ExchangeItem, KeyAction, ToolCard, ToolCardStatus};
+use super::{
+    Exchange, ExchangeItem, KeyAction, ToolCard, ToolCardStatus, attachments::image_placeholder,
+};
 use crate::skills::{SkillEntry, is_dollar_blocker, is_skill_name_char};
 
 const BUILTIN_SLASH_COMMANDS: [(&str, &str); 9] = [
@@ -230,19 +232,15 @@ pub(super) fn exchanges_from_history(history: &[Message]) -> Vec<Exchange> {
                 }
             }
             Message::User(user) => {
-                let mut prompt = String::new();
-                for part in &user.content {
-                    match part {
-                        UserContent::Text(TextContent { text }) => {
-                            if !prompt.is_empty() && !text.is_empty() {
-                                prompt.push('\n');
-                            }
-                            prompt.push_str(text);
-                        }
-                    }
-                }
+                let image_count = user.images().count();
+                let prompt = if image_count != 0 {
+                    user.inline_text(image_placeholder)
+                } else {
+                    user.text_body()
+                };
                 exchanges.push(Exchange {
                     prompt,
+                    image_count,
                     exit: Some(TurnExitReason::Completed),
                     ..Exchange::default()
                 });

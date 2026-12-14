@@ -796,7 +796,7 @@ fn runtime_new_and_clear_commands_save_current_and_start_fresh_session() {
     );
 
     chat.view.paste("/clear ");
-    assert!(chat.pending_submit_prompt(KeyCode::Enter.into()).is_none());
+    assert!(chat.pending_submit(KeyCode::Enter.into()).is_none());
     assert!(matches!(
         chat.handle_key(KeyCode::Enter.into(), &core),
         KeyAction::NewSession

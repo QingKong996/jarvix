@@ -300,6 +300,7 @@ fn assistant_message_and_chat_conversion_handle_empty_parts_and_signed_thinking(
             ],
         }),
         true,
+        false,
     );
     let parts = converted.content.into_parts();
     assert!(
