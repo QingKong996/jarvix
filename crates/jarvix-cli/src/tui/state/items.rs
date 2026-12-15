@@ -14,6 +14,7 @@ pub(crate) struct Exchange {
     pub(crate) prompt: String,
     pub(crate) image_count: usize,
     pub(crate) items: Vec<ExchangeItem>,
+    pub(crate) unconsumed_steers: usize,
     pub(crate) step_items_mark: usize,
     pub(crate) exit: Option<TurnExitReason>,
     pub(crate) skipped_output: bool,
@@ -26,6 +27,7 @@ pub(crate) enum ExchangeItem {
     Reply(String),
     ToolCall(ToolCard),
     Notice(String),
+    UserPrompt { text: String, image_count: usize },
 }
 
 pub(crate) struct ToolCard {
@@ -199,28 +201,86 @@ fn find_shell_command(exchanges: &[Exchange], target_session_id: u64) -> Option<
 }
 
 impl Exchange {
+    pub(crate) fn active_len(&self) -> usize {
+        self.items.len().saturating_sub(self.unconsumed_steers)
+    }
+
+    pub(crate) fn active_items(&self) -> &[ExchangeItem] {
+        &self.items[..self.active_len()]
+    }
+
     pub(crate) fn append_thinking(&mut self, delta: &str) {
-        if let Some(ExchangeItem::Thinking(text)) = self.items.last_mut() {
+        let insert_at = self.active_len();
+        if insert_at > 0
+            && let ExchangeItem::Thinking(text) = &mut self.items[insert_at - 1]
+        {
             text.push_str(delta);
         } else {
-            self.items.push(ExchangeItem::Thinking(delta.to_owned()));
+            self.items
+                .insert(insert_at, ExchangeItem::Thinking(delta.to_owned()));
         }
     }
 
     pub(crate) fn append_reply(&mut self, delta: &str) {
-        if let Some(ExchangeItem::Reply(text)) = self.items.last_mut() {
+        let insert_at = self.active_len();
+        if insert_at > 0
+            && let ExchangeItem::Reply(text) = &mut self.items[insert_at - 1]
+        {
             text.push_str(delta);
         } else {
-            self.items.push(ExchangeItem::Reply(delta.to_owned()));
+            self.items
+                .insert(insert_at, ExchangeItem::Reply(delta.to_owned()));
         }
     }
 
+    pub(crate) fn push_tool_call(&mut self, card: ToolCard) {
+        let insert_at = self.active_len();
+        self.items.insert(insert_at, ExchangeItem::ToolCall(card));
+    }
+
+    pub(crate) fn push_notice(&mut self, text: String) {
+        let insert_at = self.active_len();
+        self.items.insert(insert_at, ExchangeItem::Notice(text));
+    }
+
+    pub(crate) fn push_steered_prompt(&mut self, text: String, image_count: usize) {
+        self.items
+            .push(ExchangeItem::UserPrompt { text, image_count });
+        self.unconsumed_steers += 1;
+    }
+
+    pub(crate) fn consume_steered_prompt(&mut self, text: String, image_count: usize) {
+        if self.unconsumed_steers > 0 {
+            let idx = self.active_len();
+            self.items[idx] = ExchangeItem::UserPrompt { text, image_count };
+            self.unconsumed_steers -= 1;
+        } else {
+            self.items
+                .push(ExchangeItem::UserPrompt { text, image_count });
+        }
+    }
+
+    pub(crate) fn take_unconsumed_steers(&mut self) -> Vec<String> {
+        let start = self.active_len();
+        self.unconsumed_steers = 0;
+        self.items
+            .drain(start..)
+            .filter_map(|item| match item {
+                ExchangeItem::UserPrompt { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(crate) fn mark_step_boundary(&mut self) {
-        self.step_items_mark = self.items.len();
+        self.step_items_mark = self.active_len();
     }
 
     pub(crate) fn rollback_step_output(&mut self) {
-        self.items.truncate(self.step_items_mark);
+        let active_end = self.active_len();
+        if self.step_items_mark < active_end {
+            self.items.drain(self.step_items_mark..active_end);
+        }
     }
 
     pub(crate) fn tool_card_mut(&mut self, call_id: &str) -> Option<&mut ToolCard> {

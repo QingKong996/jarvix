@@ -103,6 +103,7 @@ pub enum TurnEventKind {
         delay: Duration,
         reason: String,
     },
+    UserSteered(UserMessage),
     Exited(TurnExitReason),
 }
 
@@ -151,12 +152,14 @@ impl Turn {
         self.emit(TurnEventKind::Started);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn run(
         &self,
         adapter: &dyn ModelAdapter,
         tools: &[Arc<dyn Tool>],
         run: TurnRun,
         mut drain_pending_systems: impl FnMut() -> Vec<SystemMessage>,
+        mut drain_pending_steers: impl FnMut(bool) -> Vec<UserMessage>,
         mut on_step_committed: impl FnMut(&[Message], &[Message], Option<TokenUsage>),
         step_hook: Option<Arc<dyn Fn() -> Option<String> + Send + Sync>>,
     ) -> TurnOutcome {
@@ -241,6 +244,21 @@ impl Turn {
                 let message = Message::System(injected);
                 delta_since_usage = delta_since_usage.saturating_add(estimate_msg(&message));
                 unrecorded_systems.push(message);
+            }
+            if user_committed {
+                let steered = drain_pending_steers(false);
+                if !steered.is_empty() {
+                    committed.append(&mut unrecorded_systems);
+                    for user in steered {
+                        let message = Message::User(user.clone());
+                        delta_since_usage =
+                            delta_since_usage.saturating_add(estimate_msg(&message));
+                        committed.push(message);
+                        self.emit(TurnEventKind::UserSteered(user));
+                    }
+                    on_step_committed(&history, &committed, last_usage);
+                    step_synced = true;
+                }
             }
 
             let mut request_messages =
@@ -548,24 +566,49 @@ impl Turn {
             }
 
             if !assistant.has_tool_calls() {
-                if assistant.has_text() {
+                let steered = drain_pending_steers(true);
+                if assistant.has_text() || !steered.is_empty() {
                     if !user_committed {
-                        committed.push(user_message);
+                        committed.push(user_message.clone());
+                        user_committed = true;
                     }
                     committed.append(&mut unrecorded_systems);
-                    committed.push(Message::Assistant(assistant));
+                    if assistant.has_text() {
+                        let assistant_msg = Message::Assistant(assistant);
+                        if step_usage.is_none() {
+                            delta_since_usage =
+                                delta_since_usage.saturating_add(estimate_msg(&assistant_msg));
+                        }
+                        committed.push(assistant_msg);
+                    }
                 } else {
                     committed.append(&mut unrecorded_systems);
                 }
-                return make_outcome(
-                    TurnExitReason::Completed,
-                    history,
-                    history_replaced,
-                    step_synced,
-                    user_in_base,
-                    committed,
-                    last_usage,
-                );
+                if steered.is_empty() {
+                    return make_outcome(
+                        TurnExitReason::Completed,
+                        history,
+                        history_replaced,
+                        step_synced,
+                        user_in_base,
+                        committed,
+                        last_usage,
+                    );
+                }
+                for injected in drain_pending_systems() {
+                    let message = Message::System(injected);
+                    delta_since_usage = delta_since_usage.saturating_add(estimate_msg(&message));
+                    committed.push(message);
+                }
+                for user in steered {
+                    let message = Message::User(user.clone());
+                    delta_since_usage = delta_since_usage.saturating_add(estimate_msg(&message));
+                    committed.push(message);
+                    self.emit(TurnEventKind::UserSteered(user));
+                }
+                on_step_committed(&history, &committed, last_usage);
+                step_synced = true;
+                continue;
             }
 
             let calls: Vec<ToolCallContent> = assistant.tool_calls().cloned().collect();

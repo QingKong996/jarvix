@@ -15,7 +15,6 @@ use std::{path::PathBuf, time::Duration};
 
 use jarvix_core::{
     CompactionConfig, CompactionOutcome, Core, Message, ModelOptions, ReasoningEffort, TurnEvent,
-    TurnRequest,
 };
 use ratatui::{layout::Position, widgets::ScrollDirection};
 use ratatui_textarea::{CursorMove, TextArea};
@@ -31,10 +30,7 @@ pub(crate) use self::{
 };
 use self::{
     attachments::PendingImage,
-    overlays::{
-        CompletionKind, detect_completion, exchanges_from_history, resolve_slash_command,
-        should_record_slash_action,
-    },
+    overlays::{CompletionKind, detect_completion, exchanges_from_history, resolve_slash_command},
     turns::{TurnInput, TurnState, Turns, format_compaction_notice},
 };
 pub(super) use self::{
@@ -355,38 +351,12 @@ impl Chat {
         self.view.submit_error = Some(message);
     }
 
-    fn is_running(&self) -> bool {
+    pub(super) fn is_running(&self) -> bool {
         matches!(self.turns.state(), TurnState::Running { .. })
     }
 
     pub(crate) fn is_busy(&self) -> bool {
         self.is_running() || self.compacting
-    }
-
-    pub(crate) fn pending_submit(&self, key: KeyEvent) -> Option<(String, Option<String>)> {
-        if self.is_busy() || self.view.has_overlay() {
-            return None;
-        }
-        let submit = matches!(
-            (key.code, key.modifiers),
-            (KeyCode::Enter, Modifiers::NONE) | (KeyCode::Char('s' | 'S'), Modifiers::CONTROL)
-        );
-        if !submit || self.view.completion(false).is_some() {
-            return None;
-        }
-        let raw = self.view.input.lines().join("\n");
-        if resolve_slash_command(&raw).is_some() {
-            return None;
-        }
-        let prepared = self.view.build_submission();
-        if prepared.display_prompt.trim().is_empty() {
-            return None;
-        }
-        if prepared.image_count > 0 && !self.model_options.supports_images {
-            return None;
-        }
-        let prefill = (!prepared.history_text.trim().is_empty()).then_some(prepared.history_text);
-        Some((prepared.display_prompt, prefill))
     }
 
     pub(crate) fn activity(&self) -> Option<Activity> {
@@ -404,12 +374,14 @@ impl Chat {
             });
         }
         let exchange = self.view.exchanges.last()?;
-        match exchange.items.last() {
+        match exchange.active_items().last() {
             Some(ExchangeItem::ToolCall(card)) if card.is_running() => Some(Activity::RunningTool),
             Some(ExchangeItem::ToolCall(_)) => Some(Activity::Waiting),
             Some(ExchangeItem::Reply(_)) => Some(Activity::Streaming),
             Some(ExchangeItem::Thinking(_)) => Some(Activity::Thinking),
-            Some(ExchangeItem::Notice(_)) | None => Some(Activity::Waiting),
+            Some(ExchangeItem::Notice(_) | ExchangeItem::UserPrompt { .. }) | None => {
+                Some(Activity::Waiting)
+            }
         }
     }
 
@@ -557,34 +529,8 @@ impl Chat {
         }
         match shortcut {
             (KeyCode::Enter, Modifiers::NONE) | (KeyCode::Char('s' | 'S'), Modifiers::CONTROL) => {
-                if !busy {
-                    let prompt = view.input.lines().join("\n");
-                    if let Some(action) = resolve_slash_command(&prompt) {
-                        if should_record_slash_action(&action) {
-                            view.record_input_history(&prompt);
-                        }
-                        view.clear_input();
-                        view.submit_error = None;
-                        return action;
-                    }
-                    let prepared = view.build_submission();
-                    let request = TurnRequest {
-                        model: self.model.clone(),
-                        prompt: prepared.display_prompt.clone(),
-                        content: prepared.content,
-                        options: self.model_options.clone(),
-                        compaction: Some(self.compaction_config),
-                    };
-                    self.turns.handle_with_context(
-                        &TurnInput::Submit {
-                            core,
-                            request,
-                            display_prompt: prepared.display_prompt,
-                            history_text: prepared.history_text,
-                            image_count: prepared.image_count,
-                        },
-                        view,
-                    );
+                if let Some(action) = self.submit_or_steer(core) {
+                    return action;
                 }
             }
             (KeyCode::Char('v' | 'V'), Modifiers::ALT) => {

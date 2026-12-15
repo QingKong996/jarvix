@@ -604,3 +604,40 @@ fn assistant_message_and_chat_conversion_handle_empty_parts_and_signed_thinking(
         }
     );
 }
+
+#[test]
+fn merges_tool_results_with_following_steered_user_messages_for_strict_alternating_providers() {
+    use ::genai::chat::ChatRole;
+    use jarvix_core::{ToolResultMessage, UserMessage};
+
+    use super::super::build_chat_messages;
+
+    let history = vec![
+        Message::User(UserMessage::text("start")),
+        Message::ToolResult(ToolResultMessage::text("c1", "exec_command", "ok", false)),
+        Message::User(UserMessage::text("steer one")),
+        Message::User(UserMessage::text("steer two")),
+    ];
+
+    for model in [
+        ModelIden::new(AdapterKind::Anthropic, "claude-sonnet-4-5"),
+        ModelIden::new(AdapterKind::Gemini, "gemini-2.5-pro"),
+    ] {
+        let built = build_chat_messages(history.clone(), &model, true);
+        assert_eq!(built.len(), 1);
+        assert_eq!(built[0].role, ChatRole::User);
+        let parts = built[0].content.parts();
+        assert!(matches!(parts[0], ContentPart::Text(ref t) if t == "start"));
+        assert!(matches!(parts[1], ContentPart::ToolResponse(_)));
+        assert!(matches!(parts[2], ContentPart::Text(ref t) if t == "steer one"));
+        assert!(matches!(parts[3], ContentPart::Text(ref t) if t == "steer two"));
+    }
+
+    let openai = ModelIden::new(AdapterKind::OpenAI, "gpt-5");
+    let openai_built = build_chat_messages(history, &openai, true);
+    assert_eq!(openai_built.len(), 4);
+    assert_eq!(openai_built[0].role, ChatRole::User);
+    assert_eq!(openai_built[1].role, ChatRole::Tool);
+    assert_eq!(openai_built[2].role, ChatRole::User);
+    assert_eq!(openai_built[3].role, ChatRole::User);
+}

@@ -177,9 +177,16 @@ async fn event_loop(
             event = terminal_events.next() => {
                 match event.transpose()? {
                     Some(Event::Key(key)) if key.kind != KeyEventKind::Release => {
-                        if let Some((prompt, prefill)) = chat.pending_submit(key)
-                            && let Err(error) =
+                        if let Some((prompt, prefill)) = chat.pending_submit(key) {
+                            if let Err(error) =
                                 runtime.prepare_turn(core, &prompt, prefill.as_deref())
+                            {
+                                chat.show_error(error);
+                                redraw = true;
+                                continue;
+                            }
+                        } else if let Some(prompt) = chat.pending_steer(key)
+                            && let Err(error) = runtime.prepare_steer(core, &prompt)
                         {
                             chat.show_error(error);
                             redraw = true;

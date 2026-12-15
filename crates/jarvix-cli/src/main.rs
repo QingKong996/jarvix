@@ -359,7 +359,8 @@ async fn run_prompt_with_io(
                 TurnEventKind::Started
                 | TurnEventKind::StepCompleted { .. }
                 | TurnEventKind::Usage(_)
-                | TurnEventKind::Compacted(_) => {}
+                | TurnEventKind::Compacted(_)
+                | TurnEventKind::UserSteered(_) => {}
             },
             Ok(_) => {}
             Err(RecvError::Lagged(_)) => return Err("core event stream lagged".into()),
