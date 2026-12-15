@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use serde::{Deserialize, Serialize};
+pub(crate) use jarvix_session::CheckpointKind;
 use thiserror::Error;
 use tracing::warn;
 
@@ -43,41 +43,6 @@ build/
 .nuxt/
 __pycache__/
 ";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum CheckpointKind {
-    Turn,
-    Step,
-    Backup,
-}
-
-impl CheckpointKind {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Turn => "turn",
-            Self::Step => "step",
-            Self::Backup => "backup",
-        }
-    }
-
-    pub(crate) fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "turn" => Some(Self::Turn),
-            "step" => Some(Self::Step),
-            "backup" => Some(Self::Backup),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn tag(self) -> &'static str {
-        match self {
-            Self::Turn => "[turn]",
-            Self::Step => "[step]",
-            Self::Backup => "[backup]",
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct DiffSummary {

@@ -3,7 +3,6 @@ mod apply_patch;
 mod checkpoint;
 mod config;
 mod models;
-mod session;
 mod shell;
 mod skills;
 mod tui;
@@ -29,6 +28,7 @@ use jarvix_adapter::GenaiAdapter;
 use jarvix_core::{
     Core, ImageContent, ReasoningEffort, TurnEventKind, TurnExitReason, TurnRequest,
 };
+use jarvix_session::SessionStore;
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 use tracing::{error, warn};
@@ -40,7 +40,6 @@ use crate::{
     checkpoint::CheckpointManager,
     config::ConfigPaths,
     models::ModelManager,
-    session::SessionStore,
     shell::{EXEC_COMMAND_TOOL, ShellRuntime, WRITE_STDIN_TOOL},
     skills::{SkillsDirs, SkillsTracker},
     tui::SessionRuntime,
@@ -144,10 +143,11 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
 
     match args.command {
         Some(Command::Resume { session_id }) => {
-            let (session, history) = match session_id {
+            let session = Arc::new(match session_id {
                 Some(id) => store.open(&id)?,
                 None => store.open_latest_for_workspace(&cwd)?,
-            };
+            });
+            let history = session.messages();
             let model = args.model.unwrap_or_else(|| session.model().to_owned());
             let agents = AgentsTracker::from_history(cwd.clone(), agents_dirs, &history);
             let skills = SkillsTracker::from_history(cwd.clone(), skills_dirs, &history);
@@ -164,7 +164,7 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
                         .ok()?
                         .capture_active_step_if_changed(Utc::now().timestamp_millis())
                 })
-                .with_history(history.clone());
+                .with_session(Arc::clone(&session));
             tui::run(
                 &core,
                 model,
@@ -187,7 +187,7 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
         None => {
             let prompt = args.prompt.filter(|text| !text.trim().is_empty());
             let model = models.default_model(args.model.as_deref());
-            let mut session = store.create(&cwd, &model);
+            let session = Arc::new(store.create(&cwd, &model));
             let mut agents = AgentsTracker::new(cwd.clone(), agents_dirs);
             let mut skills = SkillsTracker::new(cwd.clone(), skills_dirs);
             let checkpoints = Arc::new(Mutex::new(CheckpointManager::for_workspace(&cwd)));
@@ -202,10 +202,10 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
                         .lock()
                         .ok()?
                         .capture_active_step_if_changed(Utc::now().timestamp_millis())
-                });
+                })
+                .with_session(Arc::clone(&session));
             if let Some(prompt) = prompt {
-                let mut options = models.model_options(&model, reasoning_effort);
-                options.prompt_cache_key = Some(session.id().to_owned());
+                let options = models.model_options(&model, reasoning_effort);
                 let compaction = models.compaction_config(&model);
                 let exit = run_prompt(
                     &core,
@@ -217,9 +217,6 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
                     &mut skills,
                 )
                 .await?;
-                if let Err(error) = session.sync(&core.history()) {
-                    warn!("failed to save session: {error}");
-                }
                 return Ok(exit);
             }
             tui::run(

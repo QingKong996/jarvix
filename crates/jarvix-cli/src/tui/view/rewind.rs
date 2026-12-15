@@ -6,12 +6,9 @@ use ratatui::{
 };
 
 use super::truncate_preview;
-use crate::{
-    session::format_local_time,
-    tui::{
-        state::{RewindPicker, RewindStep},
-        theme,
-    },
+use crate::tui::{
+    state::{RewindPicker, RewindStep, format_local_time},
+    theme,
 };
 
 pub(super) fn render(frame: &mut Frame, inner: Rect, picker: &RewindPicker) {

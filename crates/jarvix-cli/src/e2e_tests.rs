@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use clap::Parser;
 use genai::{
     ServiceTarget,
     resolver::{AuthData, Endpoint},
@@ -20,23 +21,24 @@ use jarvix_core::{
     AssistantContent, AssistantMessage, Core, Message, SystemMessage, TURN_CANCELLED_NOTICE,
     TextContent, TurnEventKind, TurnExitReason, TurnRequest, UserMessage,
 };
+use jarvix_session::SessionStore;
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 use serde_json::{Value, json};
 use termina::event::KeyCode;
 use tokio::sync::Notify;
 
 use crate::{
+    Args, Command,
     agents::{AgentsDirs, AgentsTracker},
     apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
     config::ConfigPaths,
     models::ModelManager,
     run_prompt_with_io,
-    session::{SessionStore, short_id},
     shell::{EXEC_COMMAND_TOOL, ShellRuntime, WRITE_STDIN_TOOL},
     skills::{SkillsDirs, SkillsTracker},
     tui::{
         SessionRuntime,
-        state::{Chat, KeyAction},
+        state::{Chat, KeyAction, short_id},
         view,
     },
 };
@@ -487,9 +489,9 @@ async fn e2e_single_shot_cli_cancels_in_flight_command_on_interrupt() {
         isolated.path().join("sessions"),
         isolated.path().join("archive"),
     );
-    let mut session = store.create(isolated.path(), "deepseek::deepseek-chat");
-    session.sync(&core.history()).unwrap();
-    let (_, resumed) = store.open(session.id()).unwrap();
+    let session = store.create(isolated.path(), "deepseek::deepseek-chat");
+    session.append(&core.history()).unwrap();
+    let resumed = store.open(session.id()).unwrap().messages();
     assert_eq!(resumed, core.history());
     let mut restored_chat = Chat::from_history("deepseek::deepseek-chat".into(), &resumed);
     let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
@@ -578,10 +580,10 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
         store_dir.path().join("archive"),
     );
 
-    let mut session_a = store.create(ws_current.path(), "deepseek::deepseek-chat");
+    let session_a = store.create(ws_current.path(), "deepseek::deepseek-chat");
     let session_a_id = session_a.id().to_owned();
     session_a
-        .sync(&[
+        .append(&[
             Message::User(UserMessage::text("session A turn 1")),
             Message::Assistant(AssistantMessage {
                 content: vec![AssistantContent::Text(TextContent {
@@ -591,9 +593,9 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
         ])
         .unwrap();
 
-    let mut session_other = store.create(ws_other.path(), "deepseek::deepseek-chat");
+    let session_other = store.create(ws_other.path(), "deepseek::deepseek-chat");
     session_other
-        .sync(&[Message::User(UserMessage::text("other workspace prompt"))])
+        .push(Message::User(UserMessage::text("other workspace prompt")))
         .unwrap();
 
     thread::sleep(Duration::from_millis(20));
@@ -602,10 +604,10 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
         sse_text(Some("thinking B"), "B1 reply"),
         sse_text(None, "A2 reply"),
     ]);
-    let core = build_core(endpoint);
-    let mut events = core.subscribe();
-    let session_b = store.create(ws_current.path(), "deepseek::deepseek-chat");
+    let session_b = Arc::new(store.create(ws_current.path(), "deepseek::deepseek-chat"));
     let session_b_id = session_b.id().to_owned();
+    let core = build_core(endpoint).with_session(Arc::clone(&session_b));
+    let mut events = core.subscribe();
     let checkpoints_dir = tempfile::tempdir().unwrap();
     let mut runtime = SessionRuntime::new(
         store.clone(),
@@ -638,7 +640,6 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
         let exited = matches!(event.kind, TurnEventKind::Exited(_));
         chat.handle_turn_event(event);
         if exited {
-            runtime.sync(&core);
             break;
         }
     }
@@ -672,7 +673,7 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
         chat.handle_key(KeyCode::Enter.into(), &core),
         KeyAction::OpenSessions
     ));
-    runtime.open_sessions(&mut chat, &core);
+    runtime.open_sessions(&mut chat);
     terminal
         .draw(|frame| view::render(frame, &mut chat, Duration::ZERO))
         .unwrap();
@@ -737,7 +738,6 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
         let exited = matches!(event.kind, TurnEventKind::Exited(_));
         chat.handle_turn_event(event);
         if exited {
-            runtime.sync(&core);
             break;
         }
     }
@@ -774,8 +774,8 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
         "screen:\n{back_to_b}"
     );
 
-    let (latest_session, latest_messages) =
-        store.open_latest_for_workspace(ws_current.path()).unwrap();
+    let latest_session = store.open_latest_for_workspace(ws_current.path()).unwrap();
+    let latest_messages = latest_session.messages();
     assert_eq!(latest_session.id(), session_a_id);
     assert_eq!(latest_messages.len(), 4);
 
@@ -811,4 +811,46 @@ fn format_tool_header_formats_view_image_path() {
         ),
         "▣ view_image screenshots/ui.png"
     );
+}
+
+#[test]
+fn parses_prompt_and_resume_cli_arguments() {
+    let interactive = Args::try_parse_from(["jarvix"]).unwrap();
+    assert!(interactive.command.is_none());
+    assert!(interactive.prompt.is_none());
+    assert!(interactive.model.is_none());
+
+    let single = Args::try_parse_from(["jarvix", "--model", "m", "hello"]).unwrap();
+    assert!(single.command.is_none());
+    assert_eq!(single.model.as_deref(), Some("m"));
+    assert_eq!(single.prompt.as_deref(), Some("hello"));
+
+    let resume_latest = Args::try_parse_from(["jarvix", "resume"]).unwrap();
+    assert!(matches!(
+        resume_latest.command,
+        Some(Command::Resume { session_id: None })
+    ));
+
+    let resume_id = Args::try_parse_from(["jarvix", "--model", "m", "resume", "abc123"]).unwrap();
+    assert_eq!(resume_id.model.as_deref(), Some("m"));
+    assert!(matches!(
+        resume_id.command,
+        Some(Command::Resume {
+            session_id: Some(ref id),
+        }) if id == "abc123"
+    ));
+
+    let resume_after =
+        Args::try_parse_from(["jarvix", "resume", "abc123", "--model", "m2"]).unwrap();
+    assert_eq!(resume_after.model.as_deref(), Some("m2"));
+    assert!(matches!(
+        resume_after.command,
+        Some(Command::Resume {
+            session_id: Some(ref id),
+        }) if id == "abc123"
+    ));
+
+    let literal = Args::try_parse_from(["jarvix", "--", "resume"]).unwrap();
+    assert!(literal.command.is_none());
+    assert_eq!(literal.prompt.as_deref(), Some("resume"));
 }

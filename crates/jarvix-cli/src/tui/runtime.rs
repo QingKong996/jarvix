@@ -9,10 +9,11 @@ use jarvix_core::{
     CompactError, CompactRequest, CompactionOutcome, Core, Message, ModelOptions, ReasoningEffort,
     TurnEventKind,
 };
+use jarvix_session::{Session, SessionStore};
 use tokio::sync::oneshot;
 use tracing::warn;
 
-use super::state::{Chat, RewindMode};
+use super::state::{Chat, RewindMode, short_id};
 use crate::{
     agents::AgentsTracker,
     checkpoint::CheckpointManager,
@@ -20,20 +21,18 @@ use crate::{
     models::{
         CatalogRefreshJob, ModelManager, ProviderDraft, ProviderSyncJob, catalog::ModelsCatalog,
     },
-    session::{Session, SessionStore, short_id},
     skills::{SkillEntry, SkillsTracker},
 };
 
 pub(crate) struct SessionRuntime {
     pub(crate) store: SessionStore,
     pub(crate) cwd: PathBuf,
-    pub(crate) session: Session,
+    pub(crate) session: Arc<Session>,
     pub(crate) agents: AgentsTracker,
     pub(crate) skills: SkillsTracker,
     pub(crate) models: ModelManager,
     pub(crate) checkpoints: Arc<Mutex<CheckpointManager>>,
     pub(crate) initial_history: Vec<Message>,
-    active_turn_seq: Option<u64>,
 }
 
 impl SessionRuntime {
@@ -41,7 +40,7 @@ impl SessionRuntime {
     pub(crate) fn new(
         store: SessionStore,
         cwd: PathBuf,
-        session: Session,
+        session: Arc<Session>,
         agents: AgentsTracker,
         skills: SkillsTracker,
         models: ModelManager,
@@ -58,7 +57,6 @@ impl SessionRuntime {
             models,
             checkpoints,
             initial_history,
-            active_turn_seq: None,
         }
     }
 
@@ -71,15 +69,11 @@ impl SessionRuntime {
         self.agents.sync_changes(core);
         self.skills.sync_changes(core);
         self.skills.inject_prompt_invocations(core, prompt)?;
-        self.sync(core);
-        let turn_seq = {
-            let mut guard = self
-                .checkpoints
-                .lock()
-                .expect("checkpoint manager lock poisoned");
-            rewind::capture_turn_checkpoint(&mut self.session, &mut guard, core, prompt, prefill)
-        };
-        self.active_turn_seq = Some(turn_seq);
+        let mut guard = self
+            .checkpoints
+            .lock()
+            .expect("checkpoint manager lock poisoned");
+        rewind::capture_turn_checkpoint(&self.session, &mut guard, core, prompt, prefill);
         Ok(())
     }
 
@@ -102,27 +96,8 @@ impl SessionRuntime {
                 self.agents.sync_changes(core);
                 self.skills.sync_changes(core);
             }
-            TurnEventKind::StepCompleted {
-                summary,
-                history_len,
-                snapshot,
-            } => {
-                if let Some(turn_seq) = self.active_turn_seq {
-                    rewind::record_step_checkpoint(
-                        &mut self.session,
-                        core,
-                        turn_seq,
-                        summary,
-                        *history_len,
-                        snapshot.as_deref(),
-                    );
-                }
-            }
-            TurnEventKind::Compacted(outcome) => self.session.mark_compacted(outcome.kind),
-            TurnEventKind::UserSteered(_) => self.sync(core),
             TurnEventKind::Exited(reason) => {
-                self.sync(core);
-                if let Some(turn_seq) = self.active_turn_seq.take() {
+                if let Some(turn_seq) = self.session.take_active_turn_seq() {
                     rewind::finish_turn_checkpoint(
                         &self.session,
                         &self.checkpoints,
@@ -135,8 +110,7 @@ impl SessionRuntime {
         }
     }
 
-    pub(crate) fn open_rewind(&mut self, chat: &mut Chat, core: &Core) {
-        self.sync(core);
+    pub(crate) fn open_rewind(&mut self, chat: &mut Chat) {
         let entries = {
             let guard = self
                 .checkpoints
@@ -154,14 +128,13 @@ impl SessionRuntime {
         checkpoint_id: &str,
         mode: RewindMode,
     ) {
-        self.sync(core);
         let mut guard = self
             .checkpoints
             .lock()
             .expect("checkpoint manager lock poisoned");
         rewind::execute_rewind(
             &self.cwd,
-            &mut self.session,
+            &self.session,
             &mut guard,
             &mut self.agents,
             &mut self.skills,
@@ -177,24 +150,14 @@ impl SessionRuntime {
         spec: &str,
         effort: Option<ReasoningEffort>,
     ) -> ModelOptions {
-        let mut options = self.models.model_options(spec, effort);
-        options.prompt_cache_key = Some(self.session.id().to_owned());
-        options
-    }
-
-    pub(crate) fn sync(&mut self, core: &Core) {
-        if let Err(error) = self.session.sync(&core.history()) {
-            warn!("failed to save session: {error}");
-        }
+        self.models.model_options(spec, effort)
     }
 
     pub(crate) fn new_session(&mut self, chat: &mut Chat, core: &Core) {
-        self.sync(core);
         self.reset_active_session(chat, core);
     }
 
-    pub(crate) fn open_sessions(&mut self, chat: &mut Chat, core: &Core) {
-        self.sync(core);
+    pub(crate) fn open_sessions(&mut self, chat: &mut Chat) {
         match self.store.list_for_workspace(&self.cwd) {
             Ok(entries) => chat.open_sessions(entries, self.session.id().to_owned()),
             Err(error) => chat.show_error(error.to_string()),
@@ -213,9 +176,6 @@ impl SessionRuntime {
         if is_active && chat.is_busy() {
             chat.set_sessions_notice("cannot archive active session while a turn is running");
             return;
-        }
-        if is_active {
-            self.sync(core);
         }
         if let Err(error) = self.store.archive(id) {
             chat.set_sessions_notice(error.to_string());
@@ -294,43 +254,45 @@ impl SessionRuntime {
     }
 
     pub(crate) fn resume_session(&mut self, chat: &mut Chat, core: &Core, id: &str) {
-        self.sync(core);
         if id == self.session.id() {
             chat.close_sessions();
             return;
         }
         match self.store.open(id) {
-            Ok((loaded, history)) => match core.replace_history(history.clone()) {
-                Ok(()) => {
-                    let model = loaded.model().to_owned();
-                    self.agents = AgentsTracker::from_history(
-                        self.cwd.clone(),
-                        self.agents.dirs().clone(),
-                        &history,
-                    );
-                    self.skills = SkillsTracker::from_history(
-                        self.cwd.clone(),
-                        self.skills.dirs().clone(),
-                        &history,
-                    );
-                    self.session = loaded;
-                    let options = self.session_model_options(&model, chat.active_effort());
-                    self.active_turn_seq = None;
-                    rewind::sync_last_tree_hash(&self.session, &self.checkpoints, true);
-                    let label = self.models.model_display_name(&model);
-                    let compaction = self.models.compaction_config(&model);
-                    chat.load_session(model, &history);
-                    chat.set_model_label(label);
-                    chat.set_model_options(options);
-                    chat.set_compaction_config(compaction);
-                    chat.set_context_tokens(core.estimated_context_tokens(
-                        chat.active_model(),
-                        &chat.active_model_options(),
-                    ));
-                    self.sync_chat_skills(chat);
+            Ok(loaded) => {
+                let loaded = Arc::new(loaded);
+                match core.set_session(Arc::clone(&loaded)) {
+                    Ok(()) => {
+                        let history = loaded.messages();
+                        let model = loaded.model().to_owned();
+                        self.agents = AgentsTracker::from_history(
+                            self.cwd.clone(),
+                            self.agents.dirs().clone(),
+                            &history,
+                        );
+                        self.skills = SkillsTracker::from_history(
+                            self.cwd.clone(),
+                            self.skills.dirs().clone(),
+                            &history,
+                        );
+                        self.session = loaded;
+                        let options = self.session_model_options(&model, chat.active_effort());
+                        rewind::sync_last_tree_hash(&self.session, &self.checkpoints, true);
+                        let label = self.models.model_display_name(&model);
+                        let compaction = self.models.compaction_config(&model);
+                        chat.load_session(model, &history);
+                        chat.set_model_label(label);
+                        chat.set_model_options(options);
+                        chat.set_compaction_config(compaction);
+                        chat.set_context_tokens(core.estimated_context_tokens(
+                            chat.active_model(),
+                            &chat.active_model_options(),
+                        ));
+                        self.sync_chat_skills(chat);
+                    }
+                    Err(error) => chat.show_error(error.to_string()),
                 }
-                Err(error) => chat.show_error(error.to_string()),
-            },
+            }
             Err(error) => chat.show_error(error.to_string()),
         }
     }
@@ -346,7 +308,6 @@ impl SessionRuntime {
     pub(crate) fn apply_skills(&mut self, chat: &mut Chat, core: &Core, entries: &[SkillEntry]) {
         self.skills.apply_entries(core, entries);
         self.sync_chat_skills(chat);
-        self.sync(core);
     }
 
     pub(crate) fn open_models(&self, chat: &mut Chat) -> Option<CatalogRefreshJob> {
@@ -424,10 +385,6 @@ impl SessionRuntime {
     ) {
         match result {
             Ok(outcome) => {
-                let history = core.history();
-                if let Err(error) = self.session.record_compaction(outcome.kind, &history) {
-                    warn!("failed to save compaction checkpoint: {error}");
-                }
                 chat.finish_compaction(outcome);
                 chat.set_context_tokens(
                     core.estimated_context_tokens(
@@ -588,11 +545,11 @@ impl SessionRuntime {
     }
 
     fn reset_active_session(&mut self, chat: &mut Chat, core: &Core) {
-        if let Err(error) = core.replace_history(Vec::new()) {
+        let fresh = Arc::new(self.store.create(&self.cwd, chat.active_model()));
+        if let Err(error) = core.set_session(Arc::clone(&fresh)) {
             warn!("failed to clear history after session reset: {error}");
         }
-        self.session = self.store.create(&self.cwd, chat.active_model());
-        self.active_turn_seq = None;
+        self.session = fresh;
         rewind::sync_last_tree_hash(&self.session, &self.checkpoints, true);
         self.agents = AgentsTracker::new(self.cwd.clone(), self.agents.dirs().clone());
         self.skills = SkillsTracker::new(self.cwd.clone(), self.skills.dirs().clone());

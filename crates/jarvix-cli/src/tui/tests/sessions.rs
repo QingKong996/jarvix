@@ -1,11 +1,12 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use chrono::Utc;
 use jarvix_core::{
-    AssistantContent, AssistantMessage, CompactionConfig, Core, Message, SystemMessage,
-    TURN_CANCELLED_NOTICE, TextContent, ThinkingContent, ToolCallContent, ToolResultMessage,
-    UserMessage,
+    AssistantContent, AssistantMessage, CompactionConfig, ConversationSession, Core, Message,
+    SystemMessage, TURN_CANCELLED_NOTICE, TextContent, ThinkingContent, ToolCallContent,
+    ToolResultMessage, UserMessage,
 };
+use jarvix_session::{SessionStore, SessionSummary};
 use ratatui::{Terminal, backend::TestBackend};
 use serde_json::json;
 use termina::event::{KeyCode, KeyEvent, Modifiers};
@@ -22,7 +23,6 @@ use crate::{
     checkpoint::{CheckpointKind, CheckpointManager, DiffSummary},
     config::ConfigPaths,
     models::ModelManager,
-    session::{SessionStore, SessionSummary},
     skills::{SkillEntry, SkillInvocation, SkillsDirs, SkillsTracker},
     tui::{
         SessionRuntime,
@@ -639,7 +639,7 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
     std::fs::write(ws.path().join("app.txt"), "v1\n").unwrap();
 
     let store = SessionStore::new(home.path().join("sessions"), home.path().join("archive"));
-    let session = store.create(ws.path(), "test-model");
+    let session = Arc::new(store.create(ws.path(), "test-model"));
     let agents = AgentsTracker::new(
         ws.path().to_path_buf(),
         AgentsDirs {
@@ -675,7 +675,7 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
         checkpoints,
         Vec::new(),
     );
-    let core = Core::new(PendingAdapter);
+    let core = Core::new(PendingAdapter).with_session(Arc::clone(&runtime.session));
     let mut chat = Chat::new("test-model".into());
 
     // Turn 1 starts at v1.
@@ -703,26 +703,25 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
         }),
         Message::ToolResult(ToolResultMessage::text("c1", "apply_patch", "ok", false)),
     ];
-    core.replace_history(step1_msgs.clone()).unwrap();
-    runtime.observe_turn_event(
-        &core,
-        &jarvix_core::TurnEventKind::StepCompleted {
-            summary: "apply_patch: app.txt".into(),
-            history_len: step1_msgs.len(),
-            snapshot: step1_snapshot,
-        },
+    runtime.session.append(&step1_msgs).unwrap();
+    ConversationSession::on_step_completed(
+        runtime.session.as_ref(),
+        "apply_patch: app.txt",
+        step1_msgs.len(),
+        step1_snapshot.as_deref(),
     );
     let step1_id = runtime.session.checkpoints()[1].id.clone();
 
     // Simulate final assistant reply and disk change to v3.
     std::fs::write(ws.path().join("app.txt"), "v3\n").unwrap();
-    let mut full_msgs = step1_msgs.clone();
-    full_msgs.push(Message::Assistant(AssistantMessage {
-        content: vec![AssistantContent::Text(TextContent {
-            text: "finished v3".into(),
-        })],
-    }));
-    core.replace_history(full_msgs).unwrap();
+    runtime
+        .session
+        .push(Message::Assistant(AssistantMessage {
+            content: vec![AssistantContent::Text(TextContent {
+                text: "finished v3".into(),
+            })],
+        }))
+        .unwrap();
     runtime.observe_turn_event(
         &core,
         &jarvix_core::TurnEventKind::Exited(jarvix_core::TurnExitReason::Completed),
@@ -790,7 +789,7 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
         max_output_tokens: Some(8_192),
     });
     chat.set_context_tokens(90_000);
-    runtime.open_rewind(&mut chat, &core);
+    runtime.open_rewind(&mut chat);
     runtime.apply_rewind(&mut chat, &core, &step1_id, RewindMode::ChatAndCode);
     assert_eq!(
         std::fs::read_to_string(ws.path().join("app.txt")).unwrap(),
@@ -814,7 +813,8 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
     std::fs::write(ws.path().join("app.txt"), "v2\n").unwrap();
     let reopened_store =
         SessionStore::new(home.path().join("sessions"), home.path().join("archive"));
-    let (reopened_sess, reopened_hist) = reopened_store.open(runtime.session.id()).unwrap();
+    let reopened_sess = reopened_store.open(runtime.session.id()).unwrap();
+    let reopened_hist = reopened_sess.messages();
     let reopened_cp = std::sync::Arc::new(std::sync::Mutex::new(CheckpointManager::with_roots(
         ws.path().to_path_buf(),
         home.path().join("checkpoints"),
@@ -822,7 +822,7 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
     let reopened_rt = SessionRuntime::new(
         reopened_store,
         ws.path().to_path_buf(),
-        reopened_sess,
+        Arc::new(reopened_sess),
         AgentsTracker::new(
             ws.path().to_path_buf(),
             AgentsDirs {

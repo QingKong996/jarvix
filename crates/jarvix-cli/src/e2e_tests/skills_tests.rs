@@ -1,8 +1,9 @@
-use std::{fs, path::Path, time::Duration};
+use std::{fs, path::Path, sync::Arc, time::Duration};
 
 use genai::{ServiceTarget, resolver::AuthData};
 use jarvix_adapter::GenaiAdapter;
 use jarvix_core::{Core, TurnEventKind};
+use jarvix_session::SessionStore;
 use ratatui::{Terminal, backend::TestBackend};
 use serde_json::json;
 use termina::event::KeyCode;
@@ -13,7 +14,6 @@ use crate::{
     apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
     config::ConfigPaths,
     models::ModelManager,
-    session::SessionStore,
     shell::ShellRuntime,
     skills::{SkillsDirs, SkillsTracker},
     tui::{
@@ -87,13 +87,6 @@ async fn e2e_tui_skills_discovery_lazy_load_and_batched_toggle_injection() {
         })
         .build()
         .unwrap();
-    let shell = ShellRuntime::new();
-    let core = Core::new(GenaiAdapter::from(client))
-        .with_system(shell.system_prompt())
-        .with_tools(shell.tools())
-        .with_tool(ApplyPatchTool::new(repo.path().to_path_buf()));
-    let mut events = core.subscribe();
-
     let skills_dirs = SkillsDirs {
         agents_home: Some(agents_home.path().to_path_buf()),
         jarvix_home: Some(jarvix_home.path().to_path_buf()),
@@ -102,7 +95,14 @@ async fn e2e_tui_skills_discovery_lazy_load_and_batched_toggle_injection() {
         store_dir.path().to_path_buf(),
         store_dir.path().join("archive"),
     );
-    let session = store.create(repo.path(), "deepseek::deepseek-chat");
+    let session = Arc::new(store.create(repo.path(), "deepseek::deepseek-chat"));
+    let shell = ShellRuntime::new();
+    let core = Core::new(GenaiAdapter::from(client))
+        .with_system(shell.system_prompt())
+        .with_tools(shell.tools())
+        .with_tool(ApplyPatchTool::new(repo.path().to_path_buf()))
+        .with_session(Arc::clone(&session));
+    let mut events = core.subscribe();
     let checkpoints_dir = tempfile::tempdir().unwrap();
     let mut runtime = SessionRuntime::new(
         store.clone(),
@@ -295,7 +295,7 @@ async fn e2e_tui_skills_discovery_lazy_load_and_batched_toggle_injection() {
         "run $deploy with $sub-skill prod"
     );
 
-    let (_, saved_history) = store.open(runtime.session.id()).unwrap();
+    let saved_history = store.open(runtime.session.id()).unwrap().messages();
     let resumed_tracker =
         SkillsTracker::from_history(repo.path().to_path_buf(), skills_dirs, &saved_history);
     let resumed_entries = resumed_tracker.list_entries();

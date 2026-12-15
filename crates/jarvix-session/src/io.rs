@@ -7,16 +7,15 @@ use std::{
 use chrono::{DateTime, Utc};
 use jarvix_core::Message;
 
-use super::{SESSION_VERSION, Session, SessionError, SessionMeta, SessionRecord, SessionSummary};
+use crate::{SESSION_VERSION, Session, SessionError, SessionMeta, SessionRecord, SessionSummary};
 
-pub(super) struct ParsedSession {
-    pub(super) session: Session,
-    pub(super) messages: Vec<Message>,
-    pub(super) initial_preview: Option<String>,
-    pub(super) archived_at: Option<DateTime<Utc>>,
+pub(crate) struct ParsedSession {
+    pub(crate) session: Session,
+    pub(crate) initial_preview: Option<String>,
+    pub(crate) archived_at: Option<DateTime<Utc>>,
 }
 
-pub(super) fn exact_session_path(dir: &Path, id: &str) -> Result<PathBuf, SessionError> {
+pub(crate) fn exact_session_path(dir: &Path, id: &str) -> Result<PathBuf, SessionError> {
     let query = id.trim();
     if query.is_empty() || query.contains('/') || query.contains('\\') || query.contains("..") {
         return Err(SessionError::NotFound(id.to_owned()));
@@ -24,7 +23,7 @@ pub(super) fn exact_session_path(dir: &Path, id: &str) -> Result<PathBuf, Sessio
     Ok(dir.join(format!("{query}.jsonl")))
 }
 
-pub(super) fn resolve_session_path(
+pub(crate) fn resolve_session_path(
     dir: &Path,
     id_or_prefix: &str,
 ) -> Result<PathBuf, SessionError> {
@@ -59,7 +58,7 @@ pub(super) fn resolve_session_path(
     }
 }
 
-pub(super) fn delete_session_in_dir(dir: &Path, id: &str) -> Result<(), SessionError> {
+pub(crate) fn delete_session_in_dir(dir: &Path, id: &str) -> Result<(), SessionError> {
     let path = exact_session_path(dir, id)?;
     if !path.is_file() {
         return Err(SessionError::NotFound(id.to_owned()));
@@ -68,7 +67,7 @@ pub(super) fn delete_session_in_dir(dir: &Path, id: &str) -> Result<(), SessionE
     Ok(())
 }
 
-pub(super) fn read_session_file(path: &Path) -> Result<ParsedSession, SessionError> {
+pub(crate) fn read_session_file(path: &Path) -> Result<ParsedSession, SessionError> {
     let file = File::open(path)?;
     let mut lines = BufReader::new(file).lines();
     let header_line = lines
@@ -139,16 +138,15 @@ pub(super) fn read_session_file(path: &Path) -> Result<ParsedSession, SessionErr
         }
     }
 
-    let session = Session::from_disk(meta, path.to_path_buf(), messages.len(), checkpoints);
+    let session = Session::from_disk(meta, path.to_path_buf(), messages, checkpoints);
     Ok(ParsedSession {
         session,
-        messages,
         initial_preview,
         archived_at,
     })
 }
 
-pub(super) fn replay_history_until_checkpoint(
+pub(crate) fn replay_history_until_checkpoint(
     path: &Path,
     checkpoint_id: &str,
 ) -> Result<Option<Vec<Message>>, SessionError> {
@@ -181,7 +179,7 @@ pub(super) fn replay_history_until_checkpoint(
     Ok(None)
 }
 
-pub(super) fn summarize(
+pub(crate) fn summarize(
     meta: &SessionMeta,
     messages: &[Message],
     initial_preview: Option<&str>,
@@ -222,12 +220,12 @@ fn first_line_preview(user: &jarvix_core::UserMessage) -> String {
         .join(" ")
 }
 
-pub(super) fn display_path(path: &Path) -> String {
+pub(crate) fn display_path(path: &Path) -> String {
     let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     strip_verbatim_prefix(&resolved).display().to_string()
 }
 
-pub(super) fn workspace_key(path: &Path) -> String {
+pub(crate) fn workspace_key(path: &Path) -> String {
     let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let cleaned = strip_verbatim_prefix(&resolved);
     let text = cleaned.to_string_lossy();

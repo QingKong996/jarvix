@@ -1,6 +1,7 @@
 mod compact;
 mod model;
 mod retry;
+mod session;
 mod tool;
 mod turn;
 
@@ -13,7 +14,7 @@ pub use compact::{
     COMPACTION_SUMMARY_PREFIX, CompactError, CompactRequest, CompactionConfig, CompactionKind,
     CompactionOutcome, CompactionThresholds, DEFAULT_IMAGE_TOKENS, estimate_message_tokens,
     estimate_message_tokens_with_image, estimate_text_tokens, estimate_tokens,
-    is_compaction_summary, prune_tool_outputs,
+    format_compaction_summary, is_compaction_summary,
 };
 pub use model::{
     AssistantContent, AssistantMessage, ImageContent, Message, ModelAdapter, ModelError,
@@ -23,15 +24,16 @@ pub use model::{
 };
 pub use retry::{
     DEFAULT_BASE_DELAY, DEFAULT_MAX_DELAY, DEFAULT_MAX_RETRIES, DEFAULT_MAX_RETRY_AFTER,
-    RetryPolicy,
+    RetryPolicy, sleep_with_cancel,
+};
+pub use session::{
+    ConversationSession, ManualCompactionContext, StepCompactionContext, StepCompactionExit,
 };
 pub use tool::{Tool, ToolContext, ToolDefinition, ToolExecution};
 pub use turn::{TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest};
 
 use crate::{
-    compact::{
-        assemble_compacted_history, collect_pinned_systems, generate_summary, split_between_turns,
-    },
+    session::MemorySession,
     turn::{Turn, TurnRun},
 };
 
@@ -86,9 +88,8 @@ pub struct Core {
     state: Arc<Mutex<CoreState>>,
 }
 
-#[derive(Default)]
 struct CoreState {
-    history: Vec<Message>,
+    session: Arc<dyn ConversationSession>,
     pending_systems: Vec<SystemMessage>,
     pending_steers: Vec<UserMessage>,
     active_turn: Option<Arc<Turn>>,
@@ -96,8 +97,21 @@ struct CoreState {
     active_turn_supports_images: bool,
     compacting: bool,
     last_turn_id: u64,
-    last_usage: Option<TokenUsage>,
-    last_usage_history_len: usize,
+}
+
+impl Default for CoreState {
+    fn default() -> Self {
+        Self {
+            session: Arc::new(MemorySession::default()),
+            pending_systems: Vec::new(),
+            pending_steers: Vec::new(),
+            active_turn: None,
+            accepting_steers: false,
+            active_turn_supports_images: false,
+            compacting: false,
+            last_turn_id: 0,
+        }
+    }
 }
 
 struct CompactGuard {
@@ -167,7 +181,13 @@ impl Core {
     }
 
     pub fn with_history(self, history: Vec<Message>) -> Self {
-        self.state.lock().expect("core state lock poisoned").history = history;
+        let session = Arc::clone(&self.state.lock().expect("core state lock poisoned").session);
+        session.replace(history);
+        self
+    }
+
+    pub fn with_session<S: ConversationSession + 'static>(self, session: Arc<S>) -> Self {
+        self.state.lock().expect("core state lock poisoned").session = session;
         self
     }
 
@@ -184,49 +204,80 @@ impl Core {
         self
     }
 
+    fn current_session(&self) -> Arc<dyn ConversationSession> {
+        Arc::clone(&self.state.lock().expect("core state lock poisoned").session)
+    }
+
     pub fn history(&self) -> Vec<Message> {
-        self.state
-            .lock()
-            .expect("core state lock poisoned")
-            .history
-            .clone()
+        self.current_session().messages()
     }
 
     pub fn replace_history(&self, history: Vec<Message>) -> Result<(), ReplaceHistoryError> {
+        let session = {
+            let mut state = self.state.lock().expect("core state lock poisoned");
+            if state.active_turn.is_some() || state.compacting {
+                return Err(ReplaceHistoryError::Busy);
+            }
+            state.pending_systems.clear();
+            Arc::clone(&state.session)
+        };
+        session.replace(history);
+        Ok(())
+    }
+
+    pub fn set_session<S: ConversationSession + 'static>(
+        &self,
+        session: Arc<S>,
+    ) -> Result<(), ReplaceHistoryError> {
         let mut state = self.state.lock().expect("core state lock poisoned");
         if state.active_turn.is_some() || state.compacting {
             return Err(ReplaceHistoryError::Busy);
         }
-        state.history = history;
+        state.session = session;
         state.pending_systems.clear();
-        state.last_usage = None;
-        state.last_usage_history_len = 0;
         Ok(())
     }
 
+    pub fn rewind_history(
+        &self,
+        mut history: Vec<Message>,
+        notice: Option<String>,
+    ) -> Result<Vec<Message>, ReplaceHistoryError> {
+        if let Some(text) = notice
+            && !text.trim().is_empty()
+        {
+            history.push(Message::System(SystemMessage::text(text)));
+        }
+        let session = {
+            let mut state = self.state.lock().expect("core state lock poisoned");
+            if state.active_turn.is_some() || state.compacting {
+                return Err(ReplaceHistoryError::Busy);
+            }
+            state.pending_systems.clear();
+            Arc::clone(&state.session)
+        };
+        session.rewind(history.clone());
+        Ok(history)
+    }
+
     pub fn last_usage(&self) -> Option<TokenUsage> {
-        self.state
-            .lock()
-            .expect("core state lock poisoned")
-            .last_usage
+        self.current_session().last_usage()
     }
 
     pub fn estimated_context_tokens(&self, model: &str, options: &ModelOptions) -> u64 {
-        let state = self.state.lock().expect("core state lock poisoned");
-        known_tokens(
+        self.current_session().estimated_tokens(
             self.adapter.as_ref(),
             model,
             options,
-            &state,
             self.system.as_deref(),
         )
     }
 
     pub async fn compact(
         &self,
-        request: CompactRequest,
+        mut request: CompactRequest,
     ) -> Result<CompactionOutcome, CompactError> {
-        let (snapshot, before_tokens) = self.begin_compact(&request)?;
+        let session = self.begin_compact(&mut request)?;
         let _guard = CompactGuard {
             state: Arc::clone(&self.state),
         };
@@ -234,9 +285,8 @@ impl Core {
             self.adapter.as_ref(),
             self.system.as_deref(),
             &self.state,
+            session.as_ref(),
             request,
-            snapshot,
-            before_tokens,
             self.retry_policy,
         )
         .await
@@ -244,11 +294,11 @@ impl Core {
 
     pub fn spawn_compact(
         &self,
-        request: CompactRequest,
+        mut request: CompactRequest,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<CompactionOutcome, CompactError>>, CompactError>
     {
         let runtime = Handle::try_current().map_err(|_| CompactError::NoRuntime)?;
-        let (snapshot, before_tokens) = self.begin_compact(&request)?;
+        let session = self.begin_compact(&mut request)?;
         let adapter = Arc::clone(&self.adapter);
         let system = self.system.clone();
         let state = Arc::clone(&self.state);
@@ -262,9 +312,8 @@ impl Core {
                 adapter.as_ref(),
                 system.as_deref(),
                 &state,
+                session.as_ref(),
                 request,
-                snapshot,
-                before_tokens,
                 retry_policy,
             )
             .await;
@@ -273,7 +322,10 @@ impl Core {
         Ok(rx)
     }
 
-    fn begin_compact(&self, request: &CompactRequest) -> Result<(Vec<Message>, u64), CompactError> {
+    fn begin_compact(
+        &self,
+        request: &mut CompactRequest,
+    ) -> Result<Arc<dyn ConversationSession>, CompactError> {
         if request.model.trim().is_empty() {
             return Err(CompactError::EmptyModel);
         }
@@ -281,22 +333,21 @@ impl Core {
         if state.active_turn.is_some() || state.compacting {
             return Err(CompactError::Busy);
         }
-        if !state
-            .history
+        let session = Arc::clone(&state.session);
+        if !session
+            .messages()
             .iter()
             .any(|message| matches!(message, Message::User(_)))
         {
             return Err(CompactError::EmptyHistory);
         }
+        if request.options.prompt_cache_key.is_none()
+            && let Some(id) = session.id()
+        {
+            request.options.prompt_cache_key = Some(id.to_owned());
+        }
         state.compacting = true;
-        let tokens = known_tokens(
-            self.adapter.as_ref(),
-            request.model.trim(),
-            &request.options,
-            &state,
-            self.system.as_deref(),
-        );
-        Ok((state.history.clone(), tokens))
+        Ok(session)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<TurnEvent> {
@@ -309,12 +360,15 @@ impl Core {
             return Err(InjectSystemError::EmptyPrompt);
         }
         let message = SystemMessage::text(prompt);
-        let mut state = self.state.lock().expect("core state lock poisoned");
-        if state.active_turn.is_some() {
-            state.pending_systems.push(message);
-        } else {
-            state.history.push(Message::System(message));
-        }
+        let session = {
+            let mut state = self.state.lock().expect("core state lock poisoned");
+            if state.active_turn.is_some() {
+                state.pending_systems.push(message);
+                return Ok(());
+            }
+            Arc::clone(&state.session)
+        };
+        session.append(&[Message::System(message)]);
         Ok(())
     }
 
@@ -354,34 +408,23 @@ impl Core {
             return Err(TakeTurnError::Busy);
         }
 
-        let known_tokens_before_turn = state.last_usage.map(|usage| {
-            let extra: u64 = state
-                .history
-                .get(state.last_usage_history_len..)
-                .unwrap_or(&[])
-                .iter()
-                .map(|msg| {
-                    self.adapter
-                        .estimate_message_tokens(&request.model, &request.options, msg)
-                })
-                .sum();
-            usage
-                .input_tokens
-                .saturating_add(usage.output_tokens)
-                .saturating_add(extra)
-        });
+        let session = Arc::clone(&state.session);
+        let mut options = request.options;
+        if options.prompt_cache_key.is_none()
+            && let Some(id) = session.id()
+        {
+            options.prompt_cache_key = Some(id.to_owned());
+        }
         let user_message = Message::User(UserMessage {
             content: user_content,
         });
-        let turn_supports_images = request.options.supports_images;
+        let turn_supports_images = options.supports_images;
         let turn_run = TurnRun {
             model: request.model,
-            options: request.options,
+            options,
             compaction: request.compaction,
             retry_policy: self.retry_policy,
-            known_tokens_before_turn,
             system: self.system.clone(),
-            history: state.history.clone(),
             user_message: user_message.clone(),
         };
 
@@ -406,11 +449,11 @@ impl Core {
             };
             let drain_state = Arc::clone(&state);
             let steer_state = Arc::clone(&state);
-            let step_state = Arc::clone(&state);
             let outcome = turn
                 .run(
                     adapter.as_ref(),
                     &tools,
+                    session.as_ref(),
                     turn_run,
                     move || {
                         let mut state = drain_state.lock().expect("core state lock poisoned");
@@ -427,89 +470,49 @@ impl Core {
                             std::mem::take(&mut state.pending_steers)
                         }
                     },
-                    move |prior, committed, usage| {
-                        let mut next_history = Vec::with_capacity(prior.len() + committed.len());
-                        next_history.extend(prior.iter().cloned());
-                        next_history.extend(committed.iter().cloned());
-                        let mut state = step_state.lock().expect("core state lock poisoned");
-                        state.history = next_history;
-                        if let Some(usage) = usage {
-                            state.last_usage = Some(usage);
-                            state.last_usage_history_len = state.history.len();
-                        }
-                    },
                     step_hook,
                 )
                 .await;
-            let mut state = state.lock().expect("core state lock poisoned");
-            if let Some(base) = outcome.base_history {
-                state.history = base;
-            }
-            if outcome.history_replaced {
-                state.last_usage = None;
-                state.last_usage_history_len = 0;
-            }
-            let new_messages = outcome.committed;
+
             let reason = if turn.is_cancelled() {
                 TurnExitReason::Cancelled
             } else {
                 outcome.reason
             };
-            if reason == TurnExitReason::Completed {
-                state.history.extend(new_messages);
-            } else {
-                let keep = match new_messages.last() {
-                    Some(Message::Assistant(assistant)) if !assistant.has_tool_calls() => {
-                        new_messages.len() - 1
-                    }
-                    _ => new_messages.len(),
-                };
-                let kept = &new_messages[..keep];
-                if reason == TurnExitReason::Cancelled {
-                    if outcome.user_in_base
-                        || kept
-                            .iter()
-                            .any(|message| matches!(message, Message::User(_)))
-                    {
-                        state.history.extend_from_slice(kept);
-                    } else {
-                        state.history.push(user_message);
-                        state.history.extend(
-                            kept.iter()
-                                .filter(|message| matches!(message, Message::System(_)))
-                                .cloned(),
-                        );
-                    }
-                } else if kept
-                    .iter()
-                    .any(|message| matches!(message, Message::Assistant(_)))
-                {
-                    state.history.extend_from_slice(kept);
-                } else {
-                    state.history.extend(
-                        kept.iter()
-                            .filter(|message| matches!(message, Message::System(_)))
-                            .cloned(),
-                    );
-                }
+            let mut trailing = Vec::new();
+            if reason == TurnExitReason::Cancelled && !outcome.user_committed {
+                trailing.push(user_message);
             }
-            let pending = std::mem::take(&mut state.pending_systems);
-            for system in pending {
-                state.history.push(Message::System(system));
+            trailing.extend(outcome.unrecorded_systems);
+            {
+                let mut state = state.lock().expect("core state lock poisoned");
+                state.accepting_steers = false;
+                state.pending_steers.clear();
+                trailing.extend(
+                    std::mem::take(&mut state.pending_systems)
+                        .into_iter()
+                        .map(Message::System),
+                );
             }
             if reason == TurnExitReason::Cancelled {
-                state
-                    .history
-                    .push(Message::System(SystemMessage::text(TURN_CANCELLED_NOTICE)));
+                trailing.push(Message::System(SystemMessage::text(TURN_CANCELLED_NOTICE)));
             }
-            if let Some(usage) = outcome.last_usage {
-                state.last_usage = Some(usage);
-                state.last_usage_history_len = state.history.len();
+            if !trailing.is_empty() {
+                session.append(&trailing);
             }
-            state.active_turn = None;
-            state.accepting_steers = false;
-            state.pending_steers.clear();
-            turn_guard.disarm();
+            loop {
+                let extra: Vec<Message> = {
+                    let mut state = state.lock().expect("core state lock poisoned");
+                    let next = std::mem::take(&mut state.pending_systems);
+                    if next.is_empty() {
+                        state.active_turn = None;
+                        turn_guard.disarm();
+                        break;
+                    }
+                    next.into_iter().map(Message::System).collect()
+                };
+                session.append(&extra);
+            }
             turn.finish(reason);
         });
 
@@ -556,81 +559,33 @@ impl Drop for Core {
     }
 }
 
-fn known_tokens(
-    adapter: &dyn ModelAdapter,
-    model: &str,
-    options: &ModelOptions,
-    state: &CoreState,
-    system: Option<&str>,
-) -> u64 {
-    if let Some(usage) = state.last_usage {
-        let extra: u64 = state
-            .history
-            .get(state.last_usage_history_len..)
-            .unwrap_or(&[])
-            .iter()
-            .map(|msg| adapter.estimate_message_tokens(model, options, msg))
-            .sum();
-        usage
-            .input_tokens
-            .saturating_add(usage.output_tokens)
-            .saturating_add(extra)
-    } else {
-        adapter.estimate_tokens(model, options, system, &state.history)
-    }
-}
-
 async fn run_compact_inner(
     adapter: &dyn ModelAdapter,
     system: Option<&str>,
     state: &Arc<Mutex<CoreState>>,
+    session: &dyn ConversationSession,
     request: CompactRequest,
-    snapshot: Vec<Message>,
-    before_tokens: u64,
     retry_policy: RetryPolicy,
 ) -> Result<CompactionOutcome, CompactError> {
-    let model = request.model.trim();
-    let tail_budget = request.config.manual_tail_budget();
-    let split = split_between_turns(&snapshot, tail_budget, &|msg| {
-        adapter.estimate_message_tokens(model, &request.options, msg)
-    });
-    if split.to_summarize.is_empty() {
-        return Err(CompactError::EmptyHistory);
-    }
-    let preserved = if request.preserved_systems.is_empty() {
-        collect_pinned_systems(&snapshot)
-    } else {
-        request.preserved_systems
+    let outcome = session
+        .compact_manual(ManualCompactionContext {
+            adapter,
+            system,
+            request,
+            retry_policy,
+        })
+        .await?;
+    let trailing: Vec<Message> = {
+        let mut guard = state.lock().expect("core state lock poisoned");
+        std::mem::take(&mut guard.pending_systems)
+            .into_iter()
+            .map(Message::System)
+            .collect()
     };
-    let summary = generate_summary(
-        adapter,
-        model,
-        &request.options,
-        &split.to_summarize,
-        request.focus.as_deref(),
-        request.config.thresholds().map(|t| t.usable),
-        retry_policy,
-        None,
-    )
-    .await
-    .map_err(CompactError::Model)?;
-
-    let mut compacted = assemble_compacted_history(preserved, &summary, split.tail);
-    let after_tokens = adapter.estimate_tokens(model, &request.options, system, &compacted);
-    let mut guard = state.lock().expect("core state lock poisoned");
-    let pending = std::mem::take(&mut guard.pending_systems);
-    for pending_sys in pending {
-        compacted.push(Message::System(pending_sys));
+    if !trailing.is_empty() {
+        session.append(&trailing);
     }
-    guard.history = compacted;
-    guard.last_usage = None;
-    guard.last_usage_history_len = 0;
-
-    Ok(CompactionOutcome {
-        kind: CompactionKind::Summary,
-        before_tokens,
-        after_tokens,
-    })
+    Ok(outcome)
 }
 
 #[cfg(test)]

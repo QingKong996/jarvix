@@ -1,8 +1,23 @@
+use chrono::{DateTime, Local, Utc};
+use jarvix_session::{ArchivedSessionSummary, SessionSummary};
 use statig::blocking::IntoStateMachineExt as _;
 use termina::event::{KeyCode, Modifiers};
 
 use super::{Chat, KeyAction, turns::Turns};
-use crate::session::{ArchivedSessionSummary, SessionSummary};
+
+pub(crate) fn short_id(id: &str) -> &str {
+    let end = id
+        .char_indices()
+        .nth(8)
+        .map_or(id.len(), |(index, _)| index);
+    &id[..end]
+}
+
+pub(crate) fn format_local_time(dt: DateTime<Utc>) -> String {
+    dt.with_timezone(&Local)
+        .format("%Y-%m-%d %H:%M")
+        .to_string()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionActionButton {

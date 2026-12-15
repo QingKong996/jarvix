@@ -6,14 +6,12 @@ use ratatui::{
 };
 
 use super::truncate_preview;
-use crate::{
-    session::{format_local_time, short_id},
-    tui::{
-        state::{
-            ArchiveActionButton, ArchivePicker, DeleteConfirm, SessionActionButton, SessionPicker,
-        },
-        theme,
+use crate::tui::{
+    state::{
+        ArchiveActionButton, ArchivePicker, DeleteConfirm, SessionActionButton, SessionPicker,
+        format_local_time, short_id,
     },
+    theme,
 };
 
 pub(super) fn render_sessions(frame: &mut Frame, inner: Rect, picker: &SessionPicker) {
