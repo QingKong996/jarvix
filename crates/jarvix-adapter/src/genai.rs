@@ -372,7 +372,8 @@ fn build_chat_messages(
             }
         }
         let has_images = supports_images && batch.iter().any(ToolResultMessage::has_images);
-        if has_images && merge_tool_images {
+        let followed_by_user = matches!(iter.peek(), Some(Message::User(_)));
+        if (has_images || followed_by_user) && merge_tool_images {
             let mut parts = Vec::new();
             let mut image_parts = Vec::new();
             for result in batch {

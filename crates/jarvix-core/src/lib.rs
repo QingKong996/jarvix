@@ -59,6 +59,16 @@ pub enum InjectSystemError {
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
+pub enum SteerTurnError {
+    #[error("prompt must contain text or images")]
+    EmptyPrompt,
+    #[error("current model does not support image inputs")]
+    ImagesUnsupported,
+    #[error("no matching turn is currently running")]
+    NotRunning,
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
 pub enum ReplaceHistoryError {
     #[error("a turn is already running")]
     Busy,
@@ -80,7 +90,10 @@ pub struct Core {
 struct CoreState {
     history: Vec<Message>,
     pending_systems: Vec<SystemMessage>,
+    pending_steers: Vec<UserMessage>,
     active_turn: Option<Arc<Turn>>,
+    accepting_steers: bool,
+    active_turn_supports_images: bool,
     compacting: bool,
     last_turn_id: u64,
     last_usage: Option<TokenUsage>,
@@ -115,6 +128,8 @@ impl Drop for ActiveTurnGuard {
         if let Some(turn) = self.turn.take() {
             if let Ok(mut state) = self.state.lock() {
                 state.active_turn = None;
+                state.accepting_steers = false;
+                state.pending_steers.clear();
             }
             turn.finish(TurnExitReason::Failed("turn aborted unexpectedly".into()));
         }
@@ -358,6 +373,7 @@ impl Core {
         let user_message = Message::User(UserMessage {
             content: user_content,
         });
+        let turn_supports_images = request.options.supports_images;
         let turn_run = TurnRun {
             model: request.model,
             options: request.options,
@@ -373,6 +389,9 @@ impl Core {
         let id = TurnId(state.last_turn_id);
         let turn = Arc::new(Turn::new(id, self.events.clone()));
         state.active_turn = Some(Arc::clone(&turn));
+        state.accepting_steers = true;
+        state.active_turn_supports_images = turn_supports_images;
+        state.pending_steers.clear();
         turn.start();
         drop(state);
 
@@ -386,6 +405,7 @@ impl Core {
                 turn: Some(Arc::clone(&turn)),
             };
             let drain_state = Arc::clone(&state);
+            let steer_state = Arc::clone(&state);
             let step_state = Arc::clone(&state);
             let outcome = turn
                 .run(
@@ -395,6 +415,17 @@ impl Core {
                     move || {
                         let mut state = drain_state.lock().expect("core state lock poisoned");
                         std::mem::take(&mut state.pending_systems)
+                    },
+                    move |close_if_empty| {
+                        let mut state = steer_state.lock().expect("core state lock poisoned");
+                        if state.pending_steers.is_empty() {
+                            if close_if_empty {
+                                state.accepting_steers = false;
+                            }
+                            Vec::new()
+                        } else {
+                            std::mem::take(&mut state.pending_steers)
+                        }
                     },
                     move |prior, committed, usage| {
                         let mut next_history = Vec::with_capacity(prior.len() + committed.len());
@@ -476,11 +507,33 @@ impl Core {
                 state.last_usage_history_len = state.history.len();
             }
             state.active_turn = None;
+            state.accepting_steers = false;
+            state.pending_steers.clear();
             turn_guard.disarm();
             turn.finish(reason);
         });
 
         Ok(id)
+    }
+
+    pub fn steer_turn(&self, id: TurnId, message: UserMessage) -> Result<(), SteerTurnError> {
+        let has_text = message.content.iter().any(|part| {
+            matches!(part, UserContent::Text(TextContent { text }) if !text.trim().is_empty())
+        });
+        let has_images = message.has_images();
+        if !has_text && !has_images {
+            return Err(SteerTurnError::EmptyPrompt);
+        }
+        let mut state = self.state.lock().expect("core state lock poisoned");
+        if !state.accepting_steers || !state.active_turn.as_ref().is_some_and(|turn| turn.id == id)
+        {
+            return Err(SteerTurnError::NotRunning);
+        }
+        if has_images && !state.active_turn_supports_images {
+            return Err(SteerTurnError::ImagesUnsupported);
+        }
+        state.pending_steers.push(message);
+        Ok(())
     }
 
     pub fn cancel_turn(&self, id: TurnId) -> bool {

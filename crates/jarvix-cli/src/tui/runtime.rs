@@ -83,6 +83,13 @@ impl SessionRuntime {
         Ok(())
     }
 
+    pub(crate) fn prepare_steer(&mut self, core: &Core, prompt: &str) -> Result<(), String> {
+        self.agents.sync_changes(core);
+        self.skills.sync_changes(core);
+        self.skills.inject_prompt_invocations(core, prompt)?;
+        Ok(())
+    }
+
     pub(crate) fn observe_turn_event(&mut self, core: &Core, kind: &TurnEventKind) {
         match kind {
             TurnEventKind::ToolCallStarted {
@@ -112,6 +119,7 @@ impl SessionRuntime {
                 }
             }
             TurnEventKind::Compacted(outcome) => self.session.mark_compacted(outcome.kind),
+            TurnEventKind::UserSteered(_) => self.sync(core),
             TurnEventKind::Exited(reason) => {
                 self.sync(core);
                 if let Some(turn_seq) = self.active_turn_seq.take() {

@@ -216,7 +216,20 @@ impl CollapseState {
                     nested: false,
                 });
             }
-            ExchangeItem::Thinking(_) | ExchangeItem::Reply(_) | ExchangeItem::Notice(_) => {}
+            ExchangeItem::UserPrompt { text, image_count } if !text.is_empty() => {
+                blocks.push(TranscriptBlock {
+                    id,
+                    content: BlockContent::Prompt {
+                        text,
+                        image_count: *image_count,
+                    },
+                    nested: false,
+                });
+            }
+            ExchangeItem::Thinking(_)
+            | ExchangeItem::Reply(_)
+            | ExchangeItem::Notice(_)
+            | ExchangeItem::UserPrompt { .. } => {}
         }
     }
 }
@@ -249,7 +262,10 @@ pub(super) fn activity_groups(items: &[ExchangeItem]) -> Vec<ActivityGroup> {
                     _ => {}
                 }
             }
-            Some(ExchangeItem::Reply(_) | ExchangeItem::Notice(_)) | None => {
+            Some(
+                ExchangeItem::Reply(_) | ExchangeItem::Notice(_) | ExchangeItem::UserPrompt { .. },
+            )
+            | None => {
                 if let Some(group) = current.take()
                     && (group.tool_calls > 0 || group.has_thinking)
                 {
@@ -265,9 +281,9 @@ pub(super) fn is_collapsible_item(entry: &Exchange, index: usize, item: &Exchang
     match item {
         ExchangeItem::ToolCall(card) => !card.is_running(),
         ExchangeItem::Thinking(text) => {
-            !text.is_empty() && (entry.exit.is_some() || index + 1 < entry.items.len())
+            !text.is_empty() && (entry.exit.is_some() || index + 1 < entry.active_len())
         }
-        ExchangeItem::Reply(_) | ExchangeItem::Notice(_) => false,
+        ExchangeItem::Reply(_) | ExchangeItem::Notice(_) | ExchangeItem::UserPrompt { .. } => false,
     }
 }
 
