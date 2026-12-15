@@ -1,17 +1,24 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use serde_json::Value;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    compact::{CompactionConfig, CompactionOutcome},
+    CoreState,
+    compact::{
+        CompactionConfig, CompactionOutcome, StepCompactionContext, StepCompactionExit,
+        estimate_context_tokens_with_pending, run_step_compaction,
+    },
     model::{
-        ImageContent, Message, ModelAdapter, ModelOptions, ModelRequest, SystemMessage, TokenUsage,
+        ImageContent, Message, ModelAdapter, ModelOptions, ModelRequest, TokenUsage,
         ToolCallContent, ToolResultMessage, UserContent, UserMessage,
     },
     retry::{RetryPolicy, stream_step_with_retry},
-    session::{ConversationSession, StepCompactionContext, StepCompactionExit},
+    session::ConversationSession,
     tool::{Tool, ToolContext, ToolDefinition, ToolExecution},
 };
 
@@ -152,15 +159,13 @@ impl Turn {
         self.emit(TurnEventKind::Started);
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn run(
         &self,
         adapter: &dyn ModelAdapter,
         tools: &[Arc<dyn Tool>],
         session: &dyn ConversationSession,
+        state: &Arc<Mutex<CoreState>>,
         run: TurnRun,
-        mut drain_pending_systems: impl FnMut() -> Vec<SystemMessage>,
-        mut drain_pending_steers: impl FnMut(bool) -> Vec<UserMessage>,
         step_hook: Option<Arc<dyn Fn() -> Option<String> + Send + Sync>>,
     ) -> TurnOutcome {
         let TurnRun {
@@ -193,14 +198,20 @@ impl Turn {
                 };
             }
 
-            let drained_systems = drain_pending_systems();
+            let drained_systems = state
+                .lock()
+                .expect("core state lock poisoned")
+                .drain_pending_systems();
             if user_committed {
                 if !drained_systems.is_empty() {
                     let msgs: Vec<Message> =
                         drained_systems.into_iter().map(Message::System).collect();
                     session.append(&msgs);
                 }
-                let steered = drain_pending_steers(false);
+                let steered = state
+                    .lock()
+                    .expect("core state lock poisoned")
+                    .drain_pending_steers(false);
                 if !steered.is_empty() {
                     let msgs: Vec<Message> = steered.iter().cloned().map(Message::User).collect();
                     session.append(&msgs);
@@ -222,8 +233,24 @@ impl Turn {
             };
 
             if let Some(config) = compaction {
-                let exit = session
-                    .compact_for_step(StepCompactionContext {
+                let work = session.messages();
+                let baseline = state
+                    .lock()
+                    .expect("core state lock poisoned")
+                    .usage_baseline();
+                let current_tokens = estimate_context_tokens_with_pending(
+                    adapter,
+                    &model,
+                    &options,
+                    system.as_deref(),
+                    &work,
+                    baseline,
+                    &pending_messages,
+                );
+                let compacted = run_step_compaction(
+                    work,
+                    current_tokens,
+                    StepCompactionContext {
                         adapter,
                         model: &model,
                         options: &options,
@@ -233,9 +260,17 @@ impl Turn {
                         cancellation: &self.cancellation,
                         user_committed,
                         pending_messages: &pending_messages,
-                    })
-                    .await;
-                match exit {
+                    },
+                )
+                .await;
+                if let Some(updated) = compacted.updated {
+                    session.replace(updated);
+                    state
+                        .lock()
+                        .expect("core state lock poisoned")
+                        .clear_usage();
+                }
+                match compacted.exit {
                     StepCompactionExit::Done(outcomes) => {
                         for outcome in outcomes {
                             self.emit(TurnEventKind::Compacted(outcome));
@@ -293,7 +328,10 @@ impl Turn {
             }
 
             if !assistant.has_tool_calls() {
-                let steered = drain_pending_steers(true);
+                let steered = state
+                    .lock()
+                    .expect("core state lock poisoned")
+                    .drain_pending_steers(true);
                 let mut batch = Vec::new();
                 if assistant.has_text() || !steered.is_empty() {
                     if !user_committed {
@@ -311,7 +349,11 @@ impl Turn {
                     session.append(&batch);
                 }
                 if let Some(usage) = step_usage {
-                    session.record_usage(usage, 0);
+                    let history_len = session.messages().len();
+                    state
+                        .lock()
+                        .expect("core state lock poisoned")
+                        .record_usage(usage, history_len, 0);
                 }
                 if steered.is_empty() {
                     return TurnOutcome {
@@ -320,7 +362,10 @@ impl Turn {
                         unrecorded_systems,
                     };
                 }
-                let mut follow_up: Vec<Message> = drain_pending_systems()
+                let mut follow_up: Vec<Message> = state
+                    .lock()
+                    .expect("core state lock poisoned")
+                    .drain_pending_systems()
                     .into_iter()
                     .map(Message::System)
                     .collect();
@@ -373,8 +418,12 @@ impl Turn {
             batch.push(Message::Assistant(assistant));
             batch.extend(results);
             session.append(&batch);
+            let history_len = session.messages().len();
             if let Some(usage) = step_usage {
-                session.record_usage(usage, results_len);
+                state
+                    .lock()
+                    .expect("core state lock poisoned")
+                    .record_usage(usage, history_len, results_len);
             }
 
             let snapshot = match &step_hook {
@@ -388,7 +437,6 @@ impl Turn {
                 None => None,
             };
             let summary = step_summaries.join("; ");
-            let history_len = session.messages().len();
             session.on_step_completed(&summary, history_len, snapshot.as_deref());
             self.emit(TurnEventKind::StepCompleted {
                 summary,

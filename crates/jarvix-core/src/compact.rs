@@ -1,9 +1,46 @@
+mod engine;
+mod messages;
+#[cfg(test)]
+mod tests;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
 
-use crate::model::{
-    AssistantContent, ImageContent, Message, ModelOptions, SystemMessage, TextContent, UserContent,
+pub use self::engine::prune_tool_outputs;
+pub(crate) use self::engine::{run_manual_compaction, run_step_compaction};
+use crate::{
+    model::{
+        AssistantContent, ImageContent, Message, ModelAdapter, ModelOptions, SystemMessage,
+        TextContent, TokenUsage, UserContent,
+    },
+    retry::RetryPolicy,
 };
+
+pub(crate) struct StepCompactionContext<'a> {
+    pub(crate) adapter: &'a dyn ModelAdapter,
+    pub(crate) model: &'a str,
+    pub(crate) options: &'a ModelOptions,
+    pub(crate) system: Option<&'a str>,
+    pub(crate) config: CompactionConfig,
+    pub(crate) retry_policy: RetryPolicy,
+    pub(crate) cancellation: &'a CancellationToken,
+    pub(crate) user_committed: bool,
+    pub(crate) pending_messages: &'a [Message],
+}
+
+pub(crate) enum StepCompactionExit {
+    Done(Vec<CompactionOutcome>),
+    Cancelled,
+    Failed(String),
+}
+
+pub(crate) struct ManualCompactionContext<'a> {
+    pub(crate) adapter: &'a dyn ModelAdapter,
+    pub(crate) system: Option<&'a str>,
+    pub(crate) request: CompactRequest,
+    pub(crate) retry_policy: RetryPolicy,
+}
 
 pub const COMPACTION_SUMMARY_PREFIX: &str = "<compaction_summary>\n";
 const COMPACTION_SUMMARY_SUFFIX: &str = "\n</compaction_summary>";
@@ -188,4 +225,39 @@ pub fn estimate_message_tokens(message: &Message) -> u64 {
 pub fn estimate_tokens(system: Option<&str>, messages: &[Message]) -> u64 {
     let base = system.map_or(0, |text| estimate_text_tokens(text) + 4);
     base + messages.iter().map(estimate_message_tokens).sum::<u64>()
+}
+
+pub(crate) fn estimate_context_tokens_with_pending(
+    adapter: &dyn ModelAdapter,
+    model: &str,
+    options: &ModelOptions,
+    system: Option<&str>,
+    messages: &[Message],
+    last_usage: Option<(TokenUsage, usize)>,
+    pending: &[Message],
+) -> u64 {
+    if let Some((usage, covered)) = last_usage
+        && covered <= messages.len()
+    {
+        let extra_in_session: u64 = messages[covered..]
+            .iter()
+            .map(|msg| adapter.estimate_message_tokens(model, options, msg))
+            .sum();
+        let extra_pending: u64 = pending
+            .iter()
+            .map(|msg| adapter.estimate_message_tokens(model, options, msg))
+            .sum();
+        usage
+            .input_tokens
+            .saturating_add(usage.output_tokens)
+            .saturating_add(extra_in_session)
+            .saturating_add(extra_pending)
+    } else if pending.is_empty() {
+        adapter.estimate_tokens(model, options, system, messages)
+    } else {
+        let mut combined = Vec::with_capacity(messages.len() + pending.len());
+        combined.extend(messages.iter().cloned());
+        combined.extend(pending.iter().cloned());
+        adapter.estimate_tokens(model, options, system, &combined)
+    }
 }

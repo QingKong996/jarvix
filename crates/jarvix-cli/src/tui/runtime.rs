@@ -9,7 +9,7 @@ use jarvix_core::{
     CompactError, CompactRequest, CompactionOutcome, Core, Message, ModelOptions, ReasoningEffort,
     TurnEventKind,
 };
-use jarvix_session::{Session, SessionStore};
+use jarvix_session::Session;
 use tokio::sync::oneshot;
 use tracing::warn;
 
@@ -21,6 +21,7 @@ use crate::{
     models::{
         CatalogRefreshJob, ModelManager, ProviderDraft, ProviderSyncJob, catalog::ModelsCatalog,
     },
+    session_store::SessionStore,
     skills::{SkillEntry, SkillsTracker},
 };
 

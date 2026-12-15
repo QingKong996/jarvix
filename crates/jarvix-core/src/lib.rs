@@ -14,7 +14,7 @@ pub use compact::{
     COMPACTION_SUMMARY_PREFIX, CompactError, CompactRequest, CompactionConfig, CompactionKind,
     CompactionOutcome, CompactionThresholds, DEFAULT_IMAGE_TOKENS, estimate_message_tokens,
     estimate_message_tokens_with_image, estimate_text_tokens, estimate_tokens,
-    format_compaction_summary, is_compaction_summary,
+    format_compaction_summary, is_compaction_summary, prune_tool_outputs,
 };
 pub use model::{
     AssistantContent, AssistantMessage, ImageContent, Message, ModelAdapter, ModelError,
@@ -24,15 +24,16 @@ pub use model::{
 };
 pub use retry::{
     DEFAULT_BASE_DELAY, DEFAULT_MAX_DELAY, DEFAULT_MAX_RETRIES, DEFAULT_MAX_RETRY_AFTER,
-    RetryPolicy, sleep_with_cancel,
+    RetryPolicy,
 };
-pub use session::{
-    ConversationSession, ManualCompactionContext, StepCompactionContext, StepCompactionExit,
-};
+pub use session::ConversationSession;
 pub use tool::{Tool, ToolContext, ToolDefinition, ToolExecution};
 pub use turn::{TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest};
 
 use crate::{
+    compact::{
+        ManualCompactionContext, estimate_context_tokens_with_pending, run_manual_compaction,
+    },
     session::MemorySession,
     turn::{Turn, TurnRun},
 };
@@ -88,8 +89,10 @@ pub struct Core {
     state: Arc<Mutex<CoreState>>,
 }
 
-struct CoreState {
+pub(crate) struct CoreState {
     session: Arc<dyn ConversationSession>,
+    last_usage: Option<TokenUsage>,
+    last_usage_history_len: usize,
     pending_systems: Vec<SystemMessage>,
     pending_steers: Vec<UserMessage>,
     active_turn: Option<Arc<Turn>>,
@@ -99,10 +102,49 @@ struct CoreState {
     last_turn_id: u64,
 }
 
+impl CoreState {
+    pub(crate) fn drain_pending_systems(&mut self) -> Vec<SystemMessage> {
+        std::mem::take(&mut self.pending_systems)
+    }
+
+    pub(crate) fn drain_pending_steers(&mut self, close_if_empty: bool) -> Vec<UserMessage> {
+        if self.pending_steers.is_empty() {
+            if close_if_empty {
+                self.accepting_steers = false;
+            }
+            Vec::new()
+        } else {
+            std::mem::take(&mut self.pending_steers)
+        }
+    }
+
+    pub(crate) fn usage_baseline(&self) -> Option<(TokenUsage, usize)> {
+        self.last_usage
+            .map(|usage| (usage, self.last_usage_history_len))
+    }
+
+    pub(crate) fn record_usage(
+        &mut self,
+        usage: TokenUsage,
+        history_len: usize,
+        unmeasured_tail: usize,
+    ) {
+        self.last_usage = Some(usage);
+        self.last_usage_history_len = history_len.saturating_sub(unmeasured_tail);
+    }
+
+    pub(crate) fn clear_usage(&mut self) {
+        self.last_usage = None;
+        self.last_usage_history_len = 0;
+    }
+}
+
 impl Default for CoreState {
     fn default() -> Self {
         Self {
             session: Arc::new(MemorySession::default()),
+            last_usage: None,
+            last_usage_history_len: 0,
             pending_systems: Vec::new(),
             pending_steers: Vec::new(),
             active_turn: None,
@@ -181,13 +223,20 @@ impl Core {
     }
 
     pub fn with_history(self, history: Vec<Message>) -> Self {
-        let session = Arc::clone(&self.state.lock().expect("core state lock poisoned").session);
+        let session = {
+            let mut state = self.state.lock().expect("core state lock poisoned");
+            state.clear_usage();
+            Arc::clone(&state.session)
+        };
         session.replace(history);
         self
     }
 
     pub fn with_session<S: ConversationSession + 'static>(self, session: Arc<S>) -> Self {
-        self.state.lock().expect("core state lock poisoned").session = session;
+        let mut state = self.state.lock().expect("core state lock poisoned");
+        state.session = session;
+        state.clear_usage();
+        drop(state);
         self
     }
 
@@ -219,6 +268,7 @@ impl Core {
                 return Err(ReplaceHistoryError::Busy);
             }
             state.pending_systems.clear();
+            state.clear_usage();
             Arc::clone(&state.session)
         };
         session.replace(history);
@@ -235,6 +285,7 @@ impl Core {
         }
         state.session = session;
         state.pending_systems.clear();
+        state.clear_usage();
         Ok(())
     }
 
@@ -254,22 +305,34 @@ impl Core {
                 return Err(ReplaceHistoryError::Busy);
             }
             state.pending_systems.clear();
+            state.clear_usage();
             Arc::clone(&state.session)
         };
-        session.rewind(history.clone());
+        session.replace(history.clone());
         Ok(history)
     }
 
     pub fn last_usage(&self) -> Option<TokenUsage> {
-        self.current_session().last_usage()
+        self.state
+            .lock()
+            .expect("core state lock poisoned")
+            .last_usage
     }
 
     pub fn estimated_context_tokens(&self, model: &str, options: &ModelOptions) -> u64 {
-        self.current_session().estimated_tokens(
+        let (session, baseline) = {
+            let state = self.state.lock().expect("core state lock poisoned");
+            (Arc::clone(&state.session), state.usage_baseline())
+        };
+        let messages = session.messages();
+        estimate_context_tokens_with_pending(
             self.adapter.as_ref(),
             model,
             options,
             self.system.as_deref(),
+            &messages,
+            baseline,
+            &[],
         )
     }
 
@@ -447,29 +510,13 @@ impl Core {
                 state: Arc::clone(&state),
                 turn: Some(Arc::clone(&turn)),
             };
-            let drain_state = Arc::clone(&state);
-            let steer_state = Arc::clone(&state);
             let outcome = turn
                 .run(
                     adapter.as_ref(),
                     &tools,
                     session.as_ref(),
+                    &state,
                     turn_run,
-                    move || {
-                        let mut state = drain_state.lock().expect("core state lock poisoned");
-                        std::mem::take(&mut state.pending_systems)
-                    },
-                    move |close_if_empty| {
-                        let mut state = steer_state.lock().expect("core state lock poisoned");
-                        if state.pending_steers.is_empty() {
-                            if close_if_empty {
-                                state.accepting_steers = false;
-                            }
-                            Vec::new()
-                        } else {
-                            std::mem::take(&mut state.pending_steers)
-                        }
-                    },
                     step_hook,
                 )
                 .await;
@@ -567,16 +614,35 @@ async fn run_compact_inner(
     request: CompactRequest,
     retry_policy: RetryPolicy,
 ) -> Result<CompactionOutcome, CompactError> {
-    let outcome = session
-        .compact_manual(ManualCompactionContext {
+    let snapshot = session.messages();
+    let baseline = state
+        .lock()
+        .expect("core state lock poisoned")
+        .usage_baseline();
+    let before_tokens = estimate_context_tokens_with_pending(
+        adapter,
+        request.model.trim(),
+        &request.options,
+        system,
+        &snapshot,
+        baseline,
+        &[],
+    );
+    let (compacted, outcome) = run_manual_compaction(
+        snapshot,
+        before_tokens,
+        ManualCompactionContext {
             adapter,
             system,
             request,
             retry_policy,
-        })
-        .await?;
+        },
+    )
+    .await?;
+    session.replace(compacted);
     let trailing: Vec<Message> = {
         let mut guard = state.lock().expect("core state lock poisoned");
+        guard.clear_usage();
         std::mem::take(&mut guard.pending_systems)
             .into_iter()
             .map(Message::System)

@@ -10,7 +10,7 @@ use jarvix_core::{
     AssistantContent, AssistantMessage, Core, Message, TextContent, TurnEventKind, UserContent,
     UserMessage,
 };
-use jarvix_session::{ArchivedSessionSummary, Session, SessionStore, SessionSummary};
+use jarvix_session::Session;
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, style::Color};
 use termina::event::{KeyCode, KeyEvent, Modifiers};
 
@@ -27,6 +27,7 @@ use crate::{
     checkpoint::CheckpointManager,
     config::{ConfigPaths, ModelConfig},
     models::{ModelManager, ProviderDraft},
+    session_store::{ArchivedSessionSummary, SessionStore, SessionSummary},
     skills::{SkillsDirs, SkillsTracker},
 };
 

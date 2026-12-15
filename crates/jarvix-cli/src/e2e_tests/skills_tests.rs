@@ -3,7 +3,6 @@ use std::{fs, path::Path, sync::Arc, time::Duration};
 use genai::{ServiceTarget, resolver::AuthData};
 use jarvix_adapter::GenaiAdapter;
 use jarvix_core::{Core, TurnEventKind};
-use jarvix_session::SessionStore;
 use ratatui::{Terminal, backend::TestBackend};
 use serde_json::json;
 use termina::event::KeyCode;
@@ -14,6 +13,7 @@ use crate::{
     apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
     config::ConfigPaths,
     models::ModelManager,
+    session_store::SessionStore,
     shell::ShellRuntime,
     skills::{SkillsDirs, SkillsTracker},
     tui::{

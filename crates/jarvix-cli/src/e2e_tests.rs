@@ -21,7 +21,6 @@ use jarvix_core::{
     AssistantContent, AssistantMessage, Core, Message, SystemMessage, TURN_CANCELLED_NOTICE,
     TextContent, TurnEventKind, TurnExitReason, TurnRequest, UserMessage,
 };
-use jarvix_session::SessionStore;
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 use serde_json::{Value, json};
 use termina::event::KeyCode;
@@ -34,6 +33,7 @@ use crate::{
     config::ConfigPaths,
     models::ModelManager,
     run_prompt_with_io,
+    session_store::SessionStore,
     shell::{EXEC_COMMAND_TOOL, ShellRuntime, WRITE_STDIN_TOOL},
     skills::{SkillsDirs, SkillsTracker},
     tui::{

@@ -2,38 +2,40 @@ use std::{
     fs::{self, File},
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use chrono::{DateTime, Utc};
 use jarvix_core::Message;
+use jarvix_session::{SESSION_VERSION, Session, SessionMeta};
 
-use crate::{SESSION_VERSION, Session, SessionError, SessionMeta, SessionRecord, SessionSummary};
+use super::{JsonlPersistence, SessionRecord, SessionStoreError, SessionSummary};
 
-pub(crate) struct ParsedSession {
-    pub(crate) session: Session,
-    pub(crate) initial_preview: Option<String>,
-    pub(crate) archived_at: Option<DateTime<Utc>>,
+pub(super) struct ParsedSession {
+    pub(super) session: Session,
+    pub(super) initial_preview: Option<String>,
+    pub(super) archived_at: Option<DateTime<Utc>>,
 }
 
-pub(crate) fn exact_session_path(dir: &Path, id: &str) -> Result<PathBuf, SessionError> {
+pub(super) fn exact_session_path(dir: &Path, id: &str) -> Result<PathBuf, SessionStoreError> {
     let query = id.trim();
     if query.is_empty() || query.contains('/') || query.contains('\\') || query.contains("..") {
-        return Err(SessionError::NotFound(id.to_owned()));
+        return Err(SessionStoreError::NotFound(id.to_owned()));
     }
     Ok(dir.join(format!("{query}.jsonl")))
 }
 
-pub(crate) fn resolve_session_path(
+pub(super) fn resolve_session_path(
     dir: &Path,
     id_or_prefix: &str,
-) -> Result<PathBuf, SessionError> {
+) -> Result<PathBuf, SessionStoreError> {
     let exact = exact_session_path(dir, id_or_prefix)?;
     if exact.is_file() {
         return Ok(exact);
     }
     let query = id_or_prefix.trim();
     if !dir.exists() {
-        return Err(SessionError::NotFound(query.to_owned()));
+        return Err(SessionStoreError::NotFound(query.to_owned()));
     }
 
     let mut matches = Vec::new();
@@ -52,38 +54,38 @@ pub(crate) fn resolve_session_path(
     }
 
     match matches.as_slice() {
-        [] => Err(SessionError::NotFound(query.to_owned())),
+        [] => Err(SessionStoreError::NotFound(query.to_owned())),
         [path] => Ok(path.clone()),
-        _ => Err(SessionError::AmbiguousId(query.to_owned())),
+        _ => Err(SessionStoreError::AmbiguousId(query.to_owned())),
     }
 }
 
-pub(crate) fn delete_session_in_dir(dir: &Path, id: &str) -> Result<(), SessionError> {
+pub(super) fn delete_session_in_dir(dir: &Path, id: &str) -> Result<(), SessionStoreError> {
     let path = exact_session_path(dir, id)?;
     if !path.is_file() {
-        return Err(SessionError::NotFound(id.to_owned()));
+        return Err(SessionStoreError::NotFound(id.to_owned()));
     }
     fs::remove_file(&path)?;
     Ok(())
 }
 
-pub(crate) fn read_session_file(path: &Path) -> Result<ParsedSession, SessionError> {
+pub(super) fn read_session_file(path: &Path) -> Result<ParsedSession, SessionStoreError> {
     let file = File::open(path)?;
     let mut lines = BufReader::new(file).lines();
     let header_line = lines
         .next()
         .transpose()?
-        .ok_or_else(|| SessionError::InvalidFile {
+        .ok_or_else(|| SessionStoreError::InvalidFile {
             path: path.to_path_buf(),
             reason: "empty session file".into(),
         })?;
     let meta: SessionMeta =
-        serde_json::from_str(&header_line).map_err(|error| SessionError::InvalidFile {
+        serde_json::from_str(&header_line).map_err(|error| SessionStoreError::InvalidFile {
             path: path.to_path_buf(),
             reason: format!("invalid header: {error}"),
         })?;
     if meta.version != SESSION_VERSION {
-        return Err(SessionError::UnsupportedVersion(meta.version));
+        return Err(SessionStoreError::UnsupportedVersion(meta.version));
     }
 
     let mut messages = Vec::new();
@@ -96,28 +98,28 @@ pub(crate) fn read_session_file(path: &Path) -> Result<ParsedSession, SessionErr
             continue;
         }
         let record: SessionRecord =
-            serde_json::from_str(&line).map_err(|error| SessionError::InvalidFile {
+            serde_json::from_str(&line).map_err(|error| SessionStoreError::InvalidFile {
                 path: path.to_path_buf(),
                 reason: format!("invalid message at line {}: {error}", index + 2),
             })?;
         match record {
-            SessionRecord::Compaction(compaction) => {
+            SessionRecord::Replace(record) => {
                 if initial_preview.is_none() {
-                    initial_preview = compaction.messages.iter().find_map(|msg| match msg {
-                        Message::User(user) => {
-                            let text = first_line_preview(user);
-                            (!text.is_empty()).then_some(text)
-                        }
-                        _ => None,
-                    });
+                    initial_preview = first_user_preview(&record.messages);
                 }
-                messages = compaction.messages;
+                messages = record.messages;
+            }
+            SessionRecord::Compaction(record) => {
+                if initial_preview.is_none() {
+                    initial_preview = first_user_preview(&record.messages);
+                }
+                messages = record.messages;
             }
             SessionRecord::Checkpoint(record) => {
                 checkpoints.push(record.checkpoint);
             }
-            SessionRecord::Rewind(rewind) => {
-                messages = rewind.messages;
+            SessionRecord::Rewind(record) => {
+                messages = record.messages;
             }
             SessionRecord::Archive(record) => {
                 archived_at = DateTime::parse_from_rfc3339(&record.archived_at)
@@ -138,7 +140,8 @@ pub(crate) fn read_session_file(path: &Path) -> Result<ParsedSession, SessionErr
         }
     }
 
-    let session = Session::from_disk(meta, path.to_path_buf(), messages, checkpoints);
+    let persistence = Arc::new(JsonlPersistence::opened(path.to_path_buf()));
+    let session = Session::restore(meta, messages, checkpoints, Some(persistence));
     Ok(ParsedSession {
         session,
         initial_preview,
@@ -146,10 +149,10 @@ pub(crate) fn read_session_file(path: &Path) -> Result<ParsedSession, SessionErr
     })
 }
 
-pub(crate) fn replay_history_until_checkpoint(
+pub(super) fn replay_history_until_checkpoint(
     path: &Path,
     checkpoint_id: &str,
-) -> Result<Option<Vec<Message>>, SessionError> {
+) -> Result<Option<Vec<Message>>, SessionStoreError> {
     let file = File::open(path)?;
     let mut lines = BufReader::new(file).lines();
     let _ = lines.next().transpose()?;
@@ -160,13 +163,14 @@ pub(crate) fn replay_history_until_checkpoint(
             continue;
         }
         let record: SessionRecord =
-            serde_json::from_str(&line).map_err(|error| SessionError::InvalidFile {
+            serde_json::from_str(&line).map_err(|error| SessionStoreError::InvalidFile {
                 path: path.to_path_buf(),
                 reason: format!("invalid message at line {}: {error}", index + 2),
             })?;
         match record {
-            SessionRecord::Compaction(compaction) => messages = compaction.messages,
-            SessionRecord::Rewind(rewind) => messages = rewind.messages,
+            SessionRecord::Replace(record) => messages = record.messages,
+            SessionRecord::Compaction(record) => messages = record.messages,
+            SessionRecord::Rewind(record) => messages = record.messages,
             SessionRecord::Checkpoint(record) => {
                 if record.checkpoint.id == checkpoint_id {
                     return Ok(Some(messages));
@@ -179,7 +183,7 @@ pub(crate) fn replay_history_until_checkpoint(
     Ok(None)
 }
 
-pub(crate) fn summarize(
+pub(super) fn summarize(
     meta: &SessionMeta,
     messages: &[Message],
     initial_preview: Option<&str>,
@@ -213,6 +217,16 @@ pub(crate) fn summarize(
     }
 }
 
+fn first_user_preview(messages: &[Message]) -> Option<String> {
+    messages.iter().find_map(|msg| match msg {
+        Message::User(user) => {
+            let text = first_line_preview(user);
+            (!text.is_empty()).then_some(text)
+        }
+        _ => None,
+    })
+}
+
 fn first_line_preview(user: &jarvix_core::UserMessage) -> String {
     user.inline_text(|idx| format!("[Image #{idx}]"))
         .split_whitespace()
@@ -220,12 +234,12 @@ fn first_line_preview(user: &jarvix_core::UserMessage) -> String {
         .join(" ")
 }
 
-pub(crate) fn display_path(path: &Path) -> String {
+pub(super) fn display_path(path: &Path) -> String {
     let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     strip_verbatim_prefix(&resolved).display().to_string()
 }
 
-pub(crate) fn workspace_key(path: &Path) -> String {
+pub(super) fn workspace_key(path: &Path) -> String {
     let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let cleaned = strip_verbatim_prefix(&resolved);
     let text = cleaned.to_string_lossy();

@@ -6,7 +6,6 @@ use genai::{
 };
 use jarvix_adapter::GenaiAdapter;
 use jarvix_core::{Core, TurnExitReason, TurnRequest};
-use jarvix_session::SessionStore;
 use ratatui::{Terminal, backend::TestBackend};
 use serde_json::json;
 
@@ -15,6 +14,7 @@ use crate::{
     agents::{AgentsDirs, AgentsTracker},
     apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
     run_prompt_with_io,
+    session_store::SessionStore,
     shell::ShellRuntime,
     skills::{SkillsDirs, SkillsTracker},
     tui::{state::Chat, view},

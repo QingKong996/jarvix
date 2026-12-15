@@ -9,19 +9,14 @@ use super::*;
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SessionOp {
     Append(usize),
-    Rewind(usize),
-    RecordUsage(TokenUsage, usize),
-    CompactForStep(bool, usize),
-    CompactManual(Option<String>),
+    Replace(usize),
     StepCompleted(String, usize, Option<String>),
 }
 
 struct RecordingSession {
     id: String,
     messages: Mutex<Vec<Message>>,
-    usage: Mutex<Option<(TokenUsage, usize)>>,
     ops: Mutex<Vec<SessionOp>>,
-    emit_step_compaction: Mutex<Option<CompactionOutcome>>,
 }
 
 impl RecordingSession {
@@ -29,9 +24,7 @@ impl RecordingSession {
         Self {
             id: id.to_owned(),
             messages: Mutex::new(seed),
-            usage: Mutex::new(None),
             ops: Mutex::new(Vec::new()),
-            emit_step_compaction: Mutex::new(None),
         }
     }
 
@@ -61,84 +54,11 @@ impl ConversationSession for RecordingSession {
     }
 
     fn replace(&self, messages: Vec<Message>) {
-        *self.messages.lock().unwrap() = messages;
-        *self.usage.lock().unwrap() = None;
-    }
-
-    fn rewind(&self, messages: Vec<Message>) {
         self.ops
             .lock()
             .unwrap()
-            .push(SessionOp::Rewind(messages.len()));
+            .push(SessionOp::Replace(messages.len()));
         *self.messages.lock().unwrap() = messages;
-        *self.usage.lock().unwrap() = None;
-    }
-
-    fn record_usage(&self, usage: TokenUsage, unmeasured_tail: usize) {
-        self.ops
-            .lock()
-            .unwrap()
-            .push(SessionOp::RecordUsage(usage, unmeasured_tail));
-        let len = self.messages.lock().unwrap().len();
-        *self.usage.lock().unwrap() = Some((usage, len.saturating_sub(unmeasured_tail)));
-    }
-
-    fn last_usage(&self) -> Option<TokenUsage> {
-        self.usage.lock().unwrap().map(|(u, _)| u)
-    }
-
-    fn estimated_tokens(
-        &self,
-        adapter: &dyn ModelAdapter,
-        model: &str,
-        options: &ModelOptions,
-        system: Option<&str>,
-    ) -> u64 {
-        let msgs = self.messages.lock().unwrap();
-        if let Some((usage, covered)) = *self.usage.lock().unwrap() {
-            let extra: u64 = msgs
-                .get(covered..)
-                .unwrap_or(&[])
-                .iter()
-                .map(|m| adapter.estimate_message_tokens(model, options, m))
-                .sum();
-            usage.input_tokens + usage.output_tokens + extra
-        } else {
-            adapter.estimate_tokens(model, options, system, &msgs)
-        }
-    }
-
-    fn compact_for_step<'a>(
-        &'a self,
-        ctx: StepCompactionContext<'a>,
-    ) -> BoxFuture<'a, StepCompactionExit> {
-        self.ops.lock().unwrap().push(SessionOp::CompactForStep(
-            ctx.user_committed,
-            ctx.pending_messages.len(),
-        ));
-        let outcome = self.emit_step_compaction.lock().unwrap().take();
-        Box::pin(async move { StepCompactionExit::Done(outcome.into_iter().collect()) })
-    }
-
-    fn compact_manual<'a>(
-        &'a self,
-        ctx: ManualCompactionContext<'a>,
-    ) -> BoxFuture<'a, Result<CompactionOutcome, CompactError>> {
-        self.ops.lock().unwrap().push(SessionOp::CompactManual(
-            ctx.request.options.prompt_cache_key,
-        ));
-        let mut msgs = self.messages.lock().unwrap();
-        *msgs = vec![Message::System(SystemMessage::text(
-            format_compaction_summary("delegated summary"),
-        ))];
-        *self.usage.lock().unwrap() = None;
-        Box::pin(async {
-            Ok(CompactionOutcome {
-                kind: CompactionKind::Summary,
-                before_tokens: 500,
-                after_tokens: 50,
-            })
-        })
     }
 
     fn on_step_completed(&self, summary: &str, history_len: usize, snapshot: Option<&str>) {
@@ -211,7 +131,7 @@ impl ModelAdapter for ScriptedAdapter {
 }
 
 #[tokio::test]
-async fn core_delegates_incremental_injection_usage_cache_key_compaction_rewind_and_switch() {
+async fn core_delegates_incremental_storage_compaction_rewind_cache_key_and_switch() {
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let seen_cache_keys = Arc::new(Mutex::new(Vec::new()));
@@ -240,17 +160,12 @@ async fn core_delegates_incremental_injection_usage_cache_key_compaction_rewind_
                 })),
             ],
             text_reply("after steer"),
+            text_reply("concise summary"),
             text_reply("session b reply"),
             text_reply("explicit key reply"),
         ]),
         seen_cache_keys: Arc::clone(&seen_cache_keys),
     };
-
-    *session_a.emit_step_compaction.lock().unwrap() = Some(CompactionOutcome {
-        kind: CompactionKind::Prune,
-        before_tokens: 1_000,
-        after_tokens: 400,
-    });
 
     let core = Core::new(adapter)
         .with_retry_policy(RetryPolicy {
@@ -291,22 +206,13 @@ async fn core_delegates_incremental_injection_usage_cache_key_compaction_rewind_
         .unwrap();
     release.notify_one();
 
-    let mut saw_compacted = false;
     loop {
         let event = events.recv().await.unwrap();
-        match event.kind {
-            TurnEventKind::Compacted(outcome) => {
-                assert_eq!(outcome.kind, CompactionKind::Prune);
-                saw_compacted = true;
-            }
-            TurnEventKind::Exited(reason) => {
-                assert_eq!(reason, TurnExitReason::Completed);
-                break;
-            }
-            _ => {}
+        if let TurnEventKind::Exited(reason) = event.kind {
+            assert_eq!(reason, TurnExitReason::Completed);
+            break;
         }
     }
-    assert!(saw_compacted);
     assert_eq!(core.history().len(), 6);
     assert_eq!(core.last_usage(), Some(step1_usage));
     assert!(core.estimated_context_tokens("test-model", &ModelOptions::default()) > 120);
@@ -314,12 +220,9 @@ async fn core_delegates_incremental_injection_usage_cache_key_compaction_rewind_
         session_a.ops(),
         vec![
             SessionOp::Append(1),
-            SessionOp::CompactForStep(false, 1),
             SessionOp::Append(3),
-            SessionOp::RecordUsage(step1_usage, 1),
             SessionOp::StepCompleted("gate ok".into(), 4, Some("tree-1".into())),
             SessionOp::Append(1),
-            SessionOp::CompactForStep(true, 0),
             SessionOp::Append(1),
         ]
     );
@@ -330,10 +233,10 @@ async fn core_delegates_incremental_injection_usage_cache_key_compaction_rewind_
         .unwrap();
     assert_eq!(outcome.kind, CompactionKind::Summary);
     assert_eq!(core.last_usage(), None);
-    assert_eq!(
+    assert!(matches!(
         session_a.ops().last(),
-        Some(&SessionOp::CompactManual(Some("sess-a".into())))
-    );
+        Some(SessionOp::Replace(len)) if *len > 0
+    ));
 
     let rewound = core
         .rewind_history(
@@ -343,11 +246,12 @@ async fn core_delegates_incremental_injection_usage_cache_key_compaction_rewind_
         .unwrap();
     assert_eq!(rewound.len(), 2);
     assert_eq!(core.history(), rewound);
-    assert_eq!(session_a.ops().last(), Some(&SessionOp::Rewind(2)));
+    assert_eq!(session_a.ops().last(), Some(&SessionOp::Replace(2)));
 
     let ops_a_before_switch = session_a.ops().len();
     core.set_session(Arc::clone(&session_b)).unwrap();
     assert_eq!(core.history().len(), 1);
+    assert_eq!(core.last_usage(), None);
     assert_eq!(session_a.ops().len(), ops_a_before_switch);
     assert!(session_b.ops().is_empty());
 
@@ -383,6 +287,7 @@ async fn core_delegates_incremental_injection_usage_cache_key_compaction_rewind_
         vec![
             Some("sess-a".into()),
             Some("sess-a".into()),
+            None,
             Some("sess-b".into()),
             Some("explicit-key".into()),
         ]
