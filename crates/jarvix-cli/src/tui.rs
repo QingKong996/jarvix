@@ -104,7 +104,6 @@ pub(crate) async fn run(
         }
         Err(error) => Err(error),
     };
-    runtime.sync(core);
     result.and(restore_terminal(terminal.backend_mut()))
 }
 
@@ -218,7 +217,7 @@ async fn event_loop(
                                 }
                             }
                             KeyAction::OpenSessions => {
-                                runtime.open_sessions(chat, core);
+                                runtime.open_sessions(chat);
                             }
                             KeyAction::ResumeSession(id) => {
                                 runtime.resume_session(chat, core, &id);
@@ -242,7 +241,7 @@ async fn event_loop(
                                 runtime.delete_archived_session(chat, &id);
                             }
                             KeyAction::OpenRewind => {
-                                runtime.open_rewind(chat, core);
+                                runtime.open_rewind(chat);
                             }
                             KeyAction::ApplyRewind {
                                 checkpoint_id,

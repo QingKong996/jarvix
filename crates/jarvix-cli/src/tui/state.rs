@@ -27,6 +27,7 @@ use tokio::time::Instant;
 pub(crate) use self::{
     actions::{Activity, KeyAction, Status},
     history::{InputHistory, PromptHistoryStore},
+    sessions::{format_local_time, short_id},
 };
 use self::{
     attachments::PendingImage,

@@ -1452,6 +1452,7 @@ dependencies = [
  "image",
  "jarvix-adapter",
  "jarvix-core",
+ "jarvix-session",
  "portable-pty",
  "proptest",
  "ratatui",
@@ -1486,6 +1487,24 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "jarvix-session"
+version = "0.1.1"
+dependencies = [
+ "chrono",
+ "futures-util",
+ "jarvix-core",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

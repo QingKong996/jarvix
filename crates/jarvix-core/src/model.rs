@@ -231,14 +231,14 @@ impl AssistantMessage {
         })
     }
 
-    pub(crate) fn tool_calls(&self) -> impl Iterator<Item = &ToolCallContent> {
+    pub fn tool_calls(&self) -> impl Iterator<Item = &ToolCallContent> {
         self.content.iter().filter_map(|content| match content {
             AssistantContent::ToolCall(call) => Some(call),
             _ => None,
         })
     }
 
-    pub(crate) fn has_tool_calls(&self) -> bool {
+    pub fn has_tool_calls(&self) -> bool {
         self.tool_calls().next().is_some()
     }
 }

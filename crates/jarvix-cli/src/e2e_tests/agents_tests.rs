@@ -1,4 +1,4 @@
-use std::{future::pending, time::Duration};
+use std::{future::pending, sync::Arc, time::Duration};
 
 use genai::{
     ServiceTarget,
@@ -6,6 +6,7 @@ use genai::{
 };
 use jarvix_adapter::GenaiAdapter;
 use jarvix_core::{Core, TurnExitReason, TurnRequest};
+use jarvix_session::SessionStore;
 use ratatui::{Terminal, backend::TestBackend};
 use serde_json::json;
 
@@ -14,7 +15,6 @@ use crate::{
     agents::{AgentsDirs, AgentsTracker},
     apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
     run_prompt_with_io,
-    session::SessionStore,
     shell::ShellRuntime,
     skills::{SkillsDirs, SkillsTracker},
     tui::{state::Chat, view},
@@ -82,8 +82,8 @@ async fn e2e_agents_loads_hierarchy_lazy_injects_on_patch_and_updates_on_resume(
         store_dir.path().to_path_buf(),
         store_dir.path().join("archive"),
     );
-    let mut session = store.create(repo.path(), "deepseek::deepseek-chat");
-    let core = build_repo_core(endpoint.clone());
+    let session = Arc::new(store.create(repo.path(), "deepseek::deepseek-chat"));
+    let core = build_repo_core(endpoint.clone()).with_session(Arc::clone(&session));
     let mut agents = AgentsTracker::new(repo.path().to_path_buf(), dirs.clone());
     let mut skills = SkillsTracker::new(repo.path().to_path_buf(), SkillsDirs::default());
 
@@ -100,12 +100,12 @@ async fn e2e_agents_loads_hierarchy_lazy_injects_on_patch_and_updates_on_resume(
     .await
     .unwrap();
     assert_eq!(reason, TurnExitReason::Completed);
-    session.sync(&core.history()).unwrap();
 
     std::fs::write(repo.path().join("AGENTS.md"), "REPO_ROOT_V2").unwrap();
 
-    let (_, restored_history) = store.open(session.id()).unwrap();
-    let resumed_core = build_repo_core(endpoint).with_history(restored_history.clone());
+    let restored = Arc::new(store.open(session.id()).unwrap());
+    let restored_history = restored.messages();
+    let resumed_core = build_repo_core(endpoint).with_session(restored);
     let mut resumed_agents =
         AgentsTracker::from_history(repo.path().to_path_buf(), dirs, &restored_history);
     let mut resumed_skills = SkillsTracker::from_history(

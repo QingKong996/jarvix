@@ -1,16 +1,20 @@
 mod drop;
+mod images;
 
 use std::sync::{Arc, Mutex};
 
 use futures_util::future::BoxFuture;
+use jarvix_core::{
+    CompactRequest, CompactionConfig, Core, ModelStream, SystemMessage, ThinkingContent,
+    TokenUsage, Tool, ToolCallContent, ToolContext, ToolDefinition, ToolExecution,
+    ToolResultMessage, TurnEventKind, TurnExitReason, TurnRequest, estimate_message_tokens,
+    estimate_tokens,
+};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::{
-    Core, ModelStream, SystemMessage, ThinkingContent, Tool, ToolCallContent, ToolContext,
-    ToolDefinition, ToolExecution, ToolResultMessage, TurnEventKind, TurnExitReason, TurnRequest,
-};
+use crate::Session;
 
 struct BigOutputTool {
     payload: String,
@@ -41,51 +45,7 @@ impl Tool for BigOutputTool {
 }
 
 #[test]
-fn thresholds_apply_output_reserve_and_caps_across_window_scales() {
-    assert_eq!(CompactionConfig::default().thresholds(), None);
-    assert_eq!(
-        CompactionConfig {
-            context_window: Some(0),
-            max_output_tokens: Some(1_024),
-        }
-        .thresholds(),
-        None
-    );
-
-    let clamped_reserve = CompactionConfig {
-        context_window: Some(32_000),
-        max_output_tokens: Some(40_000),
-    }
-    .thresholds()
-    .unwrap();
-    assert_eq!(clamped_reserve.usable, 24_000);
-
-    let small = CompactionConfig {
-        context_window: Some(32_000),
-        max_output_tokens: Some(8_000),
-    }
-    .thresholds()
-    .unwrap();
-    assert_eq!(small.usable, 24_000);
-    assert_eq!(small.prune_at, 16_000);
-    assert_eq!(small.summary_at, 20_000);
-    assert_eq!(small.tail_budget, 4_800);
-
-    assert!(is_compaction_summary(&format_compaction_summary("note")));
-    assert!(!is_compaction_summary("<compaction_summary>\nunclosed"));
-    assert_eq!(estimate_text_tokens("abcd"), 1);
-    assert_eq!(estimate_text_tokens("你好世界测试"), 4);
-    assert_eq!(estimate_tokens(Some("abcd"), &[]), 5);
-    assert_eq!(
-        estimate_message_tokens(&Message::Assistant(AssistantMessage {
-            content: vec![AssistantContent::ToolCall(ToolCallContent {
-                call_id: "c".into(),
-                name: "abcd".into(),
-                arguments: json!({"a": 1}),
-            })],
-        })),
-        1 + estimate_text_tokens(&json!({"a": 1}).to_string()) + 8 + 4
-    );
+fn format_omitted_tool_output_formats_char_and_image_labels() {
     assert_eq!(
         format_omitted_tool_output("cmd", 500, false),
         "[omitted earlier cmd output (500 chars)]"
@@ -98,28 +58,6 @@ fn thresholds_apply_output_reserve_and_caps_across_window_scales() {
         format_omitted_tool_output("view_image", 40, true),
         "[omitted earlier view_image image output]"
     );
-
-    let mid = CompactionConfig {
-        context_window: Some(128_000),
-        max_output_tokens: Some(16_000),
-    }
-    .thresholds()
-    .unwrap();
-    assert_eq!(mid.usable, 112_000);
-    assert_eq!(mid.prune_at, 78_400);
-    assert_eq!(mid.summary_at, 95_200);
-    assert_eq!(mid.tail_budget, 20_000);
-
-    let million = CompactionConfig {
-        context_window: Some(1_000_000),
-        max_output_tokens: Some(64_000),
-    }
-    .thresholds()
-    .unwrap();
-    assert_eq!(million.usable, 967_232);
-    assert_eq!(million.prune_at, 839_232);
-    assert_eq!(million.summary_at, 903_232);
-    assert_eq!(million.tail_budget, 20_000);
 }
 
 #[test]
@@ -246,7 +184,8 @@ async fn manual_compact_summarizes_prefix_distills_tail_and_preserves_systems() 
 
     let empty_core = Core::new(CompactAdapter {
         seen: Arc::clone(&seen),
-    });
+    })
+    .with_session(Arc::new(Session::in_memory()));
     assert_eq!(
         empty_core.compact(CompactRequest::new("test-model")).await,
         Err(CompactError::EmptyHistory)
@@ -255,6 +194,7 @@ async fn manual_compact_summarizes_prefix_distills_tail_and_preserves_systems() 
     let core = Core::new(CompactAdapter {
         seen: Arc::clone(&seen),
     })
+    .with_session(Arc::new(Session::in_memory()))
     .with_history(initial_history);
 
     let mut req = CompactRequest::new("test-model");
@@ -404,6 +344,7 @@ async fn auto_compaction_prunes_first_then_summarizes_mid_tool_loop_preserving_u
         step: Mutex::new(0),
         seen: Arc::clone(&seen),
     })
+    .with_session(Arc::new(Session::in_memory()))
     .with_tool(BigOutputTool {
         payload: "log-line ".repeat(750),
     })
@@ -695,7 +636,7 @@ async fn compaction_splits_pinned_dedup_usage_busy_and_panic_recovery() {
                 panic!("simulated adapter panic");
             }
             Box::pin(futures_util::stream::iter([
-                Ok(ModelEvent::Usage(crate::TokenUsage {
+                Ok(ModelEvent::Usage(TokenUsage {
                     input_tokens: 120,
                     output_tokens: 30,
                     total_tokens: 150,
@@ -711,7 +652,8 @@ async fn compaction_splits_pinned_dedup_usage_busy_and_panic_recovery() {
     let panic_flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let core = Core::new(UsageAndPanicAdapter {
         panic_next: Arc::clone(&panic_flag),
-    });
+    })
+    .with_session(Arc::new(Session::in_memory()));
     let mut events = core.subscribe();
 
     let t1 = core.take_turn(TurnRequest::new("m", "boom")).unwrap();
@@ -742,7 +684,7 @@ async fn compaction_splits_pinned_dedup_usage_busy_and_panic_recovery() {
     }
     assert_eq!(
         core.last_usage(),
-        Some(crate::TokenUsage {
+        Some(TokenUsage {
             input_tokens: 120,
             output_tokens: 30,
             total_tokens: 150,
@@ -766,6 +708,7 @@ async fn compaction_splits_pinned_dedup_usage_busy_and_panic_recovery() {
     let busy_core = Core::new(HangingAdapter {
         started: Arc::clone(&started),
     })
+    .with_session(Arc::new(Session::in_memory()))
     .with_history(vec![Message::User(UserMessage::text("seed"))]);
     let busy_turn = busy_core.take_turn(TurnRequest::new("m", "wait")).unwrap();
     started.notified().await;

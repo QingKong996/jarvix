@@ -1,14 +1,15 @@
 use std::sync::{Arc, Mutex};
 
+use jarvix_core::{
+    CompactionConfig, Core, ModelStream, SystemMessage, ToolCallContent, ToolResultMessage,
+    TurnEventKind, TurnExitReason, TurnRequest, estimate_message_tokens, estimate_tokens,
+};
 use proptest::prelude::*;
 use serde_json::json;
 
 use super::super::*;
 use super::{BigOutputTool, arb_tool_turn};
-use crate::{
-    Core, ModelStream, SystemMessage, ToolCallContent, ToolResultMessage, TurnEventKind,
-    TurnExitReason, TurnRequest,
-};
+use crate::Session;
 
 fn uniform_turn(idx: usize) -> Vec<Message> {
     let body = "a".repeat(384);
@@ -223,6 +224,7 @@ async fn auto_compaction_falls_back_to_exponential_drop_and_trims_oversized_summ
     let core = Core::new(OverflowFallbackAdapter {
         seen: Arc::clone(&seen),
     })
+    .with_session(Arc::new(Session::in_memory()))
     .with_history(initial);
     let mut events = core.subscribe();
 
@@ -341,7 +343,8 @@ async fn mid_turn_compaction_falls_back_to_exponential_drop_when_tool_steps_stil
     let empty_core = Core::new(MidTurnOverflowAdapter {
         step: Mutex::new(3),
         seen: Arc::new(Mutex::new(Vec::new())),
-    });
+    })
+    .with_session(Arc::new(Session::in_memory()));
     let mut empty_events = empty_core.subscribe();
     let cfg = CompactionConfig {
         context_window: Some(6_000),
@@ -375,6 +378,7 @@ async fn mid_turn_compaction_falls_back_to_exponential_drop_when_tool_steps_stil
         step: Mutex::new(0),
         seen: Arc::clone(&seen),
     })
+    .with_session(Arc::new(Session::in_memory()))
     .with_tool(BigOutputTool {
         payload: "x ".repeat(1_200),
     })

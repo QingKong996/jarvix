@@ -5,13 +5,13 @@ use std::{
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use jarvix_core::{Core, Message, TurnExitReason};
+use jarvix_session::{CheckpointKind, Session, SessionCheckpoint};
 use tracing::warn;
 use uuid::Uuid;
 
 use crate::{
     agents::AgentsTracker,
-    checkpoint::{CheckpointKind, CheckpointManager},
-    session::{Session, SessionCheckpoint},
+    checkpoint::CheckpointManager,
     skills::SkillsTracker,
     tui::state::{Chat, RewindEntry, RewindMode},
 };
@@ -25,13 +25,7 @@ pub(super) fn sync_last_tree_hash(
         if clear_active {
             guard.clear_active_step_turn();
         }
-        guard.set_last_tree_hash(
-            session
-                .checkpoints()
-                .iter()
-                .rev()
-                .find_map(|cp| cp.tree_hash.clone()),
-        );
+        guard.set_last_tree_hash(session.last_tree_hash());
     }
 }
 
@@ -51,12 +45,12 @@ pub(super) fn finish_turn_checkpoint(
 }
 
 pub(super) fn capture_turn_checkpoint(
-    session: &mut Session,
+    session: &Session,
     checkpoints: &mut CheckpointManager,
     core: &Core,
     prompt: &str,
     prefill: Option<&str>,
-) -> u64 {
+) {
     let turn_seq = session.next_turn_seq();
     let history_len = core.history().len();
     let now = Utc::now();
@@ -71,39 +65,8 @@ pub(super) fn capture_turn_checkpoint(
         prompt: prefill.map(str::to_owned),
         created_at: now.to_rfc3339_opts(SecondsFormat::Secs, true),
     };
-    if let Err(error) = session.record_checkpoint(checkpoint) {
+    if let Err(error) = session.begin_turn_checkpoint(checkpoint) {
         warn!("failed to record turn checkpoint: {error}");
-    }
-    turn_seq
-}
-
-pub(super) fn record_step_checkpoint(
-    session: &mut Session,
-    core: &Core,
-    turn_seq: u64,
-    summary: &str,
-    history_len: usize,
-    tree_hash: Option<&str>,
-) {
-    let full = core.history();
-    let prefix_len = history_len.min(full.len());
-    if let Err(error) = session.sync(&full[..prefix_len]) {
-        warn!("failed to save session: {error}");
-    }
-    if let Some(tree_hash) = tree_hash {
-        let checkpoint = SessionCheckpoint {
-            id: Uuid::new_v4().to_string(),
-            kind: CheckpointKind::Step,
-            turn_seq,
-            history_len: prefix_len,
-            tree_hash: Some(tree_hash.to_owned()),
-            label: collapse_preview(summary),
-            prompt: None,
-            created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
-        };
-        if let Err(error) = session.record_checkpoint(checkpoint) {
-            warn!("failed to record step checkpoint: {error}");
-        }
     }
 }
 
@@ -114,7 +77,7 @@ pub(super) fn build_rewind_entries(
     let current_tree = checkpoints.capture_current_tree().ok();
     session
         .checkpoints()
-        .iter()
+        .into_iter()
         .rev()
         .map(|cp| {
             let diff = cp.tree_hash.as_deref().and_then(|target| {
@@ -126,9 +89,9 @@ pub(super) fn build_rewind_entries(
                 .map(|dt| dt.with_timezone(&Utc))
                 .unwrap_or(DateTime::UNIX_EPOCH);
             RewindEntry {
-                id: cp.id.clone(),
+                id: cp.id,
                 kind: cp.kind,
-                label: cp.label.clone(),
+                label: cp.label,
                 created_at,
                 diff,
             }
@@ -139,7 +102,7 @@ pub(super) fn build_rewind_entries(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn execute_rewind(
     cwd: &Path,
-    session: &mut Session,
+    session: &Session,
     checkpoints: &mut CheckpointManager,
     agents: &mut AgentsTracker,
     skills: &mut SkillsTracker,
@@ -148,18 +111,13 @@ pub(super) fn execute_rewind(
     checkpoint_id: &str,
     mode: RewindMode,
 ) {
-    let Some(target) = session
-        .checkpoints()
-        .iter()
-        .find(|cp| cp.id == checkpoint_id)
-        .cloned()
-    else {
+    let Some(target) = session.find_checkpoint(checkpoint_id) else {
         chat.show_error(format!("checkpoint not found: {checkpoint_id}"));
         return;
     };
 
     let target_history = if mode.restores_chat() {
-        match session.history_at_checkpoint(checkpoint_id, &core.history()) {
+        match session.history_at_checkpoint(checkpoint_id) {
             Ok(history) => Some(history),
             Err(error) => {
                 chat.show_error(error.to_string());
@@ -213,31 +171,27 @@ pub(super) fn execute_rewind(
     match mode {
         RewindMode::ChatAndCode => {
             if let Some(history) = target_history {
-                if let Err(error) = core.replace_history(history.clone()) {
-                    chat.show_error(error.to_string());
-                    return;
-                }
-                if let Err(error) = session.record_rewind(&history) {
-                    warn!("failed to record rewind: {error}");
-                }
-                refresh_trackers(cwd, agents, skills, chat, core, &history);
-                updated_view_history = Some(history);
+                let updated = match core.rewind_history(history, None) {
+                    Ok(updated) => updated,
+                    Err(error) => {
+                        chat.show_error(error.to_string());
+                        return;
+                    }
+                };
+                refresh_trackers(cwd, agents, skills, chat, core, &updated);
+                updated_view_history = Some(updated);
             }
         }
         RewindMode::ChatOnly => {
             if let Some(history) = target_history {
-                if let Err(error) = core.replace_history(history) {
-                    chat.show_error(error.to_string());
-                    return;
-                }
                 let notice_prompt = chat_only_rewind_prompt(&target.label);
-                if let Err(error) = core.inject_system(notice_prompt) {
-                    warn!("failed to inject chat rewind notice: {error}");
-                }
-                let updated = core.history();
-                if let Err(error) = session.record_rewind(&updated) {
-                    warn!("failed to record rewind: {error}");
-                }
+                let updated = match core.rewind_history(history, Some(notice_prompt)) {
+                    Ok(updated) => updated,
+                    Err(error) => {
+                        chat.show_error(error.to_string());
+                        return;
+                    }
+                };
                 refresh_trackers(cwd, agents, skills, chat, core, &updated);
                 updated_view_history = Some(updated);
             }
@@ -247,9 +201,6 @@ pub(super) fn execute_rewind(
             let notice_prompt = code_only_rewind_prompt(&target.label, summary);
             if let Err(error) = core.inject_system(notice_prompt) {
                 warn!("failed to inject code rewind notice: {error}");
-            }
-            if let Err(error) = session.sync(&core.history()) {
-                warn!("failed to save session: {error}");
             }
             chat.set_context_tokens(
                 core.estimated_context_tokens(chat.active_model(), &chat.active_model_options()),

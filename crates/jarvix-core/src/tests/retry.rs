@@ -11,11 +11,10 @@ use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
 use crate::{
-    AssistantContent, AssistantMessage, CompactRequest, Core, DEFAULT_BASE_DELAY,
-    DEFAULT_MAX_DELAY, DEFAULT_MAX_RETRIES, DEFAULT_MAX_RETRY_AFTER, Message, ModelAdapter,
-    ModelError, ModelEvent, ModelRequest, ModelStream, RetryPolicy, TextContent, Tool,
-    ToolCallContent, ToolContext, ToolDefinition, ToolExecution, TurnEventKind, TurnExitReason,
-    TurnRequest, UserMessage, retry::apply_jitter,
+    AssistantContent, AssistantMessage, Core, DEFAULT_BASE_DELAY, DEFAULT_MAX_DELAY,
+    DEFAULT_MAX_RETRIES, DEFAULT_MAX_RETRY_AFTER, Message, ModelAdapter, ModelError, ModelEvent,
+    ModelRequest, ModelStream, RetryPolicy, TextContent, Tool, ToolCallContent, ToolContext,
+    ToolDefinition, ToolExecution, TurnEventKind, TurnExitReason, TurnRequest, retry::apply_jitter,
 };
 
 type ScriptStep = Vec<Result<ModelEvent, ModelError>>;
@@ -328,32 +327,4 @@ async fn cancelling_during_backoff_exits_immediately_and_tool_steps_get_fresh_re
     assert_eq!(tool_runs.load(Ordering::SeqCst), 1);
     assert_eq!(step_calls.load(Ordering::SeqCst), 4);
     assert_eq!(step_retries, vec![1, 1]);
-}
-
-#[tokio::test]
-async fn compaction_summary_retries_transient_errors_and_stops_on_permanent_error() {
-    let history = vec![
-        Message::User(UserMessage::text("turn 1")),
-        Message::Assistant(AssistantMessage {
-            content: vec![AssistantContent::Text(TextContent { text: "r1".into() })],
-        }),
-    ];
-    let (ok_adapter, ok_calls) = RetryScriptAdapter::new([
-        vec![Err(ModelError::retryable("HTTP 503"))],
-        vec![Err(ModelError::retryable("connection reset"))],
-        text_complete("concise handoff"),
-    ]);
-    let core = Core::new(ok_adapter)
-        .with_retry_policy(fast_policy(5))
-        .with_history(history.clone());
-    core.compact(CompactRequest::new("m")).await.unwrap();
-    assert_eq!(ok_calls.load(Ordering::SeqCst), 3);
-
-    let (fail_adapter, fail_calls) =
-        RetryScriptAdapter::new([vec![Err(ModelError::permanent("HTTP 401"))]]);
-    let fail_core = Core::new(fail_adapter)
-        .with_retry_policy(fast_policy(5))
-        .with_history(history);
-    assert!(fail_core.compact(CompactRequest::new("m")).await.is_err());
-    assert_eq!(fail_calls.load(Ordering::SeqCst), 1);
 }

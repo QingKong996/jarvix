@@ -1,6 +1,7 @@
 mod history;
 mod images;
 mod retry;
+mod session;
 mod steer;
 mod system_injection;
 

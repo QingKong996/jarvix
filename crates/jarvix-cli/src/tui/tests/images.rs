@@ -11,6 +11,7 @@ use jarvix_core::{
     ModelOptions, ModelRequest, ModelStream, TextContent, TurnEventKind, TurnExitReason,
     UserContent, UserMessage,
 };
+use jarvix_session::SessionStore;
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, layout::Position};
 use tempfile::tempdir;
 use termina::event::{KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -32,7 +33,6 @@ use crate::{
     checkpoint::CheckpointManager,
     config::ConfigPaths,
     models::ModelManager,
-    session::SessionStore,
     skills::{SkillsDirs, SkillsTracker},
     tui::SessionRuntime,
     view_image::encode_rgba_image,
@@ -449,15 +449,15 @@ fn clipboard_paste_prioritizes_image_files_then_bitmap_then_optional_text_fallba
 #[tokio::test]
 async fn interleaved_submission_renumbering_transcript_styling_selection_and_resume() {
     let requests = Arc::new(Mutex::new(Vec::new()));
-    let core = Core::new(RecordingVisionAdapter {
-        requests: Arc::clone(&requests),
-    });
-    let mut events = core.subscribe();
-
     let ws = tempdir().unwrap();
     let home = tempdir().unwrap();
     let store = SessionStore::new(home.path().join("sessions"), home.path().join("archive"));
-    let session = store.create(ws.path(), "vision-model");
+    let session = Arc::new(store.create(ws.path(), "vision-model"));
+    let core = Core::new(RecordingVisionAdapter {
+        requests: Arc::clone(&requests),
+    })
+    .with_session(Arc::clone(&session));
+    let mut events = core.subscribe();
     let mut runtime = SessionRuntime::new(
         store,
         ws.path().to_path_buf(),
