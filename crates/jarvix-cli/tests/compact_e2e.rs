@@ -107,7 +107,7 @@ max_output_tokens = 2000
         wait_until(Duration::from_secs(10), || {
             pty.screen()[before_compact..].contains("Compacted context")
                 && read_only_session_file(home.path())
-                    .map(|raw| raw.contains("\"role\":\"compaction\""))
+                    .map(|raw| raw.contains("\"role\":\"replace\""))
                     .unwrap_or(false)
         }),
         "expected /compact notice and JSONL checkpoint; tail={:?}",
@@ -157,7 +157,7 @@ max_output_tokens = 2000
 
     let raw_jsonl = read_only_session_file(home.path()).unwrap();
     assert!(raw_jsonl.contains("First goal: keep cookies"));
-    assert!(raw_jsonl.contains("\"role\":\"compaction\""));
+    assert!(raw_jsonl.contains("\"role\":\"replace\""));
     assert!(raw_jsonl.contains("<compaction_summary>"));
     assert!(raw_jsonl.contains("Continue now"));
 
@@ -375,6 +375,6 @@ max_output_tokens = 2000
 
     let raw_jsonl = read_only_session_file(home.path()).unwrap();
     assert!(raw_jsonl.contains("Overall goal: migrate auth to JWT"));
-    assert!(raw_jsonl.contains("\"role\":\"compaction\""));
+    assert!(raw_jsonl.contains("\"role\":\"replace\""));
     assert!(raw_jsonl.contains("<compaction_summary>"));
 }

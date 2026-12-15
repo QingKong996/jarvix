@@ -11,7 +11,6 @@ use jarvix_core::{
     ModelOptions, ModelRequest, ModelStream, TextContent, TurnEventKind, TurnExitReason,
     UserContent, UserMessage,
 };
-use jarvix_session::SessionStore;
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, layout::Position};
 use tempfile::tempdir;
 use termina::event::{KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -33,6 +32,7 @@ use crate::{
     checkpoint::CheckpointManager,
     config::ConfigPaths,
     models::ModelManager,
+    session_store::SessionStore,
     skills::{SkillsDirs, SkillsTracker},
     tui::SessionRuntime,
     view_image::encode_rgba_image,

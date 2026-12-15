@@ -1,4 +1,4 @@
-use jarvix_core::{
+use crate::{
     AssistantContent, AssistantMessage, Message, TextContent, ToolResultMessage, UserMessage,
 };
 

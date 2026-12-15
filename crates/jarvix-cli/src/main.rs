@@ -3,6 +3,7 @@ mod apply_patch;
 mod checkpoint;
 mod config;
 mod models;
+mod session_store;
 mod shell;
 mod skills;
 mod tui;
@@ -28,7 +29,6 @@ use jarvix_adapter::GenaiAdapter;
 use jarvix_core::{
     Core, ImageContent, ReasoningEffort, TurnEventKind, TurnExitReason, TurnRequest,
 };
-use jarvix_session::SessionStore;
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 use tracing::{error, warn};
@@ -40,6 +40,7 @@ use crate::{
     checkpoint::CheckpointManager,
     config::ConfigPaths,
     models::ModelManager,
+    session_store::SessionStore,
     shell::{EXEC_COMMAND_TOOL, ShellRuntime, WRITE_STDIN_TOOL},
     skills::{SkillsDirs, SkillsTracker},
     tui::SessionRuntime,

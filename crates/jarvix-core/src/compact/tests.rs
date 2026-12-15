@@ -3,18 +3,20 @@ mod images;
 
 use std::sync::{Arc, Mutex};
 
-use futures_util::future::BoxFuture;
-use jarvix_core::{
-    CompactRequest, CompactionConfig, Core, ModelStream, SystemMessage, ThinkingContent,
-    TokenUsage, Tool, ToolCallContent, ToolContext, ToolDefinition, ToolExecution,
-    ToolResultMessage, TurnEventKind, TurnExitReason, TurnRequest, estimate_message_tokens,
-    estimate_tokens,
+use crate::{
+    AssistantContent, AssistantMessage, CompactRequest, CompactionConfig, Core, ModelAdapter,
+    ModelEvent, ModelRequest, ModelStream, SystemMessage, TURN_CANCELLED_NOTICE, TextContent,
+    ThinkingContent, TokenUsage, Tool, ToolCallContent, ToolContext, ToolDefinition, ToolExecution,
+    ToolResultMessage, TurnEventKind, TurnExitReason, TurnRequest, UserMessage,
+    estimate_message_tokens, estimate_tokens,
 };
+use futures_util::future::BoxFuture;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
+use super::engine::*;
+use super::messages::sanitize_for_summarizer;
 use super::*;
-use crate::Session;
 
 struct BigOutputTool {
     payload: String,
@@ -184,8 +186,7 @@ async fn manual_compact_summarizes_prefix_distills_tail_and_preserves_systems() 
 
     let empty_core = Core::new(CompactAdapter {
         seen: Arc::clone(&seen),
-    })
-    .with_session(Arc::new(Session::in_memory()));
+    });
     assert_eq!(
         empty_core.compact(CompactRequest::new("test-model")).await,
         Err(CompactError::EmptyHistory)
@@ -194,7 +195,6 @@ async fn manual_compact_summarizes_prefix_distills_tail_and_preserves_systems() 
     let core = Core::new(CompactAdapter {
         seen: Arc::clone(&seen),
     })
-    .with_session(Arc::new(Session::in_memory()))
     .with_history(initial_history);
 
     let mut req = CompactRequest::new("test-model");
@@ -344,7 +344,6 @@ async fn auto_compaction_prunes_first_then_summarizes_mid_tool_loop_preserving_u
         step: Mutex::new(0),
         seen: Arc::clone(&seen),
     })
-    .with_session(Arc::new(Session::in_memory()))
     .with_tool(BigOutputTool {
         payload: "log-line ".repeat(750),
     })
@@ -652,8 +651,7 @@ async fn compaction_splits_pinned_dedup_usage_busy_and_panic_recovery() {
     let panic_flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let core = Core::new(UsageAndPanicAdapter {
         panic_next: Arc::clone(&panic_flag),
-    })
-    .with_session(Arc::new(Session::in_memory()));
+    });
     let mut events = core.subscribe();
 
     let t1 = core.take_turn(TurnRequest::new("m", "boom")).unwrap();
@@ -708,7 +706,6 @@ async fn compaction_splits_pinned_dedup_usage_busy_and_panic_recovery() {
     let busy_core = Core::new(HangingAdapter {
         started: Arc::clone(&started),
     })
-    .with_session(Arc::new(Session::in_memory()))
     .with_history(vec![Message::User(UserMessage::text("seed"))]);
     let busy_turn = busy_core.take_turn(TurnRequest::new("m", "wait")).unwrap();
     started.notified().await;

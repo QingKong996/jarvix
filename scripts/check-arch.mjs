@@ -25,7 +25,7 @@ const cratePolicy = {
     'jarvix-session': {
         allowedInternal: new Set(['jarvix-core']),
         forbiddenExternal: new Set([
-            'clap', 'genai', 'portable-pty', 'ratatui', 'reqwest', 'termina', 'tui-markdown',
+            'clap', 'futures-util', 'genai', 'portable-pty', 'ratatui', 'reqwest', 'serde_json', 'termina', 'tokio', 'tokio-util', 'tui-markdown',
         ]),
     },
     'jarvix-cli': {
@@ -35,8 +35,8 @@ const cratePolicy = {
 };
 
 const cliDomainPolicy = {
-    main: new Set(['tui', 'shell', 'apply_patch', 'view_image', 'agents', 'skills', 'config', 'models', 'checkpoint']),
-    tui: new Set(['shell', 'apply_patch', 'view_image', 'agents', 'skills', 'config', 'models', 'checkpoint']),
+    main: new Set(['tui', 'shell', 'apply_patch', 'view_image', 'agents', 'skills', 'config', 'models', 'checkpoint', 'session_store']),
+    tui: new Set(['shell', 'apply_patch', 'view_image', 'agents', 'skills', 'config', 'models', 'checkpoint', 'session_store']),
     shell: new Set(),
     apply_patch: new Set(),
     view_image: new Set(),
@@ -45,7 +45,12 @@ const cliDomainPolicy = {
     config: new Set(),
     models: new Set(['config']),
     checkpoint: new Set(),
+    session_store: new Set(),
 };
+
+const pureCrates = new Set(['jarvix-core', 'jarvix-session']);
+const forbiddenStdIoModules = new Set(['fs', 'net', 'process', 'env']);
+const forbiddenTokioIoModules = new Set(['fs', 'net', 'process']);
 
 const tuiModulePolicy = {
     tui: new Set(['runtime', 'state', 'view']),
@@ -452,11 +457,48 @@ function checkCliModuleLayers(files, violations) {
     }
 }
 
+function checkPureCrates(files, violations) {
+    const useRegex = /\buse\s+([^;]+);/g;
+    const inlineIoRegex = /\b(?:std::(?:fs|net|process|env)|tokio::(?:fs|net|process))\b/;
+    for (const filePath of files) {
+        const rel = toPosixRel(filePath);
+        if (!rel.endsWith('.rs') || isTestFile(rel)) {
+            continue;
+        }
+        const crateMatch = /^crates\/([^/]+)\/src\//.exec(rel);
+        if (!crateMatch || !pureCrates.has(crateMatch[1])) {
+            continue;
+        }
+        const stripped = stripRustCommentsAndLiterals(readFileSync(filePath, 'utf8'));
+        let match;
+        useRegex.lastIndex = 0;
+        while ((match = useRegex.exec(stripped)) !== null) {
+            for (const expanded of expandUseTree(match[1])) {
+                if (
+                    (expanded[0] === 'std' && forbiddenStdIoModules.has(expanded[1])) ||
+                    (expanded[0] === 'tokio' && forbiddenTokioIoModules.has(expanded[1]))
+                ) {
+                    violations.push(
+                        `[pure-crate] ${rel} (${crateMatch[1]}) must not import ${expanded[0]}::${expanded[1]}`,
+                    );
+                }
+            }
+        }
+        const inlineMatch = inlineIoRegex.exec(stripped.replace(useRegex, ' '));
+        if (inlineMatch) {
+            violations.push(
+                `[pure-crate] ${rel} (${crateMatch[1]}) must not perform direct external I/O (${inlineMatch[0]})`,
+            );
+        }
+    }
+}
+
 try {
     const files = collectFiles(repoRoot);
     const violations = [];
     const { maxProd, maxTest } = checkFileSizes(files, violations);
     checkTestDecoupling(files, violations);
+    checkPureCrates(files, violations);
     checkCrateLayers(violations);
     checkCliModuleLayers(files, violations);
 

@@ -1,21 +1,19 @@
-mod messages;
-#[cfg(test)]
-mod tests;
-
 use futures_util::StreamExt;
-use jarvix_core::{
-    AssistantContent, AssistantMessage, CompactError, CompactionKind, CompactionOutcome,
-    ManualCompactionContext, Message, ModelAdapter, ModelError, ModelEvent, ModelOptions,
-    ModelRequest, RetryPolicy, StepCompactionContext, StepCompactionExit, SystemMessage,
-    TURN_CANCELLED_NOTICE, TextContent, ToolResultContent, UserMessage, format_compaction_summary,
-    is_compaction_summary, sleep_with_cancel,
-};
 use tokio_util::sync::CancellationToken;
 
-use self::messages::{extract_assistant_text, sanitize_for_summarizer, strip_thinking};
+use super::{
+    CompactError, CompactionKind, CompactionOutcome, ManualCompactionContext,
+    StepCompactionContext, StepCompactionExit, format_compaction_summary, is_compaction_summary,
+    messages::{extract_assistant_text, sanitize_for_summarizer, strip_thinking},
+};
+use crate::{
+    AssistantContent, AssistantMessage, Message, ModelAdapter, ModelError, ModelEvent,
+    ModelOptions, ModelRequest, RetryPolicy, SystemMessage, TURN_CANCELLED_NOTICE, TextContent,
+    ToolResultContent, UserMessage, retry::sleep_with_cancel,
+};
 
-const OMITTED_TOOL_OUTPUT_PREFIX: &str = "[omitted earlier ";
-const MAX_DIRECTION_BUDGET: u64 = 6_000;
+pub(super) const OMITTED_TOOL_OUTPUT_PREFIX: &str = "[omitted earlier ";
+pub(super) const MAX_DIRECTION_BUDGET: u64 = 6_000;
 const PRUNE_KEEP_RECENT_TOOL_RESULTS: usize = 4;
 const PRUNE_MIN_TOOL_RESULT_CHARS: usize = 1_000;
 const SUMMARY_MAX_OUTPUT_TOKENS: u32 = 4_096;
@@ -23,14 +21,8 @@ const SUMMARY_MAX_OUTPUT_TOKENS: u32 = 4_096;
 const SUMMARY_SYSTEM_PROMPT: &str = "You are compacting a coding-assistant conversation so work can continue seamlessly in a shorter context window. Write a concise, factual handoff summary in plain text or short bullets covering: the user's goal and constraints, work completed so far, key files/symbols/decisions and current workspace state, and remaining issues or next steps. Do not call tools, do not invent facts, and do not add boilerplate headings for empty topics.";
 
 pub(crate) struct StepCompactionRun {
-    pub(crate) updated: Option<(CompactionKind, Vec<Message>)>,
+    pub(crate) updated: Option<Vec<Message>>,
     pub(crate) exit: StepCompactionExit,
-}
-
-fn merge_compaction_kind(slot: &mut Option<CompactionKind>, kind: CompactionKind) {
-    if kind == CompactionKind::Drop || *slot != Some(CompactionKind::Summary) {
-        *slot = Some(kind);
-    }
 }
 
 pub(crate) async fn run_step_compaction(
@@ -61,7 +53,7 @@ pub(crate) async fn run_step_compaction(
         ctx.adapter
             .estimate_tokens(ctx.model, ctx.options, ctx.system, &request_messages);
     let mut outcomes = Vec::new();
-    let mut highest_kind: Option<CompactionKind> = None;
+    let mut changed = false;
 
     if current_tokens >= thresholds.prune_at {
         let pruned = prune_tool_outputs(&mut work);
@@ -77,7 +69,7 @@ pub(crate) async fn run_step_compaction(
                 before_tokens: current_tokens,
                 after_tokens,
             });
-            merge_compaction_kind(&mut highest_kind, CompactionKind::Prune);
+            changed = true;
             current_tokens = after_tokens;
         }
     }
@@ -107,7 +99,7 @@ pub(crate) async fn run_step_compaction(
                 biased;
                 _ = ctx.cancellation.cancelled() => {
                     return StepCompactionRun {
-                        updated: highest_kind.map(|kind| (kind, work)),
+                        updated: changed.then_some(work),
                         exit: StepCompactionExit::Cancelled,
                     };
                 }
@@ -137,12 +129,12 @@ pub(crate) async fn run_step_compaction(
                         before_tokens,
                         after_tokens,
                     });
-                    merge_compaction_kind(&mut highest_kind, CompactionKind::Summary);
+                    changed = true;
                     current_tokens = after_tokens;
                 }
                 Err(error) => {
                     return StepCompactionRun {
-                        updated: highest_kind.map(|kind| (kind, work)),
+                        updated: changed.then_some(work),
                         exit: StepCompactionExit::Failed(error),
                     };
                 }
@@ -174,12 +166,12 @@ pub(crate) async fn run_step_compaction(
                 before_tokens: current_tokens,
                 after_tokens,
             });
-            merge_compaction_kind(&mut highest_kind, CompactionKind::Drop);
+            changed = true;
         }
     }
 
     StepCompactionRun {
-        updated: highest_kind.map(|kind| (kind, work)),
+        updated: changed.then_some(work),
         exit: StepCompactionExit::Done(outcomes),
     }
 }
@@ -266,7 +258,11 @@ fn prune_tool_outputs_keeping(messages: &mut [Message], keep_recent: usize) -> u
     pruned
 }
 
-fn format_omitted_tool_output(tool_name: &str, chars: usize, has_images: bool) -> String {
+pub(super) fn format_omitted_tool_output(
+    tool_name: &str,
+    chars: usize,
+    has_images: bool,
+) -> String {
     if has_images {
         return format!("{OMITTED_TOOL_OUTPUT_PREFIX}{tool_name} image output]");
     }
@@ -692,7 +688,7 @@ pub(crate) async fn generate_summary(
     }
 }
 
-fn distill_completed_turn(slice: &[Message]) -> Vec<Message> {
+pub(super) fn distill_completed_turn(slice: &[Message]) -> Vec<Message> {
     let mut out = Vec::new();
     for message in slice {
         match message {
@@ -714,7 +710,7 @@ fn distill_completed_turn(slice: &[Message]) -> Vec<Message> {
     out
 }
 
-fn select_direction_users(
+pub(super) fn select_direction_users(
     prior_history: &[Message],
     budget: u64,
     estimate: &dyn Fn(&Message) -> u64,

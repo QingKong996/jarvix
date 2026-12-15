@@ -8,19 +8,11 @@ publish.workspace = true
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-futures-util = { workspace = true }
 jarvix-core = { path = "../jarvix-core" }
 serde = { workspace = true }
-serde_json = { workspace = true }
 thiserror = "2"
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
-tokio-util = "0.7"
 tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
-
-[dev-dependencies]
-proptest = { workspace = true }
-tempfile = "3"
 
 [lints]
 workspace = true

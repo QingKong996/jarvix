@@ -85,7 +85,7 @@ fn next_jitter_seed() -> u64 {
     x ^ (x >> 31)
 }
 
-pub async fn sleep_with_cancel(delay: Duration, cancel: Option<&CancellationToken>) -> bool {
+pub(crate) async fn sleep_with_cancel(delay: Duration, cancel: Option<&CancellationToken>) -> bool {
     if delay.is_zero() {
         return cancel.is_none_or(|token| !token.is_cancelled());
     }

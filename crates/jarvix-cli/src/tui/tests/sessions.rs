@@ -6,7 +6,6 @@ use jarvix_core::{
     SystemMessage, TURN_CANCELLED_NOTICE, TextContent, ThinkingContent, ToolCallContent,
     ToolResultMessage, UserMessage,
 };
-use jarvix_session::{SessionStore, SessionSummary};
 use ratatui::{Terminal, backend::TestBackend};
 use serde_json::json;
 use termina::event::{KeyCode, KeyEvent, Modifiers};
@@ -23,6 +22,7 @@ use crate::{
     checkpoint::{CheckpointKind, CheckpointManager, DiffSummary},
     config::ConfigPaths,
     models::ModelManager,
+    session_store::{SessionStore, SessionSummary},
     skills::{SkillEntry, SkillInvocation, SkillsDirs, SkillsTracker},
     tui::{
         SessionRuntime,

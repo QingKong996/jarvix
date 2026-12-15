@@ -6,16 +6,14 @@ use std::{
     time::Duration,
 };
 
-use jarvix_core::{
+use crate::{
     AssistantContent, AssistantMessage, CompactRequest, CompactionConfig, CompactionKind, Core,
     DEFAULT_IMAGE_TOKENS, ImageContent, Message, ModelAdapter, ModelError, ModelEvent,
     ModelOptions, ModelRequest, ModelStream, RetryPolicy, TextContent, ToolCallContent,
     ToolResultContent, ToolResultMessage, TurnEventKind, TurnRequest, UserMessage,
-    estimate_message_tokens, estimate_message_tokens_with_image,
+    estimate_message_tokens, estimate_message_tokens_with_image, prune_tool_outputs,
 };
 use serde_json::json;
-
-use crate::{Session, prune_tool_outputs};
 
 struct ScriptedVisionAdapter {
     seen: Arc<Mutex<Vec<ModelRequest>>>,
@@ -192,7 +190,6 @@ async fn prune_and_summary_strip_images_and_adapter_estimation_triggers_compacti
         seen: Arc::clone(&seen),
         image_token_cost: 20_000,
     })
-    .with_session(Arc::new(Session::in_memory()))
     .with_history(history);
 
     let mut events = core.subscribe();
@@ -234,7 +231,6 @@ async fn prune_and_summary_strip_images_and_adapter_estimation_triggers_compacti
         seen: Arc::clone(&summary_seen),
         image_token_cost: 2_000,
     })
-    .with_session(Arc::new(Session::in_memory()))
     .with_history(vec![
         Message::User(UserMessage::text("turn 1")),
         Message::ToolResult(ToolResultMessage::with_images(
@@ -311,7 +307,6 @@ async fn user_message_images_sanitize_to_placeholders_on_compact() {
         seen: Arc::clone(&compact_seen),
         image_token_cost: 2_000,
     })
-    .with_session(Arc::new(Session::in_memory()))
     .with_history(vec![
         Message::User(UserMessage::text("plain turn")),
         Message::Assistant(AssistantMessage {
@@ -367,7 +362,6 @@ async fn compaction_summary_retries_transient_errors_and_stops_on_permanent_erro
     ]);
     let core = Core::new(ok_adapter)
         .with_retry_policy(fast_policy(5))
-        .with_session(Arc::new(Session::in_memory()))
         .with_history(history.clone());
     core.compact(CompactRequest::new("m")).await.unwrap();
     assert_eq!(ok_calls.load(Ordering::SeqCst), 3);
@@ -376,7 +370,6 @@ async fn compaction_summary_retries_transient_errors_and_stops_on_permanent_erro
         RetryScriptAdapter::new([vec![Err(ModelError::permanent("HTTP 401"))]]);
     let fail_core = Core::new(fail_adapter)
         .with_retry_policy(fast_policy(5))
-        .with_session(Arc::new(Session::in_memory()))
         .with_history(history);
     assert!(fail_core.compact(CompactRequest::new("m")).await.is_err());
     assert_eq!(fail_calls.load(Ordering::SeqCst), 1);
