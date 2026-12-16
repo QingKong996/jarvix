@@ -550,7 +550,7 @@ fn split_mid_turn_caps_direction_budget_and_counts_prior_users_against_step_budg
         vec![small_prior[0].clone(), current_with_step[0].clone()]
     );
 
-    let big_tool_output = "o".repeat(800);
+    let big_tool_output = "o".repeat(1_600);
     let make_step = |id: &str, body: &str| {
         (
             Message::Assistant(AssistantMessage {
@@ -576,7 +576,7 @@ fn split_mid_turn_caps_direction_budget_and_counts_prior_users_against_step_budg
     let exact_one_step_budget = estimate_message_tokens(&cur_user)
         + estimate_message_tokens(&s2_call)
         + estimate_message_tokens(&s2_res)
-        + 40;
+        + 60;
     let only_last_step = split_mid_turn(
         &[],
         &two_step_turn,

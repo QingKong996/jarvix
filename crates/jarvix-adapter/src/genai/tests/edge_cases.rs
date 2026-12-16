@@ -1,20 +1,19 @@
 use std::{io::Write, net::TcpListener, thread};
 
 use ::genai::{
-    ModelIden,
+    Client, ModelIden, ServiceTarget,
     adapter::AdapterKind,
     chat::{
-        ChatStreamEvent, ContentPart, MessageContent, PromptTokensDetails, StopReason, StreamChunk,
-        StreamEnd, Usage,
+        ChatRequest, ChatStreamEvent, ContentPart, MessageContent, PromptTokensDetails, StopReason,
+        StreamChunk, StreamEnd, Usage,
     },
-    resolver::Endpoint,
+    resolver::{AuthData, Endpoint},
     webc,
 };
 use futures_util::{StreamExt, stream};
 use jarvix_core::{
-    AssistantContent, AssistantMessage, Core, Message, ModelAdapter, ModelOptions, ModelRequest,
-    TextContent, ThinkingContent, TokenUsage, TurnEventKind, TurnExitReason, TurnRequest,
-    UserMessage,
+    AssistantContent, AssistantMessage, Core, Message, TextContent, ThinkingContent, TokenUsage,
+    TurnEventKind, TurnExitReason, TurnRequest,
 };
 use serde_json::json;
 
@@ -432,25 +431,28 @@ async fn classifies_retryable_errors_and_honors_retry_after_and_should_retry_hea
         let (socket, _) = eof_listener.accept().unwrap();
         drop(socket);
     });
-    let eof_router = ProviderRouter::new([ProviderRoute {
-        id: "mock-eof".into(),
-        protocol: ProviderProtocol::OpenAi,
-        base_url: Some(format!("http://{eof_addr}/")),
-        api_key: Some("k".into()),
-        api_key_env: None,
-        env_fallbacks: Vec::new(),
-        headers: Vec::new(),
-    }]);
-    let eof_adapter = GenaiAdapter::with_router(eof_router).unwrap();
-    let mut eof_stream = eof_adapter.stream(ModelRequest {
-        model: "mock-eof::m".into(),
-        options: ModelOptions::default(),
-        system: None,
-        messages: vec![Message::User(UserMessage::text("ping"))],
-        tools: Vec::new(),
-    });
-    let eof_err = eof_stream.next().await.unwrap().unwrap_err();
+    let raw_client = Client::new().unwrap();
+    let eof_target = ServiceTarget {
+        endpoint: Endpoint::from_owned(format!("http://{eof_addr}/")),
+        auth: AuthData::from_single("k"),
+        model: ModelIden::new(AdapterKind::OpenAI, "m"),
+    };
+    let eof_genai_err = raw_client
+        .exec_chat(eof_target, ChatRequest::from_user("ping"), None)
+        .await
+        .unwrap_err();
     eof_server.join().unwrap();
+    assert!(
+        matches!(
+            eof_genai_err,
+            ::genai::Error::WebModelCall {
+                webc_error: webc::Error::Reqwest(_),
+                ..
+            }
+        ),
+        "expected WebModelCall(Reqwest), got: {eof_genai_err:?}"
+    );
+    let eof_err = model_error(eof_genai_err);
     assert!(
         eof_err.retryable,
         "expected retryable EOF error: {eof_err:?}"
@@ -460,24 +462,26 @@ async fn classifies_retryable_errors_and_honors_retry_after_and_should_retry_hea
     let closed_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let closed_addr = closed_listener.local_addr().unwrap();
     drop(closed_listener);
-    let closed_router = ProviderRouter::new([ProviderRoute {
-        id: "mock-closed".into(),
-        protocol: ProviderProtocol::OpenAi,
-        base_url: Some(format!("http://{closed_addr}/")),
-        api_key: Some("k".into()),
-        api_key_env: None,
-        env_fallbacks: Vec::new(),
-        headers: Vec::new(),
-    }]);
-    let closed_adapter = GenaiAdapter::with_router(closed_router).unwrap();
-    let mut closed_stream = closed_adapter.stream(ModelRequest {
-        model: "mock-closed::m".into(),
-        options: ModelOptions::default(),
-        system: None,
-        messages: vec![Message::User(UserMessage::text("ping"))],
-        tools: Vec::new(),
-    });
-    let closed_err = closed_stream.next().await.unwrap().unwrap_err();
+    let closed_target = ServiceTarget {
+        endpoint: Endpoint::from_owned(format!("http://{closed_addr}/")),
+        auth: AuthData::from_single("k"),
+        model: ModelIden::new(AdapterKind::OpenAI, "m"),
+    };
+    let closed_genai_err = raw_client
+        .exec_chat(closed_target, ChatRequest::from_user("ping"), None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            closed_genai_err,
+            ::genai::Error::WebModelCall {
+                webc_error: webc::Error::Reqwest(_),
+                ..
+            }
+        ),
+        "expected WebModelCall(Reqwest), got: {closed_genai_err:?}"
+    );
+    let closed_err = model_error(closed_genai_err);
     assert!(
         closed_err.retryable,
         "expected retryable connect error: {closed_err:?}"

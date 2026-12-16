@@ -360,6 +360,9 @@ async fn tui_inserts_steered_prompts_into_transcript_keeps_in_flight_above_and_r
     guard_chat.view.clear_overlays();
     guard_chat.begin_compaction();
     assert_eq!(guard_chat.pending_steer(KeyCode::Enter.into()), None);
+    guard_chat.handle_key(KeyCode::Enter.into(), &core3);
+    assert_eq!(guard_chat.view.input.lines(), &["steer text"]);
+    assert!(guard_chat.view.exchanges[0].items.is_empty());
     guard_chat.fail_compaction("done".into());
     guard_chat.view.input = super::super::composer::new_editor();
     guard_chat.view.paste("/models");

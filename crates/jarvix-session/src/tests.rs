@@ -99,7 +99,11 @@ fn in_memory_session_holds_messages_and_checkpoints_without_persistence() {
     });
     session.push(msg1.clone()).unwrap();
     session.append(std::slice::from_ref(&msg2)).unwrap();
-    assert_eq!(session.messages(), vec![msg1.clone(), msg2]);
+    assert_eq!(session.messages(), vec![msg1.clone(), msg2.clone()]);
+    assert_eq!(
+        ConversationSession::messages(&session),
+        vec![msg1.clone(), msg2]
+    );
 
     session
         .begin_turn_checkpoint(SessionCheckpoint {
@@ -125,6 +129,7 @@ fn in_memory_session_holds_messages_and_checkpoints_without_persistence() {
             created_at: "2026-01-01T00:00:02Z".into(),
         })
         .unwrap();
+    assert_eq!(session.checkpoints().len(), 2);
     assert_eq!(session.find_checkpoint("cp-1").unwrap().id, "cp-1");
     assert_eq!(session.find_checkpoint("cp-2").unwrap().id, "cp-2");
     assert!(session.find_checkpoint("missing").is_none());
@@ -174,6 +179,7 @@ fn session_delegates_writes_checkpoints_and_replay_to_persistence() {
         .unwrap();
     ConversationSession::append(&session, std::slice::from_ref(&m2));
     ConversationSession::on_step_completed(&session, "  step   ok ", 2, Some("t2"));
+    assert_eq!(session.checkpoints().last().unwrap().label, "step ok");
     assert_eq!(session.take_active_turn_seq(), Some(1));
     assert_eq!(session.take_active_turn_seq(), None);
     ConversationSession::on_step_completed(&session, "ignored without active turn", 2, Some("t3"));
