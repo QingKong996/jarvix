@@ -171,7 +171,11 @@ async fn tui_inserts_steered_prompts_into_transcript_keeps_in_flight_above_and_r
     assert_eq!(chat.pending_steer(KeyCode::Enter.into()), None);
     chat.handle_key(KeyCode::Enter.into(), &core);
     assert_eq!(chat.view.exchanges[0].unconsumed_steers, 0);
-    assert_eq!(chat.view.input.lines(), &["/compact"]);
+    assert_eq!(chat.view.input.lines(), &[""]);
+    assert_eq!(
+        chat.view.queued_command_summary().as_deref(),
+        Some("queued: /compact")
+    );
 
     chat.view.input = super::super::composer::new_editor();
     chat.view.paste("first steer");

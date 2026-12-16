@@ -4,6 +4,7 @@ mod retry;
 mod session;
 mod steer;
 mod system_injection;
+mod wakeup;
 
 use futures_util::future::BoxFuture;
 use proptest::prelude::*;

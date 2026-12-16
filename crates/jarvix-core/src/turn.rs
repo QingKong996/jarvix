@@ -116,6 +116,7 @@ pub enum TurnEventKind {
         reason: String,
     },
     UserSteered(UserMessage),
+    WakeupDelivered(UserMessage),
     Exited(TurnExitReason),
 }
 
@@ -208,15 +209,23 @@ impl Turn {
                         drained_systems.into_iter().map(Message::System).collect();
                     session.append(&msgs);
                 }
-                let steered = state
+                let (steered, wakeups) = state
                     .lock()
                     .expect("core state lock poisoned")
-                    .drain_pending_steers(false);
-                if !steered.is_empty() {
-                    let msgs: Vec<Message> = steered.iter().cloned().map(Message::User).collect();
+                    .drain_pending_steers_and_wakeups(false);
+                if !steered.is_empty() || !wakeups.is_empty() {
+                    let msgs: Vec<Message> = steered
+                        .iter()
+                        .chain(wakeups.iter())
+                        .cloned()
+                        .map(Message::User)
+                        .collect();
                     session.append(&msgs);
                     for user in steered {
                         self.emit(TurnEventKind::UserSteered(user));
+                    }
+                    for wakeup in wakeups {
+                        self.emit(TurnEventKind::WakeupDelivered(wakeup));
                     }
                 }
             } else {
@@ -328,12 +337,13 @@ impl Turn {
             }
 
             if !assistant.has_tool_calls() {
-                let steered = state
+                let (steered, wakeups) = state
                     .lock()
                     .expect("core state lock poisoned")
-                    .drain_pending_steers(true);
+                    .drain_pending_steers_and_wakeups(true);
+                let has_follow_up = !steered.is_empty() || !wakeups.is_empty();
                 let mut batch = Vec::new();
-                if assistant.has_text() || !steered.is_empty() {
+                if assistant.has_text() || has_follow_up {
                     if !user_committed {
                         batch.push(user_message.clone());
                         user_committed = true;
@@ -355,7 +365,7 @@ impl Turn {
                         .expect("core state lock poisoned")
                         .record_usage(usage, history_len, 0);
                 }
-                if steered.is_empty() {
+                if !has_follow_up {
                     return TurnOutcome {
                         reason: TurnExitReason::Completed,
                         user_committed,
@@ -369,10 +379,19 @@ impl Turn {
                     .into_iter()
                     .map(Message::System)
                     .collect();
-                follow_up.extend(steered.iter().cloned().map(Message::User));
+                follow_up.extend(
+                    steered
+                        .iter()
+                        .chain(wakeups.iter())
+                        .cloned()
+                        .map(Message::User),
+                );
                 session.append(&follow_up);
                 for user in steered {
                     self.emit(TurnEventKind::UserSteered(user));
+                }
+                for wakeup in wakeups {
+                    self.emit(TurnEventKind::WakeupDelivered(wakeup));
                 }
                 continue;
             }

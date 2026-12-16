@@ -30,6 +30,14 @@ pub(super) fn push_tool_card<'a>(
         ToolCardKind::WriteStdin { session_id, .. } => format!("$ shell #{session_id}"),
         ToolCardKind::ApplyPatch { .. } => "± apply_patch".into(),
         ToolCardKind::ViewImage { .. } => "▣ view_image".into(),
+        ToolCardKind::SpawnSubagent { .. } => "↳ spawn_subagent".into(),
+        ToolCardKind::SendMessage { to, .. } => format!("✉ send_message → {to}"),
+        ToolCardKind::KillSubagent { .. } => "✕ kill_subagent".into(),
+        ToolCardKind::WaitSubagent { .. } => "◷ wait_subagent".into(),
+        ToolCardKind::ListSubagents => "≡ list_subagents".into(),
+        ToolCardKind::WhiteboardRead { .. } => "▦ whiteboard_read".into(),
+        ToolCardKind::WhiteboardAppend { .. } => "▦ whiteboard_append".into(),
+        ToolCardKind::WhiteboardPatch { .. } => "± whiteboard_patch".into(),
         ToolCardKind::Other { name, .. } => format!("⚙ {name}"),
     };
     let status_text = match &card.status {
@@ -154,6 +162,80 @@ pub(super) fn push_tool_card<'a>(
                 push_card_row(
                     rows,
                     Span::styled(truncate_to_width(path, inner_width), theme::user_line()),
+                    inner_width,
+                    border,
+                    None,
+                );
+            }
+        }
+        ToolCardKind::SpawnSubagent { name, task } => {
+            if let Some(label) = name {
+                push_card_row(
+                    rows,
+                    Span::styled(truncate_to_width(label, inner_width), theme::user_line()),
+                    inner_width,
+                    border,
+                    None,
+                );
+            }
+            for line in textwrap::wrap(task, inner_width).into_iter().take(3) {
+                push_card_row(
+                    rows,
+                    Span::styled(line, theme::muted()),
+                    inner_width,
+                    border,
+                    None,
+                );
+            }
+        }
+        ToolCardKind::SendMessage { content, .. } => {
+            for line in textwrap::wrap(content, inner_width).into_iter().take(3) {
+                push_card_row(
+                    rows,
+                    Span::styled(line, theme::user_line()),
+                    inner_width,
+                    border,
+                    None,
+                );
+            }
+        }
+        ToolCardKind::KillSubagent { id } | ToolCardKind::WaitSubagent { targets: id } => {
+            if !id.is_empty() {
+                push_card_row(
+                    rows,
+                    Span::styled(truncate_to_width(id, inner_width), theme::user_line()),
+                    inner_width,
+                    border,
+                    None,
+                );
+            }
+        }
+        ToolCardKind::ListSubagents | ToolCardKind::WhiteboardPatch { .. } => {}
+        ToolCardKind::WhiteboardRead {
+            start_line,
+            end_line,
+        } => {
+            let range = match (start_line, end_line) {
+                (Some(s), Some(e)) => Some(format!("lines {s}-{e}")),
+                (Some(s), None) => Some(format!("from line {s}")),
+                (None, Some(e)) => Some(format!("up to line {e}")),
+                (None, None) => None,
+            };
+            if let Some(range) = range {
+                push_card_row(
+                    rows,
+                    Span::styled(truncate_to_width(&range, inner_width), theme::dim()),
+                    inner_width,
+                    border,
+                    None,
+                );
+            }
+        }
+        ToolCardKind::WhiteboardAppend { content } => {
+            for line in textwrap::wrap(content, inner_width).into_iter().take(3) {
+                push_card_row(
+                    rows,
+                    Span::styled(line, theme::muted()),
                     inner_width,
                     border,
                     None,
@@ -387,6 +469,45 @@ fn collapsed_summary(card: &ToolCard) -> String {
             }
         }
         ToolCardKind::ViewImage { path } => path.clone(),
+        ToolCardKind::SpawnSubagent { name, task } => match name {
+            Some(label) => format!("{label}: {}", single_line(task)),
+            None => single_line(task),
+        },
+        ToolCardKind::SendMessage { content, .. } => single_line(content),
+        ToolCardKind::KillSubagent { id } | ToolCardKind::WaitSubagent { targets: id } => {
+            id.clone()
+        }
+        ToolCardKind::ListSubagents => first_non_empty_line(&card.output),
+        ToolCardKind::WhiteboardRead {
+            start_line,
+            end_line,
+        } => match (start_line, end_line) {
+            (Some(s), Some(e)) => format!("L{s}-L{e}"),
+            (Some(s), None) => format!("L{s}.."),
+            (None, Some(e)) => format!("..L{e}"),
+            (None, None) => String::new(),
+        },
+        ToolCardKind::WhiteboardAppend { content } => single_line(content),
+        ToolCardKind::WhiteboardPatch { diff } => {
+            if !diff.is_empty() {
+                let mut added = 0_usize;
+                let mut removed = 0_usize;
+                for line in diff.lines() {
+                    if line.starts_with('+') {
+                        added += 1;
+                    } else if line.starts_with('-') {
+                        removed += 1;
+                    }
+                }
+                if added == 0 && removed == 0 {
+                    String::new()
+                } else {
+                    format!("+{added} -{removed}")
+                }
+            } else {
+                first_non_empty_line(&card.output)
+            }
+        }
         ToolCardKind::Other { arguments, .. } => single_line(arguments),
     }
 }

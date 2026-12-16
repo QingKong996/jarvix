@@ -65,12 +65,22 @@ pub struct SessionCheckpoint {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentSessionMeta {
+    pub parent_session_id: String,
+    pub agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionMeta {
     pub version: u32,
     pub id: String,
     pub cwd: String,
     pub model: String,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<SubagentSessionMeta>,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -132,6 +142,7 @@ impl Session {
             id: Uuid::new_v4().to_string(),
             cwd: String::new(),
             model: String::new(),
+            subagent: None,
             created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
         };
         Self::new(meta, None)
@@ -172,6 +183,14 @@ impl Session {
 
     pub fn model(&self) -> &str {
         &self.meta.model
+    }
+
+    pub fn message_count(&self) -> usize {
+        self.state
+            .lock()
+            .expect("session state lock poisoned")
+            .messages
+            .len()
     }
 
     pub fn messages(&self) -> Vec<Message> {

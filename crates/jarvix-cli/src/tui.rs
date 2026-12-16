@@ -7,6 +7,8 @@ mod transcript;
 pub(crate) mod view;
 
 #[cfg(test)]
+mod subagents_tests;
+#[cfg(test)]
 mod tests;
 
 use std::{
@@ -19,7 +21,8 @@ use std::{
 use arboard::Clipboard;
 use futures_util::StreamExt;
 use jarvix_core::{
-    CompactError, CompactionOutcome, Core, ImageContent, ReasoningEffort, TurnEventKind,
+    CompactError, CompactionOutcome, Core, DeliverWakeupError, ImageContent, ReasoningEffort,
+    TurnEventKind, UserMessage,
 };
 use ratatui::{Terminal, backend::TerminaBackend};
 use termina::{
@@ -37,6 +40,7 @@ use self::state::{Chat, InputHistory, KeyAction, PromptHistoryStore};
 use crate::{
     config::{ConfigPaths, ModelConfig},
     models::{CatalogRefreshJob, ProviderSyncJob, catalog::ModelsCatalog},
+    subagent::MainSubagentEvent,
     view_image,
 };
 
@@ -85,6 +89,7 @@ pub(crate) async fn run(
     let label = runtime.models.model_display_name(&model);
     let mut chat = Chat::from_history(model, &runtime.initial_history);
     chat.set_cwd(runtime.cwd.clone());
+    runtime.restore_children(&mut chat);
     chat.set_model_label(label);
     chat.set_model_options(options);
     chat.set_compaction_config(compaction);
@@ -104,6 +109,7 @@ pub(crate) async fn run(
         }
         Err(error) => Err(error),
     };
+    runtime.shutdown_subagents();
     result.and(restore_terminal(terminal.backend_mut()))
 }
 
@@ -141,6 +147,7 @@ async fn event_loop(
     runtime: &mut SessionRuntime,
 ) -> io::Result<()> {
     let mut turn_events = core.subscribe();
+    let mut subagent_events = runtime.take_subagent_events();
     let (async_tx, mut async_rx) = mpsc::unbounded_channel::<AsyncModelEvent>();
     let mut clipboard = None;
     let mut frames = time::interval(FRAME_INTERVAL);
@@ -191,115 +198,15 @@ async fn event_loop(
                             redraw = true;
                             continue;
                         }
-                        match chat.handle_key(key, core) {
-                            KeyAction::Continue => {}
-                            KeyAction::Quit => return Ok(()),
-                            KeyAction::Copy(text) => {
-                                chat.view.show_copy_result(copy_text(&mut clipboard, text).is_ok());
-                            }
-                            KeyAction::PasteClipboard {
-                                allow_text_fallback,
-                            } => {
-                                let mut reader = SystemClipboard(&mut clipboard);
-                                handle_clipboard_paste_with(
-                                    &mut reader,
-                                    chat,
-                                    &runtime.cwd,
-                                    allow_text_fallback,
-                                );
-                            }
-                            KeyAction::NewSession => {
-                                runtime.new_session(chat, core);
-                            }
-                            KeyAction::Compact(focus) => {
-                                if let Some(rx) = runtime.start_compact(chat, core, focus) {
-                                    spawn_compact_forwarder(&async_tx, rx);
-                                }
-                            }
-                            KeyAction::OpenSessions => {
-                                runtime.open_sessions(chat);
-                            }
-                            KeyAction::ResumeSession(id) => {
-                                runtime.resume_session(chat, core, &id);
-                            }
-                            KeyAction::ArchiveSession(id) => {
-                                runtime.archive_session(chat, core, &id);
-                            }
-                            KeyAction::DeleteSession(id) => {
-                                runtime.delete_session(chat, core, &id);
-                            }
-                            KeyAction::OpenArchive => {
-                                runtime.open_archive(chat);
-                            }
-                            KeyAction::RestoreSession(id) => {
-                                runtime.restore_session(chat, &id);
-                            }
-                            KeyAction::RestoreAndOpenSession(id) => {
-                                runtime.restore_and_open_session(chat, core, &id);
-                            }
-                            KeyAction::DeleteArchivedSession(id) => {
-                                runtime.delete_archived_session(chat, &id);
-                            }
-                            KeyAction::OpenRewind => {
-                                runtime.open_rewind(chat);
-                            }
-                            KeyAction::ApplyRewind {
-                                checkpoint_id,
-                                mode,
-                            } => {
-                                runtime.apply_rewind(chat, core, &checkpoint_id, mode);
-                            }
-                            KeyAction::OpenSkills => {
-                                runtime.open_skills(chat);
-                            }
-                            KeyAction::ApplySkills(entries) => {
-                                runtime.apply_skills(chat, core, &entries);
-                            }
-                            KeyAction::OpenModels => {
-                                if let Some(job) = runtime.open_models(chat) {
-                                    spawn_catalog_refresh(&async_tx, job);
-                                }
-                            }
-                            KeyAction::OpenProvider => {
-                                if let Some(job) = runtime.open_provider(chat) {
-                                    spawn_catalog_refresh(&async_tx, job);
-                                }
-                            }
-                            KeyAction::SelectModel {
-                                spec,
-                                reasoning_effort,
-                            } => {
-                                runtime.select_model(chat, &spec, reasoning_effort);
-                            }
-                            KeyAction::SaveProvider { draft } => {
-                                runtime.save_provider(chat, draft);
-                            }
-                            KeyAction::OpenProviderModels { draft, save_first } => {
-                                runtime.open_provider_models(chat, draft, save_first);
-                            }
-                            KeyAction::SaveModelDetail {
-                                provider_id,
-                                original_model_id,
-                                model_id,
-                                detail,
-                            } => {
-                                runtime.save_model_detail(
-                                    chat,
-                                    &provider_id,
-                                    original_model_id.as_deref(),
-                                    &model_id,
-                                    *detail,
-                                );
-                            }
-                            KeyAction::SyncProviderModels(provider_id) => {
-                                if let Some(job) = runtime.start_provider_sync(chat, &provider_id) {
-                                    spawn_provider_sync(&async_tx, job);
-                                }
-                            }
-                            KeyAction::RefreshCatalog => {
-                                let job = runtime.start_catalog_refresh(chat);
-                                spawn_catalog_refresh(&async_tx, job);
-                            }
+                        let action = chat.handle_key(key, core);
+                        if execute_key_action(action, chat, core, runtime, &async_tx, &mut clipboard) {
+                            return Ok(());
+                        }
+                        if drain_queued_commands(chat, core, runtime, &async_tx, &mut clipboard) {
+                            return Ok(());
+                        }
+                        if !chat.is_busy() && !chat.view.has_overlay() {
+                            flush_subagent_inbox(chat, core, runtime);
                         }
                     }
                     Some(Event::Paste(text)) => chat.view.paste(&text),
@@ -325,7 +232,31 @@ async fn event_loop(
                     }
                     AsyncModelEvent::Compacted(result) => {
                         runtime.apply_compact_result(chat, core, result);
+                        if drain_queued_commands(chat, core, runtime, &async_tx, &mut clipboard) {
+                            return Ok(());
+                        }
+                        if !chat.is_busy() && !chat.view.has_overlay() {
+                            flush_subagent_inbox(chat, core, runtime);
+                        }
                     }
+                }
+                redraw = true;
+            }
+            Some(sub_event) = async {
+                match subagent_events.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => pending().await,
+                }
+            } => {
+                let mut wakeup = matches!(sub_event, MainSubagentEvent::Wakeup);
+                if let Some(rx) = subagent_events.as_mut() {
+                    while let Ok(next) = rx.try_recv() {
+                        wakeup |= matches!(next, MainSubagentEvent::Wakeup);
+                    }
+                }
+                runtime.sync_subagents(chat);
+                if wakeup {
+                    flush_subagent_inbox(chat, core, runtime);
                 }
                 redraw = true;
             }
@@ -344,6 +275,17 @@ async fn event_loop(
                         ) {
                             runtime.sync_chat_skills(chat);
                         }
+                        if matches!(kind, TurnEventKind::ToolCallFinished { .. } | TurnEventKind::Exited(_)) {
+                            runtime.sync_subagents(chat);
+                        }
+                        if matches!(kind, TurnEventKind::Exited(_)) {
+                            if drain_queued_commands(chat, core, runtime, &async_tx, &mut clipboard) {
+                                return Ok(());
+                            }
+                            if !chat.is_busy() && !chat.view.has_overlay() {
+                                flush_subagent_inbox(chat, core, runtime);
+                            }
+                        }
                     }
                     Err(RecvError::Lagged(_)) => chat.mark_lagged(),
                     Err(RecvError::Closed) => return Err(io::Error::other("core event stream closed")),
@@ -351,6 +293,182 @@ async fn event_loop(
                 redraw = true;
             }
         }
+    }
+}
+
+fn drain_queued_commands(
+    chat: &mut Chat,
+    core: &Core,
+    runtime: &mut SessionRuntime,
+    async_tx: &mpsc::UnboundedSender<AsyncModelEvent>,
+    clipboard: &mut Option<Clipboard>,
+) -> bool {
+    while let Some(action) = chat.pop_queued_command() {
+        if execute_key_action(action, chat, core, runtime, async_tx, clipboard) {
+            return true;
+        }
+    }
+    false
+}
+
+fn execute_key_action(
+    action: KeyAction,
+    chat: &mut Chat,
+    core: &Core,
+    runtime: &mut SessionRuntime,
+    async_tx: &mpsc::UnboundedSender<AsyncModelEvent>,
+    clipboard: &mut Option<Clipboard>,
+) -> bool {
+    match action {
+        KeyAction::Continue => {}
+        KeyAction::Quit => {
+            runtime.shutdown_subagents();
+            return true;
+        }
+        KeyAction::InterruptSubagents => {
+            runtime.interrupt_subagents();
+            runtime.sync_subagents(chat);
+        }
+        KeyAction::SendToSubagent(id) => runtime.send_to_subagent(chat, &id),
+        KeyAction::ToggleSubagentsSidebar => {
+            chat.view.subagents.toggle();
+        }
+        KeyAction::Copy(text) => {
+            chat.view
+                .show_copy_result(copy_text(clipboard, text).is_ok());
+        }
+        KeyAction::PasteClipboard {
+            allow_text_fallback,
+        } => {
+            let mut reader = SystemClipboard(clipboard);
+            handle_clipboard_paste_with(&mut reader, chat, &runtime.cwd, allow_text_fallback);
+        }
+        KeyAction::NewSession => {
+            runtime.new_session(chat, core);
+        }
+        KeyAction::Compact(focus) => {
+            if let Some(rx) = runtime.start_compact(chat, core, focus) {
+                spawn_compact_forwarder(async_tx, rx);
+            }
+        }
+        KeyAction::OpenSessions => {
+            runtime.open_sessions(chat);
+        }
+        KeyAction::ResumeSession(id) => {
+            runtime.resume_session(chat, core, &id);
+        }
+        KeyAction::ArchiveSession(id) => {
+            runtime.archive_session(chat, core, &id);
+        }
+        KeyAction::DeleteSession(id) => {
+            runtime.delete_session(chat, core, &id);
+        }
+        KeyAction::OpenArchive => {
+            runtime.open_archive(chat);
+        }
+        KeyAction::RestoreSession(id) => {
+            runtime.restore_session(chat, &id);
+        }
+        KeyAction::RestoreAndOpenSession(id) => {
+            runtime.restore_and_open_session(chat, core, &id);
+        }
+        KeyAction::DeleteArchivedSession(id) => {
+            runtime.delete_archived_session(chat, &id);
+        }
+        KeyAction::OpenRewind => {
+            runtime.open_rewind(chat);
+        }
+        KeyAction::ApplyRewind {
+            checkpoint_id,
+            mode,
+        } => {
+            runtime.apply_rewind(chat, core, &checkpoint_id, mode);
+        }
+        KeyAction::OpenSkills => {
+            runtime.open_skills(chat);
+        }
+        KeyAction::ApplySkills(entries) => {
+            runtime.apply_skills(chat, core, &entries);
+        }
+        KeyAction::OpenModels => {
+            if let Some(job) = runtime.open_models(chat) {
+                spawn_catalog_refresh(async_tx, job);
+            }
+        }
+        KeyAction::OpenProvider => {
+            if let Some(job) = runtime.open_provider(chat) {
+                spawn_catalog_refresh(async_tx, job);
+            }
+        }
+        KeyAction::SelectModel {
+            spec,
+            reasoning_effort,
+        } => {
+            runtime.select_model(chat, &spec, reasoning_effort);
+        }
+        KeyAction::SaveProvider { draft } => {
+            runtime.save_provider(chat, draft);
+        }
+        KeyAction::OpenProviderModels { draft, save_first } => {
+            runtime.open_provider_models(chat, draft, save_first);
+        }
+        KeyAction::SaveModelDetail {
+            provider_id,
+            original_model_id,
+            model_id,
+            detail,
+        } => {
+            runtime.save_model_detail(
+                chat,
+                &provider_id,
+                original_model_id.as_deref(),
+                &model_id,
+                *detail,
+            );
+        }
+        KeyAction::SyncProviderModels(provider_id) => {
+            if let Some(job) = runtime.start_provider_sync(chat, &provider_id) {
+                spawn_provider_sync(async_tx, job);
+            }
+        }
+        KeyAction::RefreshCatalog => {
+            let job = runtime.start_catalog_refresh(chat);
+            spawn_catalog_refresh(async_tx, job);
+        }
+    }
+    false
+}
+
+fn flush_subagent_inbox(chat: &mut Chat, core: &Core, runtime: &mut SessionRuntime) -> bool {
+    let items = runtime.take_subagent_inbox();
+    if items.is_empty() {
+        return false;
+    }
+    let body = items
+        .iter()
+        .map(|item| item.body.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if chat.is_running() {
+        match core.deliver_wakeup(UserMessage::text(body)) {
+            Ok(()) => true,
+            Err(DeliverWakeupError::TurnClosing | DeliverWakeupError::NotRunning) => {
+                runtime.requeue_subagent_inbox(items);
+                false
+            }
+            Err(_) => false,
+        }
+    } else if !chat.is_busy() {
+        runtime.prepare_wakeup(core);
+        if chat.start_wakeup_turn(core, body) {
+            true
+        } else {
+            runtime.requeue_subagent_inbox(items);
+            false
+        }
+    } else {
+        runtime.requeue_subagent_inbox(items);
+        false
     }
 }
 

@@ -3,6 +3,7 @@ mod model_popup;
 mod provider;
 mod rewind;
 mod sessions;
+mod subagents;
 
 use std::{borrow::Cow, time::Duration};
 
@@ -51,19 +52,25 @@ pub(crate) fn render(frame: &mut Frame, chat: &mut Chat, dt: Duration) {
     let active_effort = chat.active_effort();
     if let Some(picker) = &chat.view.providers {
         chat.view.transcript.clear_area();
+        chat.view.subagents.clear_area();
         provider::render(frame, inner, picker);
     } else if let Some(picker) = &chat.view.rewind {
         chat.view.transcript.clear_area();
+        chat.view.subagents.clear_area();
         rewind::render(frame, inner, picker);
     } else if chat.view.skills.is_some() {
+        chat.view.subagents.clear_area();
         render_skills_picker(frame, inner, &mut chat.view, dt);
     } else if let Some(picker) = &chat.view.archive {
         chat.view.transcript.clear_area();
+        chat.view.subagents.clear_area();
         sessions::render_archive(frame, inner, picker);
     } else if let Some(picker) = &chat.view.sessions {
         chat.view.transcript.clear_area();
+        chat.view.subagents.clear_area();
         sessions::render_sessions(frame, inner, picker);
     } else if chat.view.is_landing() {
+        chat.view.subagents.clear_area();
         render_landing(
             frame,
             inner,
@@ -159,6 +166,7 @@ fn render_landing(
         false,
         active_model,
         active_effort,
+        view.subagents.recipient(),
     );
 
     if let Some(popup) = &view.model_popup {
@@ -183,28 +191,51 @@ fn render_conversation(
     let top_pad = u16::from(inner.height >= 14);
     let status_height = u16::from(inner.height >= 4);
     let gap_height = u16::from(inner.height >= 16);
-    let max_composer_height = inner
-        .height
-        .saturating_sub(top_pad + status_height + gap_height + 1);
-    let composer_height = composer::height(&view.input, inner.width, max_composer_height);
 
-    let [_, transcript, _, composer_area, status] = Layout::vertical([
+    let [_, main_row, status] = Layout::vertical([
         Constraint::Length(top_pad),
         Constraint::Min(1),
-        Constraint::Length(gap_height),
-        Constraint::Length(composer_height),
         Constraint::Length(status_height),
     ])
     .areas(inner);
 
+    let sb_width = subagents::sidebar_width(main_row.width, view.subagents.is_visible());
+    let chat_col = if sb_width > 0 {
+        let [sidebar, _, conversation] = Layout::horizontal([
+            Constraint::Length(sb_width),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
+        .areas(main_row);
+        subagents::render(frame, sidebar, &mut view.subagents);
+        conversation
+    } else {
+        view.subagents.clear_area();
+        main_row
+    };
+
+    let max_composer_height = chat_col.height.saturating_sub(gap_height + 1);
+    let composer_height = composer::height(&view.input, chat_col.width, max_composer_height);
+    let [transcript, _, composer_area] = Layout::vertical([
+        Constraint::Min(1),
+        Constraint::Length(gap_height),
+        Constraint::Length(composer_height),
+    ])
+    .areas(chat_col);
+
     view.transcript.render(
         frame,
         transcript,
-        &view.exchanges,
+        view.subagents.visible(&view.exchanges),
         view.submit_error.as_deref(),
     );
 
     view.motion.process_transcript_enter(frame, transcript, dt);
+    view.input.set_cursor_style(if view.subagents.focused() {
+        Style::default()
+    } else {
+        theme::editor_cursor()
+    });
 
     composer::render(
         frame,
@@ -213,11 +244,13 @@ fn render_conversation(
         activity.is_some(),
         active_model,
         active_effort,
+        view.subagents.recipient(),
     );
+    let compacting = matches!(activity, Some(Activity::Compacting));
     if let Some(popup) = &view.model_popup {
-        model_popup::render(frame, inner, composer_area, popup, false);
-    } else if let Some(completion) = view.completion(activity.is_some()) {
-        render_completion_popup(frame, inner, composer_area, &completion, false);
+        model_popup::render(frame, chat_col, composer_area, popup, false);
+    } else if let Some(completion) = view.completion(compacting) {
+        render_completion_popup(frame, chat_col, composer_area, &completion, false);
     }
     let context_usage = (!view.exchanges.is_empty())
         .then_some(view.context_window)
@@ -579,9 +612,12 @@ fn render_status(
         (line, pulsing)
     };
 
+    let queued = view.queued_command_summary();
     let right_line = status_right_line(
+        queued.as_deref(),
         view.transcript.scroll_percent(),
         context_usage,
+        view.running_subagents,
         activity.is_some(),
     );
 
@@ -637,21 +673,41 @@ fn context_usage_span(
 }
 
 fn status_right_line(
+    queued: Option<&str>,
     scroll_percent: Option<u8>,
     context_usage: Option<(u64, u64, Option<u64>)>,
+    running_subagents: usize,
     busy: bool,
 ) -> Option<Line<'static>> {
-    let scroll = scroll_percent.map(|percent| Span::styled(format!("↑ {percent}%"), theme::dim()));
-    let context = context_usage
-        .and_then(|(tokens, window, warn_at)| context_usage_span(tokens, window, warn_at, busy));
-    match (scroll, context) {
-        (Some(scroll), Some(context)) => Some(Line::from(vec![
-            scroll,
-            Span::styled(" · ", theme::dim()),
-            context,
-        ])),
-        (Some(scroll), None) => Some(Line::from(scroll)),
-        (None, Some(context)) => Some(Line::from(context)),
-        (None, None) => None,
+    let mut parts: Vec<Span<'static>> = Vec::new();
+    if let Some(queued) = queued {
+        parts.push(Span::styled(queued.to_owned(), theme::muted()));
     }
+    if running_subagents > 0 {
+        let label = if running_subagents == 1 {
+            "1 subagent".to_owned()
+        } else {
+            format!("{running_subagents} subagents")
+        };
+        parts.push(Span::styled(label, theme::muted()));
+    }
+    if let Some(percent) = scroll_percent {
+        parts.push(Span::styled(format!("↑ {percent}%"), theme::dim()));
+    }
+    if let Some(context) = context_usage
+        .and_then(|(tokens, window, warn_at)| context_usage_span(tokens, window, warn_at, busy))
+    {
+        parts.push(context);
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let mut spans = Vec::with_capacity(parts.len() * 2 - 1);
+    for (index, part) in parts.into_iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::styled(" · ", theme::dim()));
+        }
+        spans.push(part);
+    }
+    Some(Line::from(spans))
 }

@@ -9,11 +9,12 @@ use jarvix_core::{Core, TurnExitReason, TurnRequest};
 use ratatui::{Terminal, backend::TestBackend};
 use serde_json::json;
 
-use super::{SharedBuffer, buffer_rows, spawn_sse_server, sse_text, sse_tool_call};
+use super::{
+    SharedBuffer, buffer_rows, run_prompt_with_io, spawn_sse_server, sse_text, sse_tool_call,
+};
 use crate::{
     agents::{AgentsDirs, AgentsTracker},
     apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
-    run_prompt_with_io,
     session_store::SessionStore,
     shell::ShellRuntime,
     skills::{SkillsDirs, SkillsTracker},

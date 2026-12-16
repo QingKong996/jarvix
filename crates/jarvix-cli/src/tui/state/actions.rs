@@ -29,6 +29,9 @@ pub(crate) enum Status {
 pub(crate) enum KeyAction {
     Continue,
     Quit,
+    InterruptSubagents,
+    ToggleSubagentsSidebar,
+    SendToSubagent(String),
     Copy(String),
     PasteClipboard {
         allow_text_fallback: bool,

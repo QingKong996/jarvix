@@ -32,7 +32,7 @@ use crate::{
     apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
     config::ConfigPaths,
     models::ModelManager,
-    run_prompt_with_io,
+    run_prompt_with_subagents,
     session_store::SessionStore,
     shell::{EXEC_COMMAND_TOOL, ShellRuntime, WRITE_STDIN_TOOL},
     skills::{SkillsDirs, SkillsTracker},
@@ -159,6 +159,31 @@ fn buffer_rows(buffer: &Buffer) -> Vec<String> {
 
 #[derive(Clone, Default)]
 struct SharedBuffer(Arc<Mutex<Vec<u8>>>);
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn run_prompt_with_io(
+    core: &Core,
+    request: TurnRequest,
+    agents: &mut AgentsTracker,
+    skills: &mut SkillsTracker,
+    stdout: impl io::Write,
+    stderr: impl io::Write,
+    shared_terminal: bool,
+    interrupt: impl std::future::Future<Output = io::Result<()>>,
+) -> Result<TurnExitReason, Box<dyn std::error::Error>> {
+    run_prompt_with_subagents(
+        core,
+        request,
+        agents,
+        skills,
+        stdout,
+        stderr,
+        shared_terminal,
+        interrupt,
+        None,
+    )
+    .await
+}
 
 impl SharedBuffer {
     fn text(&self) -> String {

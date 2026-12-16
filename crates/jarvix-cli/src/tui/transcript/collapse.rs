@@ -5,37 +5,54 @@ use ratatui::text::{Line, Span};
 
 use super::{BlockContent, BlockId, BlockSlot, TranscriptBlock, TranscriptRow, truncate_to_width};
 use crate::tui::{
-    state::{Exchange, ExchangeItem},
+    state::{Exchange, ExchangeItem, ExchangeSection},
     theme,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum ToggleTarget {
+    Section(String),
     Group(usize, usize),
     Item(usize, usize),
 }
 
 #[derive(Default)]
 pub(super) struct CollapseState {
+    expanded_sections: HashSet<String>,
     expanded_groups: HashSet<(usize, usize)>,
     expanded_items: HashSet<(usize, usize)>,
 }
 
 impl CollapseState {
     pub(super) fn toggle(&mut self, target: ToggleTarget) {
-        let (set, key) = match target {
-            ToggleTarget::Group(ex, idx) => (&mut self.expanded_groups, (ex, idx)),
-            ToggleTarget::Item(ex, idx) => (&mut self.expanded_items, (ex, idx)),
-        };
-        if !set.remove(&key) {
-            set.insert(key);
+        match target {
+            ToggleTarget::Section(id) => {
+                if !self.expanded_sections.remove(&id) {
+                    self.expanded_sections.insert(id);
+                }
+            }
+            ToggleTarget::Group(ex, idx) => {
+                if !self.expanded_groups.remove(&(ex, idx)) {
+                    self.expanded_groups.insert((ex, idx));
+                }
+            }
+            ToggleTarget::Item(ex, idx) => {
+                if !self.expanded_items.remove(&(ex, idx)) {
+                    self.expanded_items.insert((ex, idx));
+                }
+            }
         }
     }
 
-    pub(super) fn toggle_all(&mut self, exchanges: &[Exchange]) {
+    pub(super) fn toggle_all<'a>(&mut self, exchanges: impl IntoIterator<Item = &'a Exchange>) {
+        let mut sections = Vec::new();
         let mut groups = Vec::new();
         let mut items = Vec::new();
-        for (ex_idx, entry) in exchanges.iter().enumerate() {
+        for (ex_idx, entry) in exchanges.into_iter().enumerate() {
+            if let Some(ExchangeSection::Header { id, .. }) = &entry.section {
+                sections.push(id.clone());
+                continue;
+            }
             if entry.exit.is_some() {
                 for group in activity_groups(&entry.items) {
                     groups.push((ex_idx, group.start));
@@ -47,12 +64,15 @@ impl CollapseState {
                 }
             }
         }
-        let any_collapsed = groups.iter().any(|g| !self.expanded_groups.contains(g))
+        let any_collapsed = sections.iter().any(|s| !self.expanded_sections.contains(s))
+            || groups.iter().any(|g| !self.expanded_groups.contains(g))
             || items.iter().any(|i| !self.expanded_items.contains(i));
         if any_collapsed {
+            self.expanded_sections.extend(sections);
             self.expanded_groups.extend(groups);
             self.expanded_items.extend(items);
         } else {
+            self.expanded_sections.clear();
             self.expanded_groups.clear();
             self.expanded_items.clear();
         }
@@ -60,11 +80,40 @@ impl CollapseState {
 
     pub(super) fn transcript_blocks<'a>(
         &self,
-        exchanges: &'a [Exchange],
+        exchanges: impl IntoIterator<Item = &'a Exchange>,
         submit_error: Option<&'a str>,
     ) -> Vec<TranscriptBlock<'a>> {
         let mut blocks = Vec::new();
-        for (exchange, entry) in exchanges.iter().enumerate() {
+        let mut count = 0;
+        let mut section_expanded: Option<bool> = None;
+        for (exchange, entry) in exchanges.into_iter().enumerate() {
+            count += 1;
+            match &entry.section {
+                Some(ExchangeSection::Header { id, label }) => {
+                    let expanded = self.expanded_sections.contains(id);
+                    section_expanded = Some(expanded);
+                    blocks.push(TranscriptBlock {
+                        id: BlockId {
+                            exchange,
+                            slot: BlockSlot::Section,
+                        },
+                        content: BlockContent::ActivityGroup {
+                            label: label.clone(),
+                            expanded,
+                            toggle: ToggleTarget::Section(id.clone()),
+                        },
+                        indent: 0,
+                    });
+                    continue;
+                }
+                Some(ExchangeSection::Member) => {
+                    if section_expanded == Some(false) {
+                        continue;
+                    }
+                }
+                None => section_expanded = None,
+            }
+            let base_indent = u8::from(section_expanded == Some(true));
             if !entry.prompt.is_empty() {
                 blocks.push(TranscriptBlock {
                     id: BlockId {
@@ -75,7 +124,7 @@ impl CollapseState {
                         text: &entry.prompt,
                         image_count: entry.image_count,
                     },
-                    nested: false,
+                    indent: base_indent,
                 });
             }
             if entry.exit.is_some() {
@@ -83,7 +132,13 @@ impl CollapseState {
                 let mut cursor = 0;
                 for (g_idx, group) in groups.iter().enumerate() {
                     for item_idx in cursor..group.start {
-                        self.push_exchange_item(&mut blocks, exchange, entry, item_idx, false);
+                        self.push_exchange_item(
+                            &mut blocks,
+                            exchange,
+                            entry,
+                            item_idx,
+                            base_indent,
+                        );
                     }
                     let worked = (g_idx + 1 == groups.len())
                         .then_some(entry.worked)
@@ -99,21 +154,27 @@ impl CollapseState {
                             expanded,
                             toggle: ToggleTarget::Group(exchange, group.start),
                         },
-                        nested: false,
+                        indent: base_indent,
                     });
                     if expanded {
                         for item_idx in group.start..group.end {
-                            self.push_exchange_item(&mut blocks, exchange, entry, item_idx, true);
+                            self.push_exchange_item(
+                                &mut blocks,
+                                exchange,
+                                entry,
+                                item_idx,
+                                base_indent + 1,
+                            );
                         }
                     }
                     cursor = group.end;
                 }
                 for item_idx in cursor..entry.items.len() {
-                    self.push_exchange_item(&mut blocks, exchange, entry, item_idx, false);
+                    self.push_exchange_item(&mut blocks, exchange, entry, item_idx, base_indent);
                 }
             } else {
                 for index in 0..entry.items.len() {
-                    self.push_exchange_item(&mut blocks, exchange, entry, index, false);
+                    self.push_exchange_item(&mut blocks, exchange, entry, index, base_indent);
                 }
             }
             if entry.skipped_output {
@@ -123,7 +184,7 @@ impl CollapseState {
                         slot: BlockSlot::Notice,
                     },
                     content: BlockContent::Notice("· Some streamed output was skipped"),
-                    nested: false,
+                    indent: base_indent,
                 });
             }
             match &entry.exit {
@@ -134,7 +195,7 @@ impl CollapseState {
                             slot: BlockSlot::Cancelled,
                         },
                         content: BlockContent::Cancelled("· Cancelled"),
-                        nested: false,
+                        indent: base_indent,
                     });
                 }
                 Some(TurnExitReason::Failed(error)) => {
@@ -144,7 +205,7 @@ impl CollapseState {
                             slot: BlockSlot::Error,
                         },
                         content: BlockContent::Error(error),
-                        nested: false,
+                        indent: base_indent,
                     });
                 }
                 _ => {}
@@ -153,11 +214,11 @@ impl CollapseState {
         if let Some(error) = submit_error {
             blocks.push(TranscriptBlock {
                 id: BlockId {
-                    exchange: exchanges.len(),
+                    exchange: count,
                     slot: BlockSlot::Error,
                 },
                 content: BlockContent::Error(error),
-                nested: false,
+                indent: 0,
             });
         }
         blocks
@@ -169,7 +230,7 @@ impl CollapseState {
         exchange: usize,
         entry: &'a Exchange,
         index: usize,
-        nested: bool,
+        indent: u8,
     ) {
         let item = &entry.items[index];
         let id = BlockId {
@@ -179,6 +240,7 @@ impl CollapseState {
         let collapsible = is_collapsible_item(entry, index, item);
         let expanded = !collapsible || self.expanded_items.contains(&(exchange, index));
         let toggle = collapsible.then_some(ToggleTarget::Item(exchange, index));
+        let text_indent = indent.min(1);
         match item {
             ExchangeItem::Thinking(text) if !text.is_empty() => {
                 blocks.push(TranscriptBlock {
@@ -188,14 +250,14 @@ impl CollapseState {
                         expanded,
                         toggle,
                     },
-                    nested,
+                    indent,
                 });
             }
             ExchangeItem::Reply(text) if !text.is_empty() => {
                 blocks.push(TranscriptBlock {
                     id,
                     content: BlockContent::Reply(text),
-                    nested: false,
+                    indent: text_indent,
                 });
             }
             ExchangeItem::ToolCall(card) => {
@@ -206,14 +268,14 @@ impl CollapseState {
                         expanded,
                         toggle,
                     },
-                    nested,
+                    indent,
                 });
             }
             ExchangeItem::Notice(text) if !text.is_empty() => {
                 blocks.push(TranscriptBlock {
                     id,
                     content: BlockContent::Notice(text),
-                    nested: false,
+                    indent: text_indent,
                 });
             }
             ExchangeItem::UserPrompt { text, image_count } if !text.is_empty() => {
@@ -223,7 +285,7 @@ impl CollapseState {
                         text,
                         image_count: *image_count,
                     },
-                    nested: false,
+                    indent: text_indent,
                 });
             }
             ExchangeItem::Thinking(_)

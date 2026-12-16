@@ -205,8 +205,8 @@ async fn slash_completion_aligns_filters_accepts_and_ignores_non_commands() {
     chat.handle_key(KeyCode::Up.into(), &core);
     let wrapped_up = render_text(&mut chat, 80, 20);
     assert!(
-        wrapped_up.contains("▸ /skills"),
-        "Up from first item should wrap to /skills:\n{wrapped_up}"
+        wrapped_up.contains("▸ /subagents"),
+        "Up from first item should wrap to /subagents:\n{wrapped_up}"
     );
     chat.handle_key(KeyCode::Down.into(), &core);
     let wrapped_down = render_text(&mut chat, 80, 20);

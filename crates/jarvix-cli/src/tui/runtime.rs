@@ -10,7 +10,7 @@ use jarvix_core::{
     TurnEventKind,
 };
 use jarvix_session::Session;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tracing::warn;
 
 use super::state::{Chat, RewindMode, short_id};
@@ -23,6 +23,7 @@ use crate::{
     },
     session_store::SessionStore,
     skills::{SkillEntry, SkillsTracker},
+    subagent::{MAIN_AGENT_ID, MainInboxItem, MainSubagentEvent, SubagentManager},
 };
 
 pub(crate) struct SessionRuntime {
@@ -34,6 +35,8 @@ pub(crate) struct SessionRuntime {
     pub(crate) models: ModelManager,
     pub(crate) checkpoints: Arc<Mutex<CheckpointManager>>,
     pub(crate) initial_history: Vec<Message>,
+    subagents: Option<SubagentManager>,
+    subagent_events: Option<mpsc::UnboundedReceiver<MainSubagentEvent>>,
 }
 
 impl SessionRuntime {
@@ -58,6 +61,94 @@ impl SessionRuntime {
             models,
             checkpoints,
             initial_history,
+            subagents: None,
+            subagent_events: None,
+        }
+    }
+
+    pub(crate) fn with_subagents(
+        mut self,
+        subagents: SubagentManager,
+        events: mpsc::UnboundedReceiver<MainSubagentEvent>,
+    ) -> Self {
+        self.subagents = Some(subagents);
+        self.subagent_events = Some(events);
+        self
+    }
+
+    pub(crate) fn take_subagent_events(
+        &mut self,
+    ) -> Option<mpsc::UnboundedReceiver<MainSubagentEvent>> {
+        self.subagent_events.take()
+    }
+
+    pub(crate) fn send_to_subagent(&self, chat: &mut Chat, id: &str) {
+        let result = self
+            .subagents
+            .as_ref()
+            .ok_or_else(|| "Subagents unavailable".to_owned())
+            .and_then(|manager| chat.send_to_subagent(manager, id));
+        if let Err(error) = result {
+            chat.show_error(error);
+        }
+    }
+
+    pub(crate) fn sync_subagents(&self, chat: &mut Chat) {
+        if let Some(manager) = &self.subagents {
+            chat.sync_subagents(manager.conversations(MAIN_AGENT_ID));
+        }
+    }
+
+    pub(crate) fn restore_children(&self, chat: &mut Chat) {
+        match self.store.children(self.session.id()) {
+            Ok(children) => chat.view.subagents.restore(children),
+            Err(error) => warn!("failed to list child sessions: {error}"),
+        }
+    }
+
+    pub(crate) fn interrupt_subagents(&self) {
+        if let Some(subagents) = &self.subagents {
+            subagents.interrupt_running();
+        }
+    }
+
+    pub(crate) fn shutdown_subagents(&self) {
+        if let Some(subagents) = &self.subagents {
+            subagents.kill_all();
+        }
+    }
+
+    pub(crate) fn take_subagent_inbox(&self) -> Vec<MainInboxItem> {
+        self.subagents
+            .as_ref()
+            .map_or_else(Vec::new, SubagentManager::take_main_inbox)
+    }
+
+    pub(crate) fn requeue_subagent_inbox(&self, items: Vec<MainInboxItem>) {
+        if let Some(subagents) = &self.subagents {
+            subagents.requeue_main_inbox_front(items);
+        }
+    }
+
+    pub(crate) fn prepare_wakeup(&mut self, core: &Core) {
+        self.agents.sync_changes(core);
+        self.sync_subagent_agents_prompt();
+        self.skills.sync_changes(core);
+    }
+
+    fn sync_subagent_agents_prompt(&self) {
+        if let Some(subagents) = &self.subagents {
+            subagents.update_agents_prompt(self.agents.current_instructions());
+        }
+    }
+
+    fn sync_subagent_model(&self, chat: &Chat) {
+        if let Some(subagents) = &self.subagents {
+            subagents.update_model_context(
+                chat.active_model().to_owned(),
+                chat.active_model_options(),
+                chat.active_compaction_config(),
+            );
         }
     }
 
@@ -68,6 +159,7 @@ impl SessionRuntime {
         prefill: Option<&str>,
     ) -> Result<(), String> {
         self.agents.sync_changes(core);
+        self.sync_subagent_agents_prompt();
         self.skills.sync_changes(core);
         self.skills.inject_prompt_invocations(core, prompt)?;
         let mut guard = self
@@ -80,6 +172,7 @@ impl SessionRuntime {
 
     pub(crate) fn prepare_steer(&mut self, core: &Core, prompt: &str) -> Result<(), String> {
         self.agents.sync_changes(core);
+        self.sync_subagent_agents_prompt();
         self.skills.sync_changes(core);
         self.skills.inject_prompt_invocations(core, prompt)?;
         Ok(())
@@ -91,10 +184,12 @@ impl SessionRuntime {
                 name, arguments, ..
             } => {
                 self.agents.observe_tool_call(core, name, arguments);
+                self.sync_subagent_agents_prompt();
                 self.skills.observe_tool_call(core, name, arguments);
             }
             TurnEventKind::ToolCallFinished { .. } => {
                 self.agents.sync_changes(core);
+                self.sync_subagent_agents_prompt();
                 self.skills.sync_changes(core);
             }
             TurnEventKind::Exited(reason) => {
@@ -129,6 +224,8 @@ impl SessionRuntime {
         checkpoint_id: &str,
         mode: RewindMode,
     ) {
+        self.shutdown_subagents();
+        self.sync_subagents(chat);
         let mut guard = self
             .checkpoints
             .lock()
@@ -144,6 +241,7 @@ impl SessionRuntime {
             checkpoint_id,
             mode,
         );
+        self.sync_subagent_agents_prompt();
     }
 
     pub(crate) fn session_model_options(
@@ -289,6 +387,13 @@ impl SessionRuntime {
                             chat.active_model(),
                             &chat.active_model_options(),
                         ));
+                        if let Some(subagents) = &self.subagents {
+                            subagents.switch_session(self.session.id());
+                        }
+                        self.sync_subagent_model(chat);
+                        self.sync_subagent_agents_prompt();
+                        chat.reset_subagents();
+                        self.restore_children(chat);
                         self.sync_chat_skills(chat);
                     }
                     Err(error) => chat.show_error(error.to_string()),
@@ -349,6 +454,7 @@ impl SessionRuntime {
         chat.set_model_config(spec.to_owned(), options);
         chat.set_model_label(self.models.model_display_name(spec));
         chat.set_compaction_config(self.models.compaction_config(spec));
+        self.sync_subagent_model(chat);
     }
 
     pub(crate) fn start_compact(
@@ -460,6 +566,7 @@ impl SessionRuntime {
                     chat.set_model_config(spec, options);
                     chat.set_model_label(label);
                     chat.set_compaction_config(compaction);
+                    self.sync_subagent_model(chat);
                 }
                 chat.update_models_snapshot(self.models.snapshot(chat.active_model()));
                 let models = self.models.provider_models(provider_id);
@@ -503,6 +610,7 @@ impl SessionRuntime {
                 self.models.apply_refreshed_catalog(catalog);
                 chat.set_model_label(self.models.model_display_name(chat.active_model()));
                 chat.set_compaction_config(self.models.compaction_config(chat.active_model()));
+                self.sync_subagent_model(chat);
                 chat.update_models_snapshot(self.models.snapshot(chat.active_model()));
                 chat.set_models_notice(format!("Loaded {count} providers"));
             }
@@ -524,6 +632,7 @@ impl SessionRuntime {
                 Ok(count) => {
                     chat.set_model_label(self.models.model_display_name(chat.active_model()));
                     chat.set_compaction_config(self.models.compaction_config(chat.active_model()));
+                    self.sync_subagent_model(chat);
                     chat.update_models_snapshot(self.models.snapshot(chat.active_model()));
                     if chat.active_provider_models_id() == Some(provider_id) {
                         let models = self.models.provider_models(provider_id);
@@ -558,6 +667,12 @@ impl SessionRuntime {
         chat.set_model_options(
             self.session_model_options(chat.active_model(), chat.active_effort()),
         );
+        if let Some(subagents) = &self.subagents {
+            subagents.switch_session(self.session.id());
+        }
+        self.sync_subagent_model(chat);
+        self.sync_subagent_agents_prompt();
+        chat.reset_subagents();
         self.sync_chat_skills(chat);
     }
 }

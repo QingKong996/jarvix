@@ -14,6 +14,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use jarvix_core::Message;
 use jarvix_session::{
     SESSION_VERSION, Session, SessionCheckpoint, SessionMeta, SessionPersistence,
+    SubagentSessionMeta,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -314,10 +315,88 @@ impl SessionStore {
             id: id.clone(),
             cwd: display_path(cwd),
             model: model.into(),
+            subagent: None,
             created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
         };
         let path = self.dir.join(format!("{id}.jsonl"));
         Session::new(meta, Some(Arc::new(JsonlPersistence::fresh(path))))
+    }
+
+    pub(crate) fn create_subagent(
+        &self,
+        cwd: &Path,
+        model: &str,
+        parent_id: &str,
+        agent_id: &str,
+        name: Option<String>,
+    ) -> Result<Session, SessionStoreError> {
+        let id = format!("{parent_id}--{agent_id}");
+        let path = exact_session_path(&self.dir, &id)?;
+        let meta = SessionMeta {
+            version: SESSION_VERSION,
+            id,
+            cwd: display_path(cwd),
+            model: model.to_owned(),
+            created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+            subagent: Some(SubagentSessionMeta {
+                parent_session_id: parent_id.to_owned(),
+                agent_id: agent_id.to_owned(),
+                name,
+            }),
+        };
+        let header = format!("{}\n", serde_json::to_string(&meta)?);
+        fs::create_dir_all(&self.dir)?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        if let Err(error) = file
+            .write_all(header.as_bytes())
+            .and_then(|()| file.flush())
+        {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(error.into());
+        }
+        Ok(Session::new(
+            meta,
+            Some(Arc::new(JsonlPersistence::opened(path))),
+        ))
+    }
+
+    pub(crate) fn children(&self, parent: &str) -> Result<Vec<Session>, SessionStoreError> {
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == stdio::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let prefix = format!("{parent}--sa-");
+        let mut children = Vec::new();
+        for entry in entries {
+            let path = entry?.path();
+            let Some(n) = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.strip_prefix(&prefix))
+                .and_then(|s| s.strip_suffix(".jsonl"))
+                .and_then(|s| s.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            match read_session_file(&path) {
+                Ok(parsed)
+                    if parsed.session.meta().subagent.as_ref().is_some_and(|m| {
+                        m.parent_session_id == parent && m.agent_id == format!("sa-{n}")
+                    }) =>
+                {
+                    children.push((n, parsed.session))
+                }
+                Ok(_) => {}
+                Err(error) => warn!("failed to read {}: {error}", path.display()),
+            }
+        }
+        children.sort_by_key(|(n, _)| *n);
+        Ok(children.into_iter().map(|(_, s)| s).collect())
     }
 
     pub(crate) fn open(&self, id_or_prefix: &str) -> Result<Session, SessionStoreError> {
@@ -367,7 +446,9 @@ impl SessionStore {
             }
             match read_session_file(&path) {
                 Ok(parsed) => {
-                    if workspace_key(Path::new(&parsed.session.meta().cwd)) != target {
+                    if parsed.session.meta().subagent.is_some()
+                        || workspace_key(Path::new(&parsed.session.meta().cwd)) != target
+                    {
                         continue;
                     }
                     let messages = parsed.session.messages();
@@ -412,7 +493,9 @@ impl SessionStore {
             }
             match read_session_file(&path) {
                 Ok(parsed) => {
-                    if workspace_key(Path::new(&parsed.session.meta().cwd)) != target {
+                    if parsed.session.meta().subagent.is_some()
+                        || workspace_key(Path::new(&parsed.session.meta().cwd)) != target
+                    {
                         continue;
                     }
                     let messages = parsed.session.messages();

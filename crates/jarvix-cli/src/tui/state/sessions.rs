@@ -376,6 +376,7 @@ impl Chat {
     pub(crate) fn reset_to_empty_session(&mut self) {
         self.turns = Turns.state_machine();
         self.view.exchanges.clear();
+        self.view.queued_commands.clear();
         self.view.clear_attachments();
         self.view.submit_error = None;
         self.view.context_tokens = 0;

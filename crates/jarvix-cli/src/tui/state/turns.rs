@@ -11,9 +11,9 @@ use statig::{
 use termina::event::{KeyCode, KeyEvent, Modifiers};
 
 use super::{
-    Chat, Exchange, KeyAction, Status, ToolCard, ToolCardStatus, ViewState,
+    Chat, Exchange, ExchangeItem, KeyAction, Status, ToolCard, ToolCardStatus, ViewState,
     attachments::image_placeholder,
-    overlays::{resolve_slash_command, should_record_slash_action},
+    overlays::{resolve_slash_command, should_record_slash_action, wakeup_items},
 };
 use crate::models::format_token_count;
 
@@ -40,6 +40,10 @@ pub(super) enum TurnInput<'a> {
         history_text: String,
         image_count: usize,
     },
+    Wakeup {
+        core: &'a Core,
+        request: TurnRequest,
+    },
     Steer {
         core: &'a Core,
         message: UserMessage,
@@ -56,39 +60,58 @@ pub(super) enum TurnInput<'a> {
 impl Turns {
     #[state]
     fn idle(&self, event: &TurnInput<'_>, context: &mut ViewState) -> Outcome<TurnState> {
-        let TurnInput::Submit {
-            core,
-            request,
-            display_prompt,
-            history_text,
-            image_count,
-        } = event
-        else {
-            return Handled;
-        };
-        if display_prompt.trim().is_empty() {
-            return Handled;
-        }
-        let id = match core.take_turn(request.clone()) {
-            Ok(id) => id,
-            Err(error) => {
-                context.transcript.clear_selection();
-                context.submit_error = Some(error.to_string());
-                return Handled;
+        match event {
+            TurnInput::Submit {
+                core,
+                request,
+                display_prompt,
+                history_text,
+                image_count,
+            } => {
+                if display_prompt.trim().is_empty() {
+                    return Handled;
+                }
+                let id = match core.take_turn(request.clone()) {
+                    Ok(id) => id,
+                    Err(error) => {
+                        context.transcript.clear_selection();
+                        context.submit_error = Some(error.to_string());
+                        return Handled;
+                    }
+                };
+                context.exchanges.push(Exchange {
+                    prompt: display_prompt.clone(),
+                    image_count: *image_count,
+                    started_at: Some(Instant::now()),
+                    ..Exchange::default()
+                });
+                context.submit_error = None;
+                context.transcript.follow_latest();
+                context.record_input_history(history_text);
+                context.clear_input();
+                context.clear_attachments();
+                Transition(TurnState::running(id))
             }
-        };
-        context.exchanges.push(Exchange {
-            prompt: display_prompt.clone(),
-            image_count: *image_count,
-            started_at: Some(Instant::now()),
-            ..Exchange::default()
-        });
-        context.submit_error = None;
-        context.transcript.follow_latest();
-        context.record_input_history(history_text);
-        context.clear_input();
-        context.clear_attachments();
-        Transition(TurnState::running(id))
+            TurnInput::Wakeup { core, request } => {
+                let Ok(id) = core.take_turn(request.clone()) else {
+                    return Handled;
+                };
+                context.exchanges.push(Exchange {
+                    items: wakeup_items(&request.prompt).unwrap_or_else(|| {
+                        vec![ExchangeItem::UserPrompt {
+                            text: request.prompt.clone(),
+                            image_count: 0,
+                        }]
+                    }),
+                    started_at: Some(Instant::now()),
+                    ..Exchange::default()
+                });
+                context.submit_error = None;
+                context.transcript.follow_latest();
+                Transition(TurnState::running(id))
+            }
+            _ => Handled,
+        }
     }
 
     #[state(entry_action = "start_activity", exit_action = "stop_activity")]
@@ -171,17 +194,34 @@ impl Turns {
                     exchange.mark_step_boundary();
                     context.transcript.follow_latest();
                 }
+                TurnEventKind::WakeupDelivered(user) => {
+                    context.retrying = None;
+                    let text = user.text_body();
+                    let items = wakeup_items(&text).unwrap_or_else(|| {
+                        vec![ExchangeItem::UserPrompt {
+                            text,
+                            image_count: 0,
+                        }]
+                    });
+                    let exchange = current_exchange(context);
+                    let at = exchange.active_len();
+                    exchange.items.splice(at..at, items);
+                    exchange.mark_step_boundary();
+                    context.transcript.follow_latest();
+                }
                 TurnEventKind::Exited(reason) => {
                     context.retrying = None;
                     let exchange = current_exchange(context);
                     let leftover = exchange.take_unconsumed_steers();
                     exchange.exit = Some(reason.clone());
                     exchange.worked = exchange.started_at.map(|start| start.elapsed());
-                    if *reason != TurnExitReason::Completed
-                        && !leftover.is_empty()
-                        && context.input.lines().iter().all(String::is_empty)
-                    {
-                        context.input.insert_str(leftover.join("\n"));
+                    if *reason != TurnExitReason::Completed {
+                        context.queued_commands.clear();
+                        if !leftover.is_empty()
+                            && context.input.lines().iter().all(String::is_empty)
+                        {
+                            context.input.insert_str(leftover.join("\n"));
+                        }
                     }
                     return Transition(TurnState::idle());
                 }
@@ -251,9 +291,27 @@ fn is_submit_key(key: KeyEvent) -> bool {
 }
 
 impl Chat {
+    pub(crate) fn start_wakeup_turn(&mut self, core: &Core, prompt: String) -> bool {
+        if self.is_busy() {
+            return false;
+        }
+        let request = TurnRequest {
+            model: self.model.clone(),
+            prompt,
+            content: Vec::new(),
+            options: self.model_options.clone(),
+            compaction: Some(self.compaction_config),
+        };
+        self.turns
+            .handle_with_context(&TurnInput::Wakeup { core, request }, &mut self.view);
+        self.is_running()
+    }
+
     pub(crate) fn pending_submit(&self, key: KeyEvent) -> Option<(String, Option<String>)> {
         if self.is_busy()
             || self.view.has_overlay()
+            || self.view.subagents.focused()
+            || self.view.subagents.recipient().is_some()
             || !is_submit_key(key)
             || self.view.completion(false).is_some()
         {
@@ -274,7 +332,14 @@ impl Chat {
     }
 
     pub(crate) fn pending_steer(&self, key: KeyEvent) -> Option<String> {
-        if !self.is_running() || self.compacting || self.view.has_overlay() || !is_submit_key(key) {
+        if !self.is_running()
+            || self.compacting
+            || self.view.has_overlay()
+            || self.view.subagents.focused()
+            || self.view.subagents.recipient().is_some()
+            || !is_submit_key(key)
+            || self.view.completion(self.compacting).is_some()
+        {
             return None;
         }
         let raw = self.view.input.lines().join("\n");
@@ -291,16 +356,24 @@ impl Chat {
     }
 
     pub(super) fn submit_or_steer(&mut self, core: &Core) -> Option<KeyAction> {
-        if !self.is_busy() {
-            let prompt = self.view.input.lines().join("\n");
-            if let Some(action) = resolve_slash_command(&prompt) {
-                if should_record_slash_action(&action) {
-                    self.view.record_input_history(&prompt);
-                }
-                self.view.clear_input();
-                self.view.submit_error = None;
-                return Some(action);
+        let prompt = self.view.input.lines().join("\n");
+        if let Some(action) = resolve_slash_command(&prompt) {
+            if should_record_slash_action(&action) {
+                self.view.record_input_history(&prompt);
             }
+            let label = prompt.trim().to_owned();
+            self.view.clear_input();
+            self.view.submit_error = None;
+            return Some(self.dispatch_slash_action(label, action));
+        }
+        if let Some(id) = self.view.subagents.recipient() {
+            return Some(if prompt.trim().is_empty() {
+                KeyAction::Continue
+            } else {
+                KeyAction::SendToSubagent(id.to_owned())
+            });
+        }
+        if !self.is_busy() {
             let prepared = self.view.build_submission();
             let request = TurnRequest {
                 model: self.model.clone(),
@@ -320,27 +393,24 @@ impl Chat {
                 &mut self.view,
             );
         } else if self.is_running() && !self.compacting {
-            let raw = self.view.input.lines().join("\n");
-            if resolve_slash_command(&raw).is_none() {
-                let prepared = self.view.build_submission();
-                let message = if prepared.content.is_empty() {
-                    UserMessage::text(prepared.display_prompt.clone())
-                } else {
-                    UserMessage {
-                        content: prepared.content,
-                    }
-                };
-                self.turns.handle_with_context(
-                    &TurnInput::Steer {
-                        core,
-                        message,
-                        display_prompt: prepared.display_prompt,
-                        history_text: prepared.history_text,
-                        image_count: prepared.image_count,
-                    },
-                    &mut self.view,
-                );
-            }
+            let prepared = self.view.build_submission();
+            let message = if prepared.content.is_empty() {
+                UserMessage::text(prepared.display_prompt.clone())
+            } else {
+                UserMessage {
+                    content: prepared.content,
+                }
+            };
+            self.turns.handle_with_context(
+                &TurnInput::Steer {
+                    core,
+                    message,
+                    display_prompt: prepared.display_prompt,
+                    history_text: prepared.history_text,
+                    image_count: prepared.image_count,
+                },
+                &mut self.view,
+            );
         }
         None
     }

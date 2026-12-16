@@ -140,6 +140,7 @@ fn rejects_unknown_ambiguous_traversal_and_unsupported_version_sessions() {
         cwd: empty_ws.path().display().to_string(),
         model: "m".into(),
         created_at: "2026-12-11T00:00:00Z".into(),
+        subagent: None,
     };
     let meta_line = format!("{}\n", serde_json::to_string(&valid_meta).unwrap());
     fs::write(&outside, &meta_line).unwrap();
@@ -166,6 +167,7 @@ fn rejects_unknown_ambiguous_traversal_and_unsupported_version_sessions() {
         cwd: empty_ws.path().display().to_string(),
         model: "m".into(),
         created_at: "2026-12-11T00:00:00Z".into(),
+        subagent: None,
     };
     let meta_b = SessionMeta {
         id: "aaaa2222".into(),
@@ -279,6 +281,7 @@ fn replace_record_appends_to_jsonl_preserves_preview_and_replays_legacy_records(
         cwd: ws.path().display().to_string(),
         model: "m".into(),
         created_at: "2026-12-11T00:00:00Z".into(),
+        subagent: None,
     };
     let legacy_lines = [
         serde_json::to_string(&legacy_meta).unwrap(),
