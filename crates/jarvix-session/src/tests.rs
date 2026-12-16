@@ -113,8 +113,23 @@ fn in_memory_session_holds_messages_and_checkpoints_without_persistence() {
             created_at: "2026-01-01T00:00:01Z".into(),
         })
         .unwrap();
+    session
+        .record_checkpoint(SessionCheckpoint {
+            id: "cp-2".into(),
+            kind: CheckpointKind::Step,
+            turn_seq: 1,
+            history_len: 2,
+            tree_hash: Some("tree-b".into()),
+            label: "step".into(),
+            prompt: None,
+            created_at: "2026-01-01T00:00:02Z".into(),
+        })
+        .unwrap();
+    assert_eq!(session.find_checkpoint("cp-1").unwrap().id, "cp-1");
+    assert_eq!(session.find_checkpoint("cp-2").unwrap().id, "cp-2");
+    assert!(session.find_checkpoint("missing").is_none());
     assert_eq!(session.next_turn_seq(), 2);
-    assert_eq!(session.last_tree_hash().as_deref(), Some("tree-a"));
+    assert_eq!(session.last_tree_hash().as_deref(), Some("tree-b"));
     assert_eq!(session.history_at_checkpoint("cp-1").unwrap(), vec![msg1]);
     assert_eq!(
         session.history_at_checkpoint("missing"),
@@ -133,6 +148,11 @@ fn session_delegates_writes_checkpoints_and_replay_to_persistence() {
         sample_meta("sess-1"),
         Some(Arc::clone(&sink) as Arc<dyn SessionPersistence>),
     );
+    assert_eq!(session.model(), "test-model");
+    assert_eq!(ConversationSession::id(&session), Some("sess-1"));
+    assert_eq!(session.take_active_turn_seq(), None);
+    let debug = format!("{session:?}");
+    assert!(debug.contains("sess-1") && debug.contains("has_persistence: true"));
 
     session.append(&[]).unwrap();
     assert!(sink.events().is_empty());
@@ -155,6 +175,7 @@ fn session_delegates_writes_checkpoints_and_replay_to_persistence() {
     ConversationSession::append(&session, std::slice::from_ref(&m2));
     ConversationSession::on_step_completed(&session, "  step   ok ", 2, Some("t2"));
     assert_eq!(session.take_active_turn_seq(), Some(1));
+    assert_eq!(session.take_active_turn_seq(), None);
     ConversationSession::on_step_completed(&session, "ignored without active turn", 2, Some("t3"));
     ConversationSession::replace(&session, vec![m1.clone()]);
 

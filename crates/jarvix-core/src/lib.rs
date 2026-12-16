@@ -425,7 +425,7 @@ impl Core {
         let message = SystemMessage::text(prompt);
         let session = {
             let mut state = self.state.lock().expect("core state lock poisoned");
-            if state.active_turn.is_some() {
+            if state.active_turn.is_some() || state.compacting {
                 state.pending_systems.push(message);
                 return Ok(());
             }

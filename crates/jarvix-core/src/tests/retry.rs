@@ -14,7 +14,8 @@ use crate::{
     AssistantContent, AssistantMessage, Core, DEFAULT_BASE_DELAY, DEFAULT_MAX_DELAY,
     DEFAULT_MAX_RETRIES, DEFAULT_MAX_RETRY_AFTER, Message, ModelAdapter, ModelError, ModelEvent,
     ModelRequest, ModelStream, RetryPolicy, TextContent, Tool, ToolCallContent, ToolContext,
-    ToolDefinition, ToolExecution, TurnEventKind, TurnExitReason, TurnRequest, retry::apply_jitter,
+    ToolDefinition, ToolExecution, TurnEventKind, TurnExitReason, TurnRequest,
+    retry::{apply_jitter, mix_jitter_seed, next_jitter_seed, sleep_with_cancel},
 };
 
 type ScriptStep = Vec<Result<ModelEvent, ModelError>>;
@@ -139,6 +140,13 @@ fn default_retry_policy_uses_2_4_8_16_32_schedule_and_clamps_jitter_and_retry_af
     );
     let fallback = policy.delay_for(1, Some(Duration::ZERO));
     assert!((Duration::from_millis(1_500)..=Duration::from_millis(2_500)).contains(&fallback));
+    assert_eq!(
+        mix_jitter_seed(0x1234_5678_9abc_def0, 42),
+        0x7959_4816_afb9_ef99
+    );
+    let seeds: Vec<u64> = (0..4).map(|_| next_jitter_seed()).collect();
+    assert!(seeds.iter().any(|&s| s != 0 && s != 1));
+    assert!(seeds.windows(2).any(|w| w[0] != w[1]));
 }
 
 #[tokio::test]
@@ -327,4 +335,70 @@ async fn cancelling_during_backoff_exits_immediately_and_tool_steps_get_fresh_re
     assert_eq!(tool_runs.load(Ordering::SeqCst), 1);
     assert_eq!(step_calls.load(Ordering::SeqCst), 4);
     assert_eq!(step_retries, vec![1, 1]);
+
+    let token = tokio_util::sync::CancellationToken::new();
+    assert!(sleep_with_cancel(Duration::ZERO, Some(&token)).await);
+    token.cancel();
+    assert!(!sleep_with_cancel(Duration::ZERO, Some(&token)).await);
+
+    let (empty_delta_adapter, _) = RetryScriptAdapter::new([vec![
+        Ok(ModelEvent::ThinkingDelta(String::new())),
+        Ok(ModelEvent::TextDelta(String::new())),
+        Ok(ModelEvent::Completed(AssistantMessage {
+            content: vec![AssistantContent::Text(TextContent { text: "ok".into() })],
+        })),
+    ]]);
+    let empty_core = Core::new(empty_delta_adapter);
+    let mut empty_events = empty_core.subscribe();
+    let empty_id = empty_core
+        .take_turn(TurnRequest::new("m", "check"))
+        .unwrap();
+    let mut saw_delta = false;
+    loop {
+        let ev = empty_events.recv().await.unwrap();
+        if ev.turn_id != empty_id {
+            continue;
+        }
+        match ev.kind {
+            TurnEventKind::ThinkingDelta(_) | TurnEventKind::TextDelta(_) => saw_delta = true,
+            TurnEventKind::Exited(reason) => {
+                assert_eq!(reason, TurnExitReason::Completed);
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(!saw_delta);
+
+    struct PanicOnceAdapter(AtomicUsize);
+    impl ModelAdapter for PanicOnceAdapter {
+        fn stream(&self, _request: ModelRequest) -> ModelStream<'_> {
+            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("boom");
+            }
+            Box::pin(futures_util::stream::iter(text_complete("after panic")))
+        }
+    }
+    let panic_core = Core::new(PanicOnceAdapter(AtomicUsize::new(0)));
+    let mut panic_events = panic_core.subscribe();
+    let p1 = panic_core.take_turn(TurnRequest::new("m", "p1")).unwrap();
+    loop {
+        let ev = panic_events.recv().await.unwrap();
+        if ev.turn_id == p1
+            && let TurnEventKind::Exited(reason) = ev.kind
+        {
+            assert!(matches!(reason, TurnExitReason::Failed(_)));
+            break;
+        }
+    }
+    let p2 = panic_core.take_turn(TurnRequest::new("m", "p2")).unwrap();
+    loop {
+        let ev = panic_events.recv().await.unwrap();
+        if ev.turn_id == p2
+            && let TurnEventKind::Exited(reason) = ev.kind
+        {
+            assert_eq!(reason, TurnExitReason::Completed);
+            break;
+        }
+    }
 }

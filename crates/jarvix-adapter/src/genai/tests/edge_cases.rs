@@ -12,8 +12,9 @@ use ::genai::{
 };
 use futures_util::{StreamExt, stream};
 use jarvix_core::{
-    AssistantContent, AssistantMessage, Core, Message, TextContent, ThinkingContent, TokenUsage,
-    TurnEventKind, TurnExitReason, TurnRequest,
+    AssistantContent, AssistantMessage, Core, Message, ModelAdapter, ModelOptions, ModelRequest,
+    TextContent, ThinkingContent, TokenUsage, TurnEventKind, TurnExitReason, TurnRequest,
+    UserMessage,
 };
 use serde_json::json;
 
@@ -424,6 +425,64 @@ async fn classifies_retryable_errors_and_honors_retry_after_and_should_retry_hea
         exit2,
         TurnExitReason::Failed("model request failed with HTTP 503: do not retry".into())
     );
+
+    let eof_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let eof_addr = eof_listener.local_addr().unwrap();
+    let eof_server = thread::spawn(move || {
+        let (socket, _) = eof_listener.accept().unwrap();
+        drop(socket);
+    });
+    let eof_router = ProviderRouter::new([ProviderRoute {
+        id: "mock-eof".into(),
+        protocol: ProviderProtocol::OpenAi,
+        base_url: Some(format!("http://{eof_addr}/")),
+        api_key: Some("k".into()),
+        api_key_env: None,
+        env_fallbacks: Vec::new(),
+        headers: Vec::new(),
+    }]);
+    let eof_adapter = GenaiAdapter::with_router(eof_router).unwrap();
+    let mut eof_stream = eof_adapter.stream(ModelRequest {
+        model: "mock-eof::m".into(),
+        options: ModelOptions::default(),
+        system: None,
+        messages: vec![Message::User(UserMessage::text("ping"))],
+        tools: Vec::new(),
+    });
+    let eof_err = eof_stream.next().await.unwrap().unwrap_err();
+    eof_server.join().unwrap();
+    assert!(
+        eof_err.retryable,
+        "expected retryable EOF error: {eof_err:?}"
+    );
+    assert_eq!(eof_err.message, "model connection was interrupted");
+
+    let closed_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed_addr = closed_listener.local_addr().unwrap();
+    drop(closed_listener);
+    let closed_router = ProviderRouter::new([ProviderRoute {
+        id: "mock-closed".into(),
+        protocol: ProviderProtocol::OpenAi,
+        base_url: Some(format!("http://{closed_addr}/")),
+        api_key: Some("k".into()),
+        api_key_env: None,
+        env_fallbacks: Vec::new(),
+        headers: Vec::new(),
+    }]);
+    let closed_adapter = GenaiAdapter::with_router(closed_router).unwrap();
+    let mut closed_stream = closed_adapter.stream(ModelRequest {
+        model: "mock-closed::m".into(),
+        options: ModelOptions::default(),
+        system: None,
+        messages: vec![Message::User(UserMessage::text("ping"))],
+        tools: Vec::new(),
+    });
+    let closed_err = closed_stream.next().await.unwrap().unwrap_err();
+    assert!(
+        closed_err.retryable,
+        "expected retryable connect error: {closed_err:?}"
+    );
+    assert_eq!(closed_err.message, "model connection was interrupted");
 }
 
 #[test]

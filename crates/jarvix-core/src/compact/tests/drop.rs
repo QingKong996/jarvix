@@ -549,4 +549,92 @@ fn split_mid_turn_caps_direction_budget_and_counts_prior_users_against_step_budg
         split.tail,
         vec![small_prior[0].clone(), current_with_step[0].clone()]
     );
+
+    let big_tool_output = "o".repeat(800);
+    let make_step = |id: &str, body: &str| {
+        (
+            Message::Assistant(AssistantMessage {
+                content: vec![AssistantContent::ToolCall(ToolCallContent {
+                    call_id: id.into(),
+                    name: "shell".into(),
+                    arguments: json!({"cmd": id}),
+                })],
+            }),
+            Message::ToolResult(ToolResultMessage::text(id, "shell", body, false)),
+        )
+    };
+    let (s1_call, s1_res) = make_step("s1", &big_tool_output);
+    let (s2_call, s2_res) = make_step("s2", "tiny");
+    let cur_user = Message::User(UserMessage::text("go"));
+    let two_step_turn = vec![
+        cur_user.clone(),
+        s1_call.clone(),
+        s1_res.clone(),
+        s2_call.clone(),
+        s2_res.clone(),
+    ];
+    let exact_one_step_budget = estimate_message_tokens(&cur_user)
+        + estimate_message_tokens(&s2_call)
+        + estimate_message_tokens(&s2_res)
+        + 40;
+    let only_last_step = split_mid_turn(
+        &[],
+        &two_step_turn,
+        exact_one_step_budget,
+        &estimate_message_tokens,
+    );
+    assert_eq!(
+        only_last_step.tail,
+        vec![cur_user.clone(), s2_call.clone(), s2_res.clone()]
+    );
+    assert!(
+        only_last_step
+            .to_summarize
+            .iter()
+            .any(|m| matches!(m, Message::ToolResult(r) if r.call_id == "s1"))
+    );
+
+    let one_big_step_turn = vec![cur_user.clone(), s1_call.clone(), s1_res.clone()];
+    let exact_big_budget = estimate_message_tokens(&cur_user)
+        + estimate_message_tokens(&s1_call)
+        + estimate_message_tokens(&s1_res);
+    let unpruned_exact = split_mid_turn(
+        &small_prior,
+        &one_big_step_turn,
+        exact_big_budget + prior_cost * 3,
+        &estimate_message_tokens,
+    );
+    let exact_fit_budget = estimate_message_tokens(&small_prior[0])
+        + estimate_message_tokens(&cur_user)
+        + estimate_message_tokens(&s1_call)
+        + estimate_message_tokens(&s1_res);
+    let exact_fit = split_mid_turn(
+        &small_prior,
+        &one_big_step_turn,
+        exact_fit_budget.max(prior_cost * 3),
+        &estimate_message_tokens,
+    );
+    let exact_no_prior = split_mid_turn(
+        &[],
+        &one_big_step_turn,
+        exact_big_budget,
+        &estimate_message_tokens,
+    );
+    assert_eq!(exact_no_prior.tail, one_big_step_turn);
+    assert_eq!(exact_fit.to_summarize, small_prior);
+    assert_eq!(unpruned_exact.to_summarize, small_prior);
+
+    let four_users: Vec<Message> = ["u0", "u1", "u2", "u3"]
+        .into_iter()
+        .map(|u| Message::User(UserMessage::text(u)))
+        .collect();
+    let picked = crate::compact::engine::select_direction_users(&four_users, 35, &|_| 10);
+    assert_eq!(
+        picked,
+        vec![
+            four_users[0].clone(),
+            four_users[2].clone(),
+            four_users[3].clone()
+        ]
+    );
 }

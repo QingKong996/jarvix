@@ -288,15 +288,7 @@ pub(crate) struct SessionStore {
 
 impl SessionStore {
     pub(crate) fn default_location() -> Result<Self, SessionStoreError> {
-        let base = if let Some(home) = env::var_os(JARVIX_HOME_ENV)
-            && !home.is_empty()
-        {
-            PathBuf::from(home)
-        } else {
-            env::home_dir()
-                .ok_or(SessionStoreError::NoHomeDir)?
-                .join(JARVIX_DIR)
-        };
+        let base = resolve_store_base(env::var_os(JARVIX_HOME_ENV), env::home_dir())?;
         Ok(Self::new(
             base.join(SESSIONS_SUBDIR),
             base.join(ARCHIVE_SUBDIR),
@@ -493,6 +485,21 @@ impl SessionStore {
 
     pub(crate) fn delete_archived(&self, id: &str) -> Result<(), SessionStoreError> {
         delete_session_in_dir(&self.archive_dir, id)
+    }
+}
+
+fn resolve_store_base(
+    jarvix_home: Option<std::ffi::OsString>,
+    home_dir: Option<PathBuf>,
+) -> Result<PathBuf, SessionStoreError> {
+    if let Some(home) = jarvix_home
+        && !home.is_empty()
+    {
+        Ok(PathBuf::from(home))
+    } else {
+        Ok(home_dir
+            .ok_or(SessionStoreError::NoHomeDir)?
+            .join(JARVIX_DIR))
     }
 }
 
