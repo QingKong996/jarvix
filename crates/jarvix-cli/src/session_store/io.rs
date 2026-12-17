@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Lines},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -60,16 +60,9 @@ pub(super) fn resolve_session_path(
     }
 }
 
-pub(super) fn delete_session_in_dir(dir: &Path, id: &str) -> Result<(), SessionStoreError> {
-    let path = exact_session_path(dir, id)?;
-    if !path.is_file() {
-        return Err(SessionStoreError::NotFound(id.to_owned()));
-    }
-    fs::remove_file(&path)?;
-    Ok(())
-}
-
-pub(super) fn read_session_file(path: &Path) -> Result<ParsedSession, SessionStoreError> {
+pub(super) fn read_session_header(
+    path: &Path,
+) -> Result<(SessionMeta, Lines<BufReader<File>>), SessionStoreError> {
     let file = File::open(path)?;
     let mut lines = BufReader::new(file).lines();
     let header_line = lines
@@ -87,7 +80,11 @@ pub(super) fn read_session_file(path: &Path) -> Result<ParsedSession, SessionSto
     if meta.version != SESSION_VERSION {
         return Err(SessionStoreError::UnsupportedVersion(meta.version));
     }
+    Ok((meta, lines))
+}
 
+pub(super) fn read_session_file(path: &Path) -> Result<ParsedSession, SessionStoreError> {
+    let (meta, lines) = read_session_header(path)?;
     let mut messages = Vec::new();
     let mut checkpoints = Vec::new();
     let mut initial_preview: Option<String> = None;

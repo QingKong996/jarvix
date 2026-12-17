@@ -445,6 +445,45 @@ fn checkpoints_and_rewinds_persist_interleaved_and_replay_across_replace_and_bac
 }
 
 #[test]
+fn deletion_removes_only_matching_children_and_prevents_late_writes() {
+    let home = tempdir().unwrap();
+    let sessions = home.path().join("sessions");
+    let store = SessionStore::new(sessions.clone(), home.path().join("archive"));
+    let parent = store.create(home.path(), "mock");
+    parent
+        .push(Message::User(UserMessage::text("main")))
+        .unwrap();
+    let first = store
+        .create_subagent(home.path(), "mock", parent.id(), "sa-1", None)
+        .unwrap();
+    let second = store
+        .create_subagent(home.path(), "mock", parent.id(), "sa-12", None)
+        .unwrap();
+    let child_path = |id: &str| sessions.join(format!("{id}.jsonl"));
+    let second_path = child_path(second.id());
+    let header = fs::read_to_string(&second_path).unwrap();
+    fs::write(&second_path, format!("{header}truncated message")).unwrap();
+    let unrelated = sessions.join(format!("{}--sa-2.jsonl", parent.id()));
+    fs::copy(child_path(parent.id()), &unrelated).unwrap();
+
+    assert!(matches!(
+        store.delete_archived(parent.id()),
+        Err(SessionStoreError::NotFound(_))
+    ));
+    assert!(child_path(first.id()).is_file());
+    store.delete_active(parent.id()).unwrap();
+    assert!(
+        first
+            .push(Message::User(UserMessage::text("late")))
+            .is_err()
+    );
+    assert!(second.replace(Vec::new()).is_err());
+    assert!(!child_path(first.id()).exists());
+    assert!(!second_path.exists());
+    assert!(unrelated.is_file());
+}
+
+#[test]
 fn archive_restore_ordering_and_delete_preserve_history_and_reject_direct_open() {
     let dir = tempdir().unwrap();
     let ws_a = tempdir().unwrap();

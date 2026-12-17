@@ -131,6 +131,18 @@ impl Whiteboard {
         state.last_updated_by = None;
     }
 
+    pub(crate) fn delete_session(&self, session_id: &str) -> Result<(), WhiteboardError> {
+        let Some(dir) = &self.dir else {
+            return Ok(());
+        };
+        let path = whiteboard_path(dir, session_id)?;
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(WhiteboardError::Persistence(error.to_string())),
+        }
+    }
+
     pub(crate) fn read(
         &self,
         start_line: Option<usize>,

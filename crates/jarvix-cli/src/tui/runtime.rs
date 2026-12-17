@@ -302,10 +302,10 @@ impl SessionRuntime {
             chat.set_sessions_notice(error.to_string());
             return;
         }
-        self.cleanup_session_checkpoints(id);
         if is_active {
             self.reset_active_session(chat, core);
         }
+        self.cleanup_deleted_session(id);
         let notice = format!("Deleted {}", short_id(id));
         match self.store.list_for_workspace(&self.cwd) {
             Ok(entries) => {
@@ -344,7 +344,7 @@ impl SessionRuntime {
             chat.set_archive_notice(error.to_string());
             return;
         }
-        self.cleanup_session_checkpoints(id);
+        self.cleanup_deleted_session(id);
         let notice = format!("Deleted {}", short_id(id));
         match self.store.list_archived_for_workspace(&self.cwd) {
             Ok(entries) => chat.refresh_archive(entries, Some(notice)),
@@ -646,7 +646,12 @@ impl SessionRuntime {
         }
     }
 
-    fn cleanup_session_checkpoints(&self, session_id: &str) {
+    fn cleanup_deleted_session(&self, session_id: &str) {
+        if let Some(subagents) = &self.subagents
+            && let Err(error) = subagents.whiteboard().delete_session(session_id)
+        {
+            warn!("failed to delete whiteboard for {session_id}: {error}");
+        }
         if let Ok(guard) = self.checkpoints.lock()
             && let Err(error) = guard.delete_session_refs(session_id)
         {

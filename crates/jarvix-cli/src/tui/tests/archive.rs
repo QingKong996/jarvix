@@ -29,6 +29,7 @@ use crate::{
     models::{ModelManager, ProviderDraft},
     session_store::{ArchivedSessionSummary, SessionStore, SessionSummary},
     skills::{SkillsDirs, SkillsTracker},
+    subagent::{SubagentManager, SubagentModelContext, Whiteboard, WhiteboardLimits},
 };
 
 fn render_buffer(chat: &mut Chat, width: u16, height: u16) -> Buffer {
@@ -437,9 +438,37 @@ fn runtime_archive_restore_and_delete_manage_active_reset_checkpoints_and_busy_g
     let s2_history = vec![Message::User(UserMessage::text("session two"))];
     s2.append(&s2_history).unwrap();
 
+    let board_dir = store_dir.path().join("whiteboards");
+    let board = Arc::new(Whiteboard::new(
+        Some(board_dir.clone()),
+        &s1_id,
+        WhiteboardLimits::default(),
+    ));
+    let board1 = board_dir.join(format!("{s1_id}.md"));
+    let board2 = board_dir.join(format!("{s2_id}.md"));
+    board.append("main", "session one notes").unwrap();
+    fs::write(&board2, "session two notes").unwrap();
+    for id in [&s1_id, &s2_id] {
+        store
+            .create_subagent(ws.path(), "mock::m1", id, "sa-1", None)
+            .unwrap();
+    }
+    let (manager, events) = SubagentManager::new(
+        Arc::new(PendingAdapter),
+        ws.path().to_owned(),
+        Arc::clone(&board),
+        SubagentModelContext {
+            model: "mock::m1".into(),
+            options: Default::default(),
+            compaction: Default::default(),
+            agents_prompt: None,
+        },
+    );
+    manager.bind_session_store(store.clone(), &s1_id);
     let core = Core::new(PendingAdapter).with_session(Arc::clone(&s1));
-    let (mut runtime, checkpoints) =
+    let (runtime, checkpoints) =
         make_runtime(&store, ws.path(), cp_root.path(), s1, s1_history.clone());
+    let mut runtime = runtime.with_subagents(manager, events);
     let mut chat = Chat::from_history("mock::m1".into(), &s1_history);
 
     {
@@ -546,6 +575,8 @@ fn runtime_archive_restore_and_delete_manage_active_reset_checkpoints_and_busy_g
     assert!(chat.view.archive.is_none());
     assert_eq!(runtime.session.id(), s1_id);
     assert_eq!(core.history().len(), 1);
+    assert_eq!(store.children(&s1_id).unwrap().len(), 1);
+    assert_eq!(board.read(None, None).unwrap().content, "session one notes");
     assert!(
         store
             .list_archived_for_workspace(ws.path())
@@ -559,6 +590,11 @@ fn runtime_archive_restore_and_delete_manage_active_reset_checkpoints_and_busy_g
     assert_eq!(runtime.session.id(), s1_id);
     runtime.open_archive(&mut chat);
     runtime.delete_archived_session(&mut chat, &s2_id);
+    assert!(!board2.exists());
+    assert!(store.children(&s2_id).unwrap().is_empty());
+    assert!(board1.is_file());
+    assert_eq!(store.children(&s1_id).unwrap().len(), 1);
+    assert_eq!(board.read(None, None).unwrap().content, "session one notes");
     assert!(
         store
             .list_archived_for_workspace(ws.path())
@@ -582,6 +618,9 @@ fn runtime_archive_restore_and_delete_manage_active_reset_checkpoints_and_busy_g
     // Permanently delete active session s1: clears file, cleans checkpoint refs, resets session.
     runtime.open_sessions(&mut chat);
     runtime.delete_session(&mut chat, &core, &s1_id);
+    assert!(!board1.exists());
+    assert!(board.read(None, None).unwrap().content.is_empty());
+    assert!(store.children(&s1_id).unwrap().is_empty());
     assert!(core.history().is_empty());
     assert!(chat.view.exchanges.is_empty());
     assert_ne!(runtime.session.id(), s1_id);
