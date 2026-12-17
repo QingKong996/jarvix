@@ -31,11 +31,12 @@ serde_json = { workspace = true }
 statig = "0.4.1"
 strip-ansi-escapes = "0.2"
 tachyonfx = { version = "0.25", default-features = false, features = ["std", "std-duration"] }
+tempfile = "3"
 termina = { version = "0.3.3", features = ["event-stream"] }
 textwrap = { version = "0.16", default-features = false, features = ["unicode-linebreak", "unicode-width"] }
 thiserror = "2"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
-toml = "1"
+toml_edit = { version = "0.25", features = ["serde"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tui-markdown = "0.3.15"
@@ -46,7 +47,6 @@ yaml-rust2 = { version = "0.13", default-features = false }
 flate2 = "1"
 genai = "0.7.7"
 proptest = { workspace = true }
-tempfile = "3"
 
 [lints]
 workspace = true
