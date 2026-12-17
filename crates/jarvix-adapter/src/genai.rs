@@ -372,14 +372,18 @@ fn build_chat_messages(
             }
         }
         let has_images = supports_images && batch.iter().any(ToolResultMessage::has_images);
-        let followed_by_user = matches!(iter.peek(), Some(Message::User(_)));
-        if (has_images || followed_by_user) && merge_tool_images {
+        let followed_by_user_role =
+            matches!(iter.peek(), Some(Message::User(_) | Message::System(_)));
+        let parallel_batch = batch.len() > 1;
+        if (has_images || followed_by_user_role || parallel_batch) && merge_tool_images {
             let mut parts = Vec::new();
             let mut image_parts = Vec::new();
             for result in batch {
                 let (response, imgs) = split_tool_result(result);
                 parts.push(ContentPart::ToolResponse(response));
-                append_tool_image_parts(&mut image_parts, imgs);
+                if supports_images {
+                    append_tool_image_parts(&mut image_parts, imgs);
+                }
             }
             parts.extend(image_parts);
             push_or_merge(
