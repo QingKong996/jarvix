@@ -161,6 +161,10 @@ impl ViewImageTool {
 }
 
 impl Tool for ViewImageTool {
+    fn supports_parallel(&self, _arguments: &Value) -> bool {
+        true
+    }
+
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: VIEW_IMAGE_TOOL.into(),

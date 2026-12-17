@@ -14,6 +14,7 @@ mod view_image;
 mod e2e_tests;
 
 use std::{
+    collections::HashMap,
     env,
     error::Error,
     future::{Future, pending},
@@ -362,6 +363,8 @@ async fn run_prompt_with_subagents(
 
     let mut answer = Output::new(stdout, Style::new());
     let mut thinking = Output::new(stderr, AnsiColor::BrightBlack.on_default());
+    let mut tool_headers = HashMap::new();
+    let mut visible_call = None;
     tokio::pin!(interrupt);
     let mut interrupted = false;
 
@@ -456,7 +459,7 @@ async fn run_prompt_with_subagents(
                             answer.write(&delta)?;
                         }
                         TurnEventKind::ToolCallStarted {
-                            name, arguments, ..
+                            call_id, name, arguments
                         } => {
                             agents.observe_tool_call(core, &name, &arguments);
                             if let Some((mgr, _)) = &subagents {
@@ -467,18 +470,33 @@ async fn run_prompt_with_subagents(
                             answer.finish_line()?;
                             let header = format_tool_header(&name, &arguments);
                             answer.write(&format!("{header}\n"))?;
+                            tool_headers.insert(call_id.clone(), header);
+                            visible_call = Some(call_id);
                         }
-                        TurnEventKind::ToolCallOutput { delta, .. } => {
+                        TurnEventKind::ToolCallOutput { call_id, delta } => {
                             thinking.finish_line()?;
+                            if visible_call.as_ref() != Some(&call_id)
+                                && let Some(header) = tool_headers.get(&call_id)
+                            {
+                                answer.finish_line()?;
+                                answer.write(&format!("{header}\n"))?;
+                                visible_call = Some(call_id);
+                            }
                             answer.write(&delta)?;
                         }
-                        TurnEventKind::ToolCallFinished { summary, .. } => {
+                        TurnEventKind::ToolCallFinished { call_id, summary, .. } => {
                             agents.sync_changes(core);
                             if let Some((mgr, _)) = &subagents {
                                 mgr.update_agents_prompt(agents.current_instructions());
                             }
                             skills.sync_changes(core);
                             answer.finish_line()?;
+                            if let Some(header) = tool_headers.remove(&call_id)
+                                && visible_call.as_ref() != Some(&call_id)
+                            {
+                                answer.write(&format!("{header}\n"))?;
+                            }
+                            visible_call = None;
                             answer.write(&format!("[{summary}]\n"))?;
                         }
                         TurnEventKind::Retrying {

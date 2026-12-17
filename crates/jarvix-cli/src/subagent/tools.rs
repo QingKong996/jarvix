@@ -283,6 +283,10 @@ struct ListSubagentsTool {
 }
 
 impl Tool for ListSubagentsTool {
+    fn supports_parallel(&self, _arguments: &Value) -> bool {
+        true
+    }
+
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: LIST_SUBAGENTS_TOOL.into(),
@@ -388,6 +392,10 @@ struct WhiteboardReadTool {
 }
 
 impl Tool for WhiteboardReadTool {
+    fn supports_parallel(&self, _arguments: &Value) -> bool {
+        true
+    }
+
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: WHITEBOARD_READ_TOOL.into(),

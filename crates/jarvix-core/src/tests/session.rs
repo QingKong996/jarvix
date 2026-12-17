@@ -76,6 +76,10 @@ struct GateTool {
 }
 
 impl Tool for GateTool {
+    fn supports_parallel(&self, arguments: &Value) -> bool {
+        arguments["parallel"] == true
+    }
+
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "gate".into(),
@@ -84,18 +88,130 @@ impl Tool for GateTool {
         }
     }
 
-    fn execute(&self, _arguments: Value, _context: ToolContext) -> BoxFuture<'_, ToolExecution> {
-        Box::pin(async {
+    fn execute(&self, arguments: Value, _context: ToolContext) -> BoxFuture<'_, ToolExecution> {
+        Box::pin(async move {
             self.started.notify_one();
-            self.release.notified().await;
+            if arguments["immediate"] != true {
+                self.release.notified().await;
+            }
             ToolExecution {
-                summary: "gate ok".into(),
+                summary: arguments["label"].as_str().unwrap_or("gate ok").into(),
                 output: "done".into(),
                 images: Vec::new(),
                 is_error: false,
             }
         })
     }
+}
+
+fn parallel_turn(release: Arc<Notify>) -> Core {
+    let content = ["slow", "fast", "exclusive", "last"]
+        .into_iter()
+        .map(|label| {
+            AssistantContent::ToolCall(ToolCallContent {
+                call_id: label.into(),
+                name: "gate".into(),
+                arguments: json!({
+                    "label": label,
+                    "parallel": label != "exclusive",
+                    "immediate": label != "slow",
+                }),
+            })
+        })
+        .collect();
+    Core::new(ScriptedAdapter {
+        responses: Mutex::new(vec![
+            vec![Ok(ModelEvent::Completed(AssistantMessage { content }))],
+            text_reply("done"),
+        ]),
+        seen_cache_keys: Arc::default(),
+    })
+    .with_tool(GateTool {
+        started: Arc::default(),
+        release,
+    })
+}
+
+#[tokio::test]
+async fn parallel_calls_overlap_but_preserve_barriers_and_history_order() {
+    let release = Arc::new(Notify::new());
+    let core = parallel_turn(release.clone());
+    let mut events = core.subscribe();
+    core.take_turn(TurnRequest::new("test", "run")).unwrap();
+    let mut sequence = Vec::new();
+    loop {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match event.kind {
+            TurnEventKind::ToolCallStarted { call_id, .. } => sequence.push(format!("+{call_id}")),
+            TurnEventKind::ToolCallFinished { call_id, .. } => {
+                sequence.push(format!("-{call_id}"));
+                if call_id == "fast" {
+                    release.notify_one();
+                }
+            }
+            TurnEventKind::StepCompleted { summary, .. } => {
+                assert_eq!(summary, "slow; fast; exclusive; last");
+            }
+            TurnEventKind::Exited(reason) => {
+                assert_eq!(reason, TurnExitReason::Completed);
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        sequence,
+        [
+            "+slow",
+            "+fast",
+            "-fast",
+            "-slow",
+            "+exclusive",
+            "-exclusive",
+            "+last",
+            "-last"
+        ]
+    );
+    let ids = core
+        .history()
+        .into_iter()
+        .filter_map(|message| match message {
+            Message::ToolResult(result) => Some(result.call_id),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["slow", "fast", "exclusive", "last"]);
+}
+
+#[tokio::test]
+async fn cancelling_parallel_calls_discards_partial_results_and_skips_later_calls() {
+    let core = parallel_turn(Arc::default());
+    let mut events = core.subscribe();
+    let id = core.take_turn(TurnRequest::new("test", "run")).unwrap();
+    loop {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match event.kind {
+            TurnEventKind::ToolCallStarted { call_id, .. } => {
+                assert!(matches!(call_id.as_str(), "slow" | "fast"));
+            }
+            TurnEventKind::ToolCallFinished { .. } => assert!(core.cancel_turn(id)),
+            TurnEventKind::Exited(reason) => {
+                assert_eq!(reason, TurnExitReason::Cancelled);
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(matches!(
+        core.history().as_slice(),
+        [Message::User(_), Message::System(_)]
+    ));
 }
 
 struct ScriptedAdapter {

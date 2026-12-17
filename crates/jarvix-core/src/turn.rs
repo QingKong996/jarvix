@@ -3,6 +3,7 @@ use std::{
     time::Duration,
 };
 
+use futures_util::future::join_all;
 use serde_json::Value;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
@@ -139,6 +140,14 @@ pub(crate) struct TurnOutcome {
     pub(crate) reason: TurnExitReason,
     pub(crate) user_committed: bool,
     pub(crate) unrecorded_systems: Vec<Message>,
+}
+
+const MAX_PARALLEL_CALLS: usize = 4;
+
+struct ScheduledCall<'a> {
+    call: &'a ToolCallContent,
+    tool: Option<&'a dyn Tool>,
+    parallel: bool,
 }
 
 pub(crate) struct Turn {
@@ -391,27 +400,40 @@ impl Turn {
                 continue;
             }
 
-            let calls: Vec<ToolCallContent> = assistant.tool_calls().cloned().collect();
+            let calls: Vec<_> = assistant
+                .tool_calls()
+                .map(|call| {
+                    let tool = definitions
+                        .iter()
+                        .position(|definition| definition.name == call.name)
+                        .map(|index| available_tools[index].as_ref());
+                    ScheduledCall {
+                        call,
+                        tool,
+                        parallel: tool.is_some_and(|tool| tool.supports_parallel(&call.arguments)),
+                    }
+                })
+                .collect();
             let mut results = Vec::with_capacity(calls.len());
             let mut step_summaries = Vec::with_capacity(calls.len());
-            for call in calls {
-                if self.cancellation.is_cancelled() {
-                    return TurnOutcome {
-                        reason: TurnExitReason::Cancelled,
-                        user_committed,
-                        unrecorded_systems,
+            let batches = calls
+                .chunk_by(|left, right| left.parallel && right.parallel)
+                .flat_map(|group| group.chunks(MAX_PARALLEL_CALLS));
+            for batch in batches {
+                let pending = batch
+                    .iter()
+                    .map(|item| self.execute_tool_call(item.tool, item.call));
+                for outcome in join_all(pending).await {
+                    let Some((result, summary)) = outcome else {
+                        return TurnOutcome {
+                            reason: TurnExitReason::Cancelled,
+                            user_committed,
+                            unrecorded_systems,
+                        };
                     };
+                    results.push(Message::ToolResult(result));
+                    step_summaries.push(summary);
                 }
-                let Some((result, summary)) = self.execute_tool_call(&available_tools, &call).await
-                else {
-                    return TurnOutcome {
-                        reason: TurnExitReason::Cancelled,
-                        user_committed,
-                        unrecorded_systems,
-                    };
-                };
-                results.push(Message::ToolResult(result));
-                step_summaries.push(summary);
             }
 
             if self.cancellation.is_cancelled() {
@@ -474,19 +496,19 @@ impl Turn {
 
     async fn execute_tool_call(
         &self,
-        tools: &[Arc<dyn Tool>],
+        tool: Option<&dyn Tool>,
         call: &ToolCallContent,
     ) -> Option<(ToolResultMessage, String)> {
+        if self.cancellation.is_cancelled() {
+            return None;
+        }
         self.emit(TurnEventKind::ToolCallStarted {
             call_id: call.call_id.clone(),
             name: call.name.clone(),
             arguments: call.arguments.clone(),
         });
 
-        let execution = match tools
-            .iter()
-            .find(|tool| tool.definition().name == call.name)
-        {
+        let execution = match tool {
             Some(tool) => {
                 let context = ToolContext::new(
                     self.id,
