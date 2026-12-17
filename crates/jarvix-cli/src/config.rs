@@ -1,3 +1,5 @@
+mod file;
+
 #[cfg(test)]
 mod tests;
 
@@ -334,7 +336,7 @@ impl ConfigStore {
     pub(crate) fn load(cwd: &Path, paths: ConfigPaths) -> Self {
         let global = paths
             .global_config_file()
-            .and_then(|path| read_config_file(&path))
+            .map(|path| file::load(&path))
             .unwrap_or_default();
         let project_files = find_project_config_files(cwd, paths.global_config_file().as_deref());
         let effective = compose_effective(&global, &project_files);
@@ -358,12 +360,11 @@ impl ConfigStore {
         &mut self,
         mutate: impl FnOnce(&mut AppConfig),
     ) -> Result<(), String> {
-        let mut next = self.global.clone();
-        mutate(&mut next);
         if let Some(path) = self.paths.global_config_file() {
-            write_config_file(&path, &next)?;
+            self.global = file::update(&path, mutate)?;
+        } else {
+            mutate(&mut self.global);
         }
-        self.global = next;
         self.effective = compose_effective(&self.global, &self.project_files);
         Ok(())
     }
@@ -407,42 +408,9 @@ impl ConfigStore {
 fn compose_effective(global: &AppConfig, project_files: &[PathBuf]) -> AppConfig {
     let mut merged = global.clone();
     for path in project_files {
-        if let Some(overlay) = read_config_file(path) {
-            merged.merge_from(overlay);
-        }
+        merged.merge_from(file::load(path));
     }
     merged
-}
-
-fn read_config_file(path: &Path) -> Option<AppConfig> {
-    if !path.is_file() {
-        return None;
-    }
-    let raw = match fs::read_to_string(path) {
-        Ok(content) => content,
-        Err(error) => {
-            warn!("failed to read {}: {error}", path.display());
-            return None;
-        }
-    };
-    match toml::from_str::<AppConfig>(&raw) {
-        Ok(config) => Some(config),
-        Err(error) => {
-            warn!("failed to parse {}: {error}", path.display());
-            None
-        }
-    }
-}
-
-fn write_config_file(path: &Path, config: &AppConfig) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("failed to create {}: {error}", parent.display()))?;
-    }
-    let serialized = toml::to_string_pretty(config)
-        .map_err(|error| format!("failed to serialize config: {error}"))?;
-    fs::write(path, serialized)
-        .map_err(|error| format!("failed to write {}: {error}", path.display()))
 }
 
 fn find_project_config_files(cwd: &Path, global_path: Option<&Path>) -> Vec<PathBuf> {

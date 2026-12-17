@@ -10,6 +10,122 @@ use super::{
 };
 
 #[test]
+fn invalid_global_config_blocks_writes_until_repaired() {
+    let home = tempdir().unwrap();
+    let path = home.path().join("config.toml");
+    let paths = ConfigPaths {
+        jarvix_home: Some(home.path().into()),
+        ..Default::default()
+    };
+    for broken in [
+        "# settings\n[providers.relay\n",
+        "model = 123\n",
+        "providers = false\n",
+    ] {
+        fs::write(&path, broken).unwrap();
+        let mut store = ConfigStore::load(home.path(), paths.clone());
+        assert!(
+            store
+                .update_global(|cfg| cfg.model = Some("new".into()))
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), broken);
+        assert_eq!(store.effective(), &AppConfig::default());
+
+        fs::write(
+            &path,
+            "model = 'fixed' # local\n[providers.relay]\nname = 'Relay'\n",
+        )
+        .unwrap();
+        store
+            .update_global(|cfg| cfg.model = Some("new".into()))
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "model = \"new\" # local\n[providers.relay]\nname = 'Relay'\n"
+        );
+        assert!(store.effective().providers.contains_key("relay"));
+    }
+}
+
+#[test]
+fn edits_preserve_skipped_entries_unknown_fields_and_external_changes() {
+    let home = tempdir().unwrap();
+    let path = home.path().join("config.toml");
+    let paths = ConfigPaths {
+        jarvix_home: Some(home.path().into()),
+        ..Default::default()
+    };
+    let raw = r#"# settings
+model  = "relay::v1" # preferred
+reasoning_effort = "low"
+custom = 'keep'
+
+[providers.broken]
+protocol = "invalid"
+api_key_env = "KEEP_ME"
+
+[providers.relay]
+name = 'Relay'
+models.bad = { context_window = "oops" }
+
+[providers.relay.models.v1] # note
+context_window = 128_000
+cost = { input = 1.0, extra = true }
+"#;
+    fs::write(&path, raw).unwrap();
+    let mut store = ConfigStore::load(home.path(), paths.clone());
+    assert_eq!(store.effective().providers.len(), 1);
+    assert_eq!(store.effective().providers["relay"].models.len(), 1);
+    let edited = raw
+        .replace("'Relay'", "'Edited externally'")
+        .replace('\n', "\r\n");
+    fs::write(&path, &edited).unwrap();
+    store
+        .update_global(|cfg| {
+            cfg.reasoning_effort = None;
+            cfg.model = Some("relay::v2".into());
+            let models = &mut cfg.providers.get_mut("relay").unwrap().models;
+            let mut model = models.remove("v1").unwrap();
+            model.cost.as_mut().unwrap().input = Some(2.0);
+            models.insert("v2".into(), model);
+        })
+        .unwrap();
+    let saved = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        saved,
+        edited
+            .replace("v1", "v2")
+            .replace("reasoning_effort = \"low\"\r\n", "")
+            .replace("input = 1.0", "input = 2.0")
+    );
+    assert_eq!(
+        store.effective(),
+        ConfigStore::load(home.path(), paths).effective()
+    );
+    assert!(
+        store
+            .update_global(|cfg| {
+                cfg.providers
+                    .insert("broken".into(), ProviderConfig::default());
+            })
+            .is_err()
+    );
+    assert!(
+        store
+            .update_global(|cfg| {
+                cfg.providers
+                    .get_mut("relay")
+                    .unwrap()
+                    .models
+                    .insert("bad".into(), ModelConfig::default());
+            })
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+}
+
+#[test]
 fn loads_merges_project_overrides_and_persists_global_config() {
     let jarvix_home = tempdir().unwrap();
     let repo = tempdir().unwrap();
@@ -151,7 +267,7 @@ max_output_tokens = 32768
     assert_eq!(cost.output, Some(3.0));
     assert_eq!(cost.cache_read, Some(0.25));
 
-    let auto_toml = toml::to_string(&ProviderConfig {
+    let auto_toml = toml_edit::ser::to_string(&ProviderConfig {
         name: Some("Auto".into()),
         protocol: ProviderProtocol::Auto,
         ..ProviderConfig::default()
@@ -360,8 +476,8 @@ fn arb_app_config() -> impl Strategy<Value = AppConfig> {
 proptest! {
     #[test]
     fn app_config_toml_roundtrips_arbitrary_providers_and_models(config in arb_app_config()) {
-        let encoded = toml::to_string_pretty(&config).unwrap();
-        let decoded: AppConfig = toml::from_str(&encoded).unwrap();
+        let encoded = toml_edit::ser::to_string_pretty(&config).unwrap();
+        let decoded: AppConfig = toml_edit::de::from_str(&encoded).unwrap();
         prop_assert_eq!(decoded, config);
     }
 
