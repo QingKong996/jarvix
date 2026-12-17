@@ -1,13 +1,13 @@
 use std::{io::Write, net::TcpListener, thread};
 
 use ::genai::{
-    ModelIden,
+    Client, ModelIden, ServiceTarget,
     adapter::AdapterKind,
     chat::{
-        ChatStreamEvent, ContentPart, MessageContent, PromptTokensDetails, StopReason, StreamChunk,
-        StreamEnd, Usage,
+        ChatRequest, ChatStreamEvent, ContentPart, MessageContent, PromptTokensDetails, StopReason,
+        StreamChunk, StreamEnd, Usage,
     },
-    resolver::Endpoint,
+    resolver::{AuthData, Endpoint},
     webc,
 };
 use futures_util::{StreamExt, stream};
@@ -424,6 +424,69 @@ async fn classifies_retryable_errors_and_honors_retry_after_and_should_retry_hea
         exit2,
         TurnExitReason::Failed("model request failed with HTTP 503: do not retry".into())
     );
+
+    let eof_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let eof_addr = eof_listener.local_addr().unwrap();
+    let eof_server = thread::spawn(move || {
+        let (socket, _) = eof_listener.accept().unwrap();
+        drop(socket);
+    });
+    let raw_client = Client::new().unwrap();
+    let eof_target = ServiceTarget {
+        endpoint: Endpoint::from_owned(format!("http://{eof_addr}/")),
+        auth: AuthData::from_single("k"),
+        model: ModelIden::new(AdapterKind::OpenAI, "m"),
+    };
+    let eof_genai_err = raw_client
+        .exec_chat(eof_target, ChatRequest::from_user("ping"), None)
+        .await
+        .unwrap_err();
+    eof_server.join().unwrap();
+    assert!(
+        matches!(
+            eof_genai_err,
+            ::genai::Error::WebModelCall {
+                webc_error: webc::Error::Reqwest(_),
+                ..
+            }
+        ),
+        "expected WebModelCall(Reqwest), got: {eof_genai_err:?}"
+    );
+    let eof_err = model_error(eof_genai_err);
+    assert!(
+        eof_err.retryable,
+        "expected retryable EOF error: {eof_err:?}"
+    );
+    assert_eq!(eof_err.message, "model connection was interrupted");
+
+    let closed_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed_addr = closed_listener.local_addr().unwrap();
+    drop(closed_listener);
+    let closed_target = ServiceTarget {
+        endpoint: Endpoint::from_owned(format!("http://{closed_addr}/")),
+        auth: AuthData::from_single("k"),
+        model: ModelIden::new(AdapterKind::OpenAI, "m"),
+    };
+    let closed_genai_err = raw_client
+        .exec_chat(closed_target, ChatRequest::from_user("ping"), None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            closed_genai_err,
+            ::genai::Error::WebModelCall {
+                webc_error: webc::Error::Reqwest(_),
+                ..
+            }
+        ),
+        "expected WebModelCall(Reqwest), got: {closed_genai_err:?}"
+    );
+    let closed_err = model_error(closed_genai_err);
+    assert!(
+        closed_err.retryable,
+        "expected retryable connect error: {closed_err:?}"
+    );
+    assert_eq!(closed_err.message, "model connection was interrupted");
 }
 
 #[test]

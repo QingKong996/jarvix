@@ -373,9 +373,8 @@ impl Exchange {
 
     pub(crate) fn rollback_step_output(&mut self) {
         let active_end = self.active_len();
-        if self.step_items_mark < active_end {
-            self.items.drain(self.step_items_mark..active_end);
-        }
+        let start = self.step_items_mark.min(active_end);
+        self.items.drain(start..active_end);
     }
 
     pub(crate) fn tool_card_mut(&mut self, call_id: &str) -> Option<&mut ToolCard> {

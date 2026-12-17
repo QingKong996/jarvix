@@ -878,4 +878,9 @@ fn parses_prompt_and_resume_cli_arguments() {
     let literal = Args::try_parse_from(["jarvix", "--", "resume"]).unwrap();
     assert!(literal.command.is_none());
     assert_eq!(literal.prompt.as_deref(), Some("resume"));
+
+    assert_eq!(crate::rounded_retry_secs(Duration::from_millis(499)), 1);
+    assert_eq!(crate::rounded_retry_secs(Duration::from_millis(1_499)), 1);
+    assert_eq!(crate::rounded_retry_secs(Duration::from_millis(1_500)), 2);
+    assert_eq!(crate::rounded_retry_secs(Duration::from_millis(2_500)), 3);
 }

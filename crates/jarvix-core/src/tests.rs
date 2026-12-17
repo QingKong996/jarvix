@@ -108,7 +108,7 @@ impl ModelAdapter for RecordingAdapter {
                     ],
                 })),
             ],
-            _ => vec![
+            2 | 3 => vec![
                 Ok(ModelEvent::ThinkingDelta("plain".into())),
                 Ok(ModelEvent::TextDelta("second".into())),
                 Ok(ModelEvent::Completed(AssistantMessage {
@@ -123,6 +123,7 @@ impl ModelAdapter for RecordingAdapter {
                     ],
                 })),
             ],
+            _ => panic!("unexpected extra step {turn_index} in RecordingAdapter"),
         };
         Box::pin(futures_util::stream::iter(events))
     }
@@ -495,11 +496,12 @@ async fn cancelling_mid_tool_batch_keeps_prior_completed_steps_and_drops_unpaire
                         }),
                     ],
                 }),
-                _ => ModelEvent::Completed(AssistantMessage {
+                3 => ModelEvent::Completed(AssistantMessage {
                     content: vec![AssistantContent::Text(TextContent {
                         text: "recovered".into(),
                     })],
                 }),
+                _ => panic!("unexpected extra step {step} in TwoStepToolAdapter"),
             };
             Box::pin(futures_util::stream::iter([Ok(event)]))
         }
@@ -521,7 +523,9 @@ async fn cancelling_mid_tool_batch_keeps_prior_completed_steps_and_drops_unpaire
     let first_id = core
         .take_turn(TurnRequest::new("test-model", "start"))
         .unwrap();
-    block_started.notified().await;
+    tokio::time::timeout(std::time::Duration::from_secs(2), block_started.notified())
+        .await
+        .expect("blocking tool should start");
     assert!(core.cancel_turn(first_id));
 
     let mut received = Vec::new();

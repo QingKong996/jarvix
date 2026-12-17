@@ -69,7 +69,7 @@ impl ModelAdapter for SteerToolAdapter {
                     arguments: json!({}),
                 })],
             }))]
-        } else {
+        } else if step == 1 {
             vec![
                 Ok(ModelEvent::TextDelta("handled both".into())),
                 Ok(ModelEvent::Completed(AssistantMessage {
@@ -78,6 +78,8 @@ impl ModelAdapter for SteerToolAdapter {
                     })],
                 })),
             ]
+        } else {
+            panic!("unexpected extra step {step} in SteerToolAdapter");
         };
         Box::pin(futures_util::stream::iter(events))
     }
@@ -123,7 +125,7 @@ impl ModelAdapter for GatedReplyAdapter {
                     }
                 }
             }))
-        } else {
+        } else if step == 1 {
             Box::pin(futures_util::stream::iter([
                 Ok(ModelEvent::TextDelta("follow-up reply".into())),
                 Ok(ModelEvent::Completed(AssistantMessage {
@@ -132,6 +134,8 @@ impl ModelAdapter for GatedReplyAdapter {
                     })],
                 })),
             ]))
+        } else {
+            panic!("unexpected extra step {step} in GatedReplyAdapter");
         }
     }
 }
@@ -167,7 +171,9 @@ async fn steers_multiple_prompts_mid_tool_loop_without_interrupting_running_tool
         )
         .unwrap();
 
-    tool_started.notified().await;
+    tokio::time::timeout(std::time::Duration::from_secs(2), tool_started.notified())
+        .await
+        .expect("gated tool should start");
     core.steer_turn(turn_id, UserMessage::text("steer one"))
         .unwrap();
     core.steer_turn(
@@ -239,7 +245,9 @@ async fn steers_multiple_prompts_during_final_reply_and_continues_turn() {
     let mut events = core.subscribe();
     let turn_id = core.take_turn(TurnRequest::new("m", "start")).unwrap();
 
-    first_started.notified().await;
+    tokio::time::timeout(std::time::Duration::from_secs(2), first_started.notified())
+        .await
+        .expect("first reply should start");
     core.steer_turn(turn_id, UserMessage::text("extra one"))
         .unwrap();
     core.steer_turn(turn_id, UserMessage::text("extra two"))
@@ -302,7 +310,9 @@ async fn steer_validates_empty_non_running_and_images_unsupported() {
 
     let mut events = core.subscribe();
     let turn_id = core.take_turn(TurnRequest::new("text-only", "hi")).unwrap();
-    first_started.notified().await;
+    tokio::time::timeout(std::time::Duration::from_secs(2), first_started.notified())
+        .await
+        .expect("first reply should start");
 
     assert_eq!(
         core.steer_turn(TurnId(999), UserMessage::text("wrong id")),

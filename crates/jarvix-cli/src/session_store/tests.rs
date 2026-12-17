@@ -1,4 +1,4 @@
-use std::{fs, thread, time::Duration};
+use std::{fs, path::PathBuf, thread, time::Duration};
 
 use chrono::Utc;
 use jarvix_core::{
@@ -9,7 +9,7 @@ use jarvix_session::{CheckpointKind, SessionCheckpoint, SessionMeta};
 use serde_json::json;
 use tempfile::tempdir;
 
-use super::{SessionStore, SessionStoreError};
+use super::{SessionStore, SessionStoreError, resolve_store_base};
 
 #[test]
 fn writes_meta_header_on_first_line_and_appends_messages_lazily() {
@@ -628,4 +628,49 @@ fn session_persists_user_images_and_summarizes_image_only_previews() {
     assert_eq!(find_preview(s1.id()), Some("[Image #1]"));
     assert_eq!(find_preview(s2.id()), Some("[Image #1] [Image #2]"));
     assert_eq!(find_preview(s3.id()), Some("look here [Image #1]"));
+
+    store.delete_active(s3.id()).unwrap();
+    assert!(store.open(s3.id()).is_err());
+
+    let cp_sess = store.create(ws.path(), "mock::m1");
+    let cp_msg = Message::User(UserMessage::text("before unlink"));
+    cp_sess.push(cp_msg.clone()).unwrap();
+    cp_sess
+        .record_checkpoint(SessionCheckpoint {
+            id: "cp-unlink".into(),
+            kind: CheckpointKind::Turn,
+            turn_seq: 1,
+            history_len: 1,
+            tree_hash: None,
+            label: "before unlink".into(),
+            prompt: Some("before unlink".into()),
+            created_at: Utc::now().to_rfc3339(),
+        })
+        .unwrap();
+    fs::remove_file(dir.path().join(format!("{}.jsonl", cp_sess.id()))).unwrap();
+    assert_eq!(
+        cp_sess.history_at_checkpoint("cp-unlink").unwrap(),
+        vec![cp_msg]
+    );
+
+    assert_eq!(
+        resolve_store_base(
+            Some(std::ffi::OsString::from("/custom")),
+            Some(PathBuf::from("/home"))
+        )
+        .unwrap(),
+        PathBuf::from("/custom")
+    );
+    assert_eq!(
+        resolve_store_base(
+            Some(std::ffi::OsString::new()),
+            Some(PathBuf::from("/home"))
+        )
+        .unwrap(),
+        PathBuf::from("/home").join(".jarvix")
+    );
+    assert!(matches!(
+        resolve_store_base(None, None),
+        Err(SessionStoreError::NoHomeDir)
+    ));
 }
