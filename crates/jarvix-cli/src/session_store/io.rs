@@ -1,6 +1,6 @@
 use std::{
-    fs::{self, File},
-    io::{BufRead, BufReader, Lines},
+    fs::{self, File, OpenOptions},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -8,6 +8,7 @@ use std::{
 use chrono::{DateTime, Utc};
 use jarvix_core::Message;
 use jarvix_session::{SESSION_VERSION, Session, SessionMeta};
+use tracing::warn;
 
 use super::{JsonlPersistence, SessionRecord, SessionStoreError, SessionSummary};
 
@@ -62,43 +63,116 @@ pub(super) fn resolve_session_path(
 
 pub(super) fn read_session_header(
     path: &Path,
-) -> Result<(SessionMeta, Lines<BufReader<File>>), SessionStoreError> {
+) -> Result<(SessionMeta, SessionRecords<'_>), SessionStoreError> {
     let file = File::open(path)?;
-    let mut lines = BufReader::new(file).lines();
-    let header_line = lines
-        .next()
-        .transpose()?
-        .ok_or_else(|| SessionStoreError::InvalidFile {
-            path: path.to_path_buf(),
-            reason: "empty session file".into(),
-        })?;
-    let meta: SessionMeta =
-        serde_json::from_str(&header_line).map_err(|error| SessionStoreError::InvalidFile {
-            path: path.to_path_buf(),
-            reason: format!("invalid header: {error}"),
-        })?;
-    if meta.version != SESSION_VERSION {
-        return Err(SessionStoreError::UnsupportedVersion(meta.version));
+    file.lock_shared()?;
+    SessionRecords::new(path, file)
+}
+
+pub(super) struct SessionRecords<'a> {
+    path: &'a Path,
+    reader: BufReader<File>,
+    line: Vec<u8>,
+    line_number: usize,
+    valid_len: u64,
+}
+
+impl<'a> SessionRecords<'a> {
+    fn new(path: &'a Path, file: File) -> Result<(SessionMeta, Self), SessionStoreError> {
+        let mut reader = BufReader::new(file);
+        let mut line = Vec::new();
+        let header_len = reader.read_until(b'\n', &mut line)?;
+        if header_len == 0 {
+            return Err(SessionStoreError::InvalidFile {
+                path: path.to_path_buf(),
+                reason: "empty session file".into(),
+            });
+        }
+        let meta: SessionMeta =
+            serde_json::from_slice(&line).map_err(|error| SessionStoreError::InvalidFile {
+                path: path.to_path_buf(),
+                reason: format!("invalid header: {error}"),
+            })?;
+        if meta.version != SESSION_VERSION {
+            return Err(SessionStoreError::UnsupportedVersion(meta.version));
+        }
+        let records = Self {
+            path,
+            reader,
+            line,
+            line_number: 1,
+            valid_len: header_len as u64,
+        };
+        Ok((meta, records))
     }
-    Ok((meta, lines))
+
+    fn next_record(&mut self) -> Result<Option<SessionRecord>, SessionStoreError> {
+        loop {
+            self.line.clear();
+            let len = self.reader.read_until(b'\n', &mut self.line)?;
+            if len == 0 {
+                return Ok(None);
+            }
+            self.line_number += 1;
+            if self.line.trim_ascii().is_empty() {
+                self.valid_len += len as u64;
+                continue;
+            }
+            match serde_json::from_slice(&self.line) {
+                Ok(record) => {
+                    self.valid_len += len as u64;
+                    return Ok(Some(record));
+                }
+                Err(error) if error.is_eof() && !self.line.ends_with(b"\n") => {
+                    warn!(
+                        "ignoring incomplete session record at {}:{}",
+                        self.path.display(),
+                        self.line_number
+                    );
+                    return Ok(None);
+                }
+                Err(error) => {
+                    return Err(SessionStoreError::InvalidFile {
+                        path: self.path.to_path_buf(),
+                        reason: format!("invalid message at line {}: {error}", self.line_number),
+                    });
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn append_session_records(path: &Path, buffer: &str) -> Result<(), SessionStoreError> {
+    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+    file.lock()?;
+    let mut last = [0];
+    file.seek(SeekFrom::End(-1))?;
+    file.read_exact(&mut last)?;
+    if last[0] != b'\n' {
+        // Recheck under the write lock. Another session handle may have appended since open.
+        file.rewind()?;
+        let (_, mut records) = SessionRecords::new(path, file)?;
+        while records.next_record()?.is_some() {}
+        file = records.reader.into_inner();
+        if records.valid_len < file.metadata()?.len() {
+            file.set_len(records.valid_len)?;
+            file.seek(SeekFrom::Start(records.valid_len))?;
+        } else {
+            file.write_all(b"\n")?;
+        }
+    }
+    file.write_all(buffer.as_bytes())?;
+    file.flush()?;
+    Ok(())
 }
 
 pub(super) fn read_session_file(path: &Path) -> Result<ParsedSession, SessionStoreError> {
-    let (meta, lines) = read_session_header(path)?;
+    let (meta, mut records) = read_session_header(path)?;
     let mut messages = Vec::new();
     let mut checkpoints = Vec::new();
     let mut initial_preview: Option<String> = None;
     let mut archived_at: Option<DateTime<Utc>> = None;
-    for (index, line) in lines.enumerate() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let record: SessionRecord =
-            serde_json::from_str(&line).map_err(|error| SessionStoreError::InvalidFile {
-                path: path.to_path_buf(),
-                reason: format!("invalid message at line {}: {error}", index + 2),
-            })?;
+    while let Some(record) = records.next_record()? {
         match record {
             SessionRecord::Replace(record) => {
                 if initial_preview.is_none() {
@@ -150,20 +224,9 @@ pub(super) fn replay_history_until_checkpoint(
     path: &Path,
     checkpoint_id: &str,
 ) -> Result<Option<Vec<Message>>, SessionStoreError> {
-    let file = File::open(path)?;
-    let mut lines = BufReader::new(file).lines();
-    let _ = lines.next().transpose()?;
+    let (_, mut records) = read_session_header(path)?;
     let mut messages = Vec::new();
-    for (index, line) in lines.enumerate() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let record: SessionRecord =
-            serde_json::from_str(&line).map_err(|error| SessionStoreError::InvalidFile {
-                path: path.to_path_buf(),
-                reason: format!("invalid message at line {}: {error}", index + 2),
-            })?;
+    while let Some(record) = records.next_record()? {
         match record {
             SessionRecord::Replace(record) => messages = record.messages,
             SessionRecord::Compaction(record) => messages = record.messages,

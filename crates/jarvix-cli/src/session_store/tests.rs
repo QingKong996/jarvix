@@ -5,7 +5,7 @@ use jarvix_core::{
     AssistantContent, AssistantMessage, ConversationSession, ImageContent, Message, SystemMessage,
     TextContent, ToolCallContent, ToolResultMessage, UserMessage,
 };
-use jarvix_session::{CheckpointKind, SessionCheckpoint, SessionMeta};
+use jarvix_session::{CheckpointKind, SessionCheckpoint, SessionError, SessionMeta};
 use serde_json::json;
 use tempfile::tempdir;
 
@@ -70,6 +70,98 @@ fn writes_meta_header_on_first_line_and_appends_messages_lazily() {
     let reopened = store.open(&session.id()[..8]).unwrap();
     assert_eq!(reopened.id(), session.id());
     assert_eq!(reopened.messages(), session.messages());
+}
+
+#[test]
+fn recovers_a_truncated_utf8_record_and_repairs_it_only_on_append() {
+    let dir = tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf(), dir.path().join("archive"));
+    let session = store.create(dir.path(), "mock");
+    let path = dir.path().join(format!("{}.jsonl", session.id()));
+    session
+        .push(Message::User(UserMessage::text("原文")))
+        .unwrap();
+    let original = fs::read(&path).unwrap();
+    let mut broken = original.clone();
+    broken.extend_from_slice(
+        b"{\"role\":\"replace\",\"messages\":[{\"role\":\"user\",\"content\":\"\xe4\xb8",
+    );
+    fs::write(&path, &broken).unwrap();
+
+    let first = store.open_latest_for_workspace(dir.path()).unwrap();
+    let second = store.open(session.id()).unwrap();
+    assert_eq!(first.messages(), session.messages());
+    assert!(matches!(
+        first.history_at_checkpoint("missing"),
+        Err(SessionError::CheckpointNotFound(_))
+    ));
+    assert_eq!(fs::read(&path).unwrap(), broken);
+
+    let followup = Message::User(UserMessage::text("继续"));
+    let last = Message::User(UserMessage::text("下一条"));
+    first.push(followup.clone()).unwrap();
+    second.push(last.clone()).unwrap();
+    let saved = fs::read(&path).unwrap();
+    assert!(saved.starts_with(&original));
+    let mut expected = session.messages();
+    expected.extend([followup, last]);
+    assert_eq!(store.open(session.id()).unwrap().messages(), expected);
+}
+
+#[test]
+fn archive_keeps_complete_unterminated_records_and_removes_only_truncated_ones() {
+    let dir = tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf(), dir.path().join("archive"));
+    let session = store.create(dir.path(), "mock");
+    let path = dir.path().join(format!("{}.jsonl", session.id()));
+    session
+        .push(Message::User(UserMessage::text("keep")))
+        .unwrap();
+    let original = fs::read_to_string(&path).unwrap();
+    for content in [
+        original.trim_end().to_owned(),
+        format!("{original}{{\"role\":\"checkpoint\""),
+    ] {
+        fs::write(&path, content).unwrap();
+        assert_eq!(
+            store.open(session.id()).unwrap().messages(),
+            session.messages()
+        );
+        store.archive(session.id()).unwrap();
+        let archived = store.list_archived_for_workspace(dir.path()).unwrap();
+        assert_eq!(archived[0].preview, "keep");
+        store.restore(session.id()).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().starts_with(&original));
+        assert_eq!(
+            store.open(session.id()).unwrap().messages(),
+            session.messages()
+        );
+    }
+}
+
+#[test]
+fn rejects_corrupt_headers_terminated_records_and_unknown_record_types() {
+    let dir = tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf(), dir.path().join("archive"));
+    let session = store.create(dir.path(), "mock");
+    let path = dir.path().join(format!("{}.jsonl", session.id()));
+    session
+        .push(Message::User(UserMessage::text("keep")))
+        .unwrap();
+    let original = fs::read_to_string(&path).unwrap();
+    for content in [
+        "{\"version\":".to_owned(),
+        format!("{original}{{\n"),
+        format!("{original}{{\n{}", original.lines().nth(1).unwrap()),
+        format!("{original}{{\"role\":\"unknown\"}}"),
+    ] {
+        fs::write(&path, &content).unwrap();
+        assert!(matches!(
+            store.open(session.id()),
+            Err(SessionStoreError::InvalidFile { .. })
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), content);
+    }
 }
 
 #[test]

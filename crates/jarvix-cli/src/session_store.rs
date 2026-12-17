@@ -22,8 +22,9 @@ use tracing::warn;
 use uuid::Uuid;
 
 use self::io::{
-    display_path, exact_session_path, read_session_file, read_session_header,
-    replay_history_until_checkpoint, resolve_session_path, summarize, workspace_key,
+    append_session_records, display_path, exact_session_path, read_session_file,
+    read_session_header, replay_history_until_checkpoint, resolve_session_path, summarize,
+    workspace_key,
 };
 
 const SESSIONS_SUBDIR: &str = "sessions";
@@ -152,22 +153,32 @@ struct JsonlState {
 }
 
 impl JsonlState {
-    fn append(&mut self, path: &Path, buffer: &str) -> stdio::Result<()> {
-        if !self.header_written
-            && let Some(parent) = path.parent()
-        {
-            fs::create_dir_all(parent)?;
+    fn append(&mut self, path: &Path, buffer: &str) -> Result<(), SessionStoreError> {
+        if self.header_written {
+            return append_session_records(path, buffer);
         }
-        // A late write from a stopping agent must not recreate a deleted session.
-        let mut file = OpenOptions::new()
-            .create(!self.header_written)
-            .append(true)
-            .open(path)?;
-        file.write_all(buffer.as_bytes())?;
-        file.flush()?;
+        create_session_file(path, buffer)?;
         self.header_written = true;
+        self.pending_checkpoints.clear();
         Ok(())
     }
+}
+
+fn create_session_file(path: &Path, buffer: &str) -> stdio::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    if let Err(error) = file
+        .lock()
+        .and_then(|()| file.write_all(buffer.as_bytes()))
+        .and_then(|()| file.flush())
+    {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(())
 }
 
 pub(super) struct JsonlPersistence {
@@ -228,10 +239,10 @@ impl SessionPersistence for JsonlPersistence {
             buffer.push_str(&serde_json::to_string(message).map_err(|e| e.to_string())?);
             buffer.push('\n');
         }
-        for checkpoint in state.pending_checkpoints.drain(..) {
+        for checkpoint in &state.pending_checkpoints {
             let record = CheckpointRecord {
                 role: CheckpointTag::Checkpoint,
-                checkpoint,
+                checkpoint: checkpoint.clone(),
             };
             buffer.push_str(&serde_json::to_string(&record).map_err(|e| e.to_string())?);
             buffer.push('\n');
@@ -250,10 +261,10 @@ impl SessionPersistence for JsonlPersistence {
             buffer.push_str(&serde_json::to_string(meta).map_err(|e| e.to_string())?);
             buffer.push('\n');
         }
-        for checkpoint in state.pending_checkpoints.drain(..) {
+        for checkpoint in &state.pending_checkpoints {
             let record = CheckpointRecord {
                 role: CheckpointTag::Checkpoint,
-                checkpoint,
+                checkpoint: checkpoint.clone(),
             };
             buffer.push_str(&serde_json::to_string(&record).map_err(|e| e.to_string())?);
             buffer.push('\n');
@@ -352,19 +363,7 @@ impl SessionStore {
             }),
         };
         let header = format!("{}\n", serde_json::to_string(&meta)?);
-        fs::create_dir_all(&self.dir)?;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)?;
-        if let Err(error) = file
-            .write_all(header.as_bytes())
-            .and_then(|()| file.flush())
-        {
-            drop(file);
-            let _ = fs::remove_file(&path);
-            return Err(error.into());
-        }
+        create_session_file(&path, &header)?;
         Ok(Session::new(
             meta,
             Some(Arc::new(JsonlPersistence::opened(path))),
@@ -556,10 +555,7 @@ impl SessionStore {
         };
         let mut line = serde_json::to_string(&record)?;
         line.push('\n');
-        let mut file = OpenOptions::new().append(true).open(&src)?;
-        file.write_all(line.as_bytes())?;
-        file.flush()?;
-        drop(file);
+        append_session_records(&src, &line)?;
 
         fs::create_dir_all(&self.archive_dir)?;
         let dst = exact_session_path(&self.archive_dir, id)?;
