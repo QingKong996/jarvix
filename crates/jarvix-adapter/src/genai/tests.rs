@@ -380,13 +380,20 @@ fn serve_status_and_capture(listener: &TcpListener, status: &str) -> io::Result<
 }
 
 #[test]
-fn fallback_merges_adjacent_user_messages_without_altering_tool_messages() {
+fn fallback_merges_adjacent_user_messages_and_trailing_system_after_tool_results() {
     let anthropic = ModelIden::new(AdapterKind::Anthropic, "claude-sonnet-4-5");
     let messages = build_chat_messages(
         vec![
             Message::System(SystemMessage::text("rule one")),
             Message::System(SystemMessage::text("rule two")),
             Message::User(UserMessage::text("hello")),
+            Message::Assistant(AssistantMessage {
+                content: vec![AssistantContent::ToolCall(ToolCallContent {
+                    call_id: "c1".into(),
+                    name: "echo".into(),
+                    arguments: json!({}),
+                })],
+            }),
             Message::ToolResult(ToolResultMessage::text("c1", "echo", "ok", false)),
             Message::System(SystemMessage::text("after tool")),
         ],
@@ -403,8 +410,12 @@ fn fallback_merges_adjacent_user_messages_without_altering_tool_messages() {
             "hello",
         ],
     );
-    assert_eq!(messages[1].role, ChatRole::Tool);
+    assert_eq!(messages[1].role, ChatRole::Assistant);
     assert_eq!(messages[2].role, ChatRole::User);
+    assert!(matches!(
+        &messages[2].content.parts()[0],
+        ContentPart::ToolResponse(resp) if resp.call_id == "c1"
+    ));
     assert_eq!(
         messages[2].content.texts(),
         vec!["<system-reminder>\nafter tool\n</system-reminder>"],

@@ -296,12 +296,26 @@ fn apply_hunks_to_files(hunks: &[Hunk], cwd: &Path) -> Result<AffectedPaths, App
                 if let Some(dest) = move_path {
                     let dest_path = cwd.join(dest);
                     write_file_with_parent_dirs(&dest_path, new_contents.as_bytes())?;
-                    if dest_path != path {
+                    // Creating the destination directories can make a path through `..` resolve to the source.
+                    let source_path = fs::canonicalize(&path)?;
+                    if source_path != fs::canonicalize(&dest_path)? {
                         fs::remove_file(&path).map_err(|source| {
                             ApplyPatchError::IoError(IoError {
                                 context: format!("Failed to remove original {}", path.display()),
                                 source,
                             })
+                        })?;
+                    } else if source_path.file_name() != dest_path.file_name()
+                        && !fs::symlink_metadata(&path)?.is_symlink()
+                        && !fs::symlink_metadata(&dest_path)?.is_symlink()
+                    {
+                        fs::rename(&path, &dest_path).map_err(|source| IoError {
+                            context: format!(
+                                "Failed to rename {} to {}",
+                                path.display(),
+                                dest_path.display()
+                            ),
+                            source,
                         })?;
                     }
                     modified.push(affected_path);

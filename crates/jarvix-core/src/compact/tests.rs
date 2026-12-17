@@ -223,7 +223,14 @@ async fn manual_compact_summarizes_prefix_distills_tail_and_preserves_systems() 
             !captured[0]
                 .messages
                 .iter()
-                .any(|msg| matches!(msg, Message::Assistant(a) if a.content.iter().any(|p| matches!(p, AssistantContent::Thinking(_)))))
+                .any(|msg| matches!(msg, Message::ToolResult(_))
+                    || matches!(
+                        msg,
+                        Message::Assistant(a) if a.content.iter().any(|p| matches!(
+                            p,
+                            AssistantContent::Thinking(_) | AssistantContent::ToolCall(_)
+                        ))
+                    ))
         );
         let last_prompt = format!("{:?}", captured[0].messages.last().unwrap());
         assert!(last_prompt.contains("schema v2"));
@@ -611,16 +618,42 @@ async fn compaction_splits_pinned_dedup_usage_busy_and_panic_recovery() {
                 signature: None,
             })],
         }),
+        Message::Assistant(AssistantMessage {
+            content: vec![
+                AssistantContent::Thinking(ThinkingContent {
+                    text: Some("thought with call".into()),
+                    signature: None,
+                }),
+                AssistantContent::ToolCall(ToolCallContent {
+                    call_id: "big".into(),
+                    name: "cmd".into(),
+                    arguments: json!({"run": "echo"}),
+                }),
+            ],
+        }),
         Message::ToolResult(ToolResultMessage::text("big", "cmd", huge_body, false)),
     ]);
-    assert_eq!(sanitized.len(), 1);
-    let Message::ToolResult(truncated) = &sanitized[0] else {
-        panic!("expected truncated tool result");
+    assert_eq!(sanitized.len(), 2);
+    let Message::Assistant(tool_call_msg) = &sanitized[0] else {
+        panic!("expected flattened assistant tool call");
+    };
+    assert_eq!(
+        tool_call_msg.content,
+        vec![AssistantContent::Text(TextContent {
+            text: r#"[Tool call: cmd({"run":"echo"})]"#.into(),
+        })]
+    );
+    let Message::User(truncated) = &sanitized[1] else {
+        panic!("expected flattened tool result");
     };
     let truncated_body = truncated.text_body();
-    assert!(truncated_body.starts_with(&"H".repeat(12_000)));
-    assert!(truncated_body.ends_with(&"T".repeat(12_000)));
-    assert!(truncated_body.contains("[1000 chars omitted]"));
+    let inner = truncated_body
+        .strip_prefix("[Tool result (cmd):\n")
+        .and_then(|s| s.strip_suffix(']'))
+        .expect("expected tool result wrapper");
+    assert!(inner.starts_with(&"H".repeat(12_000)));
+    assert!(inner.ends_with(&"T".repeat(12_000)));
+    assert!(inner.contains("[1000 chars omitted]"));
 
     struct UsageAndPanicAdapter {
         panic_next: Arc<std::sync::atomic::AtomicBool>,

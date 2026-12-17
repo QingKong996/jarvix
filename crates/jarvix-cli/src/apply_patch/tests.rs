@@ -658,3 +658,33 @@ fn streaming_parser_context_eof_errors_and_multi_file_counts() {
         "fn a()\nval = 1\nfn b()\nval = 2\n"
     );
 }
+
+#[test]
+fn move_to_equivalent_path_or_case_only_rename_preserves_file() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("foo.txt"), "old\n").unwrap();
+
+    let alias_patch =
+        wrap_patch("*** Update File: foo.txt\n*** Move to: new/../foo.txt\n@@\n-old\n+updated\n");
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    apply_patch(&alias_patch, dir.path(), &mut out, &mut err).unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.path().join("foo.txt")).unwrap(),
+        "updated\n"
+    );
+
+    let case_patch =
+        wrap_patch("*** Update File: foo.txt\n*** Move to: Foo.txt\n@@\n-updated\n+renamed\n");
+    apply_patch(&case_patch, dir.path(), &mut out, &mut err).unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.path().join("Foo.txt")).unwrap(),
+        "renamed\n"
+    );
+    let names: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .filter(|entry| entry.as_ref().unwrap().path().is_file())
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, vec!["Foo.txt".to_string()]);
+}

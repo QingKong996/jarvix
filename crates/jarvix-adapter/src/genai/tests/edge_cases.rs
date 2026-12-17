@@ -704,3 +704,77 @@ fn merges_tool_results_with_following_steered_user_messages_for_strict_alternati
     assert_eq!(openai_built[2].role, ChatRole::User);
     assert_eq!(openai_built[3].role, ChatRole::User);
 }
+
+#[test]
+fn merges_parallel_tool_results_and_trailing_system_for_strict_alternating_providers() {
+    use ::genai::chat::ChatRole;
+    use jarvix_core::{ImageContent, SystemMessage, ToolResultMessage, UserMessage};
+
+    use super::super::build_chat_messages;
+
+    for model in [
+        ModelIden::new(AdapterKind::Anthropic, "claude-sonnet-4-5"),
+        ModelIden::new(AdapterKind::Gemini, "gemini-2.5-pro"),
+    ] {
+        let parallel = build_chat_messages(
+            vec![
+                Message::ToolResult(ToolResultMessage::text("c1", "exec_command", "a", false)),
+                Message::ToolResult(ToolResultMessage::text("c2", "exec_command", "b", false)),
+            ],
+            &model,
+            true,
+        );
+        assert_eq!(parallel.len(), 1);
+        assert_eq!(parallel[0].role, ChatRole::User);
+        let parts = parallel[0].content.parts();
+        assert_eq!(parts.len(), 2);
+        assert!(matches!(&parts[0], ContentPart::ToolResponse(r) if r.call_id == "c1"));
+        assert!(matches!(&parts[1], ContentPart::ToolResponse(r) if r.call_id == "c2"));
+
+        let with_system_and_user = build_chat_messages(
+            vec![
+                Message::ToolResult(ToolResultMessage::text("c1", "exec_command", "a", false)),
+                Message::System(SystemMessage::text("updated instructions")),
+                Message::User(UserMessage::text("continue")),
+            ],
+            &model,
+            true,
+        );
+        assert_eq!(with_system_and_user.len(), 1);
+        assert_eq!(with_system_and_user[0].role, ChatRole::User);
+        let parts = with_system_and_user[0].content.parts();
+        assert_eq!(parts.len(), 3);
+        assert!(matches!(&parts[0], ContentPart::ToolResponse(r) if r.call_id == "c1"));
+        assert!(matches!(&parts[1], ContentPart::Text(t) if t.contains("updated instructions")));
+        assert!(matches!(&parts[2], ContentPart::Text(t) if t == "continue"));
+
+        let degraded = build_chat_messages(
+            vec![
+                Message::ToolResult(ToolResultMessage::with_images(
+                    "c1",
+                    "view_image",
+                    "Loaded ui.png",
+                    vec![ImageContent {
+                        media_type: "image/png".into(),
+                        data: "iVBORw0KGgo=".into(),
+                        width: Some(100),
+                        height: Some(100),
+                    }],
+                    false,
+                )),
+                Message::User(UserMessage::text("next")),
+            ],
+            &model,
+            false,
+        );
+        assert_eq!(degraded.len(), 1);
+        assert_eq!(degraded[0].role, ChatRole::User);
+        assert!(
+            degraded[0]
+                .content
+                .parts()
+                .iter()
+                .all(|part| !matches!(part, ContentPart::Binary(_)))
+        );
+    }
+}

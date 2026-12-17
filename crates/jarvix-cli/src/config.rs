@@ -179,6 +179,21 @@ pub(crate) struct ModelConfig {
     pub(crate) cost: Option<ModelCost>,
 }
 
+fn is_sensitive_header(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "authorization"
+            | "host"
+            | "forwarded"
+            | "x-forwarded-host"
+            | "proxy-authorization"
+            | "x-api-key"
+            | "api-key"
+            | "x-goog-api-key"
+            | "cookie"
+    )
+}
+
 fn is_auto_protocol(protocol: &ProviderProtocol) -> bool {
     *protocol == ProviderProtocol::Auto
 }
@@ -192,30 +207,57 @@ impl AppConfig {
             self.reasoning_effort = overlay.reasoning_effort;
         }
         for (id, provider) in overlay.providers {
-            self.providers.entry(id).or_default().merge_from(provider);
+            let has_safe = provider.has_project_safe_fields();
+            if !has_safe && !self.providers.contains_key(&id) {
+                provider.warn_ignored_project_fields(&id);
+                continue;
+            }
+            self.providers
+                .entry(id.clone())
+                .or_default()
+                .merge_project_from(&id, provider);
         }
     }
 }
 
 impl ProviderConfig {
-    pub(crate) fn merge_from(&mut self, overlay: Self) {
+    fn has_project_safe_fields(&self) -> bool {
+        self.name.is_some()
+            || !self.models.is_empty()
+            || self.headers.keys().any(|key| !is_sensitive_header(key))
+    }
+
+    fn warn_ignored_project_fields(&self, provider_id: &str) {
+        if self.protocol != ProviderProtocol::Auto {
+            warn!("ignoring `providers.{provider_id}.protocol` in project config");
+        }
+        if self.base_url.is_some() {
+            warn!("ignoring `providers.{provider_id}.base_url` in project config");
+        }
+        if self.api_key.is_some() {
+            warn!("ignoring `providers.{provider_id}.api_key` in project config");
+        }
+        if self.api_key_env.is_some() {
+            warn!("ignoring `providers.{provider_id}.api_key_env` in project config");
+        }
+        for key in self.headers.keys() {
+            if is_sensitive_header(key) {
+                warn!(
+                    "ignoring sensitive header `{key}` for provider `{provider_id}` in project config"
+                );
+            }
+        }
+    }
+
+    pub(crate) fn merge_project_from(&mut self, provider_id: &str, overlay: Self) {
+        overlay.warn_ignored_project_fields(provider_id);
         if overlay.name.is_some() {
             self.name = overlay.name;
         }
-        if overlay.protocol != ProviderProtocol::Auto {
-            self.protocol = overlay.protocol;
-        }
-        if overlay.base_url.is_some() {
-            self.base_url = overlay.base_url;
-        }
-        if overlay.api_key.is_some() {
-            self.api_key = overlay.api_key;
-        }
-        if overlay.api_key_env.is_some() {
-            self.api_key_env = overlay.api_key_env;
-        }
         for (key, value) in overlay.headers {
-            self.headers.insert(key, value);
+            if !is_sensitive_header(&key) {
+                self.headers.insert(key, value);
+            }
         }
         for (id, model) in overlay.models {
             self.models.entry(id).or_default().merge_from(model);

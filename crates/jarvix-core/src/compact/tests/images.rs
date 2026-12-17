@@ -10,8 +10,8 @@ use crate::{
     AssistantContent, AssistantMessage, CompactRequest, CompactionConfig, CompactionKind, Core,
     DEFAULT_IMAGE_TOKENS, ImageContent, Message, ModelAdapter, ModelError, ModelEvent,
     ModelOptions, ModelRequest, ModelStream, RetryPolicy, TextContent, ToolCallContent,
-    ToolResultContent, ToolResultMessage, TurnEventKind, TurnRequest, UserMessage,
-    estimate_message_tokens, estimate_message_tokens_with_image, prune_tool_outputs,
+    ToolResultMessage, TurnEventKind, TurnRequest, UserMessage, estimate_message_tokens,
+    estimate_message_tokens_with_image, prune_tool_outputs,
 };
 use serde_json::json;
 
@@ -264,22 +264,32 @@ async fn prune_and_summary_strip_images_and_adapter_estimation_triggers_compacti
     assert_eq!(summary_reqs.len(), 1);
     assert!(!summary_reqs[0].options.supports_images);
     for msg in &summary_reqs[0].messages {
-        if let Message::ToolResult(result) = msg {
-            assert!(!result.has_images());
-            assert!(matches!(
-                result.content.as_slice(),
-                [ToolResultContent::Text(_)]
-            ));
+        assert!(!matches!(msg, Message::ToolResult(_)));
+        if let Message::User(user) = msg {
+            assert!(!user.has_images());
+        }
+        if let Message::Assistant(assistant) = msg {
+            assert!(
+                assistant
+                    .content
+                    .iter()
+                    .all(|part| !matches!(part, AssistantContent::ToolCall(_)))
+            );
         }
     }
     let truncated_tool = summary_reqs[0]
         .messages
         .iter()
         .find_map(|msg| match msg {
-            Message::ToolResult(result) if result.call_id == "long_1" => Some(result.text_body()),
+            Message::User(user) => {
+                let text = user.text_body();
+                text.strip_prefix("[Tool result (shell):\n")
+                    .and_then(|s| s.strip_suffix(']'))
+                    .map(str::to_owned)
+            }
             _ => None,
         })
-        .expect("expected truncated tool result in summary request");
+        .expect("expected flattened truncated tool result in summary request");
     let (head, tail) = truncated_tool
         .split_once("\n… [10 chars omitted] …\n")
         .expect("expected omission marker");

@@ -105,6 +105,8 @@ impl SubagentManager {
         };
         loop {
             let notified = self.inner.state_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             {
                 let mut table = self
                     .inner
@@ -117,7 +119,7 @@ impl SubagentManager {
                     for slot in &mut table.slots {
                         if guard.ids.contains(&slot.id) {
                             slot.deferred_notice = None;
-                            slot.waiters -= 1;
+                            slot.waiters = slot.waiters.saturating_sub(1);
                         }
                     }
                     guard.delivered = true;

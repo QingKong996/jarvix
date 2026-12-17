@@ -833,3 +833,28 @@ async fn wait_validates_ids_and_reports_interruption_and_kill() {
         .unwrap();
     assert_eq!(outcome.entries[0].status, SubagentStatus::Killed);
 }
+
+#[tokio::test]
+async fn wait_wakes_on_completion_before_its_deadline() {
+    use super::wait::WaitMode;
+    let manager = wait_manager(RoutedAdapter::shared(vec![(
+        "sa-1",
+        vec![reply_step("done")],
+    )]));
+    let spawned = manager.spawn("job".into(), None).unwrap();
+    let mut pending = Box::pin(manager.wait(
+        Some(vec![spawned.id]),
+        WaitMode::All,
+        Duration::from_secs(30),
+    ));
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    let outcome = tokio::select! {
+        biased;
+        _ = tokio::time::sleep(Duration::from_secs(2)) => panic!("completion did not wake the waiter"),
+        result = pending => result.unwrap(),
+    };
+    assert!(!outcome.timed_out);
+    assert_eq!(outcome.entries[0].status, SubagentStatus::Idle);
+    assert_eq!(outcome.entries[0].last_reply.as_deref(), Some("done"));
+    manager.kill_all();
+}
