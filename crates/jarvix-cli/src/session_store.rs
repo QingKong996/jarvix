@@ -22,7 +22,7 @@ use tracing::warn;
 use uuid::Uuid;
 
 use self::io::{
-    delete_session_in_dir, display_path, exact_session_path, read_session_file,
+    display_path, exact_session_path, read_session_file, read_session_header,
     replay_history_until_checkpoint, resolve_session_path, summarize, workspace_key,
 };
 
@@ -151,6 +151,25 @@ struct JsonlState {
     pending_checkpoints: Vec<SessionCheckpoint>,
 }
 
+impl JsonlState {
+    fn append(&mut self, path: &Path, buffer: &str) -> stdio::Result<()> {
+        if !self.header_written
+            && let Some(parent) = path.parent()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        // A late write from a stopping agent must not recreate a deleted session.
+        let mut file = OpenOptions::new()
+            .create(!self.header_written)
+            .append(true)
+            .open(path)?;
+        file.write_all(buffer.as_bytes())?;
+        file.flush()?;
+        self.header_written = true;
+        Ok(())
+    }
+}
+
 pub(super) struct JsonlPersistence {
     path: PathBuf,
     state: Mutex<JsonlState>,
@@ -189,7 +208,7 @@ impl SessionPersistence for JsonlPersistence {
                 buffer.push_str(&serde_json::to_string(message).map_err(|e| e.to_string())?);
                 buffer.push('\n');
             }
-            return append_raw(&self.path, &buffer).map_err(|e| e.to_string());
+            return state.append(&self.path, &buffer).map_err(|e| e.to_string());
         }
         if !all_messages
             .iter()
@@ -221,9 +240,7 @@ impl SessionPersistence for JsonlPersistence {
             buffer.push_str(&serde_json::to_string(message).map_err(|e| e.to_string())?);
             buffer.push('\n');
         }
-        append_raw(&self.path, &buffer).map_err(|e| e.to_string())?;
-        state.header_written = true;
-        Ok(())
+        state.append(&self.path, &buffer).map_err(|e| e.to_string())
     }
 
     fn on_replace(&self, meta: &SessionMeta, messages: &[Message]) -> Result<(), String> {
@@ -247,9 +264,7 @@ impl SessionPersistence for JsonlPersistence {
         };
         buffer.push_str(&serde_json::to_string(&record).map_err(|e| e.to_string())?);
         buffer.push('\n');
-        append_raw(&self.path, &buffer).map_err(|e| e.to_string())?;
-        state.header_written = true;
-        Ok(())
+        state.append(&self.path, &buffer).map_err(|e| e.to_string())
     }
 
     fn on_checkpoint(
@@ -268,7 +283,7 @@ impl SessionPersistence for JsonlPersistence {
         };
         let mut line = serde_json::to_string(&record).map_err(|e| e.to_string())?;
         line.push('\n');
-        append_raw(&self.path, &line).map_err(|e| e.to_string())
+        state.append(&self.path, &line).map_err(|e| e.to_string())
     }
 
     fn history_at_checkpoint(&self, checkpoint_id: &str) -> Result<Option<Vec<Message>>, String> {
@@ -356,7 +371,7 @@ impl SessionStore {
         ))
     }
 
-    pub(crate) fn children(&self, parent: &str) -> Result<Vec<Session>, SessionStoreError> {
+    fn child_paths(&self, parent: &str) -> Result<Vec<(u64, PathBuf)>, SessionStoreError> {
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == stdio::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -375,20 +390,24 @@ impl SessionStore {
             else {
                 continue;
             };
+            children.push((n, path));
+        }
+        children.sort_by_key(|(n, _)| *n);
+        Ok(children)
+    }
+
+    pub(crate) fn children(&self, parent: &str) -> Result<Vec<Session>, SessionStoreError> {
+        let mut children = Vec::new();
+        for (n, path) in self.child_paths(parent)? {
             match read_session_file(&path) {
-                Ok(parsed)
-                    if parsed.session.meta().subagent.as_ref().is_some_and(|m| {
-                        m.parent_session_id == parent && m.agent_id == format!("sa-{n}")
-                    }) =>
-                {
-                    children.push((n, parsed.session))
+                Ok(parsed) if is_child_of(parsed.session.meta(), parent, n) => {
+                    children.push(parsed.session)
                 }
                 Ok(_) => {}
                 Err(error) => warn!("failed to read {}: {error}", path.display()),
             }
         }
-        children.sort_by_key(|(n, _)| *n);
-        Ok(children.into_iter().map(|(_, s)| s).collect())
+        Ok(children)
     }
 
     pub(crate) fn open(&self, id_or_prefix: &str) -> Result<Session, SessionStoreError> {
@@ -563,12 +582,35 @@ impl SessionStore {
     }
 
     pub(crate) fn delete_active(&self, id: &str) -> Result<(), SessionStoreError> {
-        delete_session_in_dir(&self.dir, id)
+        self.delete_session_in_dir(&self.dir, id)
     }
 
     pub(crate) fn delete_archived(&self, id: &str) -> Result<(), SessionStoreError> {
-        delete_session_in_dir(&self.archive_dir, id)
+        self.delete_session_in_dir(&self.archive_dir, id)
     }
+
+    fn delete_session_in_dir(&self, dir: &Path, id: &str) -> Result<(), SessionStoreError> {
+        let path = exact_session_path(dir, id)?;
+        if !path.is_file() {
+            return Err(SessionStoreError::NotFound(id.to_owned()));
+        }
+        // Archiving moves only the parent. Keep it available for retry until cleanup succeeds.
+        let parent = id.trim();
+        for (n, child) in self.child_paths(parent)? {
+            let (meta, _) = read_session_header(&child)?;
+            if is_child_of(&meta, parent, n) {
+                fs::remove_file(child)?;
+            }
+        }
+        fs::remove_file(path)?;
+        Ok(())
+    }
+}
+
+fn is_child_of(meta: &SessionMeta, parent: &str, n: u64) -> bool {
+    meta.subagent
+        .as_ref()
+        .is_some_and(|m| m.parent_session_id == parent && m.agent_id == format!("sa-{n}"))
 }
 
 fn resolve_store_base(
@@ -584,14 +626,4 @@ fn resolve_store_base(
             .ok_or(SessionStoreError::NoHomeDir)?
             .join(JARVIX_DIR))
     }
-}
-
-fn append_raw(path: &Path, buffer: &str) -> Result<(), SessionStoreError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    file.write_all(buffer.as_bytes())?;
-    file.flush()?;
-    Ok(())
 }
