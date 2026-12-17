@@ -303,29 +303,24 @@ impl Turn {
                 messages: request_messages,
                 tools: definitions.clone(),
             };
-            let (reason, assistant, step_usage) = stream_step_with_retry(
+            let (assistant, step_usage) = match stream_step_with_retry(
                 adapter,
                 request,
                 retry_policy,
                 &self.cancellation,
                 |kind| self.emit(kind),
             )
-            .await;
-
-            let Some(assistant) = assistant else {
-                return TurnOutcome {
-                    reason,
-                    user_committed,
-                    unrecorded_systems,
-                };
+            .await
+            {
+                Ok(result) => result,
+                Err(reason) => {
+                    return TurnOutcome {
+                        reason,
+                        user_committed,
+                        unrecorded_systems,
+                    };
+                }
             };
-            if reason != TurnExitReason::Completed {
-                return TurnOutcome {
-                    reason,
-                    user_committed,
-                    unrecorded_systems,
-                };
-            }
 
             if !assistant.has_tool_calls() {
                 let steered = state

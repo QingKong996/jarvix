@@ -97,10 +97,7 @@ pub trait SessionPersistence: Send + Sync {
         checkpoint: &SessionCheckpoint,
     ) -> Result<(), String>;
 
-    fn history_at_checkpoint(&self, checkpoint_id: &str) -> Result<Option<Vec<Message>>, String> {
-        let _ = checkpoint_id;
-        Ok(None)
-    }
+    fn history_at_checkpoint(&self, checkpoint_id: &str) -> Result<Option<Vec<Message>>, String>;
 }
 
 #[derive(Debug, Default)]

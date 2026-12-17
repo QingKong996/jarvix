@@ -58,9 +58,6 @@ impl RetryPolicy {
 }
 
 pub(crate) fn apply_jitter(base: Duration, jitter_percent: u8, seed: u64) -> Duration {
-    if jitter_percent == 0 || base.is_zero() {
-        return base;
-    }
     let base_nanos = base.as_nanos();
     let pct = u128::from(jitter_percent.min(MAX_JITTER_PERCENT));
     let span = base_nanos.saturating_mul(pct) / 100;
@@ -73,16 +70,20 @@ pub(crate) fn apply_jitter(base: Duration, jitter_percent: u8, seed: u64) -> Dur
     Duration::from_nanos(jittered.min(u128::from(u64::MAX)) as u64)
 }
 
-fn next_jitter_seed() -> u64 {
+pub(crate) fn mix_jitter_seed(nanos: u64, count: u64) -> u64 {
+    let mut x = nanos ^ count.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+pub(crate) fn next_jitter_seed() -> u64 {
     static COUNTER: AtomicU64 = AtomicU64::new(1);
     let count = COUNTER.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos() as u64);
-    let mut x = nanos ^ count.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    x ^ (x >> 31)
+    mix_jitter_seed(nanos, count)
 }
 
 pub(crate) async fn sleep_with_cancel(delay: Duration, cancel: Option<&CancellationToken>) -> bool {
@@ -104,8 +105,8 @@ pub(crate) async fn sleep_with_cancel(delay: Duration, cancel: Option<&Cancellat
 
 enum StepStreamOutcome {
     Completed(AssistantMessage, Option<TokenUsage>),
-    Cancelled(Option<TokenUsage>),
-    Failed(ModelError, Option<TokenUsage>),
+    Cancelled,
+    Failed(ModelError),
 }
 
 pub(crate) async fn stream_step_with_retry(
@@ -114,24 +115,24 @@ pub(crate) async fn stream_step_with_retry(
     retry_policy: RetryPolicy,
     cancellation: &CancellationToken,
     emit: impl Fn(TurnEventKind),
-) -> (TurnExitReason, Option<AssistantMessage>, Option<TokenUsage>) {
+) -> Result<(AssistantMessage, Option<TokenUsage>), TurnExitReason> {
     let mut attempt = 0_u32;
     loop {
         let outcome = tokio::select! {
             biased;
-            _ = cancellation.cancelled() => StepStreamOutcome::Cancelled(None),
+            _ = cancellation.cancelled() => StepStreamOutcome::Cancelled,
             outcome = consume_model_stream(adapter, request.clone(), cancellation, &emit) => outcome,
         };
         match outcome {
             StepStreamOutcome::Completed(assistant, usage) => {
-                return (TurnExitReason::Completed, Some(assistant), usage);
+                return Ok((assistant, usage));
             }
-            StepStreamOutcome::Cancelled(usage) => {
-                return (TurnExitReason::Cancelled, None, usage);
+            StepStreamOutcome::Cancelled => {
+                return Err(TurnExitReason::Cancelled);
             }
-            StepStreamOutcome::Failed(error, usage) => {
+            StepStreamOutcome::Failed(error) => {
                 if !error.retryable || attempt >= retry_policy.max_retries {
-                    return (TurnExitReason::Failed(error.message), None, usage);
+                    return Err(TurnExitReason::Failed(error.message));
                 }
                 attempt += 1;
                 let delay = retry_policy.delay_for(attempt, error.retry_after);
@@ -142,7 +143,7 @@ pub(crate) async fn stream_step_with_retry(
                     reason: error.message,
                 });
                 if !sleep_with_cancel(delay, Some(cancellation)).await {
-                    return (TurnExitReason::Cancelled, None, usage);
+                    return Err(TurnExitReason::Cancelled);
                 }
             }
         }
@@ -159,7 +160,7 @@ async fn consume_model_stream(
     let mut usage = None;
     while let Some(event) = events.next().await {
         if cancellation.is_cancelled() {
-            return StepStreamOutcome::Cancelled(usage);
+            return StepStreamOutcome::Cancelled;
         }
         match event {
             Ok(ModelEvent::ThinkingDelta(delta)) if !delta.is_empty() => {
@@ -176,12 +177,9 @@ async fn consume_model_stream(
             Ok(ModelEvent::Completed(message)) => {
                 return StepStreamOutcome::Completed(message, usage);
             }
-            Err(error) => return StepStreamOutcome::Failed(error, usage),
+            Err(error) => return StepStreamOutcome::Failed(error),
         }
     }
 
-    StepStreamOutcome::Failed(
-        ModelError::retryable("model stream closed unexpectedly"),
-        usage,
-    )
+    StepStreamOutcome::Failed(ModelError::retryable("model stream closed unexpectedly"))
 }

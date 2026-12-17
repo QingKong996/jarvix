@@ -499,5 +499,18 @@ async fn user_message_images_validate_roundtrip_and_estimate() {
             UserContent::Image(img),
         ] if text == "hi " && img == &img1
     ));
-    let _ = img2;
+
+    let with_text = TurnRequest::new("vision", "look").with_images(vec![img1.clone()]);
+    assert!(matches!(
+        with_text.content.as_slice(),
+        [
+            UserContent::Text(TextContent { text }),
+            UserContent::Image(img),
+        ] if text == "look" && img == &img1
+    ));
+    let blank_text = TurnRequest::new("vision", "   ").with_images(vec![img2.clone()]);
+    assert!(matches!(
+        blank_text.content.as_slice(),
+        [UserContent::Image(img)] if img == &img2
+    ));
 }

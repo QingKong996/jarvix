@@ -370,7 +370,26 @@ async fn compaction_summary_retries_transient_errors_and_stops_on_permanent_erro
         RetryScriptAdapter::new([vec![Err(ModelError::permanent("HTTP 401"))]]);
     let fail_core = Core::new(fail_adapter)
         .with_retry_policy(fast_policy(5))
-        .with_history(history);
+        .with_history(history.clone());
     assert!(fail_core.compact(CompactRequest::new("m")).await.is_err());
     assert_eq!(fail_calls.load(Ordering::SeqCst), 1);
+
+    let (exhaust_adapter, exhaust_calls) = RetryScriptAdapter::new([
+        vec![Err(ModelError::retryable("HTTP 503 #1"))],
+        vec![Err(ModelError::retryable("HTTP 503 #2"))],
+        vec![Err(ModelError::retryable("HTTP 503 #3"))],
+        vec![Err(ModelError::permanent("must stop after max_retries"))],
+    ]);
+    let exhaust_core = Core::new(exhaust_adapter)
+        .with_retry_policy(fast_policy(2))
+        .with_history(history);
+    let err = exhaust_core
+        .compact(CompactRequest::new("m"))
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("HTTP 503 #3"),
+        "unexpected err: {err}"
+    );
+    assert_eq!(exhaust_calls.load(Ordering::SeqCst), 3);
 }

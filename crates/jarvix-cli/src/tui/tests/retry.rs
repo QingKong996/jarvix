@@ -336,4 +336,79 @@ async fn tui_inserts_steered_prompts_into_transcript_keeps_in_flight_above_and_r
     );
     assert_eq!(text_chat.view.attachments.len(), 1);
     assert!(text_chat.view.exchanges[0].items.is_empty());
+
+    let core3 = Core::new(PendingAdapter);
+    let mut events3 = core3.subscribe();
+    let mut guard_chat = Chat::new("text-only".into());
+    guard_chat.view.paste("draft");
+    assert_eq!(guard_chat.pending_steer(KeyCode::Enter.into()), None);
+    guard_chat.handle_key(KeyCode::Enter.into(), &core3);
+    let guard_turn = events3.recv().await.unwrap().turn_id;
+    guard_chat.handle_turn_event(TurnEvent {
+        turn_id: guard_turn,
+        kind: TurnEventKind::Started,
+    });
+    assert_eq!(guard_chat.pending_steer(KeyCode::Enter.into()), None);
+    guard_chat.view.paste("steer text");
+    assert_eq!(guard_chat.pending_steer(KeyCode::Char('a').into()), None);
+    assert_eq!(
+        guard_chat.pending_steer(KeyCode::Enter.into()).as_deref(),
+        Some("steer text")
+    );
+    guard_chat.open_skills(Vec::new());
+    assert_eq!(guard_chat.pending_steer(KeyCode::Enter.into()), None);
+    guard_chat.view.clear_overlays();
+    guard_chat.begin_compaction();
+    assert_eq!(guard_chat.pending_steer(KeyCode::Enter.into()), None);
+    guard_chat.handle_key(KeyCode::Enter.into(), &core3);
+    assert_eq!(guard_chat.view.input.lines(), &["steer text"]);
+    assert!(guard_chat.view.exchanges[0].items.is_empty());
+    guard_chat.fail_compaction("done".into());
+    guard_chat.view.input = super::super::composer::new_editor();
+    guard_chat.view.paste("/models");
+    assert_eq!(guard_chat.pending_steer(KeyCode::Enter.into()), None);
+
+    guard_chat.view.exchanges[0].append_thinking("t1");
+    guard_chat.view.exchanges[0].append_thinking("t2");
+    assert!(matches!(
+        guard_chat.view.exchanges[0].items.as_slice(),
+        [ExchangeItem::Thinking(t)] if t == "t1t2"
+    ));
+    guard_chat.view.exchanges[0].append_reply("r1");
+    guard_chat.view.exchanges[0].append_reply("r2");
+    assert!(matches!(
+        guard_chat.view.exchanges[0].items.as_slice(),
+        [ExchangeItem::Thinking(_), ExchangeItem::Reply(r)] if r == "r1r2"
+    ));
+    guard_chat.view.exchanges[0].consume_steered_prompt("direct steer".into(), 0);
+    assert!(matches!(
+        guard_chat.view.exchanges[0].items.last(),
+        Some(ExchangeItem::UserPrompt { text, image_count: 0 }) if text == "direct steer"
+    ));
+
+    guard_chat.view.exchanges[0].push_steered_prompt("leftover".into(), 0);
+    guard_chat.view.input = super::super::composer::new_editor();
+    guard_chat.view.paste("user draft");
+    guard_chat.handle_turn_event(TurnEvent {
+        turn_id: guard_turn,
+        kind: TurnEventKind::Exited(TurnExitReason::Cancelled),
+    });
+    assert_eq!(guard_chat.view.input.lines(), &["user draft"]);
+
+    let core4 = Core::new(PendingAdapter);
+    let mut events4 = core4.subscribe();
+    guard_chat.view.input = super::super::composer::new_editor();
+    guard_chat.view.paste("turn 2");
+    guard_chat.handle_key(KeyCode::Enter.into(), &core4);
+    let turn2 = events4.recv().await.unwrap().turn_id;
+    guard_chat.handle_turn_event(TurnEvent {
+        turn_id: turn2,
+        kind: TurnEventKind::Started,
+    });
+    guard_chat.view.exchanges[1].push_steered_prompt("unused".into(), 0);
+    guard_chat.handle_turn_event(TurnEvent {
+        turn_id: turn2,
+        kind: TurnEventKind::Exited(TurnExitReason::Completed),
+    });
+    assert_eq!(guard_chat.view.input.lines(), &[""]);
 }

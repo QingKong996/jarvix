@@ -121,11 +121,11 @@ impl ModelAdapter for ScriptedAdapter {
             .unwrap()
             .push(request.options.prompt_cache_key);
         let mut queue = self.responses.lock().unwrap();
-        let events = if queue.is_empty() {
-            text_reply("fallback")
-        } else {
-            queue.remove(0)
-        };
+        assert!(
+            !queue.is_empty(),
+            "unexpected extra model call in ScriptedAdapter"
+        );
+        let events = queue.remove(0);
         Box::pin(futures_util::stream::iter(events))
     }
 }
@@ -191,7 +191,9 @@ async fn core_delegates_incremental_storage_compaction_rewind_cache_key_and_swit
             }),
         )
         .unwrap();
-    started.notified().await;
+    tokio::time::timeout(std::time::Duration::from_secs(2), started.notified())
+        .await
+        .expect("gate tool should start");
 
     assert_eq!(
         core.set_session(Arc::clone(&session_b)),
@@ -362,4 +364,59 @@ fn thresholds_apply_output_reserve_and_caps_across_window_scales() {
     assert_eq!(million.prune_at, 839_232);
     assert_eq!(million.summary_at, 903_232);
     assert_eq!(million.tail_budget, 20_000);
+    assert_eq!(
+        ConversationSession::id(&crate::session::MemorySession::default()),
+        None
+    );
+}
+
+#[tokio::test]
+async fn manual_compact_appends_system_messages_injected_during_compaction() {
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    struct GatedSummaryAdapter {
+        started: Arc<Notify>,
+        release: Arc<Notify>,
+    }
+    impl ModelAdapter for GatedSummaryAdapter {
+        fn stream(&self, _request: ModelRequest) -> ModelStream<'_> {
+            let started = Arc::clone(&self.started);
+            let release = Arc::clone(&self.release);
+            Box::pin(futures_util::stream::once(async move {
+                started.notify_one();
+                release.notified().await;
+                Ok(ModelEvent::Completed(AssistantMessage {
+                    content: vec![AssistantContent::Text(TextContent {
+                        text: "summary text".into(),
+                    })],
+                }))
+            }))
+        }
+    }
+    let core = Arc::new(
+        Core::new(GatedSummaryAdapter {
+            started: Arc::clone(&started),
+            release: Arc::clone(&release),
+        })
+        .with_history(vec![
+            Message::User(UserMessage::text("turn 1")),
+            Message::Assistant(AssistantMessage {
+                content: vec![AssistantContent::Text(TextContent {
+                    text: "reply 1".into(),
+                })],
+            }),
+        ]),
+    );
+    let compact_core = Arc::clone(&core);
+    let handle = tokio::spawn(async move { compact_core.compact(CompactRequest::new("m")).await });
+    tokio::time::timeout(std::time::Duration::from_secs(2), started.notified())
+        .await
+        .expect("summary stream should start");
+    core.inject_system("queued during compact").unwrap();
+    release.notify_one();
+    handle.await.unwrap().unwrap();
+    assert!(matches!(
+        core.history().last(),
+        Some(Message::System(sys)) if sys.text == "queued during compact"
+    ));
 }

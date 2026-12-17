@@ -652,6 +652,14 @@ fn runtime_tool_finished_syncs_agents_and_save_model_detail_updates_active_only_
             .any(|msg| matches!(msg, Message::System(s) if s.text.contains("rule v2")))
     );
 
+    fs::write(ws.path().join("AGENTS.md"), "rule v3 steer\n").unwrap();
+    runtime.prepare_steer(&core, "follow up").unwrap();
+    assert!(
+        core.history()
+            .iter()
+            .any(|msg| matches!(msg, Message::System(s) if s.text.contains("rule v3 steer")))
+    );
+
     runtime.save_model_detail(
         &mut chat,
         "mock",

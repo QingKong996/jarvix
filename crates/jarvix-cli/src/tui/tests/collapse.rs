@@ -155,6 +155,10 @@ fn duration_and_activity_group_labels_cover_all_scales_and_fallbacks() {
             ExchangeItem::Thinking(String::new()),
             ExchangeItem::Reply(String::new()),
             ExchangeItem::Notice(String::new()),
+            ExchangeItem::UserPrompt {
+                text: String::new(),
+                image_count: 0,
+            },
             ExchangeItem::Reply("Plain reply".into()),
         ],
         exit: Some(TurnExitReason::Completed),

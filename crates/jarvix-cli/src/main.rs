@@ -347,10 +347,7 @@ async fn run_prompt_with_io(
                     delay,
                     reason,
                 } => {
-                    let secs = delay
-                        .as_secs()
-                        .saturating_add(u64::from(delay.subsec_millis() >= 500))
-                        .max(1);
+                    let secs = rounded_retry_secs(delay);
                     warn!("retrying ({attempt}/{max_attempts}) in {secs}s: {reason}");
                 }
                 TurnEventKind::Exited(reason) => break reason,
@@ -436,4 +433,11 @@ fn format_tool_header(name: &str, arguments: &Value) -> String {
         }
         _ => format!("[{name}] {arguments}"),
     }
+}
+
+fn rounded_retry_secs(delay: std::time::Duration) -> u64 {
+    delay
+        .as_secs()
+        .saturating_add(u64::from(delay.subsec_millis() >= 500))
+        .max(1)
 }
