@@ -14,6 +14,7 @@ mod tool;
 mod tests;
 
 use std::{
+    collections::HashSet,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -215,7 +216,7 @@ fn apply_hunks(
     stdout: &mut impl io::Write,
     stderr: &mut impl io::Write,
 ) -> Result<AffectedPaths, ApplyPatchError> {
-    match apply_hunks_to_files(hunks, cwd) {
+    match verify_hunks(hunks, cwd).and_then(|()| apply_hunks_to_files(hunks, cwd)) {
         Ok(affected) => {
             print_summary(&affected, stdout)?;
             Ok(affected)
@@ -225,6 +226,35 @@ fn apply_hunks(
             Err(error)
         }
     }
+}
+
+// Match Codex's verify_apply_patch_args. Recheck updates at execution time
+// because an earlier move can change the contents of a later source.
+fn verify_hunks(hunks: &[Hunk], cwd: &Path) -> Result<(), ApplyPatchError> {
+    let mut sources = HashSet::new();
+    for hunk in hunks {
+        let path = hunk.resolve_path(cwd);
+        if !sources.insert(path.clone()) {
+            return Err(ParseError::InvalidPatchError(format!(
+                "multiple operations target {}",
+                path.display()
+            ))
+            .into());
+        }
+        match hunk {
+            Hunk::AddFile { .. } => {}
+            Hunk::DeleteFile { .. } => {
+                fs::read_to_string(&path).map_err(|source| IoError {
+                    context: format!("Failed to delete file {}: failed to read", path.display()),
+                    source,
+                })?;
+            }
+            Hunk::UpdateFile { chunks, .. } => {
+                derive_new_contents_from_chunks(&path, chunks)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn apply_hunks_to_files(hunks: &[Hunk], cwd: &Path) -> Result<AffectedPaths, ApplyPatchError> {
