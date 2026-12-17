@@ -205,6 +205,160 @@ pub struct PtySession {
     child: Box<dyn portable_pty::Child + Send + Sync>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     output: Arc<Mutex<String>>,
+    grid: Arc<Mutex<ScreenGrid>>,
+}
+
+struct ScreenGrid {
+    rows: usize,
+    cols: usize,
+    cells: Vec<Vec<char>>,
+    row: usize,
+    col: usize,
+    state: VtState,
+}
+
+enum VtState {
+    Ground,
+    Esc,
+    Csi(Vec<u8>),
+    Osc,
+    OscEsc,
+    Utf8(Vec<u8>),
+}
+
+impl ScreenGrid {
+    fn new(rows: usize, cols: usize) -> Self {
+        Self {
+            rows,
+            cols,
+            cells: vec![vec![' '; cols]; rows],
+            row: 0,
+            col: 0,
+            state: VtState::Ground,
+        }
+    }
+
+    fn feed(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.step(b);
+        }
+    }
+
+    fn put_char(&mut self, ch: char) {
+        if self.row < self.rows && self.col < self.cols {
+            self.cells[self.row][self.col] = ch;
+            if self.col + 1 < self.cols {
+                self.col += 1;
+            }
+        }
+    }
+
+    fn step(&mut self, b: u8) {
+        let state = std::mem::replace(&mut self.state, VtState::Ground);
+        match state {
+            VtState::Ground => match b {
+                0x1b => self.state = VtState::Esc,
+                b'\r' => self.col = 0,
+                b'\n' => self.row = (self.row + 1).min(self.rows - 1),
+                0x20..=0x7e => self.put_char(b as char),
+                0x80..=0xff => self.state = VtState::Utf8(vec![b]),
+                _ => {}
+            },
+            VtState::Utf8(mut buf) => {
+                buf.push(b);
+                if let Ok(s) = std::str::from_utf8(&buf) {
+                    for ch in s.chars() {
+                        self.put_char(ch);
+                    }
+                } else if buf.len() < 4 && (b & 0xc0) == 0x80 {
+                    self.state = VtState::Utf8(buf);
+                } else {
+                    self.step(b);
+                }
+            }
+            VtState::Esc => match b {
+                b'[' => self.state = VtState::Csi(Vec::new()),
+                b']' => self.state = VtState::Osc,
+                _ => {}
+            },
+            VtState::Osc => match b {
+                0x07 => {}
+                0x1b => self.state = VtState::OscEsc,
+                _ => self.state = VtState::Osc,
+            },
+            VtState::OscEsc => {
+                if b != b'\\' {
+                    self.state = VtState::Osc;
+                }
+            }
+            VtState::Csi(mut buf) => {
+                if (0x40..=0x7e).contains(&b) {
+                    self.apply_csi(&buf, b);
+                } else if buf.len() < 64 {
+                    buf.push(b);
+                    self.state = VtState::Csi(buf);
+                }
+            }
+        }
+    }
+
+    fn apply_csi(&mut self, params: &[u8], cmd: u8) {
+        if matches!(params.first(), Some(b'?' | b'>' | b'<' | b'=')) {
+            return;
+        }
+        let nums: Vec<usize> = std::str::from_utf8(params)
+            .unwrap_or_default()
+            .split(';')
+            .map(|p| p.parse::<usize>().unwrap_or(0))
+            .collect();
+        let p0 = nums.first().copied().unwrap_or(0);
+        let p1 = nums.get(1).copied().unwrap_or(0);
+        match cmd {
+            b'H' | b'f' => {
+                self.row = p0.saturating_sub(1).min(self.rows - 1);
+                self.col = p1.saturating_sub(1).min(self.cols - 1);
+            }
+            b'A' => self.row = self.row.saturating_sub(p0.max(1)),
+            b'B' => self.row = (self.row + p0.max(1)).min(self.rows - 1),
+            b'C' => self.col = (self.col + p0.max(1)).min(self.cols - 1),
+            b'D' => self.col = self.col.saturating_sub(p0.max(1)),
+            b'G' => self.col = p0.saturating_sub(1).min(self.cols - 1),
+            b'J' => match p0 {
+                2 | 3 => {
+                    for line in &mut self.cells {
+                        line.fill(' ');
+                    }
+                }
+                0 => {
+                    for c in self.col..self.cols {
+                        self.cells[self.row][c] = ' ';
+                    }
+                    for r in (self.row + 1)..self.rows {
+                        self.cells[r].fill(' ');
+                    }
+                }
+                _ => {}
+            },
+            b'K' => match p0 {
+                2 => self.cells[self.row].fill(' '),
+                0 => {
+                    for c in self.col..self.cols {
+                        self.cells[self.row][c] = ' ';
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn text(&self) -> String {
+        self.cells
+            .iter()
+            .map(|row| row.iter().collect::<String>().trim_end().to_owned())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 }
 
 impl PtySession {
@@ -270,6 +424,8 @@ impl PtySession {
         let writer_clone = Arc::clone(&writer);
         let output = Arc::new(Mutex::new(String::new()));
         let output_clone = Arc::clone(&output);
+        let grid = Arc::new(Mutex::new(ScreenGrid::new(24, 100)));
+        let grid_clone = Arc::clone(&grid);
         thread::spawn(move || {
             let mut buf = [0u8; 4096];
             let mut tail = Vec::new();
@@ -313,6 +469,7 @@ impl PtySession {
                         let clean = strip_ansi_escapes::strip(chunk);
                         let text = String::from_utf8_lossy(&clean);
                         output_clone.lock().unwrap().push_str(&text);
+                        grid_clone.lock().unwrap().feed(chunk);
                     }
                 }
             }
@@ -322,6 +479,7 @@ impl PtySession {
             child,
             writer,
             output,
+            grid,
         }
     }
 
@@ -333,6 +491,10 @@ impl PtySession {
 
     pub fn screen(&self) -> String {
         self.output.lock().unwrap().clone()
+    }
+
+    pub fn viewport(&self) -> String {
+        self.grid.lock().unwrap().text()
     }
 
     pub fn exit(&mut self) {
