@@ -68,6 +68,10 @@ impl ToolContext {
 pub trait Tool: Send + Sync {
     fn definition(&self) -> ToolDefinition;
 
+    fn supports_parallel(&self, _arguments: &Value) -> bool {
+        false
+    }
+
     fn requires_image_input(&self) -> bool {
         false
     }
