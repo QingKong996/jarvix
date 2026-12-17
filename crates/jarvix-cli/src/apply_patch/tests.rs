@@ -292,6 +292,62 @@ fn apply_patch_handles_interleaved_eof_pure_addition_and_unicode_punctuation() {
 }
 
 #[test]
+fn verification_failure_leaves_earlier_files_untouched() {
+    let dir = tempdir().unwrap();
+    let keep = dir.path().join("keep.txt");
+    fs::write(&keep, "user work\n").unwrap();
+    fs::write(dir.path().join("edit.txt"), "current\n").unwrap();
+
+    for (operation, expected) in [
+        (
+            "*** Update File: edit.txt\n@@\n-old\n+new",
+            "Failed to find expected lines",
+        ),
+        ("*** Delete File: missing.txt", "missing.txt"),
+        (
+            "*** Add File: ./keep.txt\n+new",
+            "multiple operations target",
+        ),
+    ] {
+        let patch = format!(
+            "*** Begin Patch\n*** Delete File: keep.txt\n*** Add File: created.txt\n+hi\n{operation}\n*** End Patch"
+        );
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        apply_patch(&patch, dir.path(), &mut stdout, &mut stderr).unwrap_err();
+        assert!(stdout.is_empty());
+        assert!(String::from_utf8_lossy(&stderr).contains(expected));
+        assert_eq!(fs::read_to_string(&keep).unwrap(), "user work\n");
+        assert!(!dir.path().join("created.txt").exists());
+    }
+}
+
+#[test]
+fn add_and_move_can_overwrite_existing_files() {
+    let dir = tempdir().unwrap();
+    for name in ["added.txt", "source.txt", "destination.txt"] {
+        fs::write(dir.path().join(name), "old\n").unwrap();
+    }
+    let patch = concat!(
+        "*** Begin Patch\n",
+        "*** Add File: added.txt\n+added\n",
+        "*** Update File: source.txt\n*** Move to: destination.txt\n",
+        "@@\n-old\n+moved\n",
+        "*** End Patch",
+    );
+    apply_patch(patch, dir.path(), &mut Vec::new(), &mut Vec::new()).unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.path().join("added.txt")).unwrap(),
+        "added\n"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("destination.txt")).unwrap(),
+        "moved\n"
+    );
+    assert!(!dir.path().join("source.txt").exists());
+}
+
+#[test]
 fn apply_patch_rejects_empty_patch_missing_context_and_deleting_directories() {
     let dir = tempdir().unwrap();
     fs::create_dir(dir.path().join("subdir")).unwrap();
