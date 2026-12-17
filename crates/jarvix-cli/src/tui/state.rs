@@ -9,9 +9,10 @@ mod provider_models;
 mod provider_picker;
 mod rewind;
 mod sessions;
+mod subagents;
 mod turns;
 
-use std::{path::PathBuf, time::Duration};
+use std::{collections::VecDeque, path::PathBuf, time::Duration};
 
 use jarvix_core::{
     CompactionConfig, CompactionOutcome, Core, Message, ModelOptions, ReasoningEffort, TurnEvent,
@@ -35,7 +36,7 @@ use self::{
     turns::{TurnInput, TurnState, Turns, format_compaction_notice},
 };
 pub(super) use self::{
-    items::{Exchange, ExchangeItem, ToolCard, ToolCardKind, ToolCardStatus},
+    items::{Exchange, ExchangeItem, ExchangeSection, ToolCard, ToolCardKind, ToolCardStatus},
     model_form::ModelFormState,
     model_popup::{ModelPopup, ModelPopupStep},
     overlays::{CompletionMenu, SkillsPicker},
@@ -45,6 +46,7 @@ pub(super) use self::{
     sessions::{
         ArchiveActionButton, ArchivePicker, DeleteConfirm, SessionActionButton, SessionPicker,
     },
+    subagents::{QueuedCommand, SubagentsPanel, agent_label},
 };
 use super::{composer, motion::Motion, transcript::TranscriptViewport};
 use crate::{
@@ -87,6 +89,9 @@ pub(crate) struct ViewState {
     pub(super) context_tokens: u64,
     pub(super) context_window: Option<u64>,
     pub(super) context_warn_at: Option<u64>,
+    pub(super) running_subagents: usize,
+    pub(super) subagents: SubagentsPanel,
+    pub(super) queued_commands: VecDeque<QueuedCommand>,
     pub(super) transcript: TranscriptViewport,
     pub(super) motion: Motion,
 }
@@ -123,6 +128,9 @@ impl Chat {
                 context_tokens: 0,
                 context_window: None,
                 context_warn_at: None,
+                running_subagents: 0,
+                subagents: SubagentsPanel::default(),
+                queued_commands: VecDeque::new(),
                 transcript: TranscriptViewport::default(),
                 motion: Motion::default(),
             },
@@ -340,6 +348,7 @@ impl Chat {
         self.model = model;
         self.turns = Turns.state_machine();
         self.view.retrying = None;
+        self.view.queued_commands.clear();
         self.view.clear_overlays();
         self.view.clear_attachments();
         self.view.exchanges = exchanges_from_history(history);
@@ -398,15 +407,20 @@ impl Chat {
 
     pub(crate) fn handle_key(&mut self, key: KeyEvent, core: &Core) -> KeyAction {
         let running = self.is_running();
-        let busy = self.is_busy();
+        let compacting = self.compacting;
         let view = &mut self.view;
         let shortcut = (key.code, key.modifiers);
+        if view.sidebar_key(shortcut, compacting) {
+            view.clear_status();
+            return KeyAction::Continue;
+        }
         match shortcut {
             (KeyCode::Char('c' | 'C'), Modifiers::CONTROL) if view.transcript.has_selection() => {
                 if key.kind == KeyEventKind::Press
-                    && let Some(text) = view
-                        .transcript
-                        .selected_text(&view.exchanges, view.submit_error.as_deref())
+                    && let Some(text) = view.transcript.selected_text(
+                        view.subagents.visible(&view.exchanges),
+                        view.submit_error.as_deref(),
+                    )
                 {
                     return KeyAction::Copy(text);
                 }
@@ -420,7 +434,11 @@ impl Chat {
         }
         let action = match shortcut {
             (KeyCode::Char('c' | 'C'), Modifiers::CONTROL) => Some(Status::Quit),
-            (KeyCode::Escape, Modifiers::NONE) if running => Some(Status::Stop),
+            (KeyCode::Escape, Modifiers::NONE)
+                if !view.has_overlay() && (running || view.running_subagents > 0) =>
+            {
+                Some(Status::Stop)
+            }
             _ => None,
         };
         if let Some(action) = action {
@@ -428,9 +446,12 @@ impl Chat {
                 return KeyAction::Continue;
             }
             if action == Status::Stop {
-                self.turns
-                    .handle_with_context(&TurnInput::Cancel(core), view);
-                return KeyAction::Continue;
+                view.queued_commands.clear();
+                if running {
+                    self.turns
+                        .handle_with_context(&TurnInput::Cancel(core), view);
+                }
+                return KeyAction::InterruptSubagents;
             }
             return KeyAction::Quit;
         }
@@ -478,7 +499,7 @@ impl Chat {
             }
             return action;
         }
-        if let Some(completion) = view.completion(busy) {
+        if let Some(completion) = view.completion(compacting) {
             match shortcut {
                 (KeyCode::Down, Modifiers::NONE) => {
                     view.slash_selected = (completion.selected + 1) % completion.items.len();
@@ -515,7 +536,7 @@ impl Chat {
                             view.clear_input();
                             view.submit_error = None;
                             if let Some(action) = resolve_slash_command(&name) {
-                                return action;
+                                return self.dispatch_slash_action(name, action);
                             }
                         }
                         CompletionKind::Skill {
@@ -529,6 +550,9 @@ impl Chat {
             }
         }
         match shortcut {
+            (KeyCode::Char('b' | 'B'), Modifiers::CONTROL) => {
+                view.subagents.toggle();
+            }
             (KeyCode::Enter, Modifiers::NONE) | (KeyCode::Char('s' | 'S'), Modifiers::CONTROL) => {
                 if let Some(action) = self.submit_or_steer(core) {
                     return action;
@@ -577,7 +601,8 @@ impl Chat {
                 view.transcript.scroll_page(ScrollDirection::Forward);
             }
             (KeyCode::Char('o' | 'O'), Modifiers::CONTROL) => {
-                view.transcript.toggle_all_collapsed(&view.exchanges);
+                view.transcript
+                    .toggle_all_collapsed(view.subagents.visible(&view.exchanges));
             }
             _ => {
                 view.transcript.clear_selection();
@@ -701,9 +726,23 @@ impl ViewState {
         }
         let position = Position::new(mouse.column, mouse.row);
         match mouse.kind {
-            MouseEventKind::ScrollUp => self.transcript.scroll_at(position, -MOUSE_SCROLL_LINES),
-            MouseEventKind::ScrollDown => self.transcript.scroll_at(position, MOUSE_SCROLL_LINES),
-            MouseEventKind::Down(MouseButton::Left) => self.transcript.mouse_down(position),
+            MouseEventKind::ScrollUp => {
+                if self.subagents.scroll_at(position, -MOUSE_SCROLL_LINES) {
+                    true
+                } else {
+                    self.transcript.scroll_at(position, -MOUSE_SCROLL_LINES)
+                }
+            }
+            MouseEventKind::ScrollDown => {
+                if self.subagents.scroll_at(position, MOUSE_SCROLL_LINES) {
+                    true
+                } else {
+                    self.transcript.scroll_at(position, MOUSE_SCROLL_LINES)
+                }
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.sidebar_click(position) || self.transcript.mouse_down(position)
+            }
             MouseEventKind::Drag(MouseButton::Left) => {
                 self.transcript.move_selection(position, true)
             }

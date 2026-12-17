@@ -48,7 +48,7 @@ pub(super) fn resolve_session_path(
         let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
             continue;
         };
-        if stem.starts_with(query) {
+        if !stem.contains("--sa-") && stem.starts_with(query) {
             matches.push(path);
         }
     }

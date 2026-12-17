@@ -1,4 +1,4 @@
-use std::{fmt, time::Duration};
+use std::{fmt, sync::Arc, time::Duration};
 
 use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,31 @@ pub trait ModelAdapter: Send + Sync {
             .iter()
             .map(|message| self.estimate_message_tokens(model, options, message))
             .sum::<u64>()
+    }
+}
+
+impl<T: ModelAdapter + ?Sized> ModelAdapter for Arc<T> {
+    fn stream(&self, request: ModelRequest) -> ModelStream<'_> {
+        (**self).stream(request)
+    }
+
+    fn estimate_message_tokens(
+        &self,
+        model: &str,
+        options: &ModelOptions,
+        message: &Message,
+    ) -> u64 {
+        (**self).estimate_message_tokens(model, options, message)
+    }
+
+    fn estimate_tokens(
+        &self,
+        model: &str,
+        options: &ModelOptions,
+        system: Option<&str>,
+        messages: &[Message],
+    ) -> u64 {
+        (**self).estimate_tokens(model, options, system, messages)
     }
 }
 

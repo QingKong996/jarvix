@@ -8,9 +8,12 @@ use termina::event::{KeyCode, Modifiers};
 use super::{
     Exchange, ExchangeItem, KeyAction, ToolCard, ToolCardStatus, attachments::image_placeholder,
 };
-use crate::skills::{SkillEntry, is_dollar_blocker, is_skill_name_char};
+use crate::{
+    skills::{SkillEntry, is_dollar_blocker, is_skill_name_char},
+    subagent::wakeup_parts,
+};
 
-const BUILTIN_SLASH_COMMANDS: [(&str, &str); 9] = [
+const BUILTIN_SLASH_COMMANDS: [(&str, &str); 10] = [
     ("/archive", "Manage archived sessions"),
     ("/clear", "Start a new session"),
     ("/compact", "Compact conversation history"),
@@ -20,6 +23,7 @@ const BUILTIN_SLASH_COMMANDS: [(&str, &str); 9] = [
     ("/rewind", "Rewind conversation or files to a checkpoint"),
     ("/sessions", "Manage workspace sessions"),
     ("/skills", "Enable or disable skills"),
+    ("/subagents", "Toggle subagents sidebar"),
 ];
 
 pub(crate) struct SkillsPicker {
@@ -200,6 +204,9 @@ pub(super) fn resolve_slash_command(prompt: &str) -> Option<KeyAction> {
     if trimmed == "/skills" {
         return Some(KeyAction::OpenSkills);
     }
+    if trimmed == "/subagents" {
+        return Some(KeyAction::ToggleSubagentsSidebar);
+    }
     None
 }
 
@@ -208,6 +215,20 @@ pub(super) fn should_record_slash_action(action: &KeyAction) -> bool {
         action,
         KeyAction::Compact(Some(_)) | KeyAction::ResumeSession(_)
     )
+}
+
+pub(super) fn wakeup_items(text: &str) -> Option<Vec<ExchangeItem>> {
+    let mut items = Vec::new();
+    for (notice, body) in wakeup_parts(text)? {
+        items.push(ExchangeItem::Notice(notice));
+        if let Some(text) = body {
+            items.push(ExchangeItem::UserPrompt {
+                text: text.into(),
+                image_count: 0,
+            });
+        }
+    }
+    Some(items)
 }
 
 pub(super) fn exchanges_from_history(history: &[Message]) -> Vec<Exchange> {
@@ -238,12 +259,22 @@ pub(super) fn exchanges_from_history(history: &[Message]) -> Vec<Exchange> {
                 } else {
                     user.text_body()
                 };
-                exchanges.push(Exchange {
-                    prompt,
-                    image_count,
-                    exit: Some(TurnExitReason::Completed),
-                    ..Exchange::default()
-                });
+                if image_count == 0
+                    && let Some(items) = wakeup_items(&prompt)
+                {
+                    exchanges.push(Exchange {
+                        items,
+                        exit: Some(TurnExitReason::Completed),
+                        ..Exchange::default()
+                    });
+                } else {
+                    exchanges.push(Exchange {
+                        prompt,
+                        image_count,
+                        exit: Some(TurnExitReason::Completed),
+                        ..Exchange::default()
+                    });
+                }
             }
             Message::Assistant(assistant) => {
                 let Some(last_idx) = exchanges.len().checked_sub(1) else {

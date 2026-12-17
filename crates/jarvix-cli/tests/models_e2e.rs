@@ -258,15 +258,15 @@ fn cli_e2e_tui_models_fetches_gzipped_models_dev_and_syncs_openai_provider_via_s
     let cache_file = home.path().join("cache").join("models-dev.json");
     assert!(
         wait_until(Duration::from_secs(10), || {
-            let text = pty.screen();
+            let text = pty.viewport();
             cache_file.is_file()
                 && text.contains("Configured")
                 && text.contains("Available")
                 && text.contains("openrouter")
                 && text.contains("+ Custom provider")
         }),
-        "expected /provider to fetch gzipped models.dev over SOCKS5 and show Configured/Available sections; screen={:?}",
-        pty.screen()
+        "expected /provider to fetch gzipped models.dev over SOCKS5 and show Configured/Available sections; viewport={:?}",
+        pty.viewport()
     );
 
     pty.send(b"\x1b[B\r");

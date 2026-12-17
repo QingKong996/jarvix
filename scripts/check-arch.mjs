@@ -35,8 +35,8 @@ const cratePolicy = {
 };
 
 const cliDomainPolicy = {
-    main: new Set(['tui', 'shell', 'apply_patch', 'view_image', 'agents', 'skills', 'config', 'models', 'checkpoint', 'session_store']),
-    tui: new Set(['shell', 'apply_patch', 'view_image', 'agents', 'skills', 'config', 'models', 'checkpoint', 'session_store']),
+    main: new Set(['tui', 'shell', 'apply_patch', 'view_image', 'agents', 'skills', 'config', 'models', 'checkpoint', 'session_store', 'subagent']),
+    tui: new Set(['shell', 'apply_patch', 'view_image', 'agents', 'skills', 'config', 'models', 'checkpoint', 'session_store', 'subagent']),
     shell: new Set(),
     apply_patch: new Set(),
     view_image: new Set(),
@@ -46,6 +46,7 @@ const cliDomainPolicy = {
     models: new Set(['config']),
     checkpoint: new Set(),
     session_store: new Set(),
+    subagent: new Set(['apply_patch', 'shell', 'view_image', 'session_store']),
 };
 
 const pureCrates = new Set(['jarvix-core', 'jarvix-session']);

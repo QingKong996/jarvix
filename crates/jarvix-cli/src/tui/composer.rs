@@ -57,6 +57,7 @@ pub(super) fn render(
     busy: bool,
     model: &str,
     effort: Option<ReasoningEffort>,
+    recipient: Option<&str>,
 ) {
     if area.is_empty() {
         return;
@@ -68,6 +69,9 @@ pub(super) fn render(
             .border_type(BorderType::Rounded)
             .padding(Padding::horizontal(1))
             .border_style(theme::composer_border(busy));
+        if let Some(id) = recipient {
+            block = block.title_top(Line::styled(format!(" {id} "), theme::user_line()));
+        }
         let border_budget = usize::from(area.width.saturating_sub(4));
         if let Some(badge) = model_badge(model, effort, busy, border_budget) {
             block = block.title_bottom(badge.right_aligned());

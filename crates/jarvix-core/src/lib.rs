@@ -72,6 +72,18 @@ pub enum SteerTurnError {
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
+pub enum DeliverWakeupError {
+    #[error("prompt must contain text or images")]
+    EmptyPrompt,
+    #[error("current model does not support image inputs")]
+    ImagesUnsupported,
+    #[error("no turn is currently running")]
+    NotRunning,
+    #[error("active turn is finishing")]
+    TurnClosing,
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
 pub enum ReplaceHistoryError {
     #[error("a turn is already running")]
     Busy,
@@ -95,6 +107,7 @@ pub(crate) struct CoreState {
     last_usage_history_len: usize,
     pending_systems: Vec<SystemMessage>,
     pending_steers: Vec<UserMessage>,
+    pending_wakeups: Vec<UserMessage>,
     active_turn: Option<Arc<Turn>>,
     accepting_steers: bool,
     active_turn_supports_images: bool,
@@ -107,14 +120,20 @@ impl CoreState {
         std::mem::take(&mut self.pending_systems)
     }
 
-    pub(crate) fn drain_pending_steers(&mut self, close_if_empty: bool) -> Vec<UserMessage> {
-        if self.pending_steers.is_empty() {
+    pub(crate) fn drain_pending_steers_and_wakeups(
+        &mut self,
+        close_if_empty: bool,
+    ) -> (Vec<UserMessage>, Vec<UserMessage>) {
+        if self.pending_steers.is_empty() && self.pending_wakeups.is_empty() {
             if close_if_empty {
                 self.accepting_steers = false;
             }
-            Vec::new()
+            (Vec::new(), Vec::new())
         } else {
-            std::mem::take(&mut self.pending_steers)
+            (
+                std::mem::take(&mut self.pending_steers),
+                std::mem::take(&mut self.pending_wakeups),
+            )
         }
     }
 
@@ -147,6 +166,7 @@ impl Default for CoreState {
             last_usage_history_len: 0,
             pending_systems: Vec::new(),
             pending_steers: Vec::new(),
+            pending_wakeups: Vec::new(),
             active_turn: None,
             accepting_steers: false,
             active_turn_supports_images: false,
@@ -186,6 +206,7 @@ impl Drop for ActiveTurnGuard {
                 state.active_turn = None;
                 state.accepting_steers = false;
                 state.pending_steers.clear();
+                state.pending_wakeups.clear();
             }
             turn.finish(TurnExitReason::Failed("turn aborted unexpectedly".into()));
         }
@@ -498,6 +519,7 @@ impl Core {
         state.accepting_steers = true;
         state.active_turn_supports_images = turn_supports_images;
         state.pending_steers.clear();
+        state.pending_wakeups.clear();
         turn.start();
         drop(state);
 
@@ -535,6 +557,7 @@ impl Core {
                 let mut state = state.lock().expect("core state lock poisoned");
                 state.accepting_steers = false;
                 state.pending_steers.clear();
+                state.pending_wakeups.clear();
                 trailing.extend(
                     std::mem::take(&mut state.pending_systems)
                         .into_iter()
@@ -586,9 +609,40 @@ impl Core {
         Ok(())
     }
 
+    pub fn deliver_wakeup(&self, message: UserMessage) -> Result<(), DeliverWakeupError> {
+        let has_text = message.content.iter().any(|part| {
+            matches!(part, UserContent::Text(TextContent { text }) if !text.trim().is_empty())
+        });
+        let has_images = message.has_images();
+        if !has_text && !has_images {
+            return Err(DeliverWakeupError::EmptyPrompt);
+        }
+        let mut state = self.state.lock().expect("core state lock poisoned");
+        if state.active_turn.is_none() {
+            return Err(DeliverWakeupError::NotRunning);
+        }
+        if !state.accepting_steers {
+            return Err(DeliverWakeupError::TurnClosing);
+        }
+        if has_images && !state.active_turn_supports_images {
+            return Err(DeliverWakeupError::ImagesUnsupported);
+        }
+        state.pending_wakeups.push(message);
+        Ok(())
+    }
+
     pub fn cancel_turn(&self, id: TurnId) -> bool {
         let state = self.state.lock().expect("core state lock poisoned");
         let Some(turn) = state.active_turn.as_ref().filter(|turn| turn.id == id) else {
+            return false;
+        };
+        turn.cancel();
+        true
+    }
+
+    pub fn cancel_active_turn(&self) -> bool {
+        let state = self.state.lock().expect("core state lock poisoned");
+        let Some(turn) = state.active_turn.as_ref() else {
             return false;
         };
         turn.cancel();

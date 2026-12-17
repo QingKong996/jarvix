@@ -105,6 +105,19 @@ impl AgentsTracker {
         &self.dirs
     }
 
+    pub(crate) fn current_instructions(&self) -> Option<String> {
+        if self.tracked.is_empty() {
+            return None;
+        }
+        Some(
+            self.tracked
+                .iter()
+                .map(|item| format_loaded(&item.path, &item.content))
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+        )
+    }
+
     pub(crate) fn snapshot_messages(&mut self) -> Vec<SystemMessage> {
         let mut candidates = self.base_candidates();
         let mut seen: HashSet<String> = candidates.iter().map(|path| path_key(path)).collect();

@@ -4,13 +4,25 @@ use jarvix_core::TurnExitReason;
 use serde_json::Value;
 
 use crate::{
-    apply_patch::{APPLY_PATCH_TOOL, preview_patch_diff},
+    apply_patch::{APPLY_PATCH_TOOL, preview_patch_diff, preview_text_patch_diff},
     shell::{EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL},
+    subagent::{
+        KILL_SUBAGENT_TOOL, LIST_SUBAGENTS_TOOL, SEND_MESSAGE_TOOL, SPAWN_SUBAGENT_TOOL,
+        WAIT_SUBAGENT_TOOL, WHITEBOARD_APPEND_TOOL, WHITEBOARD_PATCH_TOOL, WHITEBOARD_READ_TOOL,
+        wait_label,
+    },
     view_image::VIEW_IMAGE_TOOL,
 };
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ExchangeSection {
+    Header { id: String, label: String },
+    Member,
+}
+
 #[derive(Default)]
 pub(crate) struct Exchange {
+    pub(crate) section: Option<ExchangeSection>,
     pub(crate) prompt: String,
     pub(crate) image_count: usize,
     pub(crate) items: Vec<ExchangeItem>,
@@ -53,6 +65,31 @@ pub(crate) enum ToolCardKind {
     },
     ViewImage {
         path: String,
+    },
+    SpawnSubagent {
+        name: Option<String>,
+        task: String,
+    },
+    SendMessage {
+        to: String,
+        content: String,
+    },
+    KillSubagent {
+        id: String,
+    },
+    WaitSubagent {
+        targets: String,
+    },
+    ListSubagents,
+    WhiteboardRead {
+        start_line: Option<u64>,
+        end_line: Option<u64>,
+    },
+    WhiteboardAppend {
+        content: String,
+    },
+    WhiteboardPatch {
+        diff: String,
     },
     Other {
         name: String,
@@ -110,6 +147,62 @@ impl ToolCard {
                     .unwrap_or_default()
                     .to_owned(),
             },
+            SPAWN_SUBAGENT_TOOL => ToolCardKind::SpawnSubagent {
+                name: arguments
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(ToOwned::to_owned),
+                task: arguments
+                    .get("task")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            },
+            SEND_MESSAGE_TOOL => ToolCardKind::SendMessage {
+                to: arguments
+                    .get("to")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                content: arguments
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            },
+            KILL_SUBAGENT_TOOL => ToolCardKind::KillSubagent {
+                id: arguments
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            },
+            WAIT_SUBAGENT_TOOL => ToolCardKind::WaitSubagent {
+                targets: wait_label(arguments),
+            },
+            LIST_SUBAGENTS_TOOL => ToolCardKind::ListSubagents,
+            WHITEBOARD_READ_TOOL => ToolCardKind::WhiteboardRead {
+                start_line: arguments.get("start_line").and_then(Value::as_u64),
+                end_line: arguments.get("end_line").and_then(Value::as_u64),
+            },
+            WHITEBOARD_APPEND_TOOL => ToolCardKind::WhiteboardAppend {
+                content: arguments
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            },
+            WHITEBOARD_PATCH_TOOL => {
+                let patch = arguments
+                    .get("patch")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                ToolCardKind::WhiteboardPatch {
+                    diff: preview_text_patch_diff(patch),
+                }
+            }
             _ => ToolCardKind::Other {
                 name: name.to_owned(),
                 arguments: arguments.to_string(),
@@ -133,7 +226,9 @@ impl ToolCard {
 
     pub(crate) fn body_text(&self) -> (&str, bool) {
         match &self.kind {
-            ToolCardKind::ApplyPatch { diff } if !self.is_error() && !diff.is_empty() => {
+            ToolCardKind::ApplyPatch { diff } | ToolCardKind::WhiteboardPatch { diff }
+                if !self.is_error() && !diff.is_empty() =>
+            {
                 (diff, true)
             }
             _ => (&self.output, false),

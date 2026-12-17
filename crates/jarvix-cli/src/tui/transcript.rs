@@ -42,6 +42,7 @@ pub(super) struct TranscriptViewport {
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum BlockSlot {
+    Section,
     Prompt,
     Group(usize),
     Item(usize),
@@ -154,7 +155,7 @@ impl TranscriptViewport {
         let moved = self.move_selection(position, false);
         if !self.has_selection()
             && let Some(target) = pressed
-            && self.toggle_at(position) == Some(target)
+            && self.toggle_at(position).as_ref() == Some(&target)
         {
             self.toggle(target);
             return true;
@@ -162,7 +163,10 @@ impl TranscriptViewport {
         moved
     }
 
-    pub(super) fn toggle_all_collapsed(&mut self, exchanges: &[Exchange]) {
+    pub(super) fn toggle_all_collapsed<'a>(
+        &mut self,
+        exchanges: impl IntoIterator<Item = &'a Exchange>,
+    ) {
         self.collapse.toggle_all(exchanges);
         self.clear_selection();
     }
@@ -172,7 +176,7 @@ impl TranscriptViewport {
             return None;
         }
         let row = usize::from(position.y - self.body.y);
-        self.visible.get(row)?.toggle
+        self.visible.get(row)?.toggle.clone()
     }
 
     fn toggle(&mut self, target: ToggleTarget) {
@@ -228,10 +232,10 @@ impl TranscriptViewport {
             .is_some_and(|selection| !selection.range.is_empty())
     }
 
-    pub(super) fn selected_text(
+    pub(super) fn selected_text<'a>(
         &self,
-        exchanges: &[Exchange],
-        submit_error: Option<&str>,
+        exchanges: impl IntoIterator<Item = &'a Exchange>,
+        submit_error: Option<&'a str>,
     ) -> Option<String> {
         let range = &self.selection.as_ref()?.range;
         if range.is_empty() {
@@ -269,12 +273,12 @@ impl TranscriptViewport {
         (!selected.is_empty()).then_some(selected)
     }
 
-    pub(super) fn render(
+    pub(super) fn render<'a>(
         &mut self,
         frame: &mut Frame,
         area: Rect,
-        exchanges: &[Exchange],
-        submit_error: Option<&str>,
+        exchanges: impl IntoIterator<Item = &'a Exchange>,
+        submit_error: Option<&'a str>,
     ) {
         self.area = area;
         if area.is_empty() {
@@ -312,7 +316,7 @@ impl TranscriptViewport {
             .take(page)
             .map(|(row_idx, row)| {
                 let mut visible_row = row.hit_targets(body.width);
-                visible_row.toggle = toggle_map.get(&row_idx).copied();
+                visible_row.toggle = toggle_map.get(&row_idx).cloned();
                 self.visible.push(visible_row);
                 row.line
             })
@@ -509,7 +513,7 @@ impl BlockContent<'_> {
 struct TranscriptBlock<'a> {
     id: BlockId,
     content: BlockContent<'a>,
-    nested: bool,
+    indent: u8,
 }
 
 impl<'a> TranscriptBlock<'a> {
@@ -533,16 +537,17 @@ impl<'a> TranscriptBlock<'a> {
         width: usize,
         cache: &mut MarkdownCache,
     ) {
-        let indent = if self.nested && width > GROUP_INDENT {
-            GROUP_INDENT
-        } else {
-            0
-        };
+        let indent = (0..=usize::from(self.indent))
+            .rev()
+            .map(|level| level * GROUP_INDENT)
+            .find(|&spaces| spaces == 0 || width > spaces)
+            .unwrap_or(0);
         let start_row = rows.len();
         self.push_unindented_rows(rows, toggles, width - indent, cache);
         if indent > 0 {
+            let pad = " ".repeat(indent);
             for row in &mut rows[start_row..] {
-                row.line.spans.insert(0, Span::raw("  "));
+                row.line.spans.insert(0, Span::raw(pad.clone()));
                 if let Some(range) = &mut row.selectable_spans {
                     *range = range.start + 1..range.end + 1;
                 }
@@ -715,7 +720,7 @@ fn prompt_segment_line<'a>(
 
 fn transcript_lines<'a>(
     collapse: &CollapseState,
-    exchanges: &'a [Exchange],
+    exchanges: impl IntoIterator<Item = &'a Exchange>,
     submit_error: Option<&'a str>,
     width: usize,
     cache: &mut MarkdownCache,

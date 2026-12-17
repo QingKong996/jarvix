@@ -84,6 +84,7 @@ fn sample_meta(id: &str) -> SessionMeta {
         cwd: "/ws".into(),
         model: "test-model".into(),
         created_at: "2026-01-01T00:00:00Z".into(),
+        subagent: None,
     }
 }
 

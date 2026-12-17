@@ -22,9 +22,17 @@ pub(crate) fn derive_new_contents_from_chunks(
     })?;
 
     let path_text = path.display().to_string();
-    let mut source_file = SourceFile::parse(&original_contents);
+    apply_chunks_to_str(&original_contents, &path_text, chunks)
+}
+
+pub(crate) fn apply_chunks_to_str(
+    original_contents: &str,
+    label: &str,
+    chunks: &[UpdateFileChunk],
+) -> Result<String, ApplyPatchError> {
+    let mut source_file = SourceFile::parse(original_contents);
     let original_lines = source_file.line_texts();
-    let replacements = compute_replacements(&original_lines, &path_text, chunks)?;
+    let replacements = compute_replacements(&original_lines, label, chunks)?;
     source_file.apply_replacements(&replacements);
     Ok(source_file.into_contents())
 }

@@ -21,8 +21,11 @@ use std::{
 use thiserror::Error;
 
 use self::{
-    file_update::derive_new_contents_from_chunks,
-    parser::{Hunk, ParseError, UpdateFileChunk, parse_patch},
+    file_update::{apply_chunks_to_str, derive_new_contents_from_chunks},
+    parser::{
+        ADD_FILE_MARKER, BEGIN_PATCH_MARKER, DELETE_FILE_MARKER, END_PATCH_MARKER, EOF_MARKER,
+        Hunk, MOVE_TO_MARKER, ParseError, UPDATE_FILE_MARKER, UpdateFileChunk, parse_patch,
+    },
 };
 
 pub(crate) use self::tool::{
@@ -73,6 +76,106 @@ pub(crate) struct AffectedPaths {
 impl AffectedPaths {
     pub(crate) fn len(&self) -> usize {
         self.added.len() + self.modified.len() + self.deleted.len()
+    }
+}
+
+pub(crate) fn apply_patch_to_text(
+    original: &str,
+    label: &str,
+    patch: &str,
+) -> Result<String, ApplyPatchError> {
+    let normalized = normalize_text_patch(label, patch)?;
+    let parsed = parse_patch(&normalized)?;
+    let [hunk] = parsed.hunks.as_slice() else {
+        return Err(ApplyPatchError::ParseError(ParseError::InvalidPatchError(
+            format!("{label} patch must contain exactly one update section"),
+        )));
+    };
+    match hunk {
+        Hunk::UpdateFile {
+            move_path: None,
+            chunks,
+            ..
+        } => apply_chunks_to_str(original, label, chunks),
+        _ => Err(ApplyPatchError::ParseError(ParseError::InvalidPatchError(
+            format!("{label} patch only supports in-place updates"),
+        ))),
+    }
+}
+
+pub(crate) fn preview_text_patch_diff(patch: &str) -> String {
+    let normalized = match normalize_text_patch("whiteboard", patch) {
+        Ok(text) => text,
+        Err(_) => return String::new(),
+    };
+    if parse_patch(&normalized).is_err() {
+        return String::new();
+    }
+    let mut out = Vec::new();
+    let mut in_patch = false;
+    for line in normalized.lines() {
+        let trimmed = line.trim();
+        if !in_patch {
+            if trimmed == BEGIN_PATCH_MARKER {
+                in_patch = true;
+            }
+            continue;
+        }
+        if trimmed == END_PATCH_MARKER {
+            break;
+        }
+        if trimmed == EOF_MARKER
+            || trimmed.starts_with(UPDATE_FILE_MARKER)
+            || trimmed.starts_with(ADD_FILE_MARKER)
+            || trimmed.starts_with(DELETE_FILE_MARKER)
+            || trimmed.starts_with(MOVE_TO_MARKER)
+        {
+            continue;
+        }
+        out.push(line.to_owned());
+    }
+    out.join("\n")
+}
+
+fn normalize_text_patch(label: &str, patch: &str) -> Result<String, ApplyPatchError> {
+    let raw_lines: Vec<&str> = patch.lines().collect();
+    let start = raw_lines
+        .iter()
+        .position(|line| !line.trim().is_empty())
+        .ok_or(ApplyPatchError::EmptyPatch)?;
+    let end = raw_lines
+        .iter()
+        .rposition(|line| !line.trim().is_empty())
+        .map_or(start, |idx| idx + 1);
+    let lines = &raw_lines[start..end];
+    let inner = match lines {
+        [first, .., last]
+            if matches!(first.trim(), "<<EOF" | "<<'EOF'" | "<<\"EOF\"")
+                && last.trim().ends_with("EOF")
+                && lines.len() >= 3 =>
+        {
+            &lines[1..lines.len() - 1]
+        }
+        _ => lines,
+    };
+    let Some(first) = inner.first().map(|line| line.trim()) else {
+        return Err(ApplyPatchError::EmptyPatch);
+    };
+    if first == BEGIN_PATCH_MARKER {
+        return Ok(inner.join("\n"));
+    }
+    if first.starts_with(ADD_FILE_MARKER) || first.starts_with(DELETE_FILE_MARKER) {
+        return Err(ApplyPatchError::ParseError(ParseError::InvalidPatchError(
+            format!("{label} patch only supports in-place updates"),
+        )));
+    }
+    let body = inner.join("\n");
+    if first.starts_with(UPDATE_FILE_MARKER) {
+        Ok(format!("{BEGIN_PATCH_MARKER}\n{body}\n{END_PATCH_MARKER}"))
+    } else {
+        Ok(format!(
+            "{BEGIN_PATCH_MARKER}\n{UPDATE_FILE_MARKER}{label}\n{body}\n{END_PATCH_MARKER}"
+        ))
     }
 }
 
