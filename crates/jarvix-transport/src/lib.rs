@@ -2,9 +2,9 @@ use jarvix_runtime::Runtime;
 pub use jarvix_runtime::{
     AssistantContent, CompactError, CompactionConfig, CompactionKind, CompactionOutcome,
     Conversation, Event, ImageContent, Message, ModelOptions, ModelSettings, ProviderProtocol,
-    ReasoningEffort, RewindEntry, RewindMode, RewindResult, SessionStart, TURN_CANCELLED_NOTICE,
-    TextContent, TurnEvent, TurnEventKind, TurnExitReason, TurnId, UserContent, UserMessage,
-    is_compaction_summary,
+    ReasoningEffort, RewindEntry, RewindMode, RewindResult, SessionStart, SteerError,
+    TURN_CANCELLED_NOTICE, TextContent, TurnEvent, TurnEventKind, TurnExitReason, TurnId,
+    UserContent, UserMessage, is_compaction_summary,
 };
 use std::{error::Error, path::PathBuf, sync::Arc};
 use tokio::sync::{broadcast, oneshot};
@@ -92,7 +92,7 @@ impl Client {
     pub fn send_prompt(&self, prompt: String, images: Vec<ImageContent>) -> Result<TurnId, String> {
         self.runtime.send_prompt(prompt, images)
     }
-    pub fn steer(&self, id: TurnId, prompt: &str, message: UserMessage) -> Result<(), String> {
+    pub fn steer(&self, id: TurnId, prompt: &str, message: UserMessage) -> Result<(), SteerError> {
         self.runtime.steer(id, prompt, message)
     }
     pub fn interrupt(&self, id: TurnId) -> bool {

@@ -32,6 +32,23 @@ impl Conversation {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum SteerError {
+    #[error("Turn is no longer running")]
+    TurnEnded,
+    #[error("{0}")]
+    Rejected(String),
+}
+
+impl From<jarvix_core::SteerTurnError> for SteerError {
+    fn from(error: jarvix_core::SteerTurnError) -> Self {
+        match error {
+            jarvix_core::SteerTurnError::NotRunning => Self::TurnEnded,
+            other => Self::Rejected(other.to_string()),
+        }
+    }
+}
+
 pub struct Runtime {
     pub(crate) core: Arc<Core>,
     state: Mutex<Workspace>,
@@ -187,13 +204,15 @@ impl Runtime {
         }
     }
 
-    pub fn steer(&self, id: TurnId, prompt: &str, message: UserMessage) -> Result<(), String> {
+    pub fn steer(&self, id: TurnId, prompt: &str, message: UserMessage) -> Result<(), SteerError> {
         let mut state = self.state();
         if state.active != Some(id) {
-            return Err("Turn is no longer running".into());
+            return Err(SteerError::TurnEnded);
         }
-        state.prepare_steer(&self.core, prompt)?;
-        self.core.steer_turn(id, message).map_err(|e| e.to_string())
+        state
+            .prepare_steer(&self.core, prompt)
+            .map_err(SteerError::Rejected)?;
+        self.core.steer_turn(id, message).map_err(SteerError::from)
     }
 
     pub fn interrupt(&self, id: TurnId) -> bool {

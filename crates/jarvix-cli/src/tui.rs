@@ -205,7 +205,7 @@ async fn event_loop(
                     Ok(ClientEvent::Idle(_)) => {},
                     Ok(ClientEvent::Turn(event)) => {
                         let kind = event.kind.clone();
-                        chat.handle_turn_event(event);
+                        chat.handle_client_turn(event, &controller.client);
 
                         if matches!(
                             kind,

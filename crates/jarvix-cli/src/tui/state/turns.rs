@@ -1,8 +1,8 @@
 use std::time::Instant;
 
 use jarvix_transport::{
-    CompactionKind, CompactionOutcome, TurnEvent, TurnEventKind, TurnExitReason, TurnId,
-    UserContent, UserMessage,
+    CompactionKind, CompactionOutcome, SteerError, TurnEvent, TurnEventKind, TurnExitReason,
+    TurnId, UserContent, UserMessage,
 };
 use statig::{
     Outcome::{self, Handled, Transition},
@@ -37,7 +37,7 @@ pub(crate) trait TurnClient {
         content: Vec<UserContent>,
         prefill: Option<String>,
     ) -> Result<TurnId, String>;
-    fn steer(&self, id: TurnId, prompt: &str, message: UserMessage) -> Result<(), String>;
+    fn steer(&self, id: TurnId, prompt: &str, message: UserMessage) -> Result<(), SteerError>;
     fn interrupt(&self, id: TurnId) -> bool;
 }
 impl TurnClient for jarvix_transport::Client {
@@ -49,7 +49,7 @@ impl TurnClient for jarvix_transport::Client {
     ) -> Result<TurnId, String> {
         self.send_message(prompt, content, prefill)
     }
-    fn steer(&self, id: TurnId, prompt: &str, message: UserMessage) -> Result<(), String> {
+    fn steer(&self, id: TurnId, prompt: &str, message: UserMessage) -> Result<(), SteerError> {
         self.steer(id, prompt, message)
     }
     fn interrupt(&self, id: TurnId) -> bool {
@@ -274,9 +274,13 @@ impl Turns {
                         context.clear_attachments();
                         context.transcript.follow_latest();
                     }
-                    Err(error) => {
+                    Err(SteerError::TurnEnded) => {
+                        // The runtime can finish before the TUI consumes the exit event.
+                        context.deferred_submit = Some((*id, context.build_submission()));
+                    }
+                    Err(SteerError::Rejected(error)) => {
                         context.transcript.clear_selection();
-                        context.submit_error = Some(error.to_string());
+                        context.submit_error = Some(error);
                     }
                 }
             }
@@ -319,6 +323,25 @@ fn is_submit_key(key: KeyEvent) -> bool {
 }
 
 impl Chat {
+    pub(crate) fn handle_client_turn(&mut self, event: TurnEvent, client: &dyn TurnClient) {
+        let retry = matches!(event.kind, TurnEventKind::Exited(_))
+            && self
+                .view
+                .deferred_submit
+                .as_ref()
+                .is_some_and(|(id, _)| *id == event.turn_id);
+        let completed = matches!(event.kind, TurnEventKind::Exited(TurnExitReason::Completed));
+        self.handle_turn_event(event);
+        if retry
+            && let Some((_, draft)) = self.view.deferred_submit.take()
+            && completed
+            && !self.is_busy()
+            && self.pending_message(KeyCode::Enter.into()).as_ref() == Some(&draft)
+        {
+            self.submit_or_steer(KeyCode::Enter.into(), client);
+        }
+    }
+
     pub(crate) fn show_wakeup(&mut self, id: TurnId, prompt: String) {
         self.turns
             .handle_with_context(&TurnInput::Wakeup { id, prompt }, &mut self.view);

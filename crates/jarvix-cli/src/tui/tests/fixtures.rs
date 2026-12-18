@@ -4,7 +4,7 @@ use crate::tui::{
 };
 use jarvix_core::{Core, TurnId, TurnRequest, UserContent, UserMessage};
 use jarvix_runtime::{Runtime, Workspace};
-use jarvix_transport::Client;
+use jarvix_transport::{Client, SteerError};
 use std::sync::Arc;
 use termina::event::KeyEvent;
 
@@ -35,8 +35,8 @@ impl TurnClient for TestTurns<'_> {
             })
             .map_err(|e| e.to_string())
     }
-    fn steer(&self, id: TurnId, _: &str, message: UserMessage) -> Result<(), String> {
-        self.core.steer_turn(id, message).map_err(|e| e.to_string())
+    fn steer(&self, id: TurnId, _: &str, message: UserMessage) -> Result<(), SteerError> {
+        self.core.steer_turn(id, message).map_err(SteerError::from)
     }
     fn interrupt(&self, id: TurnId) -> bool {
         self.core.cancel_turn(id)
@@ -71,8 +71,10 @@ impl Chat {
     }
 }
 
-#[tokio::test]
-async fn turn_cleanup_is_independent_of_subscribers() {
+fn test_client(
+    path: &std::path::Path,
+    adapter: impl jarvix_core::ModelAdapter + 'static,
+) -> (Client, Arc<jarvix_runtime::Session>) {
     use jarvix_runtime::{
         agents::{AgentsDirs, AgentsTracker},
         checkpoint::CheckpointManager,
@@ -81,10 +83,7 @@ async fn turn_cleanup_is_independent_of_subscribers() {
         session_store::SessionStore,
         skills::{SkillsDirs, SkillsTracker},
     };
-    use jarvix_transport::{Event, TurnExitReason};
-    use std::{sync::Mutex, time::Duration};
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path();
+    use std::sync::Mutex;
     let store = SessionStore::new(path.join("sessions"), path.join("archive"));
     let session = Arc::new(store.create(path, "mock::m1"));
     let workspace = Workspace::new(
@@ -99,8 +98,17 @@ async fn turn_cleanup_is_independent_of_subscribers() {
             path.join("checkpoints"),
         ))),
     );
-    let core = Core::new(super::PendingAdapter).with_session(session.clone());
+    let core = Core::new(adapter).with_session(session.clone());
     let client = Client::connect(Runtime::new(Arc::new(core), workspace));
+    (client, session)
+}
+
+#[tokio::test]
+async fn turn_cleanup_is_independent_of_subscribers() {
+    use jarvix_transport::{Event, TurnExitReason};
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let (client, session) = test_client(dir.path(), super::PendingAdapter);
     let first = client.send_prompt("first".into(), vec![]).unwrap();
     assert!(client.new_session().is_err());
     assert!(client.interrupt(first));
@@ -128,4 +136,56 @@ async fn turn_cleanup_is_independent_of_subscribers() {
         );
     }
     assert_eq!(session.take_active_turn_seq(), None);
+}
+
+#[tokio::test]
+async fn submitting_before_the_completed_event_arrives_starts_exactly_one_followup() {
+    use jarvix_core::{
+        AssistantContent, AssistantMessage, ModelAdapter, ModelEvent, ModelRequest, ModelStream,
+        TextContent,
+    };
+    use jarvix_transport::{Event, TurnEventKind, TurnExitReason};
+    use termina::event::KeyCode;
+
+    struct ImmediateReply;
+    impl ModelAdapter for ImmediateReply {
+        fn stream(&self, _: ModelRequest) -> ModelStream<'_> {
+            Box::pin(futures_util::stream::iter([Ok(ModelEvent::Completed(
+                AssistantMessage {
+                    content: vec![AssistantContent::Text(TextContent {
+                        text: "done".into(),
+                    })],
+                },
+            ))]))
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let (client, _) = test_client(dir.path(), ImmediateReply);
+    let mut events = client.subscribe();
+    let mut chat = Chat::new("mock::m1".into());
+    chat.view.paste("first");
+    chat.on_key(KeyCode::Enter.into(), &client);
+    let exit = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Event::Turn(event) = events.recv().await.unwrap() {
+                if matches!(event.kind, TurnEventKind::Exited(_)) {
+                    break event;
+                }
+                chat.handle_client_turn(event, &client);
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(exit.kind, TurnEventKind::Exited(TurnExitReason::Completed));
+    chat.view.paste("second");
+    chat.on_key(KeyCode::Enter.into(), &client);
+    assert!(chat.view.submit_error.is_none());
+    assert_eq!(chat.view.exchanges.len(), 1);
+    chat.handle_client_turn(exit.clone(), &client);
+    chat.handle_client_turn(exit, &client);
+    assert_eq!(chat.view.exchanges.len(), 2);
+    assert_eq!(chat.view.exchanges[1].prompt, "second");
+    assert_eq!(chat.view.input.lines(), &[""]);
 }

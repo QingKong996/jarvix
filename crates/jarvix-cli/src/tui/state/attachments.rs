@@ -18,6 +18,7 @@ pub(crate) fn image_placeholder(id: usize) -> String {
     format!("[Image #{id}]")
 }
 
+#[derive(PartialEq)]
 pub(crate) struct PreparedSubmission {
     pub(crate) display_prompt: String,
     pub(crate) content: Vec<UserContent>,
