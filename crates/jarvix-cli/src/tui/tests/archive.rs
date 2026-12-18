@@ -16,20 +16,19 @@ use termina::event::{KeyCode, KeyEvent, Modifiers};
 
 use super::{
     super::{
-        SessionRuntime,
         state::{ArchiveActionButton, Chat, KeyAction, SessionActionButton, format_local_time},
         theme, view,
     },
     PendingAdapter, row_text,
 };
-use crate::{
+use jarvix_runtime::{
     agents::{AgentsDirs, AgentsTracker},
     checkpoint::CheckpointManager,
     config::{ConfigPaths, ModelConfig},
     models::{ModelManager, ProviderDraft},
     session_store::{ArchivedSessionSummary, SessionStore, SessionSummary},
     skills::{SkillsDirs, SkillsTracker},
-    subagent::{SubagentManager, SubagentModelContext, Whiteboard, WhiteboardLimits},
+    subagent::{SubagentModelContext, WhiteboardLimits, open_subagents, open_whiteboard},
 };
 
 fn render_buffer(chat: &mut Chat, width: u16, height: u16) -> Buffer {
@@ -71,13 +70,12 @@ fn make_runtime(
     ws: &std::path::Path,
     cp_root: &std::path::Path,
     session: Arc<Session>,
-    history: Vec<Message>,
-) -> (SessionRuntime, Arc<Mutex<CheckpointManager>>) {
+) -> (jarvix_runtime::Workspace, Arc<Mutex<CheckpointManager>>) {
     let checkpoints = Arc::new(Mutex::new(CheckpointManager::with_roots(
         ws.to_path_buf(),
         cp_root.to_path_buf(),
     )));
-    let runtime = SessionRuntime::new(
+    let runtime = jarvix_runtime::Workspace::new(
         store.clone(),
         ws.to_path_buf(),
         session,
@@ -85,7 +83,6 @@ fn make_runtime(
         SkillsTracker::new(ws.to_path_buf(), SkillsDirs::default()),
         ModelManager::load(ws, ConfigPaths::default()),
         Arc::clone(&checkpoints),
-        history,
     );
     (runtime, checkpoints)
 }
@@ -412,8 +409,8 @@ fn archive_picker_slash_completion_visible_buttons_and_delete_confirm() {
     assert!(chat.view.archive.is_none());
 }
 
-#[test]
-fn runtime_archive_restore_and_delete_manage_active_reset_checkpoints_and_busy_guards() {
+#[tokio::test]
+async fn runtime_archive_restore_and_delete_manage_active_reset_checkpoints_and_busy_guards() {
     let store_dir = tempfile::tempdir().unwrap();
     let ws = tempfile::tempdir().unwrap();
     let cp_root = tempfile::tempdir().unwrap();
@@ -434,7 +431,7 @@ fn runtime_archive_restore_and_delete_manage_active_reset_checkpoints_and_busy_g
     s2.append(&s2_history).unwrap();
 
     let board_dir = store_dir.path().join("whiteboards");
-    let board = Arc::new(Whiteboard::new(
+    let board = Arc::new(open_whiteboard(
         Some(board_dir.clone()),
         &s1_id,
         WhiteboardLimits::default(),
@@ -448,7 +445,7 @@ fn runtime_archive_restore_and_delete_manage_active_reset_checkpoints_and_busy_g
             .create_subagent(ws.path(), "mock::m1", id, "sa-1", None)
             .unwrap();
     }
-    let (manager, events) = SubagentManager::new(
+    let (manager, events) = open_subagents(
         Arc::new(PendingAdapter),
         ws.path().to_owned(),
         Arc::clone(&board),
@@ -458,12 +455,14 @@ fn runtime_archive_restore_and_delete_manage_active_reset_checkpoints_and_busy_g
             compaction: Default::default(),
             agents_prompt: None,
         },
+        store.clone(),
+        &s1_id,
     );
-    manager.bind_session_store(store.clone(), &s1_id);
     let core = Core::new(PendingAdapter).with_session(Arc::clone(&s1));
-    let (runtime, checkpoints) =
-        make_runtime(&store, ws.path(), cp_root.path(), s1, s1_history.clone());
-    let mut runtime = runtime.with_subagents(manager, events);
+    let (runtime, checkpoints) = make_runtime(&store, ws.path(), cp_root.path(), s1);
+    let runtime = runtime.with_subagents(manager, events);
+    let core = Arc::new(core);
+    let mut runtime = crate::tui::Controller::from_workspace(&core, runtime);
     let mut chat = Chat::from_history("mock::m1".into(), &s1_history);
 
     {
@@ -475,7 +474,7 @@ fn runtime_archive_restore_and_delete_manage_active_reset_checkpoints_and_busy_g
     // Archiving active session while busy is blocked and leaves disk untouched.
     chat.begin_compaction();
     runtime.open_sessions(&mut chat);
-    runtime.archive_session(&mut chat, &core, &s1_id);
+    runtime.archive_session(&mut chat, &s1_id);
     assert!(
         chat.view
             .sessions
@@ -487,7 +486,7 @@ fn runtime_archive_restore_and_delete_manage_active_reset_checkpoints_and_busy_g
     );
     assert!(store.open(&s1_id).is_ok());
 
-    runtime.delete_session(&mut chat, &core, &s1_id);
+    runtime.delete_session(&mut chat, &s1_id);
     assert!(
         chat.view
             .sessions
@@ -505,12 +504,12 @@ fn runtime_archive_restore_and_delete_manage_active_reset_checkpoints_and_busy_g
     runtime.open_sessions(&mut chat);
     chat.handle_key(KeyCode::Down.into(), &core);
     assert_eq!(chat.view.sessions.as_ref().unwrap().selected, 1);
-    runtime.archive_session(&mut chat, &core, &s1_id);
+    runtime.archive_session(&mut chat, &s1_id);
     assert!(core.history().is_empty());
     assert!(chat.view.exchanges.is_empty());
     assert_eq!(chat.view.context_tokens, 0);
     assert_eq!(chat.view.sessions.as_ref().unwrap().selected, 0);
-    assert_ne!(runtime.session.id(), s1_id);
+    assert_ne!(runtime.client.session_id(), s1_id);
     assert_eq!(store.list_for_workspace(ws.path()).unwrap().len(), 1);
     assert_eq!(
         store.list_archived_for_workspace(ws.path()).unwrap().len(),
@@ -543,12 +542,12 @@ fn runtime_archive_restore_and_delete_manage_active_reset_checkpoints_and_busy_g
 
     // Re-archive s1 so busy/idle Restore & Open paths are exercised next.
     runtime.open_sessions(&mut chat);
-    runtime.archive_session(&mut chat, &core, &s1_id);
+    runtime.archive_session(&mut chat, &s1_id);
 
     // Restore & Open while busy refuses without moving s1 out of archive.
     chat.begin_compaction();
     runtime.open_archive(&mut chat);
-    runtime.restore_and_open_session(&mut chat, &core, &s1_id);
+    runtime.restore_and_open_session(&mut chat, &s1_id);
     assert_eq!(
         store.list_archived_for_workspace(ws.path()).unwrap().len(),
         1
@@ -566,9 +565,9 @@ fn runtime_archive_restore_and_delete_manage_active_reset_checkpoints_and_busy_g
 
     // Restore & Open when idle restores s1, loads history, and closes /archive.
     runtime.open_archive(&mut chat);
-    runtime.restore_and_open_session(&mut chat, &core, &s1_id);
+    runtime.restore_and_open_session(&mut chat, &s1_id);
     assert!(chat.view.archive.is_none());
-    assert_eq!(runtime.session.id(), s1_id);
+    assert_eq!(runtime.client.session_id(), s1_id);
     assert_eq!(core.history().len(), 1);
     assert_eq!(store.children(&s1_id).unwrap().len(), 1);
     assert_eq!(board.read(None, None).unwrap().content, "session one notes");
@@ -581,8 +580,8 @@ fn runtime_archive_restore_and_delete_manage_active_reset_checkpoints_and_busy_g
 
     // Archive s2 (non-active), then permanently delete s2 from /archive and verify refs cleaned.
     runtime.open_sessions(&mut chat);
-    runtime.archive_session(&mut chat, &core, &s2_id);
-    assert_eq!(runtime.session.id(), s1_id);
+    runtime.archive_session(&mut chat, &s2_id);
+    assert_eq!(runtime.client.session_id(), s1_id);
     runtime.open_archive(&mut chat);
     runtime.delete_archived_session(&mut chat, &s2_id);
     assert!(!board2.exists());
@@ -607,18 +606,18 @@ fn runtime_archive_restore_and_delete_manage_active_reset_checkpoints_and_busy_g
 
     // Resuming the already-active session closes /sessions immediately.
     runtime.open_sessions(&mut chat);
-    runtime.resume_session(&mut chat, &core, &s1_id);
+    runtime.resume_session(&mut chat, &s1_id);
     assert!(chat.view.sessions.is_none());
 
     // Permanently delete active session s1: clears file, cleans checkpoint refs, resets session.
     runtime.open_sessions(&mut chat);
-    runtime.delete_session(&mut chat, &core, &s1_id);
+    runtime.delete_session(&mut chat, &s1_id);
     assert!(!board1.exists());
     assert!(board.read(None, None).unwrap().content.is_empty());
     assert!(store.children(&s1_id).unwrap().is_empty());
     assert!(core.history().is_empty());
     assert!(chat.view.exchanges.is_empty());
-    assert_ne!(runtime.session.id(), s1_id);
+    assert_ne!(runtime.client.session_id(), s1_id);
     assert!(store.list_for_workspace(ws.path()).unwrap().is_empty());
     assert_eq!(
         checkpoints
@@ -658,7 +657,7 @@ fn runtime_tool_finished_syncs_agents_and_save_model_detail_updates_active_only_
         ws.path().to_path_buf(),
         cp_root.path().to_path_buf(),
     )));
-    let mut runtime = SessionRuntime::new(
+    let mut runtime = jarvix_runtime::Workspace::new(
         store,
         ws.path().to_path_buf(),
         session,
@@ -666,7 +665,6 @@ fn runtime_tool_finished_syncs_agents_and_save_model_detail_updates_active_only_
         SkillsTracker::new(ws.path().to_path_buf(), SkillsDirs::default()),
         models,
         checkpoints,
-        Vec::new(),
     );
     let mut chat = Chat::new("mock::m1".into());
     chat.set_model_label("Model One".into());
@@ -694,6 +692,8 @@ fn runtime_tool_finished_syncs_agents_and_save_model_detail_updates_active_only_
             .any(|msg| matches!(msg, Message::System(s) if s.text.contains("rule v3 steer")))
     );
 
+    let core = Arc::new(core);
+    let mut runtime = crate::tui::Controller::from_workspace(&core, runtime);
     runtime.save_model_detail(
         &mut chat,
         "mock",
@@ -786,7 +786,7 @@ fn runtime_new_and_clear_commands_save_current_and_start_fresh_session() {
         ws.path().to_path_buf(),
         cp_root.path().to_path_buf(),
     )));
-    let mut runtime = SessionRuntime::new(
+    let runtime = jarvix_runtime::Workspace::new(
         SessionStore::new(home.path().join("sessions"), home.path().join("archive")),
         ws.path().to_path_buf(),
         session,
@@ -794,11 +794,12 @@ fn runtime_new_and_clear_commands_save_current_and_start_fresh_session() {
         SkillsTracker::new(ws.path().to_path_buf(), SkillsDirs::default()),
         models,
         checkpoints,
-        history.clone(),
     );
     let mut chat = Chat::from_history("test-model".into(), &history);
-    chat.set_model_options(runtime.session_model_options("test-model", None));
-    assert_eq!(runtime.session.id(), first_id);
+    let core = Arc::new(core);
+    let mut runtime = crate::tui::Controller::from_workspace(&core, runtime);
+    chat.set_model_options(runtime.client.model().options);
+    assert_eq!(runtime.client.session_id(), first_id);
     chat.set_context_tokens(1200);
 
     chat.view.paste("/new");
@@ -806,9 +807,9 @@ fn runtime_new_and_clear_commands_save_current_and_start_fresh_session() {
         chat.handle_key(KeyCode::Enter.into(), &core),
         KeyAction::NewSession
     ));
-    runtime.new_session(&mut chat, &core);
+    runtime.new_session(&mut chat);
 
-    let second_id = runtime.session.id().to_owned();
+    let second_id = runtime.client.session_id().to_owned();
     assert_ne!(second_id, first_id);
     assert!(core.history().is_empty());
     assert!(chat.view.exchanges.is_empty());
@@ -817,8 +818,8 @@ fn runtime_new_and_clear_commands_save_current_and_start_fresh_session() {
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].id, first_id);
 
-    runtime.resume_session(&mut chat, &core, &first_id);
-    assert_eq!(runtime.session.id(), first_id);
+    runtime.resume_session(&mut chat, &first_id);
+    assert_eq!(runtime.client.session_id(), first_id);
     assert_eq!(core.history(), history);
     runtime.select_model(&mut chat, "test-model", None);
 
@@ -828,9 +829,9 @@ fn runtime_new_and_clear_commands_save_current_and_start_fresh_session() {
         chat.handle_key(KeyCode::Enter.into(), &core),
         KeyAction::NewSession
     ));
-    runtime.new_session(&mut chat, &core);
+    runtime.new_session(&mut chat);
 
-    assert_ne!(runtime.session.id(), first_id);
+    assert_ne!(runtime.client.session_id(), first_id);
     assert_eq!(store.list_for_workspace(ws.path()).unwrap().len(), 1);
     let formatted = format_local_time(Utc::now());
     assert_eq!(formatted.len(), 16);

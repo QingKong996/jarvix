@@ -1,7 +1,7 @@
-use jarvix_core::ReasoningEffort;
+use jarvix_transport::ReasoningEffort;
 use termina::event::{KeyCode, Modifiers};
 
-use crate::{
+use jarvix_transport::{
     config::{Modality, ModelConfig, ModelCost},
     models::{ModelChoice, format_usd},
 };

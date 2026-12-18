@@ -11,39 +11,36 @@ name = "jarvix"
 path = "src/main.rs"
 
 [dependencies]
+jarvix-transport = { path = "../jarvix-transport" }
 anstream = "1"
 anstyle = "1"
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
-base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
 futures-util = { workspace = true }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
-jarvix-adapter = { path = "../jarvix-adapter" }
-jarvix-core = { path = "../jarvix-core" }
-jarvix-session = { path = "../jarvix-session" }
-portable-pty = "0.9"
 ratatui = { version = "0.30.2", default-features = false, features = ["termina"] }
 ratatui-textarea = { version = "0.9.5", default-features = false }
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "http2", "gzip", "socks", "system-proxy"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 statig = "0.4.1"
-strip-ansi-escapes = "0.2"
 tachyonfx = { version = "0.25", default-features = false, features = ["std", "std-duration"] }
 tempfile = "3"
 termina = { version = "0.3.3", features = ["event-stream"] }
 textwrap = { version = "0.16", default-features = false, features = ["unicode-linebreak", "unicode-width"] }
-thiserror = "2"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
-toml_edit = { version = "0.25", features = ["serde"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tui-markdown = "0.3.15"
 uuid = { version = "1", features = ["v4"] }
-yaml-rust2 = { version = "0.13", default-features = false }
 
 [dev-dependencies]
+strip-ansi-escapes = "0.2"
+portable-pty = "0.9"
+jarvix-runtime = { path = "../jarvix-runtime" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+jarvix-adapter = { path = "../jarvix-adapter" }
+jarvix-core = { path = "../jarvix-core" }
+jarvix-session = { path = "../jarvix-session" }
 flate2 = "1"
 genai = "0.7.7"
 proptest = { workspace = true }

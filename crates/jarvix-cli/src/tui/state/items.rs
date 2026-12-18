@@ -1,9 +1,9 @@
 use std::time::{Duration, Instant};
 
-use jarvix_core::TurnExitReason;
+use jarvix_transport::TurnExitReason;
 use serde_json::Value;
 
-use crate::{
+use jarvix_transport::{
     apply_patch::{APPLY_PATCH_TOOL, preview_patch_diff, preview_text_patch_diff},
     shell::{EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL},
     subagent::{

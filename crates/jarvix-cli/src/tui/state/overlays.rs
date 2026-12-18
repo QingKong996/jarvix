@@ -1,4 +1,4 @@
-use jarvix_core::{
+use jarvix_transport::{
     AssistantContent, Message, TURN_CANCELLED_NOTICE, TextContent, TurnExitReason,
     is_compaction_summary,
 };
@@ -8,7 +8,7 @@ use termina::event::{KeyCode, Modifiers};
 use super::{
     Exchange, ExchangeItem, KeyAction, ToolCard, ToolCardStatus, attachments::image_placeholder,
 };
-use crate::{
+use jarvix_transport::{
     skills::{SkillEntry, is_dollar_blocker, is_skill_name_char},
     subagent::wakeup_parts,
 };

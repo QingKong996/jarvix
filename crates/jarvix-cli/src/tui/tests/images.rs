@@ -11,7 +11,7 @@ use jarvix_core::{
     ModelOptions, ModelRequest, ModelStream, TextContent, TurnEventKind, TurnExitReason,
     UserContent, UserMessage,
 };
-use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, layout::Position};
+use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 use tempfile::tempdir;
 use termina::event::{KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseEventKind};
 
@@ -27,14 +27,13 @@ use super::super::{
     },
     theme, view,
 };
-use crate::{
+use jarvix_runtime::{
     agents::{AgentsDirs, AgentsTracker},
     checkpoint::CheckpointManager,
     config::ConfigPaths,
     models::ModelManager,
     session_store::SessionStore,
     skills::{SkillsDirs, SkillsTracker},
-    tui::SessionRuntime,
     view_image::encode_rgba_image,
 };
 
@@ -458,7 +457,7 @@ async fn interleaved_submission_renumbering_transcript_styling_selection_and_res
     })
     .with_session(Arc::clone(&session));
     let mut events = core.subscribe();
-    let mut runtime = SessionRuntime::new(
+    let mut runtime = jarvix_runtime::Workspace::new(
         store,
         ws.path().to_path_buf(),
         session,
@@ -487,7 +486,6 @@ async fn interleaved_submission_renumbering_transcript_styling_selection_and_res
             ws.path().to_path_buf(),
             home.path().join("checkpoints"),
         ))),
-        Vec::new(),
     );
 
     let mut chat = Chat::new("text-only".into());
@@ -635,7 +633,6 @@ async fn interleaved_submission_renumbering_transcript_styling_selection_and_res
             .as_deref(),
         Some("Compare [Image #1] and [Image #2] please")
     );
-    let _ = Position::new(compare_col, compare_y);
 
     let history = core.history();
     let mut resumed = Chat::from_history("vision-model".into(), &history);

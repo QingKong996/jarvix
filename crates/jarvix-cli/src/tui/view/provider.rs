@@ -15,7 +15,9 @@ use super::{
     model_form::{render_form_rows, render_model_form},
     truncate_preview,
 };
-use crate::models::{ProviderListItem, format_cost, format_modalities, format_token_count};
+use jarvix_transport::models::{
+    ProviderListItem, format_cost, format_modalities, format_token_count,
+};
 
 enum DisplayRow<'a> {
     Section(&'static str),

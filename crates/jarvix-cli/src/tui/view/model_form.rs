@@ -1,4 +1,4 @@
-use jarvix_core::ReasoningEffort;
+use jarvix_transport::ReasoningEffort;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -7,7 +7,7 @@ use ratatui::{
 };
 
 use super::super::{state::ModelFormState, theme};
-use crate::config::Modality;
+use jarvix_transport::config::Modality;
 
 #[derive(Clone, Copy)]
 enum ModelFieldView<'a> {

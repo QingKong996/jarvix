@@ -12,7 +12,7 @@ use super::{
     state::{Chat, KeyAction},
     view,
 };
-use crate::subagent::{SubagentListItem, SubagentStatus};
+use jarvix_runtime::subagent::{SubagentListItem, SubagentStatus};
 
 struct PendingAdapter;
 
@@ -45,7 +45,7 @@ fn buffer_text(buffer: &Buffer) -> String {
         .join("\n")
 }
 
-fn sample_subagents() -> Vec<(SubagentListItem, Arc<Session>)> {
+fn sample_subagents() -> Vec<(SubagentListItem, jarvix_transport::Conversation)> {
     vec![
         SubagentListItem {
             id: "sa-1".into(),
@@ -99,7 +99,7 @@ fn sample_subagents() -> Vec<(SubagentListItem, Arc<Session>)> {
                 item.id
             ))))
             .unwrap();
-        (item, session)
+        (item, session.into())
     })
     .collect()
 }
@@ -343,7 +343,7 @@ impl ModelAdapter for ReplyAdapter {
 #[tokio::test]
 async fn sidebar_restores_only_children_of_active_session() {
     let home = tempfile::tempdir().unwrap();
-    let store = crate::session_store::SessionStore::new(
+    let store = jarvix_runtime::session_store::SessionStore::new(
         home.path().join("sessions"),
         home.path().join("archive"),
     );
@@ -363,9 +363,14 @@ async fn sidebar_restores_only_children_of_active_session() {
             .unwrap();
     }
     let mut chat = Chat::from_history("mock".into(), &store.open(parent.id()).unwrap().messages());
-    chat.view
-        .subagents
-        .restore(store.children(parent.id()).unwrap());
+    chat.view.subagents.restore(
+        store
+            .children(parent.id())
+            .unwrap()
+            .into_iter()
+            .map(|s| Arc::new(s).into())
+            .collect(),
+    );
     assert_eq!(chat.view.subagents.count(), 1);
     assert!(render_screen(&mut chat, 110, 28).contains("sa-1 · tester"));
     let core = Core::new(PendingAdapter);
@@ -379,13 +384,13 @@ async fn sidebar_restores_only_children_of_active_session() {
         "{child}"
     );
 
-    use crate::subagent::{
-        MAIN_AGENT_ID, SubagentManager, SubagentModelContext, Whiteboard, WhiteboardLimits,
+    use jarvix_runtime::subagent::{
+        SubagentModelContext, WhiteboardLimits, open_subagents, open_whiteboard,
     };
-    let (manager, mut events) = SubagentManager::new(
+    let (manager, events) = open_subagents(
         Arc::new(ReplyAdapter),
         home.path().to_owned(),
-        Arc::new(Whiteboard::new(
+        Arc::new(open_whiteboard(
             None,
             parent.id(),
             WhiteboardLimits::default(),
@@ -396,8 +401,36 @@ async fn sidebar_restores_only_children_of_active_session() {
             compaction: Default::default(),
             agents_prompt: None,
         },
+        store.clone(),
+        parent.id(),
     );
-    manager.bind_session_store(store.clone(), parent.id());
+    use jarvix_runtime::{
+        agents::{AgentsDirs, AgentsTracker},
+        checkpoint::CheckpointManager,
+        config::ConfigPaths,
+        models::ModelManager,
+        skills::{SkillsDirs, SkillsTracker},
+    };
+    let path = home.path();
+    let parent = Arc::new(parent);
+    let workspace = jarvix_runtime::Workspace::new(
+        store.clone(),
+        path.to_owned(),
+        parent.clone(),
+        AgentsTracker::new(path.to_owned(), AgentsDirs::default()),
+        SkillsTracker::new(path.to_owned(), SkillsDirs::default()),
+        ModelManager::load(path, ConfigPaths::default()),
+        Arc::new(std::sync::Mutex::new(CheckpointManager::with_roots(
+            path.to_owned(),
+            path.join("checkpoints"),
+        ))),
+    )
+    .with_subagents(manager.clone(), events);
+    let client = jarvix_transport::Client::connect(jarvix_runtime::Runtime::new(
+        Arc::new(Core::new(PendingAdapter).with_session(parent.clone())),
+        workspace,
+    ));
+    let mut events = client.subscribe();
     chat.handle_key(key(KeyCode::Right), &core);
     for text in ["direct message", "follow up"] {
         type_text(&mut chat, &core, text);
@@ -406,7 +439,7 @@ async fn sidebar_restores_only_children_of_active_session() {
             panic!("missing destination")
         };
         assert_eq!(id, "sa-1");
-        chat.send_to_subagent(&manager, &id).unwrap();
+        chat.submit_to_subagent(&client, &id).unwrap();
         assert_eq!(chat.view.subagents.count(), 1);
         assert_eq!(chat.view.input.lines(), &[""]);
         assert!(render_screen(&mut chat, 110, 28).contains(text));
@@ -418,7 +451,7 @@ async fn sidebar_restores_only_children_of_active_session() {
     })
     .await
     .unwrap();
-    chat.sync_subagents(manager.conversations(MAIN_AGENT_ID));
+    chat.sync_subagents(client.subagents());
     let screen = render_screen(&mut chat, 110, 28);
     assert!(screen.contains("done"), "{screen}");
     let saved = store.children(parent.id()).unwrap();
@@ -434,7 +467,7 @@ async fn sidebar_restores_only_children_of_active_session() {
     assert_eq!(store.open(parent.id()).unwrap().messages().len(), 1);
     manager.kill("sa-1").unwrap();
     type_text(&mut chat, &core, "keep draft");
-    assert!(chat.send_to_subagent(&manager, "sa-1").is_err());
+    assert!(chat.submit_to_subagent(&client, "sa-1").is_err());
     assert_eq!(chat.view.input.lines(), &["keep draft"]);
 }
 
@@ -545,7 +578,7 @@ fn filtered_subagent_keeps_running_tool_calls_ungrouped_until_completed() {
         "mock".into(),
         &[Message::User(UserMessage::text("main prompt"))],
     );
-    chat.sync_subagents(vec![(item.clone(), Arc::clone(&session))]);
+    chat.sync_subagents(vec![(item.clone(), Arc::clone(&session).into())]);
     render_screen(&mut chat, 110, 32);
     chat.handle_key(key(KeyCode::Left), &core);
     chat.handle_key(key(KeyCode::Down), &core);
@@ -571,7 +604,7 @@ fn filtered_subagent_keeps_running_tool_calls_ungrouped_until_completed() {
     item.status = SubagentStatus::Idle;
     item.live_step = LiveStep::default();
     item.last_worked = Some(Duration::from_secs(4));
-    chat.sync_subagents(vec![(item, Arc::clone(&session))]);
+    chat.sync_subagents(vec![(item, Arc::clone(&session).into())]);
 
     let done_screen = render_screen(&mut chat, 110, 32);
     assert!(

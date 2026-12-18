@@ -8,7 +8,11 @@ use serde_json::json;
 use termina::event::KeyCode;
 
 use super::{buffer_rows, spawn_sse_server, sse_text, sse_tool_call};
-use crate::{
+use crate::tui::{
+    state::{Chat, KeyAction},
+    view,
+};
+use jarvix_runtime::{
     agents::{AgentsDirs, AgentsTracker},
     apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
     config::ConfigPaths,
@@ -16,11 +20,6 @@ use crate::{
     session_store::SessionStore,
     shell::ShellRuntime,
     skills::{SkillsDirs, SkillsTracker},
-    tui::{
-        SessionRuntime,
-        state::{Chat, KeyAction},
-        view,
-    },
 };
 
 fn write_skill(root: &Path, name: &str, description: &str) {
@@ -102,9 +101,9 @@ async fn e2e_tui_skills_discovery_lazy_load_and_batched_toggle_injection() {
         .with_tools(shell.tools())
         .with_tool(ApplyPatchTool::new(repo.path().to_path_buf()))
         .with_session(Arc::clone(&session));
-    let mut events = core.subscribe();
+
     let checkpoints_dir = tempfile::tempdir().unwrap();
-    let mut runtime = SessionRuntime::new(
+    let runtime = jarvix_runtime::Workspace::new(
         store.clone(),
         repo.path().to_path_buf(),
         session,
@@ -112,32 +111,34 @@ async fn e2e_tui_skills_discovery_lazy_load_and_batched_toggle_injection() {
         SkillsTracker::new(repo.path().to_path_buf(), skills_dirs.clone()),
         ModelManager::load(repo.path(), ConfigPaths::default()),
         std::sync::Arc::new(std::sync::Mutex::new(
-            crate::checkpoint::CheckpointManager::with_roots(
+            jarvix_runtime::checkpoint::CheckpointManager::with_roots(
                 repo.path().to_path_buf(),
                 checkpoints_dir.path().to_path_buf(),
             ),
         )),
-        Vec::new(),
     );
     let mut chat = Chat::new("deepseek::deepseek-chat".into());
+    let core = Arc::new(core);
+    let mut runtime = crate::tui::Controller::from_workspace(&core, runtime);
+    let mut events = runtime.client.subscribe();
     runtime.sync_chat_skills(&mut chat);
     let mut terminal = Terminal::new(TestBackend::new(96, 20)).unwrap();
 
     chat.view.paste("edit sub note");
     let enter = KeyCode::Enter.into();
-    let (prompt, prefill) = chat.pending_submit(enter).unwrap();
-    runtime
-        .prepare_turn(&core, &prompt, prefill.as_deref())
-        .unwrap();
-    chat.handle_key(enter, &core);
+
+    chat.on_key(enter, &runtime.client);
     loop {
         let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
             .await
             .unwrap()
             .unwrap();
+        let jarvix_transport::Event::Turn(event) = event else {
+            continue;
+        };
         let kind = event.kind.clone();
         chat.handle_turn_event(event);
-        runtime.observe_turn_event(&core, &kind);
+
         if matches!(kind, TurnEventKind::Exited(_)) {
             break;
         }
@@ -184,7 +185,7 @@ async fn e2e_tui_skills_discovery_lazy_load_and_batched_toggle_injection() {
     let KeyAction::ApplySkills(entries) = chat.handle_key(KeyCode::Escape.into(), &core) else {
         panic!("expected ApplySkills on Escape");
     };
-    runtime.apply_skills(&mut chat, &core, &entries);
+    runtime.apply_skills(&mut chat, &entries);
 
     chat.handle_key(KeyCode::Char('$').into(), &core);
     terminal
@@ -210,7 +211,7 @@ async fn e2e_tui_skills_discovery_lazy_load_and_batched_toggle_injection() {
     chat.handle_key(KeyCode::Backspace.into(), &core);
 
     chat.view.paste("run $de");
-    chat.handle_key(enter, &core);
+    chat.on_key(enter, &runtime.client);
     chat.view.paste("with $sub");
     chat.handle_key(KeyCode::Char(' ').into(), &core);
     chat.view.paste("prod");
@@ -220,18 +221,19 @@ async fn e2e_tui_skills_discovery_lazy_load_and_batched_toggle_injection() {
         submit_prefill.as_deref(),
         Some("run $deploy with $sub-skill prod")
     );
-    runtime
-        .prepare_turn(&core, &submit_prompt, submit_prefill.as_deref())
-        .unwrap();
-    chat.handle_key(enter, &core);
+
+    chat.on_key(enter, &runtime.client);
     loop {
         let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
             .await
             .unwrap()
             .unwrap();
+        let jarvix_transport::Event::Turn(event) = event else {
+            continue;
+        };
         let kind = event.kind.clone();
         chat.handle_turn_event(event);
-        runtime.observe_turn_event(&core, &kind);
+
         if matches!(kind, TurnEventKind::Exited(_)) {
             break;
         }
@@ -295,7 +297,7 @@ async fn e2e_tui_skills_discovery_lazy_load_and_batched_toggle_injection() {
         "run $deploy with $sub-skill prod"
     );
 
-    let saved_history = store.open(runtime.session.id()).unwrap().messages();
+    let saved_history = store.open(&runtime.client.session_id()).unwrap().messages();
     let resumed_tracker =
         SkillsTracker::from_history(repo.path().to_path_buf(), skills_dirs, &saved_history);
     let resumed_entries = resumed_tracker.list_entries();

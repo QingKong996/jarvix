@@ -9,14 +9,12 @@ use termina::event::{KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, Mous
 use tokio::sync::broadcast;
 
 use super::{PendingAdapter, SETTLE, find_row};
-use crate::{
-    skills::{SkillEntry, SkillInvocation},
-    tui::{
-        composer,
-        state::{Chat, InputHistory, KeyAction, PromptHistoryStore, history::HistoryLimits},
-        view,
-    },
+use crate::tui::{
+    composer,
+    state::{Chat, InputHistory, KeyAction, PromptHistoryStore, history::HistoryLimits},
+    view,
 };
+use jarvix_transport::skills::{SkillEntry, SkillInvocation};
 
 fn type_text(chat: &mut Chat, core: &Core, text: &str) {
     for ch in text.chars() {

@@ -1,11 +1,11 @@
-use jarvix_core::ReasoningEffort;
+use jarvix_transport::ReasoningEffort;
 use termina::event::{KeyCode, Modifiers};
 
 use super::{
     KeyAction,
     model_form::{ModelFormOutcome, ModelFormState},
 };
-use crate::models::{ModelChoice, ModelsSnapshot};
+use jarvix_transport::models::{ModelChoice, ModelsSnapshot};
 
 #[derive(Debug, Clone)]
 pub(crate) enum ModelPopupStep {

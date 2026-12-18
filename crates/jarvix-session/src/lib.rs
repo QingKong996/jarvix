@@ -64,13 +64,7 @@ pub struct SessionCheckpoint {
     pub created_at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SubagentSessionMeta {
-    pub parent_session_id: String,
-    pub agent_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-}
+pub use jarvix_core::SubagentSessionMeta;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionMeta {
@@ -320,6 +314,13 @@ impl Session {
 }
 
 impl ConversationSession for Session {
+    fn message_count(&self) -> usize {
+        self.message_count()
+    }
+    fn subagent(&self) -> Option<&SubagentSessionMeta> {
+        self.meta().subagent.as_ref()
+    }
+
     fn id(&self) -> Option<&str> {
         Some(self.id())
     }

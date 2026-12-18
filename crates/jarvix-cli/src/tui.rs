@@ -1,6 +1,6 @@
 mod composer;
+mod controller;
 mod motion;
-mod runtime;
 pub(crate) mod state;
 mod theme;
 mod transcript;
@@ -20,9 +20,8 @@ use std::{
 
 use arboard::Clipboard;
 use futures_util::StreamExt;
-use jarvix_core::{
-    CompactError, CompactionOutcome, Core, DeliverWakeupError, ImageContent, ReasoningEffort,
-    TurnEventKind, UserMessage,
+use jarvix_transport::{
+    Client, CompactError, CompactionOutcome, Event as ClientEvent, ImageContent, TurnEventKind,
 };
 use ratatui::{Terminal, backend::TerminaBackend};
 use termina::{
@@ -35,20 +34,14 @@ use tokio::{
     time::{self, Instant, MissedTickBehavior},
 };
 
-pub(crate) use self::runtime::SessionRuntime;
+pub(crate) use self::controller::Controller;
 use self::state::{Chat, InputHistory, KeyAction, PromptHistoryStore};
-use crate::{
-    config::{ConfigPaths, ModelConfig},
-    models::{CatalogRefreshJob, ProviderSyncJob, catalog::ModelsCatalog},
-    subagent::MainSubagentEvent,
-    view_image,
-};
+use jarvix_transport::{config::ConfigPaths, view_image};
 
 enum AsyncModelEvent {
-    CatalogRefreshed(Result<ModelsCatalog, String>),
-    ProviderSynced {
-        provider_id: String,
-        result: Result<Vec<(String, ModelConfig)>, String>,
+    Synced {
+        provider: Option<String>,
+        result: Result<usize, String>,
     },
     Compacted(Result<CompactionOutcome, CompactError>),
 }
@@ -64,13 +57,7 @@ const TERMINAL_MODES: [DecPrivateModeCode; 4] = [
     DecPrivateModeCode::SGRMouse,
 ];
 
-pub(crate) async fn run(
-    core: &Core,
-    model: String,
-    reasoning_effort: Option<ReasoningEffort>,
-    mut runtime: SessionRuntime,
-    initial_images: Vec<ImageContent>,
-) -> io::Result<()> {
+pub(crate) async fn run(client: Client, initial_images: Vec<ImageContent>) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other(
             "interactive chat requires a terminal. Pass a prompt to run once",
@@ -84,32 +71,29 @@ pub(crate) async fn run(
     output.enter_raw_mode()?;
     let reader = output.event_reader();
     let mut terminal = Terminal::new(TerminaBackend::new(output))?;
-    let options = runtime.session_model_options(&model, reasoning_effort);
-    let compaction = runtime.models.compaction_config(&model);
-    let label = runtime.models.model_display_name(&model);
-    let mut chat = Chat::from_history(model, &runtime.initial_history);
-    chat.set_cwd(runtime.cwd.clone());
-    runtime.restore_children(&mut chat);
-    chat.set_model_label(label);
-    chat.set_model_options(options);
-    chat.set_compaction_config(compaction);
-    chat.set_context_tokens(
-        core.estimated_context_tokens(chat.active_model(), &chat.active_model_options()),
-    );
+    let mut controller = Controller { client };
+    let model = controller.client.model();
+    let mut chat = Chat::from_history(model.spec, &controller.client.history());
+    chat.set_cwd(controller.client.cwd());
+    controller.restore_children(&mut chat);
+    chat.set_model_label(model.label);
+    chat.set_model_options(model.options);
+    chat.set_compaction_config(model.compaction);
+    chat.set_context_tokens(controller.client.context_tokens());
     if let Some(path) = ConfigPaths::default_locations().history_file() {
         chat.set_input_history(InputHistory::from_store(PromptHistoryStore::new(path)));
     }
     attach_initial_images(&mut chat, initial_images);
-    runtime.sync_chat_skills(&mut chat);
+    controller.sync_chat_skills(&mut chat);
 
     let result = match enable_terminal(terminal.backend_mut()) {
         Ok(()) => {
             let events = EventStream::new(reader, |_| true);
-            event_loop(&mut terminal, events, &mut chat, core, &mut runtime).await
+            event_loop(&mut terminal, events, &mut chat, &mut controller).await
         }
         Err(error) => Err(error),
     };
-    runtime.shutdown_subagents();
+    controller.client.interrupt_all();
     result.and(restore_terminal(terminal.backend_mut()))
 }
 
@@ -143,11 +127,10 @@ async fn event_loop(
     terminal: &mut ChatTerminal,
     mut terminal_events: EventStream,
     chat: &mut Chat,
-    core: &Core,
-    runtime: &mut SessionRuntime,
+    controller: &mut Controller,
 ) -> io::Result<()> {
-    let mut turn_events = core.subscribe();
-    let mut subagent_events = runtime.take_subagent_events();
+    let mut turn_events = controller.client.subscribe();
+
     let (async_tx, mut async_rx) = mpsc::unbounded_channel::<AsyncModelEvent>();
     let mut clipboard = None;
     let mut frames = time::interval(FRAME_INTERVAL);
@@ -183,30 +166,12 @@ async fn event_loop(
             event = terminal_events.next() => {
                 match event.transpose()? {
                     Some(Event::Key(key)) if key.kind != KeyEventKind::Release => {
-                        if let Some((prompt, prefill)) = chat.pending_submit(key) {
-                            if let Err(error) =
-                                runtime.prepare_turn(core, &prompt, prefill.as_deref())
-                            {
-                                chat.show_error(error);
-                                redraw = true;
-                                continue;
-                            }
-                        } else if let Some(prompt) = chat.pending_steer(key)
-                            && let Err(error) = runtime.prepare_steer(core, &prompt)
-                        {
-                            chat.show_error(error);
-                            redraw = true;
-                            continue;
-                        }
-                        let action = chat.handle_key(key, core);
-                        if execute_key_action(action, chat, core, runtime, &async_tx, &mut clipboard) {
+                        let action = chat.on_key(key, &controller.client);
+                        if execute_key_action(action, chat, controller, &async_tx, &mut clipboard) {
                             return Ok(());
                         }
-                        if drain_queued_commands(chat, core, runtime, &async_tx, &mut clipboard) {
+                        if drain_queued_commands(chat, controller, &async_tx, &mut clipboard) {
                             return Ok(());
-                        }
-                        if !chat.is_busy() && !chat.view.has_overlay() {
-                            flush_subagent_inbox(chat, core, runtime);
                         }
                     }
                     Some(Event::Paste(text)) => chat.view.paste(&text),
@@ -221,51 +186,27 @@ async fn event_loop(
             }
             Some(model_event) = async_rx.recv() => {
                 match model_event {
-                    AsyncModelEvent::CatalogRefreshed(result) => {
-                        runtime.apply_catalog_result(chat, result);
-                    }
-                    AsyncModelEvent::ProviderSynced {
-                        provider_id,
-                        result,
-                    } => {
-                        runtime.apply_provider_sync_result(chat, &provider_id, result);
+                    AsyncModelEvent::Synced { provider, result } => {
+                        controller.sync_result(chat, provider.as_deref(), result);
                     }
                     AsyncModelEvent::Compacted(result) => {
-                        runtime.apply_compact_result(chat, core, result);
-                        if drain_queued_commands(chat, core, runtime, &async_tx, &mut clipboard) {
+                        controller.apply_compact_result(chat, result);
+                        if drain_queued_commands(chat, controller, &async_tx, &mut clipboard) {
                             return Ok(());
                         }
-                        if !chat.is_busy() && !chat.view.has_overlay() {
-                            flush_subagent_inbox(chat, core, runtime);
-                        }
                     }
-                }
-                redraw = true;
-            }
-            Some(sub_event) = async {
-                match subagent_events.as_mut() {
-                    Some(rx) => rx.recv().await,
-                    None => pending().await,
-                }
-            } => {
-                let mut wakeup = matches!(sub_event, MainSubagentEvent::Wakeup);
-                if let Some(rx) = subagent_events.as_mut() {
-                    while let Ok(next) = rx.try_recv() {
-                        wakeup |= matches!(next, MainSubagentEvent::Wakeup);
-                    }
-                }
-                runtime.sync_subagents(chat);
-                if wakeup {
-                    flush_subagent_inbox(chat, core, runtime);
                 }
                 redraw = true;
             }
             event = turn_events.recv() => {
                 match event {
-                    Ok(event) => {
+                    Ok(ClientEvent::SubagentsChanged) => controller.sync_subagents(chat),
+                    Ok(ClientEvent::Wakeup { id, prompt }) => chat.show_wakeup(id, prompt),
+                    Ok(ClientEvent::Idle(_)) => {},
+                    Ok(ClientEvent::Turn(event)) => {
                         let kind = event.kind.clone();
                         chat.handle_turn_event(event);
-                        runtime.observe_turn_event(core, &kind);
+
                         if matches!(
                             kind,
                             TurnEventKind::ToolCallStarted { .. }
@@ -273,18 +214,13 @@ async fn event_loop(
                                 | TurnEventKind::StepCompleted { .. }
                                 | TurnEventKind::Exited(_)
                         ) {
-                            runtime.sync_chat_skills(chat);
+                            controller.sync_chat_skills(chat);
                         }
                         if matches!(kind, TurnEventKind::ToolCallFinished { .. } | TurnEventKind::Exited(_)) {
-                            runtime.sync_subagents(chat);
+                            controller.sync_subagents(chat);
                         }
-                        if matches!(kind, TurnEventKind::Exited(_)) {
-                            if drain_queued_commands(chat, core, runtime, &async_tx, &mut clipboard) {
-                                return Ok(());
-                            }
-                            if !chat.is_busy() && !chat.view.has_overlay() {
-                                flush_subagent_inbox(chat, core, runtime);
-                            }
+                        if matches!(kind, TurnEventKind::Exited(_)) && drain_queued_commands(chat, controller, &async_tx, &mut clipboard) {
+                            return Ok(());
                         }
                     }
                     Err(RecvError::Lagged(_)) => chat.mark_lagged(),
@@ -298,13 +234,12 @@ async fn event_loop(
 
 fn drain_queued_commands(
     chat: &mut Chat,
-    core: &Core,
-    runtime: &mut SessionRuntime,
+    controller: &mut Controller,
     async_tx: &mpsc::UnboundedSender<AsyncModelEvent>,
     clipboard: &mut Option<Clipboard>,
 ) -> bool {
     while let Some(action) = chat.pop_queued_command() {
-        if execute_key_action(action, chat, core, runtime, async_tx, clipboard) {
+        if execute_key_action(action, chat, controller, async_tx, clipboard) {
             return true;
         }
     }
@@ -314,22 +249,25 @@ fn drain_queued_commands(
 fn execute_key_action(
     action: KeyAction,
     chat: &mut Chat,
-    core: &Core,
-    runtime: &mut SessionRuntime,
+    controller: &mut Controller,
     async_tx: &mpsc::UnboundedSender<AsyncModelEvent>,
     clipboard: &mut Option<Clipboard>,
 ) -> bool {
     match action {
         KeyAction::Continue => {}
         KeyAction::Quit => {
-            runtime.shutdown_subagents();
+            controller.client.interrupt_all();
             return true;
         }
         KeyAction::InterruptSubagents => {
-            runtime.interrupt_subagents();
-            runtime.sync_subagents(chat);
+            controller.client.interrupt_subagents();
+            controller.sync_subagents(chat);
         }
-        KeyAction::SendToSubagent(id) => runtime.send_to_subagent(chat, &id),
+        KeyAction::SendToSubagent(id) => {
+            if let Err(error) = chat.submit_to_subagent(&controller.client, &id) {
+                chat.show_error(error);
+            }
+        }
         KeyAction::ToggleSubagentsSidebar => {
             chat.view.subagents.toggle();
         }
@@ -341,76 +279,81 @@ fn execute_key_action(
             allow_text_fallback,
         } => {
             let mut reader = SystemClipboard(clipboard);
-            handle_clipboard_paste_with(&mut reader, chat, &runtime.cwd, allow_text_fallback);
+            handle_clipboard_paste_with(
+                &mut reader,
+                chat,
+                &controller.client.cwd(),
+                allow_text_fallback,
+            );
         }
         KeyAction::NewSession => {
-            runtime.new_session(chat, core);
+            controller.new_session(chat);
         }
         KeyAction::Compact(focus) => {
-            if let Some(rx) = runtime.start_compact(chat, core, focus) {
+            if let Some(rx) = controller.start_compact(chat, focus) {
                 spawn_compact_forwarder(async_tx, rx);
             }
         }
         KeyAction::OpenSessions => {
-            runtime.open_sessions(chat);
+            controller.open_sessions(chat);
         }
         KeyAction::ResumeSession(id) => {
-            runtime.resume_session(chat, core, &id);
+            controller.resume_session(chat, &id);
         }
         KeyAction::ArchiveSession(id) => {
-            runtime.archive_session(chat, core, &id);
+            controller.archive_session(chat, &id);
         }
         KeyAction::DeleteSession(id) => {
-            runtime.delete_session(chat, core, &id);
+            controller.delete_session(chat, &id);
         }
         KeyAction::OpenArchive => {
-            runtime.open_archive(chat);
+            controller.open_archive(chat);
         }
         KeyAction::RestoreSession(id) => {
-            runtime.restore_session(chat, &id);
+            controller.restore_session(chat, &id);
         }
         KeyAction::RestoreAndOpenSession(id) => {
-            runtime.restore_and_open_session(chat, core, &id);
+            controller.restore_and_open_session(chat, &id);
         }
         KeyAction::DeleteArchivedSession(id) => {
-            runtime.delete_archived_session(chat, &id);
+            controller.delete_archived_session(chat, &id);
         }
         KeyAction::OpenRewind => {
-            runtime.open_rewind(chat);
+            controller.open_rewind(chat);
         }
         KeyAction::ApplyRewind {
             checkpoint_id,
             mode,
         } => {
-            runtime.apply_rewind(chat, core, &checkpoint_id, mode);
+            controller.apply_rewind(chat, &checkpoint_id, mode);
         }
         KeyAction::OpenSkills => {
-            runtime.open_skills(chat);
+            controller.open_skills(chat);
         }
         KeyAction::ApplySkills(entries) => {
-            runtime.apply_skills(chat, core, &entries);
+            controller.apply_skills(chat, &entries);
         }
         KeyAction::OpenModels => {
-            if let Some(job) = runtime.open_models(chat) {
-                spawn_catalog_refresh(async_tx, job);
+            if controller.open_models(chat) {
+                spawn_sync(async_tx, controller.client.clone(), None);
             }
         }
         KeyAction::OpenProvider => {
-            if let Some(job) = runtime.open_provider(chat) {
-                spawn_catalog_refresh(async_tx, job);
+            if controller.open_provider(chat) {
+                spawn_sync(async_tx, controller.client.clone(), None);
             }
         }
         KeyAction::SelectModel {
             spec,
             reasoning_effort,
         } => {
-            runtime.select_model(chat, &spec, reasoning_effort);
+            controller.select_model(chat, &spec, reasoning_effort);
         }
         KeyAction::SaveProvider { draft } => {
-            runtime.save_provider(chat, draft);
+            controller.save_provider(chat, draft);
         }
         KeyAction::OpenProviderModels { draft, save_first } => {
-            runtime.open_provider_models(chat, draft, save_first);
+            controller.open_provider_models(chat, draft, save_first);
         }
         KeyAction::SaveModelDetail {
             provider_id,
@@ -418,7 +361,7 @@ fn execute_key_action(
             model_id,
             detail,
         } => {
-            runtime.save_model_detail(
+            controller.save_model_detail(
                 chat,
                 &provider_id,
                 original_model_id.as_deref(),
@@ -427,67 +370,29 @@ fn execute_key_action(
             );
         }
         KeyAction::SyncProviderModels(provider_id) => {
-            if let Some(job) = runtime.start_provider_sync(chat, &provider_id) {
-                spawn_provider_sync(async_tx, job);
-            }
+            chat.set_models_notice(format!("· Syncing {provider_id}…"));
+            spawn_sync(async_tx, controller.client.clone(), Some(provider_id));
         }
         KeyAction::RefreshCatalog => {
-            let job = runtime.start_catalog_refresh(chat);
-            spawn_catalog_refresh(async_tx, job);
+            chat.set_models_notice("· Syncing models.dev…");
+            spawn_sync(async_tx, controller.client.clone(), None);
         }
     }
     false
 }
 
-fn flush_subagent_inbox(chat: &mut Chat, core: &Core, runtime: &mut SessionRuntime) -> bool {
-    let items = runtime.take_subagent_inbox();
-    if items.is_empty() {
-        return false;
-    }
-    let body = items
-        .iter()
-        .map(|item| item.body.as_str())
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    if chat.is_running() {
-        match core.deliver_wakeup(UserMessage::text(body)) {
-            Ok(()) => true,
-            Err(DeliverWakeupError::TurnClosing | DeliverWakeupError::NotRunning) => {
-                runtime.requeue_subagent_inbox(items);
-                false
-            }
-            Err(_) => false,
-        }
-    } else if !chat.is_busy() {
-        runtime.prepare_wakeup(core);
-        if chat.start_wakeup_turn(core, body) {
-            true
-        } else {
-            runtime.requeue_subagent_inbox(items);
-            false
-        }
-    } else {
-        runtime.requeue_subagent_inbox(items);
-        false
-    }
-}
-
-fn spawn_catalog_refresh(tx: &mpsc::UnboundedSender<AsyncModelEvent>, job: CatalogRefreshJob) {
+fn spawn_sync(
+    tx: &mpsc::UnboundedSender<AsyncModelEvent>,
+    client: Client,
+    provider: Option<String>,
+) {
     let tx = tx.clone();
     tokio::spawn(async move {
-        let _ = tx.send(AsyncModelEvent::CatalogRefreshed(job.run().await));
-    });
-}
-
-fn spawn_provider_sync(tx: &mpsc::UnboundedSender<AsyncModelEvent>, job: ProviderSyncJob) {
-    let tx = tx.clone();
-    let provider_id = job.provider_id().to_owned();
-    tokio::spawn(async move {
-        let result = job.run().await.map(|(_, models)| models);
-        let _ = tx.send(AsyncModelEvent::ProviderSynced {
-            provider_id,
-            result,
-        });
+        let result = match &provider {
+            Some(id) => client.sync_provider(id).await,
+            None => client.refresh_catalog().await,
+        };
+        let _ = tx.send(AsyncModelEvent::Synced { provider, result });
     });
 }
 

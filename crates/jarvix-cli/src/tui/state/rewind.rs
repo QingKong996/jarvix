@@ -1,57 +1,6 @@
-use chrono::{DateTime, Utc};
-use termina::event::{KeyCode, Modifiers};
-
 use super::KeyAction;
-use crate::checkpoint::{CheckpointKind, DiffSummary};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RewindMode {
-    ChatAndCode,
-    CodeOnly,
-    ChatOnly,
-}
-
-impl RewindMode {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::ChatAndCode => "Restore chat & code",
-            Self::CodeOnly => "Restore code only",
-            Self::ChatOnly => "Restore chat only",
-        }
-    }
-
-    pub(crate) fn restores_code(self) -> bool {
-        matches!(self, Self::ChatAndCode | Self::CodeOnly)
-    }
-
-    pub(crate) fn restores_chat(self) -> bool {
-        matches!(self, Self::ChatAndCode | Self::ChatOnly)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RewindEntry {
-    pub(crate) id: String,
-    pub(crate) kind: CheckpointKind,
-    pub(crate) label: String,
-    pub(crate) created_at: DateTime<Utc>,
-    pub(crate) diff: Option<DiffSummary>,
-}
-
-impl RewindEntry {
-    pub(crate) fn available_modes(&self) -> Vec<RewindMode> {
-        if self.diff.is_some() {
-            vec![
-                RewindMode::ChatAndCode,
-                RewindMode::CodeOnly,
-                RewindMode::ChatOnly,
-            ]
-        } else {
-            vec![RewindMode::ChatOnly]
-        }
-    }
-}
-
+pub use jarvix_transport::{RewindEntry, RewindMode};
+use termina::event::{KeyCode, Modifiers};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RewindStep {
     SelectCheckpoint,

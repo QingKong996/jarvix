@@ -3,7 +3,7 @@ use statig::blocking::IntoStateMachineExt as _;
 use termina::event::{KeyCode, Modifiers};
 
 use super::{Chat, KeyAction, turns::Turns};
-use crate::session_store::{ArchivedSessionSummary, SessionSummary};
+use jarvix_transport::session_store::{ArchivedSessionSummary, SessionSummary};
 
 pub(crate) fn short_id(id: &str) -> &str {
     let end = id

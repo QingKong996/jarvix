@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/jarvix-core", "crates/jarvix-adapter", "crates/jarvix-session", "crates/jarvix-cli"]
+members = ["crates/jarvix-core", "crates/jarvix-adapter", "crates/jarvix-session", "crates/jarvix-runtime", "crates/jarvix-transport", "crates/jarvix-cli"]
 default-members = ["crates/jarvix-cli"]
 resolver = "3"
 

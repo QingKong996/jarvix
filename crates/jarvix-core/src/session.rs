@@ -1,3 +1,11 @@
+use serde::{Deserialize, Serialize};
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentSessionMeta {
+    pub parent_session_id: String,
+    pub agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
 use std::sync::Mutex;
 
 use crate::Message;
@@ -5,6 +13,14 @@ use crate::Message;
 pub trait ConversationSession: Send + Sync {
     fn id(&self) -> Option<&str> {
         None
+    }
+
+    fn subagent(&self) -> Option<&SubagentSessionMeta> {
+        None
+    }
+
+    fn message_count(&self) -> usize {
+        self.messages().len()
     }
 
     fn messages(&self) -> Vec<Message>;
@@ -22,6 +38,13 @@ pub(crate) struct MemorySession {
 }
 
 impl ConversationSession for MemorySession {
+    fn message_count(&self) -> usize {
+        self.messages
+            .lock()
+            .expect("memory session lock poisoned")
+            .len()
+    }
+
     fn messages(&self) -> Vec<Message> {
         self.messages
             .lock()

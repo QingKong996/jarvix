@@ -28,15 +28,32 @@ const cratePolicy = {
             'clap', 'futures-util', 'genai', 'portable-pty', 'ratatui', 'reqwest', 'serde_json', 'termina', 'tokio', 'tokio-util', 'tui-markdown',
         ]),
     },
-    'jarvix-cli': {
+    'jarvix-runtime': {
         allowedInternal: new Set(['jarvix-core', 'jarvix-adapter', 'jarvix-session']),
-        forbiddenExternal: new Set(),
+        forbiddenExternal: new Set(['clap', 'ratatui', 'termina', 'tui-markdown']),
+    },
+    'jarvix-transport': {
+        allowedInternal: new Set(['jarvix-runtime']),
+        forbiddenExternal: new Set(['clap', 'genai', 'portable-pty', 'ratatui', 'termina', 'tui-markdown']),
+    },
+    'jarvix-cli': {
+        allowedInternal: new Set(['jarvix-transport']),
+        forbiddenExternal: new Set(['genai', 'portable-pty', 'reqwest']),
     },
 };
 
 const cliDomainPolicy = {
-    main: new Set(['tui', 'shell', 'apply_patch', 'view_image', 'agents', 'skills', 'config', 'models', 'checkpoint', 'session_store', 'subagent']),
-    tui: new Set(['shell', 'apply_patch', 'view_image', 'agents', 'skills', 'config', 'models', 'checkpoint', 'session_store', 'subagent']),
+    main: new Set(['tui']),
+    tui: new Set(),
+};
+
+const executionModules = ['workspace', 'execution', 'operations', 'open', 'shell', 'apply_patch', 'view_image', 'agents', 'skills', 'config', 'models', 'checkpoint', 'session_store', 'subagent'];
+const runtimeDomainPolicy = {
+    main: new Set(executionModules),
+    open: new Set(executionModules.filter((name) => name !== 'open')),
+    operations: new Set(['workspace', 'config', 'models', 'skills', 'session_store']),
+    execution: new Set(['subagent']),
+    workspace: new Set(['shell', 'apply_patch', 'view_image', 'agents', 'skills', 'config', 'models', 'checkpoint', 'session_store', 'subagent']),
     shell: new Set(),
     apply_patch: new Set(),
     view_image: new Set(),
@@ -54,8 +71,8 @@ const forbiddenStdIoModules = new Set(['fs', 'net', 'process', 'env']);
 const forbiddenTokioIoModules = new Set(['fs', 'net', 'process']);
 
 const tuiModulePolicy = {
-    tui: new Set(['runtime', 'state', 'view']),
-    runtime: new Set(['state']),
+    tui: new Set(['controller', 'state', 'view']),
+    controller: new Set(['state']),
     view: new Set(['composer', 'state', 'theme']),
     state: new Set(['composer', 'motion', 'transcript']),
     transcript: new Set(['state', 'theme']),
@@ -400,22 +417,22 @@ function checkCrateLayers(violations) {
     }
 }
 
-function checkCliModuleLayers(files, violations) {
-    const cliPrefix = 'crates/jarvix-cli/src/';
-    const domainGraph = new Map(Object.keys(cliDomainPolicy).map((name) => [name, new Set()]));
-    const domainSet = new Set(Object.keys(cliDomainPolicy));
+function checkModuleLayers(files, violations, crate, policy) {
+    const cratePrefix = 'crates/' + crate + '/src/';
+    const domainGraph = new Map(Object.keys(policy).map((name) => [name, new Set()]));
+    const domainSet = new Set(Object.keys(policy));
     const tuiSet = new Set(Object.keys(tuiModulePolicy));
 
     for (const filePath of files) {
         const rel = toPosixRel(filePath);
-        if (!rel.startsWith(cliPrefix) || !rel.endsWith('.rs') || isTestFile(rel)) {
+        if (!rel.startsWith(cratePrefix) || !rel.endsWith('.rs') || isTestFile(rel)) {
             continue;
         }
-        const subPath = rel.slice(cliPrefix.length, -3);
-        const modPath = subPath === 'main' ? [] : subPath.split('/');
+        const subPath = rel.slice(cratePrefix.length, -3);
+        const modPath = subPath === 'main' || subPath === 'lib' ? [] : subPath.split('/');
         const fromDomain = modPath.length === 0 ? 'main' : modPath[0];
         if (!domainSet.has(fromDomain)) {
-            violations.push(`[module-layer] Undeclared jarvix-cli domain "${fromDomain}" (${rel})`);
+            violations.push(`[module-layer] Undeclared ${crate} domain "${fromDomain}" (${rel})`);
             continue;
         }
         const fromTui =
@@ -426,6 +443,13 @@ function checkCliModuleLayers(files, violations) {
         }
 
         const stripped = stripRustCommentsAndLiterals(readFileSync(filePath, 'utf8'));
+        if (crate === 'jarvix-cli') {
+            const forbidden = /\b(?:jarvix_core|jarvix_adapter|jarvix_session|jarvix_runtime|Core|Runtime|Workspace|TurnRequest|SubagentManager|ModelManager)\b/;
+            const reference = forbidden.exec(stripped);
+            if (reference) {
+                violations.push(`[client-boundary] ${rel} must access execution through jarvix-transport, found ${reference[0]}`);
+            }
+        }
         for (const refSegs of extractInternalPaths(stripped)) {
             const resolved = resolveModulePath(modPath, refSegs);
             if (resolved.length === 0) {
@@ -434,7 +458,7 @@ function checkCliModuleLayers(files, violations) {
             const toDomain = domainSet.has(resolved[0]) ? resolved[0] : 'main';
             if (toDomain !== fromDomain) {
                 domainGraph.get(fromDomain).add(toDomain);
-                if (!cliDomainPolicy[fromDomain].has(toDomain)) {
+                if (!policy[fromDomain].has(toDomain)) {
                     violations.push(
                         `[module-layer] ${rel} (${fromDomain}) must not depend on domain "${toDomain}" via ${refSegs.join('::')}`,
                     );
@@ -454,7 +478,7 @@ function checkCliModuleLayers(files, violations) {
 
     const cycle = findCycle(domainGraph);
     if (cycle) {
-        violations.push(`[module-layer] Circular jarvix-cli domain dependency: ${cycle.join(' -> ')}`);
+        violations.push(`[module-layer] Circular ${crate} domain dependency: ${cycle.join(' -> ')}`);
     }
 }
 
@@ -501,7 +525,8 @@ try {
     checkTestDecoupling(files, violations);
     checkPureCrates(files, violations);
     checkCrateLayers(violations);
-    checkCliModuleLayers(files, violations);
+    checkModuleLayers(files, violations, 'jarvix-cli', cliDomainPolicy);
+    checkModuleLayers(files, violations, 'jarvix-runtime', runtimeDomainPolicy);
 
     if (violations.length > 0) {
         for (const message of violations) {
