@@ -8,7 +8,21 @@ publish.workspace = true
 
 [dependencies]
 jarvix-runtime = { path = "../jarvix-runtime" }
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "macros", "rt", "io-std", "io-util"] }
+serde.workspace = true
+serde_json.workspace = true
+schemars = { version = "1", optional = true }
+ts-rs = { version = "12", optional = true, features = ["serde-json-impl"] }
+
+[features]
+codegen = ["dep:ts-rs", "dep:schemars"]
+
+[[example]]
+name = "protocol"
+required-features = ["codegen"]
+
+[dev-dependencies]
+proptest.workspace = true
 
 [lints]
 workspace = true

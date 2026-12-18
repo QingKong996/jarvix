@@ -53,6 +53,9 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
 
+      - name: Install SDK tooling
+        run: npm ci --prefix sdk --ignore-scripts
+
       - name: Check Rust workspace
         run: node scripts/check.mjs
 

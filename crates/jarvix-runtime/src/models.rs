@@ -487,14 +487,26 @@ impl ModelManager {
         spec: &str,
         effort: Option<ReasoningEffort>,
     ) -> Result<(), String> {
+        self.select_model_with(spec, effort, || Ok(()))
+    }
+
+    pub(crate) fn select_model_with(
+        &mut self,
+        spec: &str,
+        effort: Option<ReasoningEffort>,
+        commit: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
         let trimmed = spec.trim();
         if trimmed.is_empty() {
             return Err("model cannot be empty".into());
         }
-        self.config.update_global(|config| {
-            config.model = Some(trimmed.to_owned());
-            config.reasoning_effort = effort;
-        })?;
+        self.config.update_global_then(
+            |config| {
+                config.model = Some(trimmed.to_owned());
+                config.reasoning_effort = effort;
+            },
+            commit,
+        )?;
         self.refresh_router();
         Ok(())
     }
@@ -533,6 +545,17 @@ impl ModelManager {
         model_id: &str,
         detail: ModelConfig,
     ) -> Result<(), String> {
+        self.save_model_detail_with(provider_id, original_model_id, model_id, detail, || Ok(()))
+    }
+
+    pub(crate) fn save_model_detail_with(
+        &mut self,
+        provider_id: &str,
+        original_model_id: Option<&str>,
+        model_id: &str,
+        detail: ModelConfig,
+        commit: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
         let provider_id = provider_id.trim().to_owned();
         let model_id = model_id.trim().to_owned();
         if provider_id.is_empty() || model_id.is_empty() {
@@ -542,19 +565,22 @@ impl ModelManager {
             .map(str::trim)
             .filter(|old| !old.is_empty() && *old != model_id)
             .map(ToOwned::to_owned);
-        self.config.update_global(|config| {
-            if let Some(old_id) = &renamed_from {
-                let old_spec = format!("{provider_id}::{old_id}");
-                if config.model.as_deref() == Some(old_spec.as_str()) {
-                    config.model = Some(format!("{provider_id}::{model_id}"));
+        self.config.update_global_then(
+            |config| {
+                if let Some(old_id) = &renamed_from {
+                    let old_spec = format!("{provider_id}::{old_id}");
+                    if config.model.as_deref() == Some(old_spec.as_str()) {
+                        config.model = Some(format!("{provider_id}::{model_id}"));
+                    }
                 }
-            }
-            let provider = config.providers.entry(provider_id).or_default();
-            if let Some(old_id) = &renamed_from {
-                provider.models.remove(old_id);
-            }
-            provider.models.insert(model_id, detail);
-        })?;
+                let provider = config.providers.entry(provider_id).or_default();
+                if let Some(old_id) = &renamed_from {
+                    provider.models.remove(old_id);
+                }
+                provider.models.insert(model_id, detail);
+            },
+            commit,
+        )?;
         self.refresh_router();
         Ok(())
     }

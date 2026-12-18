@@ -6,8 +6,11 @@ const checks = [
     [process.execPath, ['scripts/check-comments.mjs']],
     [process.execPath, ['scripts/check-arch.mjs']],
     ['cargo', ['fmt', '--all', '--', '--check']],
-    ['cargo', ['clippy', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings']],
+    [process.execPath, ['scripts/generate-protocol.mjs', '--check']],
+    [process.execPath, ['sdk/node_modules/typescript/bin/tsc', '-p', 'sdk']],
+    ['cargo', ['clippy', '--features', 'jarvix-transport/codegen', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings']],
     ['cargo', ['test', '--workspace', '--locked']],
+    [process.execPath, ['scripts/test-sdk.mjs']],
 ];
 
 for (const [command, args] of checks) {
