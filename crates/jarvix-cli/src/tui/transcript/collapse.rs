@@ -1,6 +1,6 @@
 use std::{collections::HashSet, time::Duration};
 
-use jarvix_core::TurnExitReason;
+use jarvix_transport::TurnExitReason;
 use ratatui::text::{Line, Span};
 
 use super::{BlockContent, BlockId, BlockSlot, TranscriptBlock, TranscriptRow, truncate_to_width};

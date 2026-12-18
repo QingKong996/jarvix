@@ -3,9 +3,9 @@ use std::{
     time::Duration,
 };
 
+use crate::{EventSender, TakeTurnError};
 use futures_util::future::join_all;
 use serde_json::Value;
-use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -44,6 +44,30 @@ impl TurnRequest {
             options: ModelOptions::default(),
             compaction: None,
         }
+    }
+
+    pub fn validate(&self) -> Result<(), TakeTurnError> {
+        let has_text = if self.content.is_empty() {
+            !self.prompt.trim().is_empty()
+        } else {
+            self.content
+                .iter()
+                .any(|part| matches!(part, UserContent::Text(text) if !text.text.trim().is_empty()))
+        };
+        let has_images = self
+            .content
+            .iter()
+            .any(|part| matches!(part, UserContent::Image(_)));
+        if !has_text && !has_images {
+            return Err(TakeTurnError::EmptyPrompt);
+        }
+        if self.model.trim().is_empty() {
+            return Err(TakeTurnError::EmptyModel);
+        }
+        if has_images && !self.options.supports_images {
+            return Err(TakeTurnError::ImagesUnsupported);
+        }
+        Ok(())
     }
 
     pub fn with_content(mut self, content: Vec<UserContent>) -> Self {
@@ -153,11 +177,11 @@ struct ScheduledCall<'a> {
 pub(crate) struct Turn {
     pub(crate) id: TurnId,
     cancellation: CancellationToken,
-    events: broadcast::Sender<TurnEvent>,
+    events: EventSender,
 }
 
 impl Turn {
-    pub(crate) fn new(id: TurnId, events: broadcast::Sender<TurnEvent>) -> Self {
+    pub(crate) fn new(id: TurnId, events: EventSender) -> Self {
         Self {
             id,
             cancellation: CancellationToken::new(),
@@ -558,7 +582,7 @@ impl Turn {
     }
 
     fn emit(&self, kind: TurnEventKind) {
-        let _ = self.events.send(TurnEvent {
+        self.events.send(TurnEvent {
             turn_id: self.id,
             kind,
         });

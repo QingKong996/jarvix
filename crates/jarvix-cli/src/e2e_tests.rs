@@ -28,19 +28,20 @@ use tokio::sync::Notify;
 
 use crate::{
     Args, Command,
-    agents::{AgentsDirs, AgentsTracker},
-    apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
-    config::ConfigPaths,
-    models::ModelManager,
-    run_prompt_with_subagents,
-    session_store::SessionStore,
-    shell::{EXEC_COMMAND_TOOL, ShellRuntime, WRITE_STDIN_TOOL},
-    skills::{SkillsDirs, SkillsTracker},
     tui::{
-        SessionRuntime,
         state::{Chat, KeyAction, short_id},
         view,
     },
+};
+use jarvix_runtime::{
+    agents::{AgentsDirs, AgentsTracker},
+    apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
+    checkpoint::CheckpointManager,
+    config::ConfigPaths,
+    models::ModelManager,
+    session_store::SessionStore,
+    shell::{EXEC_COMMAND_TOOL, ShellRuntime, WRITE_STDIN_TOOL},
+    skills::{SkillsDirs, SkillsTracker},
 };
 
 fn spawn_sse_server(
@@ -162,27 +163,35 @@ struct SharedBuffer(Arc<Mutex<Vec<u8>>>);
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_prompt_with_io(
-    core: &Core,
+    core: Arc<Core>,
     request: TurnRequest,
-    agents: &mut AgentsTracker,
-    skills: &mut SkillsTracker,
+    agents: AgentsTracker,
+    skills: SkillsTracker,
     stdout: impl io::Write,
     stderr: impl io::Write,
     shared_terminal: bool,
     interrupt: impl std::future::Future<Output = io::Result<()>>,
 ) -> Result<TurnExitReason, Box<dyn std::error::Error>> {
-    run_prompt_with_subagents(
-        core,
-        request,
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let store = SessionStore::new(path.join("sessions"), path.join("archive"));
+    let session = Arc::new(store.create(path, &request.model));
+    let workspace = jarvix_runtime::Workspace::new(
+        store,
+        path.to_owned(),
+        session,
         agents,
         skills,
-        stdout,
-        stderr,
-        shared_terminal,
-        interrupt,
-        None,
-    )
-    .await
+        ModelManager::load(path, ConfigPaths::default()),
+        Arc::new(Mutex::new(CheckpointManager::with_roots(
+            path.to_owned(),
+            path.join("checkpoints"),
+        ))),
+    );
+    let client = jarvix_transport::Client::connect(jarvix_runtime::Runtime::new(core, workspace));
+    let events = client.subscribe();
+    client.send_message(request.prompt, request.content, None)?;
+    crate::render_prompt(&client, events, stdout, stderr, shared_terminal, interrupt).await
 }
 
 impl SharedBuffer {
@@ -400,18 +409,18 @@ async fn e2e_single_shot_cli_streams_tool_output_to_stdout_and_thinking_to_stder
         sse_text(None, "Command succeeded"),
     ];
     let (endpoint, server) = spawn_sse_server(responses);
-    let core = build_core(endpoint);
+    let core = Arc::new(build_core(endpoint));
 
     let isolated = tempfile::tempdir().unwrap();
-    let mut agents = AgentsTracker::new(isolated.path().to_path_buf(), AgentsDirs::default());
-    let mut skills = SkillsTracker::new(isolated.path().to_path_buf(), SkillsDirs::default());
+    let agents = AgentsTracker::new(isolated.path().to_path_buf(), AgentsDirs::default());
+    let skills = SkillsTracker::new(isolated.path().to_path_buf(), SkillsDirs::default());
     let stdout = SharedBuffer::default();
     let stderr = SharedBuffer::default();
     let reason = run_prompt_with_io(
-        &core,
+        core.clone(),
         TurnRequest::new("deepseek::deepseek-chat", "Run echo"),
-        &mut agents,
-        &mut skills,
+        agents,
+        skills,
         stdout.clone(),
         stderr.clone(),
         false,
@@ -461,7 +470,7 @@ async fn e2e_single_shot_cli_cancels_in_flight_command_on_interrupt() {
         }),
     )];
     let (endpoint, server) = spawn_sse_server(responses);
-    let core = build_core(endpoint);
+    let core = Arc::new(build_core(endpoint));
     let mut watcher = core.subscribe();
     let trigger = Arc::new(Notify::new());
     let trigger_clone = Arc::clone(&trigger);
@@ -476,16 +485,16 @@ async fn e2e_single_shot_cli_cancels_in_flight_command_on_interrupt() {
     });
 
     let isolated = tempfile::tempdir().unwrap();
-    let mut agents = AgentsTracker::new(isolated.path().to_path_buf(), AgentsDirs::default());
-    let mut skills = SkillsTracker::new(isolated.path().to_path_buf(), SkillsDirs::default());
+    let agents = AgentsTracker::new(isolated.path().to_path_buf(), AgentsDirs::default());
+    let skills = SkillsTracker::new(isolated.path().to_path_buf(), SkillsDirs::default());
     let started = Instant::now();
     let stdout = SharedBuffer::default();
     let stderr = SharedBuffer::default();
     let reason = run_prompt_with_io(
-        &core,
+        core.clone(),
         TurnRequest::new("deepseek::deepseek-chat", "Sleep"),
-        &mut agents,
-        &mut skills,
+        agents,
+        skills,
         stdout.clone(),
         stderr.clone(),
         false,
@@ -552,17 +561,17 @@ async fn e2e_single_shot_cli_applies_patch_and_reports_summary() {
         sse_text(None, "Updated note.txt"),
     ];
     let (endpoint, server) = spawn_sse_server(responses);
-    let core = build_core(endpoint);
+    let core = Arc::new(build_core(endpoint));
 
-    let mut agents = AgentsTracker::new(dir.path().to_path_buf(), AgentsDirs::default());
-    let mut skills = SkillsTracker::new(dir.path().to_path_buf(), SkillsDirs::default());
+    let agents = AgentsTracker::new(dir.path().to_path_buf(), AgentsDirs::default());
+    let skills = SkillsTracker::new(dir.path().to_path_buf(), SkillsDirs::default());
     let stdout = SharedBuffer::default();
     let stderr = SharedBuffer::default();
     let reason = run_prompt_with_io(
-        &core,
+        core.clone(),
         TurnRequest::new("deepseek::deepseek-chat", "Update note"),
-        &mut agents,
-        &mut skills,
+        agents,
+        skills,
         stdout.clone(),
         stderr.clone(),
         false,
@@ -634,22 +643,24 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
     let core = build_core(endpoint).with_session(Arc::clone(&session_b));
     let mut events = core.subscribe();
     let checkpoints_dir = tempfile::tempdir().unwrap();
-    let mut runtime = SessionRuntime::new(
+    let runtime = jarvix_runtime::Workspace::new(
         store.clone(),
         ws_current.path().to_path_buf(),
         session_b,
         AgentsTracker::new(ws_current.path().to_path_buf(), AgentsDirs::default()),
         SkillsTracker::new(ws_current.path().to_path_buf(), SkillsDirs::default()),
         ModelManager::load(ws_current.path(), ConfigPaths::default()),
-        std::sync::Arc::new(std::sync::Mutex::new(
-            crate::checkpoint::CheckpointManager::with_roots(
-                ws_current.path().to_path_buf(),
-                checkpoints_dir.path().to_path_buf(),
-            ),
-        )),
-        Vec::new(),
+        std::sync::Arc::new(std::sync::Mutex::new(CheckpointManager::with_roots(
+            ws_current.path().to_path_buf(),
+            checkpoints_dir.path().to_path_buf(),
+        ))),
     );
-    let mut chat = Chat::from_history("deepseek::deepseek-chat".into(), &runtime.initial_history);
+    let mut chat = Chat::from_history(
+        "deepseek::deepseek-chat".into(),
+        &runtime.session.messages(),
+    );
+    let core = Arc::new(core);
+    let mut runtime = crate::tui::Controller::from_workspace(&core, runtime);
     let mut terminal = Terminal::new(TestBackend::new(84, 24)).unwrap();
 
     chat.view.paste("session B turn 1");
@@ -721,7 +732,7 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
         panic!("expected ResumeSession from picker");
     };
     assert_eq!(chosen_id, session_a_id);
-    runtime.resume_session(&mut chat, &core, &chosen_id);
+    runtime.resume_session(&mut chat, &chosen_id);
 
     terminal
         .draw(|frame| view::render(frame, &mut chat, Duration::ZERO))
@@ -784,7 +795,7 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
     let KeyAction::ResumeSession(prefix) = chat.handle_key(KeyCode::Enter.into(), &core) else {
         panic!("expected ResumeSession from Space completion + prefix");
     };
-    runtime.resume_session(&mut chat, &core, &prefix);
+    runtime.resume_session(&mut chat, &prefix);
     terminal
         .draw(|frame| view::render(frame, &mut chat, Duration::ZERO))
         .unwrap();
@@ -831,7 +842,7 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
 fn format_tool_header_formats_view_image_path() {
     assert_eq!(
         super::format_tool_header(
-            crate::view_image::VIEW_IMAGE_TOOL,
+            jarvix_transport::view_image::VIEW_IMAGE_TOOL,
             &json!({ "path": "screenshots/ui.png" })
         ),
         "▣ view_image screenshots/ui.png"

@@ -1,4 +1,4 @@
-use jarvix_adapter::ProviderProtocol;
+use jarvix_transport::ProviderProtocol;
 use termina::event::{KeyCode, Modifiers};
 
 use super::{
@@ -6,7 +6,7 @@ use super::{
     model_form::{ModelFormOutcome, ModelFormState},
     provider_models::{ProviderModelRow, ProviderModelsState},
 };
-use crate::models::{ModelChoice, ModelsSnapshot, ProviderDraft, ProviderListItem};
+use jarvix_transport::models::{ModelChoice, ModelsSnapshot, ProviderDraft, ProviderListItem};
 
 #[derive(Debug, Clone)]
 pub(crate) enum ProviderMode {

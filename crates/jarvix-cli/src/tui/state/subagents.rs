@@ -1,7 +1,5 @@
-use std::sync::Arc;
-
-use jarvix_core::{Message, TurnExitReason, UserMessage};
-use jarvix_session::Session;
+use jarvix_transport::{Client, Conversation};
+use jarvix_transport::{Message, TurnExitReason, UserMessage};
 use ratatui::layout::{Position, Rect};
 use termina::event::{KeyCode, Modifiers};
 
@@ -9,7 +7,7 @@ use super::{
     Chat, Exchange, ExchangeItem, ExchangeSection, KeyAction, ToolCard, ToolCardStatus, ViewState,
     exchanges_from_history,
 };
-use crate::subagent::{LiveStep, LiveStepItem, SubagentListItem, SubagentManager, SubagentStatus};
+use jarvix_transport::subagent::{LiveStep, LiveStepItem, SubagentListItem, SubagentStatus};
 
 pub(crate) struct QueuedCommand {
     pub(crate) label: String,
@@ -25,7 +23,6 @@ enum Filter {
 }
 
 struct SavedConversation {
-    session: Arc<Session>,
     label: String,
     id: String,
     child_header: Exchange,
@@ -189,7 +186,7 @@ fn append_live_step(rows: &mut Vec<Exchange>, live_step: &LiveStep, raw_len: usi
 #[derive(Default)]
 pub(crate) struct SubagentsPanel {
     saved: Vec<SavedConversation>,
-    live: Vec<Arc<Session>>,
+    live: Vec<Conversation>,
     displayed: Vec<Exchange>,
     filter: Filter,
     focused: bool,
@@ -203,12 +200,12 @@ pub(crate) struct SubagentsPanel {
 }
 
 impl SubagentsPanel {
-    pub(crate) fn restore(&mut self, sessions: Vec<Session>) {
+    pub(crate) fn restore(&mut self, sessions: Vec<Conversation>) {
         self.saved = sessions
             .into_iter()
             .filter_map(|session| {
-                let meta = session.meta().subagent.as_ref()?;
-                let label = agent_label(&meta.agent_id, meta.name.as_deref());
+                let (id, name) = session.child()?;
+                let label = agent_label(id, name);
                 let mut exchanges = exchanges_from_history(&session.messages());
                 mark_section_members(&mut exchanges);
                 let summary = saved_section_summary(&label, exchanges.len());
@@ -219,15 +216,14 @@ impl SubagentsPanel {
                     },
                     section_header: Exchange {
                         section: Some(ExchangeSection::Header {
-                            id: meta.agent_id.clone(),
+                            id: id.to_owned(),
                             label: summary,
                         }),
                         ..Exchange::default()
                     },
                     exchanges,
                     label,
-                    id: meta.agent_id.clone(),
-                    session: Arc::new(session),
+                    id: id.to_owned(),
                 })
             })
             .collect();
@@ -459,11 +455,7 @@ impl ViewState {
 }
 
 impl Chat {
-    pub(crate) fn send_to_subagent(
-        &mut self,
-        manager: &SubagentManager,
-        id: &str,
-    ) -> Result<(), String> {
+    pub(crate) fn submit_to_subagent(&mut self, client: &Client, id: &str) -> Result<(), String> {
         let input = self.view.build_submission();
         let message = if input.content.is_empty() {
             UserMessage::text(input.display_prompt)
@@ -472,23 +464,16 @@ impl Chat {
                 content: input.content,
             }
         };
-        let saved = self
-            .view
-            .subagents
-            .saved
-            .iter()
-            .find(|s| s.id == id)
-            .map(|s| Arc::clone(&s.session));
-        manager.send_user_message(id, message, saved)?;
+        client.send_to_subagent(id, message)?;
         self.view.record_input_history(&input.history_text);
         self.view.clear_input();
         self.view.submit_error = None;
         self.view.transcript.follow_latest();
-        self.sync_subagents(manager.conversations(crate::subagent::MAIN_AGENT_ID));
+        self.sync_subagents(client.subagents());
         Ok(())
     }
 
-    pub(crate) fn sync_subagents(&mut self, entries: Vec<(SubagentListItem, Arc<Session>)>) {
+    pub(crate) fn sync_subagents(&mut self, entries: Vec<(SubagentListItem, Conversation)>) {
         let panel = &mut self.view.subagents;
         let previous = panel.selected();
         (panel.items, panel.live) = entries.into_iter().unzip();

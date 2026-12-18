@@ -193,7 +193,7 @@ fn copying_markdown_reply_selection_spans_styles_and_survives_reflow() {
 }
 
 #[test]
-fn streaming_incomplete_markdown_renders_safely_at_narrow_widths() {
+fn incomplete_markdown_survives_narrow_widths_and_recovers_on_resize() {
     let mut chat = Chat::new("test-model".into());
     chat.view.exchanges.push(Exchange {
         prompt: "p".into(),
@@ -209,6 +209,20 @@ fn streaming_incomplete_markdown_renders_safely_at_narrow_widths() {
             .draw(|frame| view::render(frame, &mut chat, SETTLE))
             .unwrap();
     }
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let rows: Vec<_> = (0..24).map(|y| row_text(buffer, y)).collect();
+    assert!(
+        rows.iter().any(|line| line.contains("Streaming")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().any(|line| line.contains("let x = 1;")),
+        "{rows:?}"
+    );
 }
 
 #[test]

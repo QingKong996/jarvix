@@ -1,4 +1,4 @@
-use crate::models::ModelChoice;
+use jarvix_transport::models::ModelChoice;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ProviderModelsState {

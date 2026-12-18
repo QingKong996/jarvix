@@ -1,0 +1,298 @@
+use crate::{
+    subagent::{MAIN_AGENT_ID, MainAgentState, MainSubagentEvent, SubagentListItem},
+    *,
+};
+use jarvix_core::{CompactRequest, ConversationSession, Core, TurnRequest};
+use std::sync::{Arc, Mutex, MutexGuard};
+use tokio::sync::oneshot;
+
+#[derive(Clone)]
+pub enum Event {
+    Turn(TurnEvent),
+    Wakeup { id: TurnId, prompt: String },
+    SubagentsChanged,
+    Idle(TurnExitReason),
+}
+
+#[derive(Clone)]
+pub struct Conversation(Arc<dyn ConversationSession>);
+
+impl From<Arc<Session>> for Conversation {
+    fn from(session: Arc<Session>) -> Self {
+        Self(session)
+    }
+}
+impl Conversation {
+    pub fn messages(&self) -> Vec<Message> {
+        self.0.messages()
+    }
+    pub fn child(&self) -> Option<(&str, Option<&str>)> {
+        let child = self.0.subagent()?;
+        Some((&child.agent_id, child.name.as_deref()))
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SteerError {
+    #[error("Turn is no longer running")]
+    TurnEnded,
+    #[error("{0}")]
+    Rejected(String),
+}
+
+impl From<jarvix_core::SteerTurnError> for SteerError {
+    fn from(error: jarvix_core::SteerTurnError) -> Self {
+        match error {
+            jarvix_core::SteerTurnError::NotRunning => Self::TurnEnded,
+            other => Self::Rejected(other.to_string()),
+        }
+    }
+}
+
+pub struct Runtime {
+    pub(crate) core: Arc<Core>,
+    state: Mutex<Workspace>,
+    output: Option<Box<dyn Fn(Event) + Send + Sync>>,
+}
+
+impl Runtime {
+    pub fn new(core: Arc<Core>, workspace: Workspace) -> Self {
+        Self {
+            core,
+            state: Mutex::new(workspace),
+            output: None,
+        }
+    }
+
+    pub(crate) fn state(&self) -> MutexGuard<'_, Workspace> {
+        self.state.lock().expect("workspace lock poisoned")
+    }
+
+    pub fn connect(mut self, output: impl Fn(Event) + Send + Sync + 'static) -> Arc<Self> {
+        self.output = Some(Box::new(output));
+        let runtime = Arc::new(self);
+        let events = runtime.state().take_subagent_events();
+        if let Some(mut rx) = events {
+            let weak = Arc::downgrade(&runtime);
+            tokio::spawn(async move {
+                while let Some(event) = rx.recv().await {
+                    let Some(runtime) = weak.upgrade() else { break };
+                    let mut state = runtime.state();
+                    runtime.emit(Event::SubagentsChanged);
+                    if matches!(event, MainSubagentEvent::Wakeup) || state.active.is_none() {
+                        runtime.flush_inbox(&mut state);
+                    }
+                }
+            });
+        }
+        runtime
+    }
+
+    fn emit(&self, event: Event) {
+        if let Some(output) = &self.output {
+            output(event)
+        }
+    }
+
+    pub fn send_message(
+        self: &Arc<Self>,
+        prompt: String,
+        content: Vec<UserContent>,
+        prefill: Option<String>,
+    ) -> Result<TurnId, String> {
+        let mut state = self.state();
+        state.ensure_idle()?;
+        let request = state.request(prompt, content);
+        request.validate().map_err(|error| error.to_string())?;
+        state.prepare_turn(&self.core, &request.prompt, prefill.as_deref())?;
+        let result = self.start(&mut state, request, None);
+        if result.is_err() {
+            state.observe_turn_event(
+                &self.core,
+                &TurnEventKind::Exited(TurnExitReason::Cancelled),
+            );
+        }
+        result
+    }
+
+    pub fn send_prompt(
+        self: &Arc<Self>,
+        prompt: String,
+        images: Vec<ImageContent>,
+    ) -> Result<TurnId, String> {
+        let content = TurnRequest::new("", &prompt).with_images(images).content;
+        self.send_message(prompt.clone(), content, Some(prompt))
+    }
+
+    fn start(
+        self: &Arc<Self>,
+        state: &mut Workspace,
+        request: TurnRequest,
+        wakeup: Option<String>,
+    ) -> Result<TurnId, String> {
+        let weak = Arc::downgrade(self);
+        let id = self
+            .core
+            .take_turn_observed(request, move |event| {
+                let Some(runtime) = weak.upgrade() else {
+                    return;
+                };
+                if matches!(event.kind, TurnEventKind::Started)
+                    && let Some(prompt) = &wakeup
+                {
+                    runtime.emit(Event::Wakeup {
+                        id: event.turn_id,
+                        prompt: prompt.clone(),
+                    });
+                }
+                runtime.observe(event);
+            })
+            .map_err(|e| e.to_string())?;
+        state.waiting_for_children = false;
+        state.active = Some(id);
+        Ok(id)
+    }
+
+    fn observe(self: &Arc<Self>, event: TurnEvent) {
+        match &event.kind {
+            TurnEventKind::ToolCallStarted { .. } | TurnEventKind::ToolCallFinished { .. } => {
+                self.state().observe_turn_event(&self.core, &event.kind);
+            }
+            TurnEventKind::Exited(reason) => {
+                let mut state = self.state();
+                if state.active != Some(event.turn_id) {
+                    return;
+                }
+                state.active = None;
+                state.observe_turn_event(&self.core, &event.kind);
+                let reason = reason.clone();
+                self.emit(Event::Turn(event));
+                if reason == TurnExitReason::Completed {
+                    state.waiting_for_children = true;
+                    self.flush_inbox(&mut state);
+                } else {
+                    self.emit(Event::Idle(reason));
+                }
+                return;
+            }
+            _ => {}
+        }
+        self.emit(Event::Turn(event));
+    }
+
+    fn flush_inbox(self: &Arc<Self>, state: &mut Workspace) {
+        if state.compacting {
+            return;
+        }
+        let result = match state.subagents.clone() {
+            Some(manager) => self
+                .core
+                .dispatch_inbox(&manager, state.active.is_some(), |body| {
+                    state.sync_instructions(&self.core);
+                    let request = state.request(body.clone(), Vec::new());
+                    self.start(state, request, Some(body)).map(|_| ())
+                }),
+            None => Ok(MainAgentState::Idle),
+        };
+        match result {
+            Ok(MainAgentState::Idle) if state.waiting_for_children => {
+                state.waiting_for_children = false;
+                self.emit(Event::Idle(TurnExitReason::Completed));
+            }
+            Err(error) => self.emit(Event::Idle(TurnExitReason::Failed(error))),
+            _ => {}
+        }
+    }
+
+    pub fn steer(&self, id: TurnId, prompt: &str, message: UserMessage) -> Result<(), SteerError> {
+        let mut state = self.state();
+        if state.active != Some(id) {
+            return Err(SteerError::TurnEnded);
+        }
+        state
+            .prepare_steer(&self.core, prompt)
+            .map_err(SteerError::Rejected)?;
+        self.core.steer_turn(id, message).map_err(SteerError::from)
+    }
+
+    pub fn interrupt(&self, id: TurnId) -> bool {
+        self.core.cancel_turn(id)
+    }
+    pub fn interrupt_all(&self) -> bool {
+        self.state().shutdown_subagents();
+        self.core.cancel_active_turn()
+    }
+
+    pub fn interrupt_subagents(&self) {
+        self.state().interrupt_subagents()
+    }
+    pub fn subagents(&self) -> Vec<(SubagentListItem, Conversation)> {
+        self.state()
+            .subagents
+            .as_ref()
+            .map(|m| {
+                m.conversations(MAIN_AGENT_ID)
+                    .into_iter()
+                    .map(|(item, session)| (item, Conversation(session)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+    pub fn send_to_subagent(&self, id: &str, message: UserMessage) -> Result<(), String> {
+        let state = self.state();
+        let manager = state.subagents.as_ref().ok_or("Subagents unavailable")?;
+        manager.send_user_message(id, message)
+    }
+
+    pub fn compact(
+        self: &Arc<Self>,
+        focus: Option<String>,
+    ) -> Result<oneshot::Receiver<Result<CompactionOutcome, CompactError>>, String> {
+        let mut state = self.state();
+        state.ensure_idle()?;
+        let mut preserved_systems = state.agents.snapshot_messages();
+        preserved_systems.extend(state.skills.snapshot_messages());
+        let request = CompactRequest {
+            model: state.model.clone(),
+            options: state.options(),
+            config: state.models.compaction_config(&state.model),
+            focus,
+            preserved_systems,
+        };
+        let rx = self
+            .core
+            .spawn_compact(request)
+            .map_err(|e| e.to_string())?;
+        state.compacting = true;
+        let runtime = self.clone();
+        let (tx, result) = oneshot::channel();
+        tokio::spawn(async move {
+            let outcome = rx.await;
+            let mut state = runtime.state();
+            state.compacting = false;
+            if let Ok(outcome) = outcome {
+                let _ = tx.send(outcome);
+            }
+            runtime.flush_inbox(&mut state);
+        });
+        Ok(result)
+    }
+}
+
+impl Workspace {
+    pub(crate) fn ensure_idle(&self) -> Result<(), String> {
+        if self.active.is_some() || self.compacting {
+            return Err("A turn is running".into());
+        }
+        Ok(())
+    }
+    pub(crate) fn options(&self) -> ModelOptions {
+        self.models.model_options(&self.model, self.effort)
+    }
+    fn request(&self, prompt: String, content: Vec<UserContent>) -> TurnRequest {
+        TurnRequest::new(&self.model, prompt)
+            .with_content(content)
+            .with_options(self.options())
+            .with_compaction(self.models.compaction_config(&self.model))
+    }
+}

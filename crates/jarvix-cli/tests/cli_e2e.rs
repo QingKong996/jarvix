@@ -302,7 +302,10 @@ max_output_tokens = 2048
         "turn 1 reply did not render: {}",
         pty.screen()
     );
-    let _ = server.join().unwrap();
+    let request = server.join().unwrap();
+    let last = request["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["role"], "user");
+    assert_eq!(last["content"], "first saved chat");
 
     let sessions_dir = home.path().join("sessions");
     let archive_dir = home.path().join("archive");

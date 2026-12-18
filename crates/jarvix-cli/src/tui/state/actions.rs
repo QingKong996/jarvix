@@ -1,7 +1,7 @@
-use jarvix_core::ReasoningEffort;
+use jarvix_transport::ReasoningEffort;
 
 use super::RewindMode;
-use crate::{config::ModelConfig, models::ProviderDraft, skills::SkillEntry};
+use jarvix_transport::{config::ModelConfig, models::ProviderDraft, skills::SkillEntry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Activity {

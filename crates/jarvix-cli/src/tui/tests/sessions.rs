@@ -17,17 +17,14 @@ use super::{
     },
     PendingAdapter, row_text,
 };
-use crate::{
+use crate::tui::state::{RewindEntry, RewindMode};
+use jarvix_runtime::{
     agents::{AgentsDirs, AgentsTracker},
     checkpoint::{CheckpointKind, CheckpointManager, DiffSummary},
     config::ConfigPaths,
     models::ModelManager,
     session_store::{SessionStore, SessionSummary},
     skills::{SkillEntry, SkillInvocation, SkillsDirs, SkillsTracker},
-    tui::{
-        SessionRuntime,
-        state::{RewindEntry, RewindMode},
-    },
 };
 
 fn render_text(chat: &mut Chat, width: u16, height: u16) -> String {
@@ -601,7 +598,7 @@ fn rewind_picker_navigates_unified_modes_and_handles_chat_only_and_empty() {
     chat.view.paste("plain prompt");
     chat.open_sessions(Vec::new(), "none".into());
     assert!(chat.pending_submit(KeyCode::Enter.into()).is_none());
-    chat.open_provider(crate::models::ModelsSnapshot {
+    chat.open_provider(jarvix_transport::models::ModelsSnapshot {
         models: Vec::new(),
         providers: Vec::new(),
         catalog_stale: false,
@@ -663,7 +660,7 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
         ws.path().to_path_buf(),
         home.path().join("checkpoints"),
     )));
-    let mut runtime = SessionRuntime::new(
+    let mut runtime = jarvix_runtime::Workspace::new(
         store,
         ws.path().to_path_buf(),
         session,
@@ -671,7 +668,6 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
         skills,
         models,
         checkpoints,
-        Vec::new(),
     );
     let core = Core::new(PendingAdapter).with_session(Arc::clone(&runtime.session));
     let mut chat = Chat::new("test-model".into());
@@ -726,7 +722,7 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
     );
     let shadow_dir = home.path().join("checkpoints").join(format!(
         "{}.git",
-        crate::checkpoint::workspace_hash(ws.path())
+        jarvix_runtime::checkpoint::workspace_hash(ws.path())
     ));
     assert!(
         shadow_dir
@@ -739,19 +735,19 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
     );
 
     // 1. CodeOnly to step1: restores disk to v2, keeps chat, records backup, injects system prompt.
-    let cp_count_before_code_only = runtime.session.checkpoints().len();
-    runtime.apply_rewind(&mut chat, &core, &step1_id, RewindMode::CodeOnly);
+    let session = runtime.session.clone();
+    let core = Arc::new(core);
+    let controller = crate::tui::Controller::from_workspace(&core, runtime);
+    let cp_count_before_code_only = session.checkpoints().len();
+    controller.apply_rewind(&mut chat, &step1_id, RewindMode::CodeOnly);
     assert!(render_text(&mut chat, 96, 20).contains("· Rewound 1 file (~1)"));
     assert_eq!(
         std::fs::read_to_string(ws.path().join("app.txt")).unwrap(),
         "v2\n"
     );
+    assert_eq!(session.checkpoints().len(), cp_count_before_code_only + 1);
     assert_eq!(
-        runtime.session.checkpoints().len(),
-        cp_count_before_code_only + 1
-    );
-    assert_eq!(
-        runtime.session.checkpoints().last().unwrap().kind,
+        session.checkpoints().last().unwrap().kind,
         CheckpointKind::Backup
     );
     assert!(matches!(
@@ -760,16 +756,13 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
     ));
 
     // 2. ChatOnly to turn1: keeps disk at v2, rewinds chat to [] + system prompt, NO backup created, prefills Turn prompt.
-    let cp_count_before_chat_only = runtime.session.checkpoints().len();
-    runtime.apply_rewind(&mut chat, &core, &turn1_id, RewindMode::ChatOnly);
+    let cp_count_before_chat_only = session.checkpoints().len();
+    controller.apply_rewind(&mut chat, &turn1_id, RewindMode::ChatOnly);
     assert_eq!(
         std::fs::read_to_string(ws.path().join("app.txt")).unwrap(),
         "v2\n"
     );
-    assert_eq!(
-        runtime.session.checkpoints().len(),
-        cp_count_before_chat_only
-    );
+    assert_eq!(session.checkpoints().len(), cp_count_before_chat_only);
     assert_eq!(core.history().len(), 1);
     assert!(matches!(
         core.history().last(),
@@ -787,8 +780,8 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
         max_output_tokens: Some(8_192),
     });
     chat.set_context_tokens(90_000);
-    runtime.open_rewind(&mut chat);
-    runtime.apply_rewind(&mut chat, &core, &step1_id, RewindMode::ChatAndCode);
+    controller.open_rewind(&mut chat);
+    controller.apply_rewind(&mut chat, &step1_id, RewindMode::ChatAndCode);
     assert_eq!(
         std::fs::read_to_string(ws.path().join("app.txt")).unwrap(),
         "v2\n"
@@ -801,7 +794,7 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
             .iter()
             .any(|m| matches!(m, Message::System(s) if s.text.contains("rewound") || s.text.contains("restored")))
     );
-    runtime.apply_rewind(&mut chat, &core, &turn1_id, RewindMode::ChatAndCode);
+    controller.apply_rewind(&mut chat, &turn1_id, RewindMode::ChatAndCode);
     assert_eq!(
         chat.pending_submit(KeyCode::Enter.into()),
         Some(("rewrite app to v2".into(), Some("rewrite app to v2".into()),))
@@ -811,13 +804,13 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
     std::fs::write(ws.path().join("app.txt"), "v2\n").unwrap();
     let reopened_store =
         SessionStore::new(home.path().join("sessions"), home.path().join("archive"));
-    let reopened_sess = reopened_store.open(runtime.session.id()).unwrap();
-    let reopened_hist = reopened_sess.messages();
+    let reopened_sess = reopened_store.open(session.id()).unwrap();
+
     let reopened_cp = std::sync::Arc::new(std::sync::Mutex::new(CheckpointManager::with_roots(
         ws.path().to_path_buf(),
         home.path().join("checkpoints"),
     )));
-    let reopened_rt = SessionRuntime::new(
+    let reopened_rt = jarvix_runtime::Workspace::new(
         reopened_store,
         ws.path().to_path_buf(),
         Arc::new(reopened_sess),
@@ -843,21 +836,22 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
             },
         ),
         reopened_cp,
-        reopened_hist,
     );
     assert_eq!(
         reopened_rt
             .checkpoints
             .lock()
             .unwrap()
-            .capture_step_if_changed(runtime.session.id(), 99, Utc::now().timestamp_millis()),
+            .capture_step_if_changed(session.id(), 99, Utc::now().timestamp_millis()),
         None
     );
 
     // 4. Cancelled turn must not mark the turn completed in shadow git; unknown checkpoint surfaces error.
-    runtime.apply_rewind(&mut chat, &core, "missing-cp", RewindMode::ChatOnly);
+    controller.apply_rewind(&mut chat, "missing-cp", RewindMode::ChatOnly);
     assert!(render_text(&mut chat, 80, 14).contains("checkpoint not found: missing-cp"));
 
+    let mut runtime = reopened_rt;
+    let core = Core::new(PendingAdapter).with_session(runtime.session.clone());
     runtime
         .prepare_turn(
             &core,
@@ -877,7 +871,7 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
     let done_ref = shadow_dir
         .join("refs")
         .join("checkpoint-done")
-        .join(runtime.session.id())
+        .join(session.id())
         .join(format!("t{cancelled_turn_seq}"));
     assert!(
         !done_ref.exists(),

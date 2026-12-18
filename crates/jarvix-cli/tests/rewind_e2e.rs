@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use common::{PtySession, read_http_request, sse_reply, wait_until};
+use common::{PtySession, read_http_request, sse_reply, sse_tool_call, wait_until};
 use serde_json::{Value, json};
 
 fn read_session_jsonl(home: &Path) -> Option<String> {
@@ -48,17 +48,6 @@ fn git_in(dir: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
-}
-
-fn sse_tool_call(call_id: &str, name: &str, arguments: Value) -> String {
-    let args_str = serde_json::to_string(&arguments.to_string()).unwrap();
-    let id_str = serde_json::to_string(call_id).unwrap();
-    let name_str = serde_json::to_string(name).unwrap();
-    format!(
-        "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":{id_str},\"type\":\"function\",\"function\":{{\"name\":{name_str},\"arguments\":{args_str}}}}}]}}}}]}}\n\n\
-         data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\n\
-         data: [DONE]\n\n"
-    )
 }
 
 #[test]

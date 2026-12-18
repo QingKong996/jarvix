@@ -1,8 +1,8 @@
 use std::time::Instant;
 
-use jarvix_core::{
-    CompactionKind, CompactionOutcome, Core, TurnEvent, TurnEventKind, TurnExitReason, TurnId,
-    TurnRequest, UserMessage,
+use jarvix_transport::{
+    CompactionKind, CompactionOutcome, SteerError, TurnEvent, TurnEventKind, TurnExitReason,
+    TurnId, UserContent, UserMessage,
 };
 use statig::{
     Outcome::{self, Handled, Transition},
@@ -15,7 +15,7 @@ use super::{
     attachments::image_placeholder,
     overlays::{resolve_slash_command, should_record_slash_action, wakeup_items},
 };
-use crate::models::format_token_count;
+use jarvix_transport::models::format_token_count;
 
 pub(super) fn format_compaction_notice(outcome: &CompactionOutcome) -> String {
     let label = match outcome.kind {
@@ -30,28 +30,54 @@ pub(super) fn format_compaction_notice(outcome: &CompactionOutcome) -> String {
     )
 }
 
+pub(crate) trait TurnClient {
+    fn send_message(
+        &self,
+        prompt: String,
+        content: Vec<UserContent>,
+        prefill: Option<String>,
+    ) -> Result<TurnId, String>;
+    fn steer(&self, id: TurnId, prompt: &str, message: UserMessage) -> Result<(), SteerError>;
+    fn interrupt(&self, id: TurnId) -> bool;
+}
+impl TurnClient for jarvix_transport::Client {
+    fn send_message(
+        &self,
+        prompt: String,
+        content: Vec<UserContent>,
+        prefill: Option<String>,
+    ) -> Result<TurnId, String> {
+        self.send_message(prompt, content, prefill)
+    }
+    fn steer(&self, id: TurnId, prompt: &str, message: UserMessage) -> Result<(), SteerError> {
+        self.steer(id, prompt, message)
+    }
+    fn interrupt(&self, id: TurnId) -> bool {
+        self.interrupt(id)
+    }
+}
 pub(super) struct Turns;
 
 pub(super) enum TurnInput<'a> {
     Submit {
-        core: &'a Core,
-        request: TurnRequest,
+        client: &'a dyn TurnClient,
+        content: Vec<UserContent>,
         display_prompt: String,
         history_text: String,
         image_count: usize,
     },
     Wakeup {
-        core: &'a Core,
-        request: TurnRequest,
+        id: TurnId,
+        prompt: String,
     },
     Steer {
-        core: &'a Core,
+        client: &'a dyn TurnClient,
         message: UserMessage,
         display_prompt: String,
         history_text: String,
         image_count: usize,
     },
-    Cancel(&'a Core),
+    Cancel(&'a dyn TurnClient),
     Event(TurnEvent),
     Lagged,
 }
@@ -62,8 +88,8 @@ impl Turns {
     fn idle(&self, event: &TurnInput<'_>, context: &mut ViewState) -> Outcome<TurnState> {
         match event {
             TurnInput::Submit {
-                core,
-                request,
+                client,
+                content,
                 display_prompt,
                 history_text,
                 image_count,
@@ -71,7 +97,11 @@ impl Turns {
                 if display_prompt.trim().is_empty() {
                     return Handled;
                 }
-                let id = match core.take_turn(request.clone()) {
+                let id = match client.send_message(
+                    display_prompt.clone(),
+                    content.clone(),
+                    (!history_text.trim().is_empty()).then(|| history_text.clone()),
+                ) {
                     Ok(id) => id,
                     Err(error) => {
                         context.transcript.clear_selection();
@@ -92,14 +122,12 @@ impl Turns {
                 context.clear_attachments();
                 Transition(TurnState::running(id))
             }
-            TurnInput::Wakeup { core, request } => {
-                let Ok(id) = core.take_turn(request.clone()) else {
-                    return Handled;
-                };
+            TurnInput::Wakeup { id, prompt } => {
+                let id = *id;
                 context.exchanges.push(Exchange {
-                    items: wakeup_items(&request.prompt).unwrap_or_else(|| {
+                    items: wakeup_items(prompt).unwrap_or_else(|| {
                         vec![ExchangeItem::UserPrompt {
-                            text: request.prompt.clone(),
+                            text: prompt.clone(),
                             image_count: 0,
                         }]
                     }),
@@ -227,7 +255,7 @@ impl Turns {
                 }
             },
             TurnInput::Steer {
-                core,
+                client,
                 message,
                 display_prompt,
                 history_text,
@@ -236,7 +264,7 @@ impl Turns {
                 if display_prompt.trim().is_empty() {
                     return Handled;
                 }
-                match core.steer_turn(*id, message.clone()) {
+                match client.steer(*id, display_prompt, message.clone()) {
                     Ok(()) => {
                         context.submit_error = None;
                         current_exchange(context)
@@ -246,14 +274,18 @@ impl Turns {
                         context.clear_attachments();
                         context.transcript.follow_latest();
                     }
-                    Err(error) => {
+                    Err(SteerError::TurnEnded) => {
+                        // The runtime can finish before the TUI consumes the exit event.
+                        context.deferred_submit = Some((*id, context.build_submission()));
+                    }
+                    Err(SteerError::Rejected(error)) => {
                         context.transcript.clear_selection();
-                        context.submit_error = Some(error.to_string());
+                        context.submit_error = Some(error);
                     }
                 }
             }
-            TurnInput::Cancel(core) => {
-                core.cancel_turn(*id);
+            TurnInput::Cancel(client) => {
+                client.interrupt(*id);
             }
             TurnInput::Lagged => current_exchange(context).skipped_output = true,
             _ => {}
@@ -291,49 +323,35 @@ fn is_submit_key(key: KeyEvent) -> bool {
 }
 
 impl Chat {
-    pub(crate) fn start_wakeup_turn(&mut self, core: &Core, prompt: String) -> bool {
-        if self.is_busy() {
-            return false;
+    pub(crate) fn handle_client_turn(&mut self, event: TurnEvent, client: &dyn TurnClient) {
+        let retry = matches!(event.kind, TurnEventKind::Exited(_))
+            && self
+                .view
+                .deferred_submit
+                .as_ref()
+                .is_some_and(|(id, _)| *id == event.turn_id);
+        let completed = matches!(event.kind, TurnEventKind::Exited(TurnExitReason::Completed));
+        self.handle_turn_event(event);
+        if retry
+            && let Some((_, draft)) = self.view.deferred_submit.take()
+            && completed
+            && !self.is_busy()
+            && self.pending_message(KeyCode::Enter.into()).as_ref() == Some(&draft)
+        {
+            self.submit_or_steer(KeyCode::Enter.into(), client);
         }
-        let request = TurnRequest {
-            model: self.model.clone(),
-            prompt,
-            content: Vec::new(),
-            options: self.model_options.clone(),
-            compaction: Some(self.compaction_config),
-        };
+    }
+
+    pub(crate) fn show_wakeup(&mut self, id: TurnId, prompt: String) {
         self.turns
-            .handle_with_context(&TurnInput::Wakeup { core, request }, &mut self.view);
-        self.is_running()
+            .handle_with_context(&TurnInput::Wakeup { id, prompt }, &mut self.view);
     }
 
-    pub(crate) fn pending_submit(&self, key: KeyEvent) -> Option<(String, Option<String>)> {
-        if self.is_busy()
-            || self.view.has_overlay()
-            || self.view.subagents.focused()
-            || self.view.subagents.recipient().is_some()
-            || !is_submit_key(key)
-            || self.view.completion(false).is_some()
-        {
-            return None;
-        }
-        let raw = self.view.input.lines().join("\n");
-        if resolve_slash_command(&raw).is_some() {
-            return None;
-        }
-        let prepared = self.view.build_submission();
-        if prepared.display_prompt.trim().is_empty()
-            || (prepared.image_count > 0 && !self.model_options.supports_images)
-        {
-            return None;
-        }
-        let prefill = (!prepared.history_text.trim().is_empty()).then_some(prepared.history_text);
-        Some((prepared.display_prompt, prefill))
-    }
-
-    pub(crate) fn pending_steer(&self, key: KeyEvent) -> Option<String> {
-        if !self.is_running()
-            || self.compacting
+    pub(crate) fn pending_message(
+        &self,
+        key: KeyEvent,
+    ) -> Option<super::attachments::PreparedSubmission> {
+        if self.compacting
             || self.view.has_overlay()
             || self.view.subagents.focused()
             || self.view.subagents.recipient().is_some()
@@ -348,14 +366,17 @@ impl Chat {
         }
         let prepared = self.view.build_submission();
         if prepared.display_prompt.trim().is_empty()
-            || (prepared.image_count > 0 && !self.model_options.supports_images)
+            || (prepared.image_count > 0 && !self.active_model_options().supports_images)
         {
             return None;
         }
-        Some(prepared.display_prompt)
+        Some(prepared)
     }
-
-    pub(super) fn submit_or_steer(&mut self, core: &Core) -> Option<KeyAction> {
+    pub(super) fn submit_or_steer(
+        &mut self,
+        key: KeyEvent,
+        client: &dyn TurnClient,
+    ) -> Option<KeyAction> {
         let prompt = self.view.input.lines().join("\n");
         if let Some(action) = resolve_slash_command(&prompt) {
             if should_record_slash_action(&action) {
@@ -373,19 +394,20 @@ impl Chat {
                 KeyAction::SendToSubagent(id.to_owned())
             });
         }
+        let Some(prepared) = self.pending_message(key) else {
+            if !self.view.attachments.is_empty() && !self.model_options.supports_images {
+                self.view.submit_error = Some(format!(
+                    "{} does not support image input",
+                    self.active_model()
+                ));
+            }
+            return None;
+        };
         if !self.is_busy() {
-            let prepared = self.view.build_submission();
-            let request = TurnRequest {
-                model: self.model.clone(),
-                prompt: prepared.display_prompt.clone(),
-                content: prepared.content,
-                options: self.model_options.clone(),
-                compaction: Some(self.compaction_config),
-            };
             self.turns.handle_with_context(
                 &TurnInput::Submit {
-                    core,
-                    request,
+                    client,
+                    content: prepared.content,
                     display_prompt: prepared.display_prompt,
                     history_text: prepared.history_text,
                     image_count: prepared.image_count,
@@ -393,7 +415,6 @@ impl Chat {
                 &mut self.view,
             );
         } else if self.is_running() && !self.compacting {
-            let prepared = self.view.build_submission();
             let message = if prepared.content.is_empty() {
                 UserMessage::text(prepared.display_prompt.clone())
             } else {
@@ -403,7 +424,7 @@ impl Chat {
             };
             self.turns.handle_with_context(
                 &TurnInput::Steer {
-                    core,
+                    client,
                     message,
                     display_prompt: prepared.display_prompt,
                     history_text: prepared.history_text,

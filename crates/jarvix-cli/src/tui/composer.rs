@@ -1,4 +1,4 @@
-use jarvix_core::ReasoningEffort;
+use jarvix_transport::ReasoningEffort;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},

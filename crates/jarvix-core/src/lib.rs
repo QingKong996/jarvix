@@ -1,7 +1,11 @@
+pub mod agents;
 mod compact;
 mod model;
 mod retry;
 mod session;
+pub mod subagent;
+mod text;
+pub use text::truncate_middle_out;
 mod tool;
 mod turn;
 
@@ -26,7 +30,7 @@ pub use retry::{
     DEFAULT_BASE_DELAY, DEFAULT_MAX_DELAY, DEFAULT_MAX_RETRIES, DEFAULT_MAX_RETRY_AFTER,
     RetryPolicy,
 };
-pub use session::ConversationSession;
+pub use session::{ConversationSession, SubagentSessionMeta};
 pub use tool::{Tool, ToolContext, ToolDefinition, ToolExecution};
 pub use turn::{TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest};
 
@@ -91,13 +95,32 @@ pub enum ReplaceHistoryError {
 
 type StepSnapshotHook = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
+#[derive(Clone)]
+struct EventSender {
+    broadcast: broadcast::Sender<TurnEvent>,
+    observer: Option<Arc<dyn Fn(TurnEvent) + Send + Sync>>,
+}
+
+impl EventSender {
+    fn send(&self, event: TurnEvent) {
+        if let Some(observer) = &self.observer {
+            if self.broadcast.receiver_count() > 0 {
+                let _ = self.broadcast.send(event.clone());
+            }
+            observer(event);
+        } else {
+            let _ = self.broadcast.send(event);
+        }
+    }
+}
+
 pub struct Core {
     adapter: Arc<dyn ModelAdapter>,
     system: Option<String>,
     tools: Arc<Vec<Arc<dyn Tool>>>,
     step_hook: Option<StepSnapshotHook>,
     retry_policy: RetryPolicy,
-    events: broadcast::Sender<TurnEvent>,
+    events: EventSender,
     state: Arc<Mutex<CoreState>>,
 }
 
@@ -222,7 +245,10 @@ impl Core {
             tools: Arc::new(Vec::new()),
             step_hook: None,
             retry_policy: RetryPolicy::default(),
-            events,
+            events: EventSender {
+                broadcast: events,
+                observer: None,
+            },
             state: Arc::default(),
         }
     }
@@ -254,6 +280,10 @@ impl Core {
     }
 
     pub fn with_session<S: ConversationSession + 'static>(self, session: Arc<S>) -> Self {
+        self.with_shared_session(session)
+    }
+
+    fn with_shared_session(self, session: Arc<dyn ConversationSession>) -> Self {
         let mut state = self.state.lock().expect("core state lock poisoned");
         state.session = session;
         state.clear_usage();
@@ -435,7 +465,7 @@ impl Core {
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<TurnEvent> {
-        self.events.subscribe()
+        self.events.broadcast.subscribe()
     }
 
     pub fn inject_system(&self, prompt: impl Into<String>) -> Result<(), InjectSystemError> {
@@ -457,34 +487,32 @@ impl Core {
     }
 
     pub fn take_turn(&self, request: TurnRequest) -> Result<TurnId, TakeTurnError> {
-        let (user_content, has_text, has_images) = if request.content.is_empty() {
-            let has_text = !request.prompt.trim().is_empty();
-            (
-                vec![UserContent::Text(TextContent {
-                    text: request.prompt,
-                })],
-                has_text,
-                false,
-            )
+        self.start_turn(request, self.events.clone())
+    }
+
+    pub fn take_turn_observed(
+        &self,
+        request: TurnRequest,
+        observer: impl Fn(TurnEvent) + Send + Sync + 'static,
+    ) -> Result<TurnId, TakeTurnError> {
+        let mut events = self.events.clone();
+        events.observer = Some(Arc::new(observer));
+        self.start_turn(request, events)
+    }
+
+    fn start_turn(
+        &self,
+        request: TurnRequest,
+        events: EventSender,
+    ) -> Result<TurnId, TakeTurnError> {
+        request.validate()?;
+        let user_content = if request.content.is_empty() {
+            vec![UserContent::Text(TextContent {
+                text: request.prompt,
+            })]
         } else {
-            let has_text = request.content.iter().any(|part| {
-                matches!(part, UserContent::Text(TextContent { text }) if !text.trim().is_empty())
-            });
-            let has_images = request
-                .content
-                .iter()
-                .any(|part| matches!(part, UserContent::Image(_)));
-            (request.content, has_text, has_images)
+            request.content
         };
-        if !has_text && !has_images {
-            return Err(TakeTurnError::EmptyPrompt);
-        }
-        if request.model.trim().is_empty() {
-            return Err(TakeTurnError::EmptyModel);
-        }
-        if has_images && !request.options.supports_images {
-            return Err(TakeTurnError::ImagesUnsupported);
-        }
 
         let runtime = Handle::try_current().map_err(|_| TakeTurnError::NoRuntime)?;
         let mut state = self.state.lock().expect("core state lock poisoned");
@@ -514,7 +542,7 @@ impl Core {
 
         state.last_turn_id += 1;
         let id = TurnId(state.last_turn_id);
-        let turn = Arc::new(Turn::new(id, self.events.clone()));
+        let turn = Arc::new(Turn::new(id, events));
         state.active_turn = Some(Arc::clone(&turn));
         state.accepting_steers = true;
         state.active_turn_supports_images = turn_supports_images;

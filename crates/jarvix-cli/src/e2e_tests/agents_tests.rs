@@ -12,13 +12,13 @@ use serde_json::json;
 use super::{
     SharedBuffer, buffer_rows, run_prompt_with_io, spawn_sse_server, sse_text, sse_tool_call,
 };
-use crate::{
+use crate::tui::{state::Chat, view};
+use jarvix_runtime::{
     agents::{AgentsDirs, AgentsTracker},
     apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
     session_store::SessionStore,
     shell::ShellRuntime,
     skills::{SkillsDirs, SkillsTracker},
-    tui::{state::Chat, view},
 };
 
 #[tokio::test]
@@ -84,15 +84,15 @@ async fn e2e_agents_loads_hierarchy_lazy_injects_on_patch_and_updates_on_resume(
         store_dir.path().join("archive"),
     );
     let session = Arc::new(store.create(repo.path(), "deepseek::deepseek-chat"));
-    let core = build_repo_core(endpoint.clone()).with_session(Arc::clone(&session));
-    let mut agents = AgentsTracker::new(repo.path().to_path_buf(), dirs.clone());
-    let mut skills = SkillsTracker::new(repo.path().to_path_buf(), SkillsDirs::default());
+    let core = Arc::new(build_repo_core(endpoint.clone()).with_session(Arc::clone(&session)));
+    let agents = AgentsTracker::new(repo.path().to_path_buf(), dirs.clone());
+    let skills = SkillsTracker::new(repo.path().to_path_buf(), SkillsDirs::default());
 
     let reason = run_prompt_with_io(
-        &core,
+        core.clone(),
         TurnRequest::new("deepseek::deepseek-chat", "edit sub note"),
-        &mut agents,
-        &mut skills,
+        agents,
+        skills,
         SharedBuffer::default(),
         SharedBuffer::default(),
         false,
@@ -106,19 +106,19 @@ async fn e2e_agents_loads_hierarchy_lazy_injects_on_patch_and_updates_on_resume(
 
     let restored = Arc::new(store.open(session.id()).unwrap());
     let restored_history = restored.messages();
-    let resumed_core = build_repo_core(endpoint).with_session(restored);
-    let mut resumed_agents =
+    let resumed_core = Arc::new(build_repo_core(endpoint).with_session(restored));
+    let resumed_agents =
         AgentsTracker::from_history(repo.path().to_path_buf(), dirs, &restored_history);
-    let mut resumed_skills = SkillsTracker::from_history(
+    let resumed_skills = SkillsTracker::from_history(
         repo.path().to_path_buf(),
         SkillsDirs::default(),
         &restored_history,
     );
     let reason = run_prompt_with_io(
-        &resumed_core,
+        resumed_core.clone(),
         TurnRequest::new("deepseek::deepseek-chat", "check updated rule"),
-        &mut resumed_agents,
-        &mut resumed_skills,
+        resumed_agents,
+        resumed_skills,
         SharedBuffer::default(),
         SharedBuffer::default(),
         false,

@@ -7,13 +7,11 @@ use ratatui::{
 };
 
 use super::truncate_preview;
-use crate::{
-    subagent::SubagentStatus,
-    tui::{
-        state::{SubagentsPanel, agent_label},
-        theme,
-    },
+use crate::tui::{
+    state::{SubagentsPanel, agent_label},
+    theme,
 };
+use jarvix_transport::subagent::SubagentStatus;
 
 const MIN_CONVERSATION_WITH_SIDEBAR_WIDTH: u16 = 92;
 

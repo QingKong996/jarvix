@@ -1,0 +1,198 @@
+pub mod rewind;
+
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+use jarvix_core::{Core, ReasoningEffort, TurnEventKind, TurnId};
+use jarvix_session::Session;
+use tokio::sync::mpsc;
+use tracing::warn;
+
+use crate::{
+    agents::AgentsTracker,
+    checkpoint::CheckpointManager,
+    models::ModelManager,
+    session_store::SessionStore,
+    skills::SkillsTracker,
+    subagent::{MainSubagentEvent, SubagentManager},
+};
+
+pub struct Workspace {
+    pub(crate) store: SessionStore,
+    pub(crate) cwd: PathBuf,
+    pub session: Arc<Session>,
+    pub(crate) agents: AgentsTracker,
+    pub(crate) skills: SkillsTracker,
+    pub(crate) models: ModelManager,
+    pub checkpoints: Arc<Mutex<CheckpointManager>>,
+    pub(crate) model: String,
+    pub(crate) effort: Option<ReasoningEffort>,
+    pub(crate) active: Option<TurnId>,
+    pub(crate) compacting: bool,
+    pub(crate) waiting_for_children: bool,
+    pub(crate) subagents: Option<SubagentManager>,
+    subagent_events: Option<mpsc::UnboundedReceiver<MainSubagentEvent>>,
+}
+
+impl Workspace {
+    pub fn new(
+        store: SessionStore,
+        cwd: PathBuf,
+        session: Arc<Session>,
+        agents: AgentsTracker,
+        skills: SkillsTracker,
+        models: ModelManager,
+        checkpoints: Arc<Mutex<CheckpointManager>>,
+    ) -> Self {
+        rewind::sync_last_tree_hash(&session, &checkpoints, false);
+        Self {
+            model: session.model().to_owned(),
+            effort: None,
+            active: None,
+            compacting: false,
+            waiting_for_children: false,
+            store,
+            cwd,
+            session,
+            agents,
+            skills,
+            models,
+            checkpoints,
+            subagents: None,
+            subagent_events: None,
+        }
+    }
+
+    pub fn with_subagents(
+        mut self,
+        subagents: SubagentManager,
+        events: mpsc::UnboundedReceiver<MainSubagentEvent>,
+    ) -> Self {
+        self.subagents = Some(subagents);
+        self.subagent_events = Some(events);
+        self
+    }
+
+    pub(crate) fn take_subagent_events(
+        &mut self,
+    ) -> Option<mpsc::UnboundedReceiver<MainSubagentEvent>> {
+        self.subagent_events.take()
+    }
+
+    pub(crate) fn interrupt_subagents(&self) {
+        if let Some(subagents) = &self.subagents {
+            subagents.interrupt_running();
+        }
+    }
+
+    pub(crate) fn shutdown_subagents(&self) {
+        if let Some(subagents) = &self.subagents {
+            subagents.kill_all();
+        }
+    }
+
+    pub(crate) fn sync_instructions(&mut self, core: &Core) {
+        self.agents.sync_changes(core);
+        self.sync_subagent_agents_prompt();
+        self.skills.sync_changes(core);
+    }
+
+    pub(crate) fn sync_subagent_agents_prompt(&self) {
+        if let Some(subagents) = &self.subagents {
+            subagents.update_agents_prompt(self.agents.current_instructions());
+        }
+    }
+
+    pub(crate) fn sync_subagent_model(&self) {
+        if let Some(subagents) = &self.subagents {
+            subagents.update_model_context(
+                self.model.clone(),
+                self.models.model_options(&self.model, self.effort),
+                self.models.compaction_config(&self.model),
+            );
+        }
+    }
+
+    pub fn prepare_turn(
+        &mut self,
+        core: &Core,
+        prompt: &str,
+        prefill: Option<&str>,
+    ) -> Result<(), String> {
+        self.prepare_steer(core, prompt)?;
+        let mut guard = self
+            .checkpoints
+            .lock()
+            .expect("checkpoint manager lock poisoned");
+        rewind::capture_turn_checkpoint(&self.session, &mut guard, core, prompt, prefill);
+        Ok(())
+    }
+
+    pub fn prepare_steer(&mut self, core: &Core, prompt: &str) -> Result<(), String> {
+        self.sync_instructions(core);
+        self.skills.inject_prompt_invocations(core, prompt)?;
+        Ok(())
+    }
+
+    pub fn observe_turn_event(&mut self, core: &Core, kind: &TurnEventKind) {
+        match kind {
+            TurnEventKind::ToolCallStarted {
+                name, arguments, ..
+            } => {
+                self.agents.observe_tool_call(core, name, arguments);
+                self.sync_subagent_agents_prompt();
+                self.skills.observe_tool_call(core, name, arguments);
+            }
+            TurnEventKind::ToolCallFinished { .. } => {
+                self.sync_instructions(core);
+            }
+            TurnEventKind::Exited(reason) => {
+                if let Some(turn_seq) = self.session.take_active_turn_seq() {
+                    rewind::finish_turn_checkpoint(
+                        &self.session,
+                        &self.checkpoints,
+                        turn_seq,
+                        reason,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn cleanup_deleted_session(&self, session_id: &str) {
+        if let Some(subagents) = &self.subagents
+            && let Err(error) = subagents.whiteboard().delete_session(session_id)
+        {
+            warn!("failed to delete whiteboard for {session_id}: {error}");
+        }
+        if let Ok(guard) = self.checkpoints.lock()
+            && let Err(error) = guard.delete_session_refs(session_id)
+        {
+            warn!("failed to delete checkpoint refs for {session_id}: {error}");
+        }
+    }
+
+    pub(crate) fn activate(&mut self, core: &Core, session: Session) -> Result<(), String> {
+        let session = Arc::new(session);
+        core.set_session(session.clone())
+            .map_err(|e| e.to_string())?;
+        let history = session.messages();
+        self.model = session.model().to_owned();
+        self.agents =
+            AgentsTracker::from_history(self.cwd.clone(), self.agents.source().clone(), &history);
+        self.skills =
+            SkillsTracker::from_history(self.cwd.clone(), self.skills.dirs().clone(), &history);
+        self.session = session;
+        self.waiting_for_children = false;
+        rewind::sync_last_tree_hash(&self.session, &self.checkpoints, true);
+        if let Some(manager) = &self.subagents {
+            manager.switch_session(self.session.id());
+        }
+        self.sync_subagent_model();
+        self.sync_subagent_agents_prompt();
+        Ok(())
+    }
+}

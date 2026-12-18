@@ -1,0 +1,461 @@
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use futures_util::stream;
+use jarvix_core::{
+    AssistantContent, AssistantMessage, CompactionConfig, Core, ModelAdapter, ModelEvent,
+    ModelOptions, ModelRequest, ModelStream, TextContent, ToolCallContent, TurnExitReason,
+};
+use proptest::prelude::*;
+use serde_json::json;
+use tempfile::tempdir;
+
+use super::*;
+use crate::{
+    agents::{AgentsDirs, AgentsTracker},
+    skills::{SkillsDirs, SkillsTracker},
+};
+
+type ScriptStep = Box<dyn FnMut(ModelRequest) -> ModelStream<'static> + Send>;
+
+struct RoutedAdapter {
+    queues: Mutex<HashMap<String, VecDeque<ScriptStep>>>,
+}
+
+impl RoutedAdapter {
+    fn shared(routes: Vec<(&str, Vec<ScriptStep>)>) -> Arc<dyn ModelAdapter> {
+        let map = routes
+            .into_iter()
+            .map(|(key, steps)| (key.to_owned(), VecDeque::from(steps)))
+            .collect();
+        Arc::new(Self {
+            queues: Mutex::new(map),
+        })
+    }
+}
+
+impl ModelAdapter for RoutedAdapter {
+    fn stream(&self, request: ModelRequest) -> ModelStream<'_> {
+        let key = detect_agent_key(request.system.as_deref());
+        let mut step = self
+            .queues
+            .lock()
+            .expect("routed adapter lock poisoned")
+            .get_mut(&key)
+            .and_then(VecDeque::pop_front)
+            .unwrap_or_else(|| panic!("unexpected model call for agent `{key}`"));
+        step(request)
+    }
+}
+
+fn detect_agent_key(system: Option<&str>) -> String {
+    let Some(system) = system else {
+        return MAIN_AGENT_ID.to_owned();
+    };
+    if let Some(rest) = system.split("You are subagent `").nth(1)
+        && let Some(identity) = rest.split('`').next()
+    {
+        return identity
+            .split_whitespace()
+            .next()
+            .unwrap_or(MAIN_AGENT_ID)
+            .to_owned();
+    }
+    MAIN_AGENT_ID.to_owned()
+}
+
+fn reply_step(text: &str) -> ScriptStep {
+    let text = text.to_owned();
+    Box::new(move |_| {
+        let delta = text.clone();
+        let done = text.clone();
+        Box::pin(stream::iter([
+            Ok(ModelEvent::TextDelta(delta)),
+            Ok(ModelEvent::Completed(AssistantMessage {
+                content: vec![AssistantContent::Text(TextContent { text: done })],
+            })),
+        ]))
+    })
+}
+
+fn tool_call_step(call_id: &str, name: &str, arguments: serde_json::Value) -> ScriptStep {
+    let call_id = call_id.to_owned();
+    let name = name.to_owned();
+    Box::new(move |_| {
+        let call = ToolCallContent {
+            call_id: call_id.clone(),
+            name: name.clone(),
+            arguments: arguments.clone(),
+        };
+        Box::pin(stream::iter([Ok(ModelEvent::Completed(
+            AssistantMessage {
+                content: vec![AssistantContent::ToolCall(call)],
+            },
+        ))]))
+    })
+}
+
+fn default_model_context() -> SubagentModelContext {
+    SubagentModelContext {
+        model: "test::model".into(),
+        options: ModelOptions::default(),
+        compaction: CompactionConfig::default(),
+        agents_prompt: None,
+    }
+}
+
+#[test]
+fn whiteboard_supports_partial_reads_dual_limits_conflicts_and_persistence() {
+    let dir = tempdir().unwrap();
+    let limits = WhiteboardLimits {
+        append_limit_bytes: 40,
+        hard_limit_bytes: 60,
+    };
+    let wb = open_whiteboard(Some(dir.path().to_path_buf()), "sess-1", limits);
+
+    let initial = wb.read(None, None).unwrap();
+    assert_eq!(initial.version, 0);
+    assert_eq!(initial.total_lines, 0);
+    assert!(initial.content.is_empty());
+
+    let r1 = wb.append("main", "line1\nline2\nline3\nline4").unwrap();
+    assert_eq!(r1.version, 1);
+    assert_eq!(r1.total_lines, 4);
+
+    let partial = wb.read(Some(2), Some(3)).unwrap();
+    assert_eq!(partial.start_line, 2);
+    assert_eq!(partial.end_line, 3);
+    assert_eq!(partial.total_lines, 4);
+    assert_eq!(partial.content, "line2\nline3");
+
+    assert!(matches!(
+        wb.read(Some(0), None),
+        Err(WhiteboardError::InvalidLineRange(_))
+    ));
+    assert!(matches!(
+        wb.read(Some(3), Some(2)),
+        Err(WhiteboardError::InvalidLineRange(_))
+    ));
+    let past_end = wb.read(Some(10), None).unwrap();
+    assert_eq!(past_end.start_line, 0);
+    assert!(past_end.content.is_empty());
+
+    assert!(matches!(
+        wb.append("sa-1", "12345678901234567890"),
+        Err(WhiteboardError::AppendLimitExceeded { .. })
+    ));
+
+    let patched = wb
+        .patch(
+            "sa-1",
+            "@@\n line1\n-line2\n+line2-expanded-beyond-40-bytes-ok\n line3",
+            Some(1),
+        )
+        .unwrap();
+    assert_eq!(patched.version, 2);
+    assert!(patched.bytes > limits.append_limit_bytes);
+    assert!(patched.bytes <= limits.hard_limit_bytes);
+
+    assert!(matches!(
+        wb.patch(
+            "sa-1",
+            "@@\n line3\n-line4\n+this-line-pushes-past-the-sixty-byte-hard-limit",
+            Some(2),
+        ),
+        Err(WhiteboardError::HardLimitExceeded { .. })
+    ));
+
+    assert!(matches!(
+        wb.patch("main", "@@\n-line1\n+x", Some(1)),
+        Err(WhiteboardError::VersionConflict {
+            expected: 1,
+            current: 2
+        })
+    ));
+    assert!(matches!(
+        wb.patch("main", "@@\n-nonexistent\n+x", None),
+        Err(WhiteboardError::PatchConflict {
+            current_version: 2,
+            ..
+        })
+    ));
+
+    let envelope_patch = "*** Begin Patch\n*** Update File: whiteboard\n@@\n line1\n-line2-expanded-beyond-40-bytes-ok\n+line2\n line3\n*** End Patch";
+    let compacted = wb.patch("main", envelope_patch, Some(2)).unwrap();
+    assert_eq!(compacted.version, 3);
+    assert!(compacted.bytes <= limits.append_limit_bytes);
+    wb.append("main", "line5").unwrap();
+
+    let reloaded = open_whiteboard(Some(dir.path().to_path_buf()), "sess-1", limits);
+    let after_reload = reloaded.read(None, None).unwrap();
+    assert_eq!(after_reload.version, 1);
+    assert_eq!(after_reload.content, "line1\nline2\nline3\nline4\nline5");
+
+    reloaded.switch_session("sess-2");
+    assert_eq!(reloaded.read(None, None).unwrap().total_lines, 0);
+    assert!(dir.path().join("sess-1.md").is_file());
+    reloaded.switch_session("sess-1");
+    assert_eq!(
+        reloaded.read(None, None).unwrap().content,
+        "line1\nline2\nline3\nline4\nline5"
+    );
+}
+
+#[tokio::test]
+async fn main_agent_can_use_whiteboard_without_spawning_subagents() {
+    let dir = tempdir().unwrap();
+    let wb_dir = dir.path().join("wb");
+    let wb = Arc::new(open_whiteboard(
+        Some(wb_dir.clone()),
+        "solo-sess",
+        WhiteboardLimits::default(),
+    ));
+    let adapter = RoutedAdapter::shared(vec![(
+        MAIN_AGENT_ID,
+        vec![
+            tool_call_step(
+                "w1",
+                WHITEBOARD_APPEND_TOOL,
+                json!({ "content": "a\nb\nc" }),
+            ),
+            tool_call_step(
+                "w2",
+                WHITEBOARD_READ_TOOL,
+                json!({ "start_line": 2, "end_line": 3 }),
+            ),
+            reply_step("recorded on whiteboard"),
+        ],
+    )]);
+
+    let (subagents, subagent_rx) = open_subagents(
+        Arc::clone(&adapter),
+        dir.path().to_path_buf(),
+        Arc::clone(&wb),
+        default_model_context(),
+        SessionStore::new(dir.path().join("local"), dir.path().join("archive")),
+        "solo-sess",
+    );
+    let core = Core::new(adapter).with_tools(subagents.main_tools());
+    let (exit, _) = run_with_workers(
+        dir.path(),
+        core,
+        subagents.clone(),
+        subagent_rx,
+        None,
+        "take notes",
+    )
+    .await;
+    assert_eq!(exit, TurnExitReason::Completed);
+    assert!(subagents.list(MAIN_AGENT_ID).is_empty());
+    assert!(wb_dir.join("solo-sess.md").is_file());
+    assert_eq!(wb.read(Some(2), Some(3)).unwrap().content, "b\nc");
+}
+
+#[tokio::test]
+async fn oneshot_cli_waits_for_subagent_and_runs_wakeup_turn() {
+    let dir = tempdir().unwrap();
+    let store = crate::session_store::SessionStore::new(
+        dir.path().join("sessions"),
+        dir.path().join("archive"),
+    );
+    let parent = Arc::new(store.create(dir.path(), "test::model"));
+    let wb_dir = dir.path().join("wb");
+    let wb = Arc::new(open_whiteboard(
+        Some(wb_dir.clone()),
+        parent.id(),
+        WhiteboardLimits::default(),
+    ));
+
+    let adapter = RoutedAdapter::shared(vec![
+        (
+            MAIN_AGENT_ID,
+            vec![
+                tool_call_step(
+                    "m1",
+                    SPAWN_SUBAGENT_TOOL,
+                    json!({ "task": "compute result", "name": "worker" }),
+                ),
+                reply_step("spawned worker"),
+                reply_step("final summary: 42"),
+            ],
+        ),
+        (
+            "sa-1",
+            vec![
+                tool_call_step(
+                    "s1",
+                    WHITEBOARD_APPEND_TOOL,
+                    json!({ "content": "answer=42" }),
+                ),
+                reply_step("worker finished with 42"),
+            ],
+        ),
+    ]);
+
+    let (subagents, subagent_rx) = open_subagents(
+        Arc::clone(&adapter),
+        dir.path().to_path_buf(),
+        wb,
+        default_model_context(),
+        store.clone(),
+        parent.id(),
+    );
+    let core = Core::new(adapter)
+        .with_tools(subagents.main_tools())
+        .with_session(Arc::clone(&parent));
+    let (exit, stdout) = run_with_workers(
+        dir.path(),
+        core,
+        subagents,
+        subagent_rx,
+        Some(parent.clone()),
+        "delegate",
+    )
+    .await;
+    assert_eq!(exit, TurnExitReason::Completed);
+    let out = String::from_utf8(stdout).unwrap();
+    assert!(out.contains("spawned worker"));
+    assert!(out.contains("final summary: 42"));
+    let child = store.open(&format!("{}--sa-1", parent.id())).unwrap();
+    let link = child.meta().subagent.as_ref().unwrap();
+    assert_eq!(link.parent_session_id, parent.id());
+    assert_eq!(link.agent_id, "sa-1");
+    assert_eq!(link.name.as_deref(), Some("worker"));
+    let history = format!("{:?}", child.messages());
+    assert!(history.contains("<agent_message source=\\\"main\\\">"));
+    assert!(history.contains("compute result"));
+    assert!(history.contains("whiteboard_append"));
+    assert!(history.contains("worker finished with 42"));
+    assert_eq!(store.list_for_workspace(dir.path()).unwrap().len(), 1);
+    assert_eq!(
+        store.open_latest_for_workspace(dir.path()).unwrap().id(),
+        parent.id()
+    );
+    assert!(wb_dir.join(format!("{}.md", parent.id())).is_file());
+    assert_eq!(
+        std::fs::read_to_string(wb_dir.join(format!("{}.md", parent.id()))).unwrap(),
+        "answer=42\n"
+    );
+}
+
+async fn run_with_workers(
+    dir: &std::path::Path,
+    core: Core,
+    subagents: SubagentManager,
+    subagent_rx: tokio::sync::mpsc::UnboundedReceiver<MainSubagentEvent>,
+    session: Option<Arc<jarvix_session::Session>>,
+    prompt: &str,
+) -> (TurnExitReason, Vec<u8>) {
+    let agents = AgentsTracker::new(dir.to_owned(), AgentsDirs::default());
+    let skills = SkillsTracker::new(dir.to_owned(), SkillsDirs::default());
+    let store_for_run =
+        crate::session_store::SessionStore::new(dir.join("local"), dir.join("archive"));
+    let session = session.unwrap_or_else(|| Arc::new(store_for_run.create(dir, "test::model")));
+    let workspace = crate::Workspace::new(
+        store_for_run,
+        dir.to_owned(),
+        session,
+        agents,
+        skills,
+        crate::models::ModelManager::load(dir, crate::config::ConfigPaths::default()),
+        Arc::new(Mutex::new(
+            crate::checkpoint::CheckpointManager::with_roots(
+                dir.to_owned(),
+                dir.join("checkpoints"),
+            ),
+        )),
+    )
+    .with_subagents(subagents, subagent_rx);
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let runtime = crate::Runtime::new(Arc::new(core), workspace).connect(move |event| {
+        let _ = tx.send(event);
+    });
+    runtime.send_prompt(prompt.into(), vec![]).unwrap();
+    let mut stdout = Vec::new();
+    let exit = loop {
+        match tokio::time::timeout(Duration::from_secs(10), events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            crate::Event::Turn(jarvix_core::TurnEvent {
+                kind: jarvix_core::TurnEventKind::TextDelta(text),
+                ..
+            }) => stdout.extend_from_slice(text.as_bytes()),
+            crate::Event::Idle(reason) => break reason,
+            _ => {}
+        }
+    };
+
+    (exit, stdout)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    #[test]
+    fn whiteboard_counts_utf8_bytes_and_only_commits_accepted_writes(
+        limit in 4usize..96,
+        writes in prop::collection::vec(("[a-z中🙂 ]{0,10}", any::<bool>()), 1..24),
+    ) {
+        let limits = WhiteboardLimits { append_limit_bytes: limit, hard_limit_bytes: 128 };
+        let board = open_whiteboard(None, "test", limits);
+        let mut lines = Vec::new();
+        let mut bytes = 0;
+        let mut author = None;
+        for (line, from_main) in writes {
+            let writer = if from_main { "main" } else { "sa-1" };
+            let attempted = bytes + line.len() + 1;
+            let result = board.append(writer, &line);
+            if line.trim().is_empty() {
+                prop_assert_eq!(result, Err(WhiteboardError::EmptyContent));
+            } else if attempted > limit {
+                prop_assert_eq!(result, Err(WhiteboardError::AppendLimitExceeded {
+                    current_bytes: bytes,
+                    attempted_bytes: attempted,
+                    append_limit_bytes: limit,
+                }));
+            } else {
+                lines.push(line);
+                bytes = attempted;
+                author = Some(writer);
+                prop_assert_eq!(result.unwrap().version, lines.len() as u64);
+            }
+            let current = board.read(None, None).unwrap();
+            prop_assert_eq!(current.content, lines.join("\n"));
+            prop_assert_eq!(current.total_lines, lines.len());
+            prop_assert_eq!(current.version, lines.len() as u64);
+            prop_assert_eq!(current.bytes, bytes);
+            prop_assert_eq!(current.last_updated_by.as_deref(), author);
+        }
+    }
+
+    #[test]
+    fn stale_whiteboard_patches_preserve_the_last_committed_revision(
+        edits in prop::collection::vec(("[a-z中]{1,10}", any::<bool>()), 1..20),
+    ) {
+        let board = open_whiteboard(None, "test", WhiteboardLimits::default());
+        board.append("main", "initial").unwrap();
+        let mut content = String::from("initial");
+        let mut version = 1;
+        for (index, (text, stale)) in edits.into_iter().enumerate() {
+            let replacement = format!("{index}-{text}");
+            let patch = format!("@@\n-{content}\n+{replacement}");
+            let expected = if stale { version - 1 } else { version };
+            let result = board.patch("sa-1", &patch, Some(expected));
+            if stale {
+                prop_assert_eq!(result, Err(WhiteboardError::VersionConflict { expected, current: version }));
+            } else {
+                version += 1;
+                content = replacement;
+                prop_assert_eq!(result.unwrap().version, version);
+            }
+            let current = board.read(None, None).unwrap();
+            prop_assert_eq!(current.version, version);
+            prop_assert_eq!(&current.content, &content);
+        }
+    }
+}

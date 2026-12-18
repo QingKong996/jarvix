@@ -14,7 +14,7 @@ use super::{
     model_form::build_model_form_lines,
     truncate_preview,
 };
-use crate::models::{format_cost, format_modalities, format_token_count};
+use jarvix_transport::models::{format_cost, format_modalities, format_token_count};
 
 const MAX_POPUP_ROWS: u16 = 8;
 
@@ -247,8 +247,8 @@ fn push_model_list<'a>(
 fn push_effort_list<'a>(
     lines: &mut Vec<Line<'a>>,
     popup: &'a ModelPopup,
-    model: &'a crate::models::ModelChoice,
-    choices: &[Option<jarvix_core::ReasoningEffort>],
+    model: &'a jarvix_transport::models::ModelChoice,
+    choices: &[Option<jarvix_transport::ReasoningEffort>],
     selected_idx: usize,
     indent: &'static str,
     width: usize,

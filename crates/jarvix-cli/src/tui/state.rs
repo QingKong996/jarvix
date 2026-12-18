@@ -10,12 +10,12 @@ mod provider_picker;
 mod rewind;
 mod sessions;
 mod subagents;
-mod turns;
+pub(super) mod turns;
 
 use std::{collections::VecDeque, path::PathBuf, time::Duration};
 
-use jarvix_core::{
-    CompactionConfig, CompactionOutcome, Core, Message, ModelOptions, ReasoningEffort, TurnEvent,
+use jarvix_transport::{
+    CompactionConfig, CompactionOutcome, Message, ModelOptions, ReasoningEffort, TurnEvent,
 };
 use ratatui::{layout::Position, widgets::ScrollDirection};
 use ratatui_textarea::{CursorMove, TextArea};
@@ -49,7 +49,7 @@ pub(super) use self::{
     subagents::{QueuedCommand, SubagentsPanel, agent_label},
 };
 use super::{composer, motion::Motion, transcript::TranscriptViewport};
-use crate::{
+use jarvix_transport::{
     models::{ModelChoice, ModelsSnapshot},
     skills::SkillEntry,
 };
@@ -85,6 +85,7 @@ pub(crate) struct ViewState {
     slash_dismissed: bool,
     status: Option<(Status, Instant)>,
     pub(super) retrying: Option<(u32, u32, u64)>,
+    deferred_submit: Option<(jarvix_transport::TurnId, attachments::PreparedSubmission)>,
     pub(super) submit_error: Option<String>,
     pub(super) context_tokens: u64,
     pub(super) context_window: Option<u64>,
@@ -124,6 +125,7 @@ impl Chat {
                 slash_dismissed: false,
                 status: None,
                 retrying: None,
+                deferred_submit: None,
                 submit_error: None,
                 context_tokens: 0,
                 context_window: None,
@@ -177,7 +179,10 @@ impl Chat {
     pub(crate) fn set_compaction_config(&mut self, config: CompactionConfig) {
         self.compaction_config = config;
         self.view.context_window = config.context_window;
-        self.view.context_warn_at = config.thresholds().map(|t| t.prune_at);
+        self.view.context_warn_at = self
+            .active_compaction_config()
+            .thresholds()
+            .map(|t| t.prune_at);
     }
 
     pub(crate) fn active_compaction_config(&self) -> CompactionConfig {
@@ -405,7 +410,7 @@ impl Chat {
             .handle_with_context(&TurnInput::Lagged, &mut self.view);
     }
 
-    pub(crate) fn handle_key(&mut self, key: KeyEvent, core: &Core) -> KeyAction {
+    pub(crate) fn on_key(&mut self, key: KeyEvent, client: &dyn turns::TurnClient) -> KeyAction {
         let running = self.is_running();
         let compacting = self.compacting;
         let view = &mut self.view;
@@ -449,7 +454,7 @@ impl Chat {
                 view.queued_commands.clear();
                 if running {
                     self.turns
-                        .handle_with_context(&TurnInput::Cancel(core), view);
+                        .handle_with_context(&TurnInput::Cancel(client), view);
                 }
                 return KeyAction::InterruptSubagents;
             }
@@ -554,7 +559,7 @@ impl Chat {
                 view.subagents.toggle();
             }
             (KeyCode::Enter, Modifiers::NONE) | (KeyCode::Char('s' | 'S'), Modifiers::CONTROL) => {
-                if let Some(action) = self.submit_or_steer(core) {
+                if let Some(action) = self.submit_or_steer(key, client) {
                     return action;
                 }
             }

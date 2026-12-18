@@ -181,6 +181,17 @@ pub fn gzip_bytes(text: &str) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
+pub fn sse_tool_call(call_id: &str, name: &str, arguments: serde_json::Value) -> String {
+    let args_str = serde_json::to_string(&arguments.to_string()).unwrap();
+    let id_str = serde_json::to_string(call_id).unwrap();
+    let name_str = serde_json::to_string(name).unwrap();
+    format!(
+        "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":{id_str},\"type\":\"function\",\"function\":{{\"name\":{name_str},\"arguments\":{args_str}}}}}]}}}}]}}\n\n\
+         data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\n\
+         data: [DONE]\n\n"
+    )
+}
+
 pub fn sse_reply(text: &str) -> String {
     let escaped = serde_json::to_string(text).unwrap();
     format!(

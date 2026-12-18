@@ -7,7 +7,7 @@ mod subagents;
 
 use std::{borrow::Cow, time::Duration};
 
-use jarvix_core::ReasoningEffort;
+use jarvix_transport::ReasoningEffort;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Margin, Rect},

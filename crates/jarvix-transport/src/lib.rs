@@ -1,0 +1,202 @@
+use jarvix_runtime::Runtime;
+pub use jarvix_runtime::{
+    AssistantContent, CompactError, CompactionConfig, CompactionKind, CompactionOutcome,
+    Conversation, Event, ImageContent, Message, ModelOptions, ModelSettings, ProviderProtocol,
+    ReasoningEffort, RewindEntry, RewindMode, RewindResult, SessionStart, SteerError,
+    TURN_CANCELLED_NOTICE, TextContent, TurnEvent, TurnEventKind, TurnExitReason, TurnId,
+    UserContent, UserMessage, is_compaction_summary,
+};
+use std::{error::Error, path::PathBuf, sync::Arc};
+use tokio::sync::{broadcast, oneshot};
+pub mod config {
+    pub use jarvix_runtime::config::{ConfigPaths, Modality, ModelConfig, ModelCost};
+}
+pub mod models {
+    pub use jarvix_runtime::models::{
+        ModelChoice, ModelsSnapshot, ProviderDraft, ProviderListItem, format_cost,
+        format_modalities, format_token_count, format_usd, split_model_spec,
+    };
+}
+pub mod session_store {
+    pub use jarvix_runtime::session_store::{ArchivedSessionSummary, SessionSummary};
+}
+pub mod skills {
+    pub use jarvix_runtime::skills::{
+        SkillEntry, SkillInvocation, is_dollar_blocker, is_skill_name_char,
+    };
+}
+pub mod subagent {
+    pub use jarvix_runtime::subagent::{
+        KILL_SUBAGENT_TOOL, LIST_SUBAGENTS_TOOL, LiveStep, LiveStepItem, MAIN_AGENT_ID,
+        SEND_MESSAGE_TOOL, SPAWN_SUBAGENT_TOOL, SubagentListItem, SubagentStatus,
+        WAIT_SUBAGENT_TOOL, WHITEBOARD_APPEND_TOOL, WHITEBOARD_PATCH_TOOL, WHITEBOARD_READ_TOOL,
+        summarize_main_wakeup_notice, wait_label, wakeup_parts,
+    };
+}
+pub mod apply_patch {
+    pub use jarvix_runtime::apply_patch::{
+        APPLY_PATCH_TOOL, preview_patch_diff, preview_text_patch_diff,
+    };
+}
+pub mod shell {
+    pub use jarvix_runtime::shell::{EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL};
+}
+pub mod view_image {
+    pub use jarvix_runtime::view_image::{
+        LoadedImage, VIEW_IMAGE_TOOL, encode_rgba_image, has_image_extension, load_image_from_path,
+    };
+}
+pub mod checkpoint {
+    pub use jarvix_runtime::checkpoint::{CheckpointKind, DiffSummary};
+}
+use config::ModelConfig;
+use models::{ModelChoice, ModelsSnapshot, ProviderDraft};
+use session_store::{ArchivedSessionSummary, SessionSummary};
+use skills::SkillEntry;
+use subagent::SubagentListItem;
+
+#[derive(Clone)]
+pub struct Client {
+    runtime: Arc<Runtime>,
+    events: broadcast::Sender<Event>,
+}
+
+impl Client {
+    pub fn open(
+        cwd: PathBuf,
+        start: SessionStart,
+        model: Option<String>,
+        effort: Option<ReasoningEffort>,
+    ) -> Result<Self, Box<dyn Error>> {
+        Ok(Self::connect(Runtime::open(cwd, start, model, effort)?))
+    }
+    pub fn connect(runtime: Runtime) -> Self {
+        let (events, _) = broadcast::channel(1024);
+        let tx = events.clone();
+        let runtime = runtime.connect(move |event| {
+            let _ = tx.send(event);
+        });
+        Self { runtime, events }
+    }
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.events.subscribe()
+    }
+    pub fn send_message(
+        &self,
+        prompt: String,
+        content: Vec<UserContent>,
+        prefill: Option<String>,
+    ) -> Result<TurnId, String> {
+        self.runtime.send_message(prompt, content, prefill)
+    }
+    pub fn send_prompt(&self, prompt: String, images: Vec<ImageContent>) -> Result<TurnId, String> {
+        self.runtime.send_prompt(prompt, images)
+    }
+    pub fn steer(&self, id: TurnId, prompt: &str, message: UserMessage) -> Result<(), SteerError> {
+        self.runtime.steer(id, prompt, message)
+    }
+    pub fn interrupt(&self, id: TurnId) -> bool {
+        self.runtime.interrupt(id)
+    }
+    pub fn interrupt_all(&self) -> bool {
+        self.runtime.interrupt_all()
+    }
+    pub fn interrupt_subagents(&self) {
+        self.runtime.interrupt_subagents()
+    }
+    pub fn subagents(&self) -> Vec<(SubagentListItem, Conversation)> {
+        self.runtime.subagents()
+    }
+    pub fn send_to_subagent(&self, id: &str, message: UserMessage) -> Result<(), String> {
+        self.runtime.send_to_subagent(id, message)
+    }
+    pub fn compact(
+        &self,
+        focus: Option<String>,
+    ) -> Result<oneshot::Receiver<Result<CompactionOutcome, CompactError>>, String> {
+        self.runtime.compact(focus)
+    }
+    pub fn cwd(&self) -> PathBuf {
+        self.runtime.cwd()
+    }
+    pub fn session_id(&self) -> String {
+        self.runtime.session_id()
+    }
+    pub fn history(&self) -> Vec<Message> {
+        self.runtime.history()
+    }
+    pub fn children(&self) -> Result<Vec<Conversation>, String> {
+        self.runtime.children()
+    }
+    pub fn context_tokens(&self) -> u64 {
+        self.runtime.context_tokens()
+    }
+    pub fn list_sessions(&self) -> Result<Vec<SessionSummary>, String> {
+        self.runtime.list_sessions()
+    }
+    pub fn list_archived_sessions(&self) -> Result<Vec<ArchivedSessionSummary>, String> {
+        self.runtime.list_archived_sessions()
+    }
+    pub fn new_session(&self) -> Result<(), String> {
+        self.runtime.new_session()
+    }
+    pub fn resume_session(&self, id: &str) -> Result<(), String> {
+        self.runtime.resume_session(id)
+    }
+    pub fn archive_session(&self, id: &str) -> Result<bool, String> {
+        self.runtime.archive_session(id)
+    }
+    pub fn delete_session(&self, id: &str) -> Result<bool, String> {
+        self.runtime.delete_session(id)
+    }
+    pub fn restore_session(&self, id: &str) -> Result<(), String> {
+        self.runtime.restore_session(id)
+    }
+    pub fn delete_archived_session(&self, id: &str) -> Result<(), String> {
+        self.runtime.delete_archived_session(id)
+    }
+    pub fn list_checkpoints(&self) -> Vec<RewindEntry> {
+        self.runtime.list_checkpoints()
+    }
+    pub fn rewind(&self, id: &str, mode: RewindMode) -> Result<RewindResult, String> {
+        self.runtime.rewind(id, mode)
+    }
+    pub fn list_skills(&self) -> Vec<SkillEntry> {
+        self.runtime.list_skills()
+    }
+    pub fn apply_skills(&self, entries: &[SkillEntry]) {
+        self.runtime.apply_skills(entries)
+    }
+    pub fn model(&self) -> ModelSettings {
+        self.runtime.model()
+    }
+    pub fn list_models(&self) -> ModelsSnapshot {
+        self.runtime.list_models()
+    }
+    pub fn switch_model(&self, spec: &str, effort: Option<ReasoningEffort>) -> Result<(), String> {
+        self.runtime.switch_model(spec, effort)
+    }
+    pub fn save_provider(&self, draft: ProviderDraft) -> Result<String, String> {
+        self.runtime.save_provider(draft)
+    }
+    pub fn provider_models(&self, id: &str) -> Vec<ModelChoice> {
+        self.runtime.provider_models(id)
+    }
+    pub fn save_model_detail(
+        &self,
+        provider: &str,
+        original: Option<&str>,
+        id: &str,
+        detail: ModelConfig,
+    ) -> Result<bool, String> {
+        self.runtime
+            .save_model_detail(provider, original, id, detail)
+    }
+
+    pub async fn refresh_catalog(&self) -> Result<usize, String> {
+        self.runtime.refresh_catalog().await
+    }
+    pub async fn sync_provider(&self, id: &str) -> Result<usize, String> {
+        self.runtime.sync_provider(id).await
+    }
+}

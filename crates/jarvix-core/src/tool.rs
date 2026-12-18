@@ -1,6 +1,6 @@
+use crate::EventSender;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
-use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -28,7 +28,7 @@ pub struct ToolContext {
     turn_id: TurnId,
     call_id: String,
     cancellation: CancellationToken,
-    events: broadcast::Sender<TurnEvent>,
+    events: EventSender,
 }
 
 impl ToolContext {
@@ -36,7 +36,7 @@ impl ToolContext {
         turn_id: TurnId,
         call_id: String,
         cancellation: CancellationToken,
-        events: broadcast::Sender<TurnEvent>,
+        events: EventSender,
     ) -> Self {
         Self {
             turn_id,
@@ -55,7 +55,7 @@ impl ToolContext {
         if delta.is_empty() {
             return;
         }
-        let _ = self.events.send(TurnEvent {
+        self.events.send(TurnEvent {
             turn_id: self.turn_id,
             kind: TurnEventKind::ToolCallOutput {
                 call_id: self.call_id.clone(),

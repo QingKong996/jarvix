@@ -1,5 +1,6 @@
 mod archive;
 mod collapse;
+mod fixtures;
 mod history;
 mod images;
 mod markdown;
@@ -31,7 +32,7 @@ use super::{
     state::{Activity, Chat, Exchange, ExchangeItem, KeyAction, Status, ToolCard, ToolCardStatus},
     theme, transcript, view,
 };
-use crate::{
+use jarvix_transport::{
     apply_patch::APPLY_PATCH_TOOL,
     shell::{EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL},
 };
@@ -39,7 +40,6 @@ use crate::{
 const SETTLE: Duration = Duration::from_secs(1);
 
 struct PendingAdapter;
-
 impl ModelAdapter for PendingAdapter {
     fn stream(&self, _request: ModelRequest) -> ModelStream<'_> {
         Box::pin(futures_util::stream::pending())

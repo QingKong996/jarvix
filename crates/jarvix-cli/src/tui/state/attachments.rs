@@ -1,10 +1,10 @@
 use std::path::{Path, PathBuf};
 
-use jarvix_core::{ImageContent, TextContent, UserContent, UserMessage};
+use jarvix_transport::{ImageContent, TextContent, UserContent, UserMessage};
 use ratatui_textarea::CursorMove;
 
 use super::ViewState;
-use crate::view_image::{has_image_extension, load_image_from_path};
+use jarvix_transport::view_image::{has_image_extension, load_image_from_path};
 
 pub(crate) const MAX_PENDING_IMAGES: usize = 10;
 
@@ -18,6 +18,7 @@ pub(crate) fn image_placeholder(id: usize) -> String {
     format!("[Image #{id}]")
 }
 
+#[derive(PartialEq)]
 pub(crate) struct PreparedSubmission {
     pub(crate) display_prompt: String,
     pub(crate) content: Vec<UserContent>,

@@ -1443,7 +1443,6 @@ dependencies = [
  "anstream",
  "anstyle",
  "arboard",
- "base64 0.22.1",
  "chrono",
  "clap",
  "flate2",
@@ -1452,12 +1451,13 @@ dependencies = [
  "image",
  "jarvix-adapter",
  "jarvix-core",
+ "jarvix-runtime",
  "jarvix-session",
+ "jarvix-transport",
  "portable-pty",
  "proptest",
  "ratatui",
  "ratatui-textarea",
- "reqwest",
  "serde",
  "serde_json",
  "statig",
@@ -1466,14 +1466,11 @@ dependencies = [
  "tempfile",
  "termina",
  "textwrap",
- "thiserror 2.0.21",
  "tokio",
- "toml_edit",
  "tracing",
  "tracing-subscriber",
  "tui-markdown",
  "uuid",
- "yaml-rust2",
 ]
 
 [[package]]
@@ -1490,6 +1487,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "jarvix-runtime"
+version = "0.1.1"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "futures-util",
+ "image",
+ "jarvix-adapter",
+ "jarvix-core",
+ "jarvix-session",
+ "portable-pty",
+ "proptest",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "strip-ansi-escapes",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml_edit",
+ "tracing",
+ "uuid",
+ "yaml-rust2",
+]
+
+[[package]]
 name = "jarvix-session"
 version = "0.1.1"
 dependencies = [
@@ -1499,6 +1522,14 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "jarvix-transport"
+version = "0.1.1"
+dependencies = [
+ "jarvix-runtime",
+ "tokio",
 ]
 
 [[package]]
