@@ -201,15 +201,26 @@ fn lists_and_opens_latest_sessions_scoped_to_workspace() {
     let listed = store.list_for_workspace(ws_a.path()).unwrap();
     assert_eq!(listed.len(), 2);
     assert_eq!(listed[0].id, newer.id());
-    assert_eq!(listed[0].turns, 2);
     assert_eq!(listed[0].preview, "first");
     assert_eq!(listed[1].id, older.id());
-    assert_eq!(listed[1].turns, 1);
     assert_eq!(listed[1].preview, "older prompt line 2");
 
     let latest = store.open_latest_for_workspace(ws_a.path()).unwrap();
     assert_eq!(latest.id(), newer.id());
     assert_eq!(latest.messages().len(), 3);
+
+    let path = dir.path().join(format!("{}.jsonl", newer.id()));
+    let mut contents = fs::read_to_string(&path).unwrap();
+    contents.push_str("not-json\n");
+    fs::write(path, contents).unwrap();
+    assert_eq!(
+        store.list_for_workspace(ws_a.path()).unwrap()[0].preview,
+        "first"
+    );
+    assert!(matches!(
+        store.open_latest_for_workspace(ws_a.path()),
+        Err(SessionStoreError::InvalidFile { .. })
+    ));
 }
 
 #[test]
@@ -624,7 +635,6 @@ fn archive_restore_ordering_and_delete_preserve_history_and_reject_direct_open()
     assert_eq!(archived.len(), 2);
     assert_eq!(archived[0].id, s2.id());
     assert_eq!(archived[0].preview, "second task");
-    assert_eq!(archived[0].turns, 1);
     assert_eq!(archived[1].id, s1.id());
     assert_eq!(archived[1].preview, "first task");
     assert!(archived[0].archived_at >= archived[1].archived_at);
@@ -642,7 +652,6 @@ fn archive_restore_ordering_and_delete_preserve_history_and_reject_direct_open()
     let active = store.list_for_workspace(ws_a.path()).unwrap();
     assert_eq!(active.len(), 1);
     assert_eq!(active[0].id, s1.id());
-    assert_eq!(active[0].turns, 1);
     assert_eq!(active[0].preview, "first task");
 
     let reopened = store.open(s1.id()).unwrap();

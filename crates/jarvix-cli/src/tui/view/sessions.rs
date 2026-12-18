@@ -65,7 +65,6 @@ pub(super) fn render_sessions(frame: &mut Frame, inner: Rect, picker: &SessionPi
                     entry.id == picker.current_id,
                     &entry.id,
                     format_local_time(entry.updated_at),
-                    entry.turns,
                     &entry.preview,
                     actions,
                     width,
@@ -141,7 +140,6 @@ pub(super) fn render_archive(frame: &mut Frame, inner: Rect, picker: &ArchivePic
                     false,
                     &entry.id,
                     format_local_time(entry.archived_at),
-                    entry.turns,
                     &entry.preview,
                     actions,
                     width,
@@ -198,20 +196,17 @@ fn build_row_actions(
     ]
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_row<'a>(
     selected: bool,
     current: bool,
     id: &'a str,
     time: String,
-    turns: usize,
     preview: &'a str,
     actions: Vec<Span<'static>>,
     width: usize,
 ) -> Line<'a> {
     let prefix = if selected { "▸ " } else { "  " };
     let short = short_id(id);
-    let turns = format!("{turns}t");
     let mut spans = vec![
         Span::styled(
             prefix,
@@ -231,8 +226,6 @@ fn render_row<'a>(
         ),
         Span::raw("  "),
         Span::styled(time, theme::dim()),
-        Span::raw("  "),
-        Span::styled(turns, theme::dim()),
     ];
     if current {
         spans.push(Span::styled(" ●", theme::notice()));

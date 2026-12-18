@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use self::io::{
     append_session_records, display_path, exact_session_path, read_session_file,
-    read_session_header, replay_history_until_checkpoint, resolve_session_path, summarize,
+    read_session_header, read_summary, replay_history_until_checkpoint, resolve_session_path,
     workspace_key,
 };
 
@@ -133,7 +133,6 @@ pub(crate) struct SessionSummary {
     pub(crate) id: String,
     pub(crate) created_at: String,
     pub(crate) updated_at: DateTime<Utc>,
-    pub(crate) turns: usize,
     pub(crate) preview: String,
 }
 
@@ -142,7 +141,6 @@ pub(crate) struct ArchivedSessionSummary {
     pub(crate) id: String,
     pub(crate) archived_at: DateTime<Utc>,
     pub(crate) updated_at: DateTime<Utc>,
-    pub(crate) turns: usize,
     pub(crate) preview: String,
 }
 
@@ -399,9 +397,7 @@ impl SessionStore {
         let mut children = Vec::new();
         for (n, path) in self.child_paths(parent)? {
             match read_session_file(&path) {
-                Ok(parsed) if is_child_of(parsed.session.meta(), parent, n) => {
-                    children.push(parsed.session)
-                }
+                Ok(session) if is_child_of(session.meta(), parent, n) => children.push(session),
                 Ok(_) => {}
                 Err(error) => warn!("failed to read {}: {error}", path.display()),
             }
@@ -411,7 +407,7 @@ impl SessionStore {
 
     pub(crate) fn open(&self, id_or_prefix: &str) -> Result<Session, SessionStoreError> {
         match resolve_session_path(&self.dir, id_or_prefix) {
-            Ok(path) => read_session_file(&path).map(|parsed| parsed.session),
+            Ok(path) => read_session_file(&path),
             Err(SessionStoreError::NotFound(missing)) => {
                 if let Ok(archived_path) = resolve_session_path(&self.archive_dir, id_or_prefix) {
                     let archived_id = archived_path
@@ -454,21 +450,9 @@ impl SessionStore {
             if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
                 continue;
             }
-            match read_session_file(&path) {
-                Ok(parsed) => {
-                    if parsed.session.meta().subagent.is_some()
-                        || workspace_key(Path::new(&parsed.session.meta().cwd)) != target
-                    {
-                        continue;
-                    }
-                    let messages = parsed.session.messages();
-                    summaries.push(summarize(
-                        parsed.session.meta(),
-                        &messages,
-                        parsed.initial_preview.as_deref(),
-                        &path,
-                    ));
-                }
+            match read_summary(&path, &target, false) {
+                Ok(Some(listing)) => summaries.push(listing.summary),
+                Ok(None) => {}
                 Err(error) => {
                     warn!("skipping unreadable session {}: {error}", path.display());
                 }
@@ -501,29 +485,17 @@ impl SessionStore {
             if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
                 continue;
             }
-            match read_session_file(&path) {
-                Ok(parsed) => {
-                    if parsed.session.meta().subagent.is_some()
-                        || workspace_key(Path::new(&parsed.session.meta().cwd)) != target
-                    {
-                        continue;
-                    }
-                    let messages = parsed.session.messages();
-                    let summary = summarize(
-                        parsed.session.meta(),
-                        &messages,
-                        parsed.initial_preview.as_deref(),
-                        &path,
-                    );
-                    let archived_at = parsed.archived_at.unwrap_or(summary.updated_at);
+            match read_summary(&path, &target, true) {
+                Ok(Some(listing)) => {
+                    let summary = listing.summary;
                     summaries.push(ArchivedSessionSummary {
                         id: summary.id,
-                        archived_at,
+                        archived_at: listing.archived_at.unwrap_or(summary.updated_at),
                         updated_at: summary.updated_at,
-                        turns: summary.turns,
                         preview: summary.preview,
                     });
                 }
+                Ok(None) => {}
                 Err(error) => {
                     warn!(
                         "skipping unreadable archived session {}: {error}",

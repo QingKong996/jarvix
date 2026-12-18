@@ -12,12 +12,6 @@ use tracing::warn;
 
 use super::{JsonlPersistence, SessionRecord, SessionStoreError, SessionSummary};
 
-pub(super) struct ParsedSession {
-    pub(super) session: Session,
-    pub(super) initial_preview: Option<String>,
-    pub(super) archived_at: Option<DateTime<Utc>>,
-}
-
 pub(super) fn exact_session_path(dir: &Path, id: &str) -> Result<PathBuf, SessionStoreError> {
     let query = id.trim();
     if query.is_empty() || query.contains('/') || query.contains('\\') || query.contains("..") {
@@ -166,58 +160,27 @@ pub(super) fn append_session_records(path: &Path, buffer: &str) -> Result<(), Se
     Ok(())
 }
 
-pub(super) fn read_session_file(path: &Path) -> Result<ParsedSession, SessionStoreError> {
+pub(super) fn read_session_file(path: &Path) -> Result<Session, SessionStoreError> {
     let (meta, mut records) = read_session_header(path)?;
     let mut messages = Vec::new();
     let mut checkpoints = Vec::new();
-    let mut initial_preview: Option<String> = None;
-    let mut archived_at: Option<DateTime<Utc>> = None;
     while let Some(record) = records.next_record()? {
         match record {
-            SessionRecord::Replace(record) => {
-                if initial_preview.is_none() {
-                    initial_preview = first_user_preview(&record.messages);
-                }
-                messages = record.messages;
-            }
-            SessionRecord::Compaction(record) => {
-                if initial_preview.is_none() {
-                    initial_preview = first_user_preview(&record.messages);
-                }
-                messages = record.messages;
-            }
-            SessionRecord::Checkpoint(record) => {
-                checkpoints.push(record.checkpoint);
-            }
-            SessionRecord::Rewind(record) => {
-                messages = record.messages;
-            }
-            SessionRecord::Archive(record) => {
-                archived_at = DateTime::parse_from_rfc3339(&record.archived_at)
-                    .ok()
-                    .map(|dt| dt.with_timezone(&Utc));
-            }
-            SessionRecord::Message(message) => {
-                if initial_preview.is_none()
-                    && let Message::User(user) = &message
-                {
-                    let text = first_line_preview(user);
-                    if !text.is_empty() {
-                        initial_preview = Some(text);
-                    }
-                }
-                messages.push(message);
-            }
+            SessionRecord::Replace(record) => messages = record.messages,
+            SessionRecord::Compaction(record) => messages = record.messages,
+            SessionRecord::Rewind(record) => messages = record.messages,
+            SessionRecord::Checkpoint(record) => checkpoints.push(record.checkpoint),
+            SessionRecord::Archive(_) => {}
+            SessionRecord::Message(message) => messages.push(message),
         }
     }
-
     let persistence = Arc::new(JsonlPersistence::opened(path.to_path_buf()));
-    let session = Session::restore(meta, messages, checkpoints, Some(persistence));
-    Ok(ParsedSession {
-        session,
-        initial_preview,
-        archived_at,
-    })
+    Ok(Session::restore(
+        meta,
+        messages,
+        checkpoints,
+        Some(persistence),
+    ))
 }
 
 pub(super) fn replay_history_until_checkpoint(
@@ -243,12 +206,30 @@ pub(super) fn replay_history_until_checkpoint(
     Ok(None)
 }
 
-pub(super) fn summarize(
-    meta: &SessionMeta,
-    messages: &[Message],
-    initial_preview: Option<&str>,
+pub(super) struct SessionListing {
+    pub(super) summary: SessionSummary,
+    pub(super) archived_at: Option<DateTime<Utc>>,
+}
+
+pub(super) fn read_summary(
     path: &Path,
-) -> SessionSummary {
+    target: &str,
+    archived: bool,
+) -> Result<Option<SessionListing>, SessionStoreError> {
+    let (meta, mut records) = read_session_header(path)?;
+    if meta.subagent.is_some() || workspace_key(Path::new(&meta.cwd)) != target {
+        return Ok(None);
+    }
+
+    let preview = match records.read_preview() {
+        Err(SessionStoreError::InvalidFile { .. }) => String::new(),
+        result => result?,
+    };
+    let archived_at = if archived {
+        records.archive_time()?
+    } else {
+        None
+    };
     let created = DateTime::parse_from_rfc3339(&meta.created_at)
         .map(|dt| dt.with_timezone(&Utc))
         .unwrap_or(DateTime::UNIX_EPOCH);
@@ -257,23 +238,63 @@ pub(super) fn summarize(
         .map(DateTime::<Utc>::from)
         .unwrap_or(created);
 
-    let mut turns = 0;
-    let mut preview = initial_preview.unwrap_or_default().to_owned();
-    for message in messages {
-        if let Message::User(user) = message {
-            turns += 1;
-            if preview.is_empty() {
-                preview = first_line_preview(user);
+    let summary = SessionSummary {
+        id: meta.id,
+        created_at: meta.created_at,
+        updated_at,
+        preview,
+    };
+    Ok(Some(SessionListing {
+        summary,
+        archived_at,
+    }))
+}
+
+impl SessionRecords<'_> {
+    fn read_preview(&mut self) -> Result<String, SessionStoreError> {
+        let mut fallback = None;
+        while let Some(record) = self.next_record()? {
+            let preview = match record {
+                SessionRecord::Message(message) => first_user_preview(&[message]),
+                SessionRecord::Replace(record) => {
+                    fallback = None;
+                    first_user_preview(&record.messages)
+                }
+                SessionRecord::Compaction(record) => {
+                    fallback = None;
+                    first_user_preview(&record.messages)
+                }
+                SessionRecord::Rewind(record) => {
+                    fallback = first_user_preview(&record.messages);
+                    continue;
+                }
+                SessionRecord::Checkpoint(_) | SessionRecord::Archive(_) => continue,
+            };
+            if let Some(preview) = preview {
+                return Ok(preview);
             }
         }
+        Ok(fallback.unwrap_or_default())
     }
 
-    SessionSummary {
-        id: meta.id.clone(),
-        created_at: meta.created_at.clone(),
-        updated_at,
-        turns,
-        preview,
+    fn archive_time(&mut self) -> Result<Option<DateTime<Utc>>, SessionStoreError> {
+        // archive() appends a short timestamp record immediately before moving the file.
+        let len = self.reader.get_ref().metadata()?.len();
+        self.reader.seek(SeekFrom::Start(len.saturating_sub(256)))?;
+        self.line.clear();
+        self.reader.read_to_end(&mut self.line)?;
+        let last = self
+            .line
+            .trim_ascii_end()
+            .rsplit(|byte| *byte == b'\n')
+            .next()
+            .unwrap_or_default();
+        let Ok(SessionRecord::Archive(record)) = serde_json::from_slice(last) else {
+            return Ok(None);
+        };
+        Ok(DateTime::parse_from_rfc3339(&record.archived_at)
+            .ok()
+            .map(|dt| dt.with_timezone(&Utc)))
     }
 }
 
