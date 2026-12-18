@@ -64,6 +64,8 @@ fn parse_reasoning_effort(raw: &str) -> Result<ReasoningEffort, String> {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(about = "Serve JSON-RPC over stdin and stdout")]
+    AppServer,
     #[command(about = "Resume a previous session")]
     Resume {
         #[arg(
@@ -76,11 +78,12 @@ enum Command {
 #[tokio::main]
 async fn main() -> ExitCode {
     let args = Args::parse();
-    let interactive = args.command.is_some()
-        || args
-            .prompt
-            .as_deref()
-            .is_none_or(|text| text.trim().is_empty());
+    let interactive = matches!(args.command, Some(Command::Resume { .. }))
+        || args.command.is_none()
+            && args
+                .prompt
+                .as_deref()
+                .is_none_or(|text| text.trim().is_empty());
     if !interactive {
         init_logging();
     }
@@ -117,13 +120,21 @@ fn init_logging() {
 
 async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
     let cwd = env::current_dir()?;
+    let app_server = matches!(args.command, Some(Command::AppServer));
+    if app_server && !args.images.is_empty() {
+        return Err("--image requires a prompt or interactive session".into());
+    }
     let images = load_cli_images(&cwd, &args.images)?;
     let new_session = args.command.is_none();
     let start = match args.command {
         Some(Command::Resume { session_id }) => SessionStart::Resume(session_id),
-        None => SessionStart::New,
+        None | Some(Command::AppServer) => SessionStart::New,
     };
     let client = Client::open(cwd, start, args.model, args.reasoning_effort)?;
+    if app_server {
+        jarvix_transport::serve_stdio(client).await?;
+        return Ok(TurnExitReason::Completed);
+    }
     if new_session && let Some(prompt) = args.prompt.filter(|p| !p.trim().is_empty()) {
         let stdout = io::stdout();
         let stderr = anstream::stderr();

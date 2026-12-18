@@ -69,6 +69,7 @@ fn writes_meta_header_on_first_line_and_appends_messages_lazily() {
 
     let reopened = store.open(&session.id()[..8]).unwrap();
     assert_eq!(reopened.id(), session.id());
+    assert_eq!(reopened.model(), "deepseek::deepseek-flash");
     assert_eq!(reopened.messages(), session.messages());
 }
 
@@ -422,6 +423,7 @@ fn checkpoints_and_rewinds_persist_interleaved_and_replay_across_replace_and_bac
     let session = store.create(ws.path(), "mock::m1");
     let path = dir.path().join(format!("{}.jsonl", session.id()));
 
+    session.switch_model("mock::m2").unwrap();
     let initial_sys = Message::System(SystemMessage::text("agents policy"));
     session.push(initial_sys.clone()).unwrap();
     let cp_turn1 = SessionCheckpoint {
@@ -435,6 +437,7 @@ fn checkpoints_and_rewinds_persist_interleaved_and_replay_across_replace_and_bac
         created_at: Utc::now().to_rfc3339(),
     };
     session.begin_turn_checkpoint(cp_turn1).unwrap();
+    session.switch_model("mock::m3").unwrap();
     assert!(!path.exists());
 
     let mem_session = store.create(ws.path(), "mock::m1");
@@ -544,6 +547,7 @@ fn checkpoints_and_rewinds_persist_interleaved_and_replay_across_replace_and_bac
     let reopened = store.open(session.id()).unwrap();
     assert_eq!(reopened.messages(), vec![initial_sys]);
     assert_eq!(reopened.checkpoints().len(), 3);
+    assert_eq!(reopened.model(), "mock::m3");
     assert_eq!(reopened.next_turn_seq(), 3);
 }
 

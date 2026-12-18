@@ -95,6 +95,8 @@ pub trait SessionPersistence: Send + Sync {
 
     fn on_replace(&self, meta: &SessionMeta, messages: &[Message]) -> Result<(), String>;
 
+    fn on_model_changed(&self, model: &str, history_len: usize) -> Result<(), String>;
+
     fn on_checkpoint(
         &self,
         meta: &SessionMeta,
@@ -104,8 +106,9 @@ pub trait SessionPersistence: Send + Sync {
     fn history_at_checkpoint(&self, checkpoint_id: &str) -> Result<Option<Vec<Message>>, String>;
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct SessionState {
+    model: String,
     messages: Vec<Message>,
     checkpoints: Vec<SessionCheckpoint>,
     active_turn_seq: Option<u64>,
@@ -140,11 +143,7 @@ impl Session {
     }
 
     pub fn new(meta: SessionMeta, persistence: Option<Arc<dyn SessionPersistence>>) -> Self {
-        Self {
-            meta,
-            persistence,
-            state: Mutex::new(SessionState::default()),
-        }
+        Self::restore(meta, Vec::new(), Vec::new(), persistence)
     }
 
     pub fn restore(
@@ -153,10 +152,22 @@ impl Session {
         checkpoints: Vec<SessionCheckpoint>,
         persistence: Option<Arc<dyn SessionPersistence>>,
     ) -> Self {
+        let model = meta.model.clone();
+        Self::restore_with_model(meta, model, messages, checkpoints, persistence)
+    }
+
+    pub fn restore_with_model(
+        meta: SessionMeta,
+        model: String,
+        messages: Vec<Message>,
+        checkpoints: Vec<SessionCheckpoint>,
+        persistence: Option<Arc<dyn SessionPersistence>>,
+    ) -> Self {
         Self {
             meta,
             persistence,
             state: Mutex::new(SessionState {
+                model,
                 messages,
                 checkpoints,
                 active_turn_seq: None,
@@ -172,8 +183,26 @@ impl Session {
         &self.meta
     }
 
-    pub fn model(&self) -> &str {
-        &self.meta.model
+    pub fn model(&self) -> String {
+        self.state
+            .lock()
+            .expect("session state lock poisoned")
+            .model
+            .clone()
+    }
+
+    pub fn switch_model(&self, model: &str) -> Result<(), SessionError> {
+        let mut state = self.state.lock().expect("session state lock poisoned");
+        if state.model == model {
+            return Ok(());
+        }
+        if let Some(persistence) = &self.persistence {
+            persistence
+                .on_model_changed(model, state.messages.len())
+                .map_err(SessionError::Persistence)?;
+        }
+        state.model = model.to_owned();
+        Ok(())
     }
 
     pub fn message_count(&self) -> usize {

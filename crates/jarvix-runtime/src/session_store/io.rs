@@ -10,7 +10,7 @@ use jarvix_core::Message;
 use jarvix_session::{SESSION_VERSION, Session, SessionMeta};
 use tracing::warn;
 
-use super::{JsonlPersistence, SessionRecord, SessionStoreError, SessionSummary};
+use super::{JsonlPersistence, ModelRecord, SessionRecord, SessionStoreError, SessionSummary};
 
 pub(super) fn exact_session_path(dir: &Path, id: &str) -> Result<PathBuf, SessionStoreError> {
     let query = id.trim();
@@ -164,19 +164,24 @@ pub(super) fn read_session_file(path: &Path) -> Result<Session, SessionStoreErro
     let (meta, mut records) = read_session_header(path)?;
     let mut messages = Vec::new();
     let mut checkpoints = Vec::new();
+    let mut model = meta.model.clone();
     while let Some(record) = records.next_record()? {
         match record {
             SessionRecord::Replace(record) => messages = record.messages,
             SessionRecord::Compaction(record) => messages = record.messages,
             SessionRecord::Rewind(record) => messages = record.messages,
             SessionRecord::Checkpoint(record) => checkpoints.push(record.checkpoint),
+            SessionRecord::Model(ModelRecord::ModelChanged {
+                model: selected, ..
+            }) => model = selected,
             SessionRecord::Archive(_) => {}
             SessionRecord::Message(message) => messages.push(message),
         }
     }
     let persistence = Arc::new(JsonlPersistence::opened(path.to_path_buf()));
-    Ok(Session::restore(
+    Ok(Session::restore_with_model(
         meta,
+        model,
         messages,
         checkpoints,
         Some(persistence),
@@ -199,7 +204,7 @@ pub(super) fn replay_history_until_checkpoint(
                     return Ok(Some(messages));
                 }
             }
-            SessionRecord::Archive(_) => {}
+            SessionRecord::Model(_) | SessionRecord::Archive(_) => {}
             SessionRecord::Message(message) => messages.push(message),
         }
     }
@@ -268,7 +273,9 @@ impl SessionRecords<'_> {
                     fallback = first_user_preview(&record.messages);
                     continue;
                 }
-                SessionRecord::Checkpoint(_) | SessionRecord::Archive(_) => continue,
+                SessionRecord::Checkpoint(_)
+                | SessionRecord::Model(_)
+                | SessionRecord::Archive(_) => continue,
             };
             if let Some(preview) = preview {
                 return Ok(preview);

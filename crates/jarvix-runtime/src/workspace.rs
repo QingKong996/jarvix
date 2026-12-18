@@ -27,7 +27,6 @@ pub struct Workspace {
     pub(crate) skills: SkillsTracker,
     pub(crate) models: ModelManager,
     pub checkpoints: Arc<Mutex<CheckpointManager>>,
-    pub(crate) model: String,
     pub(crate) effort: Option<ReasoningEffort>,
     pub(crate) active: Option<TurnId>,
     pub(crate) compacting: bool,
@@ -48,7 +47,6 @@ impl Workspace {
     ) -> Self {
         rewind::sync_last_tree_hash(&session, &checkpoints, false);
         Self {
-            model: session.model().to_owned(),
             effort: None,
             active: None,
             compacting: false,
@@ -107,11 +105,10 @@ impl Workspace {
 
     pub(crate) fn sync_subagent_model(&self) {
         if let Some(subagents) = &self.subagents {
-            subagents.update_model_context(
-                self.model.clone(),
-                self.models.model_options(&self.model, self.effort),
-                self.models.compaction_config(&self.model),
-            );
+            let model = self.session.model();
+            let options = self.models.model_options(&model, self.effort);
+            let compaction = self.models.compaction_config(&model);
+            subagents.update_model_context(model, options, compaction);
         }
     }
 
@@ -180,7 +177,6 @@ impl Workspace {
         core.set_session(session.clone())
             .map_err(|e| e.to_string())?;
         let history = session.messages();
-        self.model = session.model().to_owned();
         self.agents =
             AgentsTracker::from_history(self.cwd.clone(), self.agents.source().clone(), &history);
         self.skills =

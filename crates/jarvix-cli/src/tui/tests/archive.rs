@@ -645,6 +645,9 @@ fn runtime_tool_finished_syncs_agents_and_save_model_detail_updates_active_only_
     let session = Arc::new(store.create(ws.path(), "mock::m1"));
     let mut agents = AgentsTracker::new(ws.path().to_path_buf(), AgentsDirs::default());
     let core = Core::new(PendingAdapter).with_session(Arc::clone(&session));
+    session
+        .push(Message::User(UserMessage::text("before rename")))
+        .unwrap();
     agents.sync_changes(&core);
     let models = ModelManager::load(
         ws.path(),
@@ -658,7 +661,7 @@ fn runtime_tool_finished_syncs_agents_and_save_model_detail_updates_active_only_
         cp_root.path().to_path_buf(),
     )));
     let mut runtime = jarvix_runtime::Workspace::new(
-        store,
+        store.clone(),
         ws.path().to_path_buf(),
         session,
         agents,
@@ -732,6 +735,10 @@ fn runtime_tool_finished_syncs_agents_and_save_model_detail_updates_active_only_
     );
     assert_eq!(chat.active_model(), "mock::m1-renamed");
     assert_eq!(chat.active_model_label(), "Model One Renamed");
+    assert_eq!(
+        store.open(&runtime.client.session_id()).unwrap().model(),
+        "mock::m1-renamed"
+    );
     assert!(chat.active_model_options().prompt_cache_key.is_none());
 
     let _ = runtime.open_provider(&mut chat);

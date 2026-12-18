@@ -61,8 +61,13 @@ impl Runtime {
                     .into());
                 }
 
-                let model = model.unwrap_or_else(|| session.model().to_owned());
-                (session, model)
+                let selected = model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|spec| !spec.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| session.model());
+                (session, selected)
             }
         };
         let history = session.messages();
@@ -90,6 +95,7 @@ impl Runtime {
             store.clone(),
             session.id(),
         );
+        session.switch_model(&model)?;
         let core = Core::new(adapter)
             .with_system(main_agent_system_prompt(&shell.system_prompt()))
             .with_tools(shell.tools())
@@ -107,7 +113,6 @@ impl Runtime {
         let mut workspace =
             Workspace::new(store, cwd, session, agents, skills, models, checkpoints)
                 .with_subagents(subagents, subagent_rx);
-        workspace.model = model;
         workspace.effort = reasoning_effort;
         Ok(Self::new(Arc::new(core), workspace))
     }

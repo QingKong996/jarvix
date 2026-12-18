@@ -1,0 +1,13 @@
+{
+  "name": "@jarvix/sdk",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./generated.ts",
+    "./node": "./node.ts"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "@types/node": "22.15.30"
+  }
+}

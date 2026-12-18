@@ -40,8 +40,9 @@ impl Runtime {
     }
     pub fn context_tokens(&self) -> u64 {
         let state = self.state();
-        self.core
-            .estimated_context_tokens(&state.model, &state.options())
+        let model = state.session.model();
+        let options = state.models.model_options(&model, state.effort);
+        self.core.estimated_context_tokens(&model, &options)
     }
     pub fn list_sessions(&self) -> Result<Vec<SessionSummary>, String> {
         let state = self.state();
@@ -60,7 +61,7 @@ impl Runtime {
     pub fn new_session(&self) -> Result<(), String> {
         let mut state = self.state();
         state.ensure_idle()?;
-        let fresh = state.store.create(&state.cwd, &state.model);
+        let fresh = state.store.create(&state.cwd, state.session.model());
         state.activate(&self.core, fresh)
     }
     pub fn resume_session(&self, id: &str) -> Result<(), String> {
@@ -94,7 +95,7 @@ impl Runtime {
         }
         .map_err(|e| e.to_string())?;
         if active {
-            let fresh = state.store.create(&state.cwd, &state.model);
+            let fresh = state.store.create(&state.cwd, state.session.model());
             state.activate(&self.core, fresh)?;
         }
         if !archive {
@@ -154,21 +155,27 @@ impl Runtime {
     }
     pub fn model(&self) -> ModelSettings {
         let state = self.state();
+        let spec = state.session.model();
         ModelSettings {
-            spec: state.model.clone(),
-            label: state.models.model_display_name(&state.model),
-            options: state.options(),
-            compaction: state.models.compaction_config(&state.model),
+            label: state.models.model_display_name(&spec),
+            options: state.models.model_options(&spec, state.effort),
+            compaction: state.models.compaction_config(&spec),
+            spec,
         }
     }
     pub fn list_models(&self) -> ModelsSnapshot {
         let state = self.state();
-        state.models.snapshot(&state.model)
+        state.models.snapshot(&state.session.model())
     }
     pub fn switch_model(&self, spec: &str, effort: Option<ReasoningEffort>) -> Result<(), String> {
         let mut state = self.state();
-        state.models.select_model(spec, effort)?;
-        state.model = spec.to_owned();
+        let spec = spec.trim();
+        let Workspace {
+            session, models, ..
+        } = &mut *state;
+        models.select_model_with(spec, effort, || {
+            session.switch_model(spec).map_err(|e| e.to_string())
+        })?;
         state.effort = effort;
         state.sync_subagent_model();
         Ok(())
@@ -187,14 +194,21 @@ impl Runtime {
         detail: ModelConfig,
     ) -> Result<bool, String> {
         let mut state = self.state();
-        state
-            .models
-            .save_model_detail(provider, original, id, detail)?;
-        let spec = format!("{provider}::{id}");
-        let active = state.model == spec
-            || original.is_some_and(|old| state.model == format!("{provider}::{old}"));
+        let provider = provider.trim();
+        let spec = format!("{provider}::{}", id.trim());
+        let Workspace {
+            session, models, ..
+        } = &mut *state;
+        let current = session.model();
+        let active = current == spec
+            || original.is_some_and(|old| current == format!("{provider}::{}", old.trim()));
+        models.save_model_detail_with(provider, original, id, detail, || {
+            if active {
+                session.switch_model(&spec).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })?;
         if active {
-            state.model = spec;
             state.sync_subagent_model();
         }
         Ok(active)

@@ -94,6 +94,12 @@ pub(super) struct ArchiveRecord {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "role", rename_all = "snake_case")]
+pub(super) enum ModelRecord {
+    ModelChanged { model: String, changed_at: String },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 pub(super) enum SessionRecord {
     Replace(ReplaceRecord),
@@ -101,6 +107,7 @@ pub(super) enum SessionRecord {
     Checkpoint(CheckpointRecord),
     Rewind(RewindRecord),
     Archive(ArchiveRecord),
+    Model(ModelRecord),
     Message(Message),
 }
 
@@ -147,17 +154,32 @@ pub struct ArchivedSessionSummary {
 #[derive(Debug, Default)]
 struct JsonlState {
     header_written: bool,
-    pending_checkpoints: Vec<SessionCheckpoint>,
+    pending_records: Vec<(usize, String)>,
 }
 
 impl JsonlState {
+    fn record(
+        &mut self,
+        path: &Path,
+        history_len: usize,
+        record: impl Serialize,
+    ) -> Result<(), String> {
+        let mut line = serde_json::to_string(&record).map_err(|e| e.to_string())?;
+        line.push('\n');
+        if self.header_written {
+            return self.append(path, &line).map_err(|e| e.to_string());
+        }
+        self.pending_records.push((history_len, line));
+        Ok(())
+    }
+
     fn append(&mut self, path: &Path, buffer: &str) -> Result<(), SessionStoreError> {
         if self.header_written {
             return append_session_records(path, buffer);
         }
         create_session_file(path, buffer)?;
         self.header_written = true;
-        self.pending_checkpoints.clear();
+        self.pending_records.clear();
         Ok(())
     }
 }
@@ -197,7 +219,7 @@ impl JsonlPersistence {
             path,
             state: Mutex::new(JsonlState {
                 header_written: true,
-                pending_checkpoints: Vec::new(),
+                pending_records: Vec::new(),
             }),
         }
     }
@@ -229,23 +251,17 @@ impl SessionPersistence for JsonlPersistence {
         let mut buffer = String::new();
         buffer.push_str(&serde_json::to_string(meta).map_err(|e| e.to_string())?);
         buffer.push('\n');
-        let split = state
-            .pending_checkpoints
-            .first()
-            .map_or(0, |cp| cp.history_len.min(all_messages.len()));
-        for message in &all_messages[..split] {
-            buffer.push_str(&serde_json::to_string(message).map_err(|e| e.to_string())?);
-            buffer.push('\n');
+        let mut start = 0;
+        for (position, line) in &state.pending_records {
+            let end = (*position).clamp(start, all_messages.len());
+            for message in &all_messages[start..end] {
+                buffer.push_str(&serde_json::to_string(message).map_err(|e| e.to_string())?);
+                buffer.push('\n');
+            }
+            buffer.push_str(line);
+            start = end;
         }
-        for checkpoint in &state.pending_checkpoints {
-            let record = CheckpointRecord {
-                role: CheckpointTag::Checkpoint,
-                checkpoint: checkpoint.clone(),
-            };
-            buffer.push_str(&serde_json::to_string(&record).map_err(|e| e.to_string())?);
-            buffer.push('\n');
-        }
-        for message in &all_messages[split..] {
+        for message in &all_messages[start..] {
             buffer.push_str(&serde_json::to_string(message).map_err(|e| e.to_string())?);
             buffer.push('\n');
         }
@@ -259,13 +275,8 @@ impl SessionPersistence for JsonlPersistence {
             buffer.push_str(&serde_json::to_string(meta).map_err(|e| e.to_string())?);
             buffer.push('\n');
         }
-        for checkpoint in &state.pending_checkpoints {
-            let record = CheckpointRecord {
-                role: CheckpointTag::Checkpoint,
-                checkpoint: checkpoint.clone(),
-            };
-            buffer.push_str(&serde_json::to_string(&record).map_err(|e| e.to_string())?);
-            buffer.push('\n');
+        for (_, line) in &state.pending_records {
+            buffer.push_str(line);
         }
         let record = ReplaceRecord {
             role: ReplaceTag::Replace,
@@ -282,17 +293,26 @@ impl SessionPersistence for JsonlPersistence {
         checkpoint: &SessionCheckpoint,
     ) -> Result<(), String> {
         let mut state = self.state.lock().expect("jsonl persistence lock poisoned");
-        if !state.header_written {
-            state.pending_checkpoints.push(checkpoint.clone());
-            return Ok(());
-        }
-        let record = CheckpointRecord {
-            role: CheckpointTag::Checkpoint,
-            checkpoint: checkpoint.clone(),
-        };
-        let mut line = serde_json::to_string(&record).map_err(|e| e.to_string())?;
-        line.push('\n');
-        state.append(&self.path, &line).map_err(|e| e.to_string())
+        state.record(
+            &self.path,
+            checkpoint.history_len,
+            CheckpointRecord {
+                role: CheckpointTag::Checkpoint,
+                checkpoint: checkpoint.clone(),
+            },
+        )
+    }
+
+    fn on_model_changed(&self, model: &str, history_len: usize) -> Result<(), String> {
+        let mut state = self.state.lock().expect("jsonl persistence lock poisoned");
+        state.record(
+            &self.path,
+            history_len,
+            ModelRecord::ModelChanged {
+                model: model.to_owned(),
+                changed_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+            },
+        )
     }
 
     fn history_at_checkpoint(&self, checkpoint_id: &str) -> Result<Option<Vec<Message>>, String> {

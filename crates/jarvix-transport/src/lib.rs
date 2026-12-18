@@ -1,3 +1,4 @@
+mod rpc;
 use jarvix_runtime::Runtime;
 pub use jarvix_runtime::{
     AssistantContent, CompactError, CompactionConfig, CompactionKind, CompactionOutcome,
@@ -6,6 +7,9 @@ pub use jarvix_runtime::{
     TURN_CANCELLED_NOTICE, TextContent, TurnEvent, TurnEventKind, TurnExitReason, TurnId,
     UserContent, UserMessage, is_compaction_summary,
 };
+#[cfg(feature = "codegen")]
+pub use rpc::protocol;
+pub use rpc::serve_stdio;
 use std::{error::Error, path::PathBuf, sync::Arc};
 use tokio::sync::{broadcast, oneshot};
 pub mod config {

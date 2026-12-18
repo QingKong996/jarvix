@@ -13,6 +13,7 @@ use crate::{
 enum PersistEvent {
     Append { total: usize, added: usize },
     Replace(usize),
+    ModelChanged(String, usize),
     Checkpoint(String, CheckpointKind),
 }
 
@@ -54,6 +55,17 @@ impl SessionPersistence for RecordingPersistence {
             .lock()
             .unwrap()
             .push(PersistEvent::Replace(messages.len()));
+        Ok(())
+    }
+
+    fn on_model_changed(&self, model: &str, history_len: usize) -> Result<(), String> {
+        if let Some(err) = self.fail_next.lock().unwrap().take() {
+            return Err(err);
+        }
+        self.events
+            .lock()
+            .unwrap()
+            .push(PersistEvent::ModelChanged(model.into(), history_len));
         Ok(())
     }
 
@@ -234,4 +246,24 @@ fn checkpoint_kind_roundtrips_labels() {
         assert_eq!(kind.tag(), tag);
     }
     assert_eq!(CheckpointKind::parse("unknown"), None);
+}
+
+#[test]
+fn model_switch_commits_once_and_can_retry_after_persistence_failure() {
+    let sink = Arc::new(RecordingPersistence::default());
+    let session = Session::new(sample_meta("session"), Some(sink.clone()));
+    *sink.fail_next.lock().unwrap() = Some("disk full".into());
+    assert_eq!(
+        session.switch_model("other"),
+        Err(SessionError::Persistence("disk full".into()))
+    );
+    assert_eq!(session.model(), "test-model");
+    session.switch_model("other").unwrap();
+    session.switch_model("other").unwrap();
+    assert_eq!(session.model(), "other");
+    assert_eq!(session.meta().model, "test-model");
+    assert_eq!(
+        sink.events(),
+        [PersistEvent::ModelChanged("other".into(), 0)]
+    );
 }

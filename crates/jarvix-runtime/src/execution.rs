@@ -215,6 +215,15 @@ impl Runtime {
         self.core.steer_turn(id, message).map_err(SteerError::from)
     }
 
+    pub fn active_turn(&self) -> Option<TurnId> {
+        self.state().active
+    }
+
+    pub fn execution_snapshot(&self) -> (Option<TurnId>, bool, Vec<Message>) {
+        let state = self.state();
+        (state.active, state.compacting, self.core.history())
+    }
+
     pub fn interrupt(&self, id: TurnId) -> bool {
         self.core.cancel_turn(id)
     }
@@ -252,10 +261,11 @@ impl Runtime {
         state.ensure_idle()?;
         let mut preserved_systems = state.agents.snapshot_messages();
         preserved_systems.extend(state.skills.snapshot_messages());
+        let model = state.session.model();
         let request = CompactRequest {
-            model: state.model.clone(),
-            options: state.options(),
-            config: state.models.compaction_config(&state.model),
+            options: state.models.model_options(&model, state.effort),
+            config: state.models.compaction_config(&model),
+            model,
             focus,
             preserved_systems,
         };
@@ -286,13 +296,11 @@ impl Workspace {
         }
         Ok(())
     }
-    pub(crate) fn options(&self) -> ModelOptions {
-        self.models.model_options(&self.model, self.effort)
-    }
     fn request(&self, prompt: String, content: Vec<UserContent>) -> TurnRequest {
-        TurnRequest::new(&self.model, prompt)
+        let model = self.session.model();
+        TurnRequest::new(&model, prompt)
             .with_content(content)
-            .with_options(self.options())
-            .with_compaction(self.models.compaction_config(&self.model))
+            .with_options(self.models.model_options(&model, self.effort))
+            .with_compaction(self.models.compaction_config(&model))
     }
 }

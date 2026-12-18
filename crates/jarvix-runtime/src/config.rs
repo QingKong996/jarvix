@@ -365,6 +365,37 @@ impl ConfigStore {
         Ok(())
     }
 
+    pub(crate) fn update_global_then(
+        &mut self,
+        mutate: impl FnOnce(&mut AppConfig),
+        commit: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut previous = None;
+        self.update_global(|config| {
+            previous = Some(config.clone());
+            mutate(config);
+        })?;
+        let Err(error) = commit() else { return Ok(()) };
+        let previous = previous.expect("config update applied");
+        if previous != self.global {
+            let saved = self.global.clone();
+            let mut restored = false;
+            self.update_global(|config| {
+                if *config == saved {
+                    *config = previous;
+                    restored = true;
+                }
+            })
+            .map_err(|rollback| format!("{error}; config rollback failed: {rollback}"))?;
+            if !restored {
+                return Err(format!(
+                    "{error}; config changed concurrently, skipped rollback"
+                ));
+            }
+        }
+        Err(error)
+    }
+
     pub fn resolve_api_key(&self, provider_id: &str, env_fallbacks: &[String]) -> Option<String> {
         if let Some(provider) = self.effective.providers.get(provider_id) {
             if let Some(key) = provider

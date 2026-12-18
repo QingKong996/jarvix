@@ -15,7 +15,7 @@ pub use jarvix_adapter::ProviderProtocol;
 pub use jarvix_core::{
     AssistantContent, CompactError, CompactionConfig, CompactionKind, CompactionOutcome,
     ImageContent, Message, ModelOptions, ReasoningEffort, TURN_CANCELLED_NOTICE, TextContent,
-    TurnEvent, TurnEventKind, TurnExitReason, TurnId, UserContent, UserMessage,
+    ToolResultContent, TurnEvent, TurnEventKind, TurnExitReason, TurnId, UserContent, UserMessage,
     is_compaction_summary,
 };
 pub use jarvix_session::Session;
