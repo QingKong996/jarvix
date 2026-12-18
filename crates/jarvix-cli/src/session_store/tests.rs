@@ -5,7 +5,7 @@ use jarvix_core::{
     AssistantContent, AssistantMessage, ConversationSession, ImageContent, Message, SystemMessage,
     TextContent, ToolCallContent, ToolResultMessage, UserMessage,
 };
-use jarvix_session::{CheckpointKind, SessionCheckpoint, SessionMeta};
+use jarvix_session::{CheckpointKind, SessionCheckpoint, SessionError, SessionMeta};
 use serde_json::json;
 use tempfile::tempdir;
 
@@ -73,6 +73,98 @@ fn writes_meta_header_on_first_line_and_appends_messages_lazily() {
 }
 
 #[test]
+fn recovers_a_truncated_utf8_record_and_repairs_it_only_on_append() {
+    let dir = tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf(), dir.path().join("archive"));
+    let session = store.create(dir.path(), "mock");
+    let path = dir.path().join(format!("{}.jsonl", session.id()));
+    session
+        .push(Message::User(UserMessage::text("原文")))
+        .unwrap();
+    let original = fs::read(&path).unwrap();
+    let mut broken = original.clone();
+    broken.extend_from_slice(
+        b"{\"role\":\"replace\",\"messages\":[{\"role\":\"user\",\"content\":\"\xe4\xb8",
+    );
+    fs::write(&path, &broken).unwrap();
+
+    let first = store.open_latest_for_workspace(dir.path()).unwrap();
+    let second = store.open(session.id()).unwrap();
+    assert_eq!(first.messages(), session.messages());
+    assert!(matches!(
+        first.history_at_checkpoint("missing"),
+        Err(SessionError::CheckpointNotFound(_))
+    ));
+    assert_eq!(fs::read(&path).unwrap(), broken);
+
+    let followup = Message::User(UserMessage::text("继续"));
+    let last = Message::User(UserMessage::text("下一条"));
+    first.push(followup.clone()).unwrap();
+    second.push(last.clone()).unwrap();
+    let saved = fs::read(&path).unwrap();
+    assert!(saved.starts_with(&original));
+    let mut expected = session.messages();
+    expected.extend([followup, last]);
+    assert_eq!(store.open(session.id()).unwrap().messages(), expected);
+}
+
+#[test]
+fn archive_keeps_complete_unterminated_records_and_removes_only_truncated_ones() {
+    let dir = tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf(), dir.path().join("archive"));
+    let session = store.create(dir.path(), "mock");
+    let path = dir.path().join(format!("{}.jsonl", session.id()));
+    session
+        .push(Message::User(UserMessage::text("keep")))
+        .unwrap();
+    let original = fs::read_to_string(&path).unwrap();
+    for content in [
+        original.trim_end().to_owned(),
+        format!("{original}{{\"role\":\"checkpoint\""),
+    ] {
+        fs::write(&path, content).unwrap();
+        assert_eq!(
+            store.open(session.id()).unwrap().messages(),
+            session.messages()
+        );
+        store.archive(session.id()).unwrap();
+        let archived = store.list_archived_for_workspace(dir.path()).unwrap();
+        assert_eq!(archived[0].preview, "keep");
+        store.restore(session.id()).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().starts_with(&original));
+        assert_eq!(
+            store.open(session.id()).unwrap().messages(),
+            session.messages()
+        );
+    }
+}
+
+#[test]
+fn rejects_corrupt_headers_terminated_records_and_unknown_record_types() {
+    let dir = tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf(), dir.path().join("archive"));
+    let session = store.create(dir.path(), "mock");
+    let path = dir.path().join(format!("{}.jsonl", session.id()));
+    session
+        .push(Message::User(UserMessage::text("keep")))
+        .unwrap();
+    let original = fs::read_to_string(&path).unwrap();
+    for content in [
+        "{\"version\":".to_owned(),
+        format!("{original}{{\n"),
+        format!("{original}{{\n{}", original.lines().nth(1).unwrap()),
+        format!("{original}{{\"role\":\"unknown\"}}"),
+    ] {
+        fs::write(&path, &content).unwrap();
+        assert!(matches!(
+            store.open(session.id()),
+            Err(SessionStoreError::InvalidFile { .. })
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), content);
+    }
+}
+
+#[test]
 fn lists_and_opens_latest_sessions_scoped_to_workspace() {
     let dir = tempdir().unwrap();
     let ws_a = tempdir().unwrap();
@@ -109,15 +201,26 @@ fn lists_and_opens_latest_sessions_scoped_to_workspace() {
     let listed = store.list_for_workspace(ws_a.path()).unwrap();
     assert_eq!(listed.len(), 2);
     assert_eq!(listed[0].id, newer.id());
-    assert_eq!(listed[0].turns, 2);
     assert_eq!(listed[0].preview, "first");
     assert_eq!(listed[1].id, older.id());
-    assert_eq!(listed[1].turns, 1);
     assert_eq!(listed[1].preview, "older prompt line 2");
 
     let latest = store.open_latest_for_workspace(ws_a.path()).unwrap();
     assert_eq!(latest.id(), newer.id());
     assert_eq!(latest.messages().len(), 3);
+
+    let path = dir.path().join(format!("{}.jsonl", newer.id()));
+    let mut contents = fs::read_to_string(&path).unwrap();
+    contents.push_str("not-json\n");
+    fs::write(path, contents).unwrap();
+    assert_eq!(
+        store.list_for_workspace(ws_a.path()).unwrap()[0].preview,
+        "first"
+    );
+    assert!(matches!(
+        store.open_latest_for_workspace(ws_a.path()),
+        Err(SessionStoreError::InvalidFile { .. })
+    ));
 }
 
 #[test]
@@ -532,7 +635,6 @@ fn archive_restore_ordering_and_delete_preserve_history_and_reject_direct_open()
     assert_eq!(archived.len(), 2);
     assert_eq!(archived[0].id, s2.id());
     assert_eq!(archived[0].preview, "second task");
-    assert_eq!(archived[0].turns, 1);
     assert_eq!(archived[1].id, s1.id());
     assert_eq!(archived[1].preview, "first task");
     assert!(archived[0].archived_at >= archived[1].archived_at);
@@ -550,7 +652,6 @@ fn archive_restore_ordering_and_delete_preserve_history_and_reject_direct_open()
     let active = store.list_for_workspace(ws_a.path()).unwrap();
     assert_eq!(active.len(), 1);
     assert_eq!(active[0].id, s1.id());
-    assert_eq!(active[0].turns, 1);
     assert_eq!(active[0].preview, "first task");
 
     let reopened = store.open(s1.id()).unwrap();

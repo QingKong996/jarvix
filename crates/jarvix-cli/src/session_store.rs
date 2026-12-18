@@ -22,8 +22,9 @@ use tracing::warn;
 use uuid::Uuid;
 
 use self::io::{
-    display_path, exact_session_path, read_session_file, read_session_header,
-    replay_history_until_checkpoint, resolve_session_path, summarize, workspace_key,
+    append_session_records, display_path, exact_session_path, read_session_file,
+    read_session_header, read_summary, replay_history_until_checkpoint, resolve_session_path,
+    workspace_key,
 };
 
 const SESSIONS_SUBDIR: &str = "sessions";
@@ -132,7 +133,6 @@ pub(crate) struct SessionSummary {
     pub(crate) id: String,
     pub(crate) created_at: String,
     pub(crate) updated_at: DateTime<Utc>,
-    pub(crate) turns: usize,
     pub(crate) preview: String,
 }
 
@@ -141,7 +141,6 @@ pub(crate) struct ArchivedSessionSummary {
     pub(crate) id: String,
     pub(crate) archived_at: DateTime<Utc>,
     pub(crate) updated_at: DateTime<Utc>,
-    pub(crate) turns: usize,
     pub(crate) preview: String,
 }
 
@@ -152,22 +151,32 @@ struct JsonlState {
 }
 
 impl JsonlState {
-    fn append(&mut self, path: &Path, buffer: &str) -> stdio::Result<()> {
-        if !self.header_written
-            && let Some(parent) = path.parent()
-        {
-            fs::create_dir_all(parent)?;
+    fn append(&mut self, path: &Path, buffer: &str) -> Result<(), SessionStoreError> {
+        if self.header_written {
+            return append_session_records(path, buffer);
         }
-        // A late write from a stopping agent must not recreate a deleted session.
-        let mut file = OpenOptions::new()
-            .create(!self.header_written)
-            .append(true)
-            .open(path)?;
-        file.write_all(buffer.as_bytes())?;
-        file.flush()?;
+        create_session_file(path, buffer)?;
         self.header_written = true;
+        self.pending_checkpoints.clear();
         Ok(())
     }
+}
+
+fn create_session_file(path: &Path, buffer: &str) -> stdio::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    if let Err(error) = file
+        .lock()
+        .and_then(|()| file.write_all(buffer.as_bytes()))
+        .and_then(|()| file.flush())
+    {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(())
 }
 
 pub(super) struct JsonlPersistence {
@@ -228,10 +237,10 @@ impl SessionPersistence for JsonlPersistence {
             buffer.push_str(&serde_json::to_string(message).map_err(|e| e.to_string())?);
             buffer.push('\n');
         }
-        for checkpoint in state.pending_checkpoints.drain(..) {
+        for checkpoint in &state.pending_checkpoints {
             let record = CheckpointRecord {
                 role: CheckpointTag::Checkpoint,
-                checkpoint,
+                checkpoint: checkpoint.clone(),
             };
             buffer.push_str(&serde_json::to_string(&record).map_err(|e| e.to_string())?);
             buffer.push('\n');
@@ -250,10 +259,10 @@ impl SessionPersistence for JsonlPersistence {
             buffer.push_str(&serde_json::to_string(meta).map_err(|e| e.to_string())?);
             buffer.push('\n');
         }
-        for checkpoint in state.pending_checkpoints.drain(..) {
+        for checkpoint in &state.pending_checkpoints {
             let record = CheckpointRecord {
                 role: CheckpointTag::Checkpoint,
-                checkpoint,
+                checkpoint: checkpoint.clone(),
             };
             buffer.push_str(&serde_json::to_string(&record).map_err(|e| e.to_string())?);
             buffer.push('\n');
@@ -352,19 +361,7 @@ impl SessionStore {
             }),
         };
         let header = format!("{}\n", serde_json::to_string(&meta)?);
-        fs::create_dir_all(&self.dir)?;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)?;
-        if let Err(error) = file
-            .write_all(header.as_bytes())
-            .and_then(|()| file.flush())
-        {
-            drop(file);
-            let _ = fs::remove_file(&path);
-            return Err(error.into());
-        }
+        create_session_file(&path, &header)?;
         Ok(Session::new(
             meta,
             Some(Arc::new(JsonlPersistence::opened(path))),
@@ -400,9 +397,7 @@ impl SessionStore {
         let mut children = Vec::new();
         for (n, path) in self.child_paths(parent)? {
             match read_session_file(&path) {
-                Ok(parsed) if is_child_of(parsed.session.meta(), parent, n) => {
-                    children.push(parsed.session)
-                }
+                Ok(session) if is_child_of(session.meta(), parent, n) => children.push(session),
                 Ok(_) => {}
                 Err(error) => warn!("failed to read {}: {error}", path.display()),
             }
@@ -412,7 +407,7 @@ impl SessionStore {
 
     pub(crate) fn open(&self, id_or_prefix: &str) -> Result<Session, SessionStoreError> {
         match resolve_session_path(&self.dir, id_or_prefix) {
-            Ok(path) => read_session_file(&path).map(|parsed| parsed.session),
+            Ok(path) => read_session_file(&path),
             Err(SessionStoreError::NotFound(missing)) => {
                 if let Ok(archived_path) = resolve_session_path(&self.archive_dir, id_or_prefix) {
                     let archived_id = archived_path
@@ -455,21 +450,9 @@ impl SessionStore {
             if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
                 continue;
             }
-            match read_session_file(&path) {
-                Ok(parsed) => {
-                    if parsed.session.meta().subagent.is_some()
-                        || workspace_key(Path::new(&parsed.session.meta().cwd)) != target
-                    {
-                        continue;
-                    }
-                    let messages = parsed.session.messages();
-                    summaries.push(summarize(
-                        parsed.session.meta(),
-                        &messages,
-                        parsed.initial_preview.as_deref(),
-                        &path,
-                    ));
-                }
+            match read_summary(&path, &target, false) {
+                Ok(Some(listing)) => summaries.push(listing.summary),
+                Ok(None) => {}
                 Err(error) => {
                     warn!("skipping unreadable session {}: {error}", path.display());
                 }
@@ -502,29 +485,17 @@ impl SessionStore {
             if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
                 continue;
             }
-            match read_session_file(&path) {
-                Ok(parsed) => {
-                    if parsed.session.meta().subagent.is_some()
-                        || workspace_key(Path::new(&parsed.session.meta().cwd)) != target
-                    {
-                        continue;
-                    }
-                    let messages = parsed.session.messages();
-                    let summary = summarize(
-                        parsed.session.meta(),
-                        &messages,
-                        parsed.initial_preview.as_deref(),
-                        &path,
-                    );
-                    let archived_at = parsed.archived_at.unwrap_or(summary.updated_at);
+            match read_summary(&path, &target, true) {
+                Ok(Some(listing)) => {
+                    let summary = listing.summary;
                     summaries.push(ArchivedSessionSummary {
                         id: summary.id,
-                        archived_at,
+                        archived_at: listing.archived_at.unwrap_or(summary.updated_at),
                         updated_at: summary.updated_at,
-                        turns: summary.turns,
                         preview: summary.preview,
                     });
                 }
+                Ok(None) => {}
                 Err(error) => {
                     warn!(
                         "skipping unreadable archived session {}: {error}",
@@ -556,10 +527,7 @@ impl SessionStore {
         };
         let mut line = serde_json::to_string(&record)?;
         line.push('\n');
-        let mut file = OpenOptions::new().append(true).open(&src)?;
-        file.write_all(line.as_bytes())?;
-        file.flush()?;
-        drop(file);
+        append_session_records(&src, &line)?;
 
         fs::create_dir_all(&self.archive_dir)?;
         let dst = exact_session_path(&self.archive_dir, id)?;
