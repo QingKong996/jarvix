@@ -3,7 +3,7 @@
 // Copyright 2025 OpenAI. Licensed under the Apache License, Version 2.0.
 // Adapted for Jarvix: implements `jarvix_core::Tool` over the local `apply_patch` engine.
 
-use std::{env, fmt::Write as _, path::PathBuf};
+use std::{fmt::Write as _, path::PathBuf};
 
 use futures_util::future::BoxFuture;
 use jarvix_core::{Tool, ToolContext, ToolDefinition, ToolExecution};
@@ -102,11 +102,6 @@ pub struct ApplyPatchTool {
 impl ApplyPatchTool {
     pub fn new(cwd: PathBuf) -> Self {
         Self { cwd }
-    }
-
-    pub fn from_current_dir() -> Self {
-        let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        Self::new(cwd)
     }
 }
 

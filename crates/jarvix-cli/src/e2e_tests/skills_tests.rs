@@ -14,12 +14,12 @@ use crate::tui::{
 };
 use jarvix_runtime::{
     agents::{AgentsDirs, AgentsTracker},
-    apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
+    apply_patch::APPLY_PATCH_TOOL,
     config::ConfigPaths,
     models::ModelManager,
     session_store::SessionStore,
-    shell::ShellRuntime,
     skills::{SkillsDirs, SkillsTracker},
+    workspace_tools,
 };
 
 fn write_skill(root: &Path, name: &str, description: &str) {
@@ -95,11 +95,10 @@ async fn e2e_tui_skills_discovery_lazy_load_and_batched_toggle_injection() {
         store_dir.path().join("archive"),
     );
     let session = Arc::new(store.create(repo.path(), "deepseek::deepseek-chat"));
-    let shell = ShellRuntime::new();
+    let environment = workspace_tools(repo.path());
     let core = Core::new(GenaiAdapter::from(client))
-        .with_system(shell.system_prompt())
-        .with_tools(shell.tools())
-        .with_tool(ApplyPatchTool::new(repo.path().to_path_buf()))
+        .with_system(environment.system_prompt)
+        .with_tools(environment.tools)
         .with_session(Arc::clone(&session));
 
     let checkpoints_dir = tempfile::tempdir().unwrap();

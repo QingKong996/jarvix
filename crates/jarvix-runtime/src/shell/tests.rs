@@ -73,13 +73,20 @@ fn last_tool_result(request: &ModelRequest) -> &ToolResultMessage {
 
 #[tokio::test]
 async fn validates_arguments_and_reports_nonzero_exit_to_model() {
-    let cwd = env::current_dir().unwrap().display().to_string();
+    let workspace = tempfile::tempdir().unwrap();
+    let child = workspace.path().join("relative dir");
+    std::fs::create_dir(&child).unwrap();
+    std::fs::write(child.join("marker.txt"), "failed_marker").unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let runtime = ShellRuntime::new();
+    let runtime = ShellRuntime::new(workspace.path());
+    assert!(runtime.system_prompt().contains(&format!(
+        "Initial working directory: {}",
+        workspace.path().display()
+    )));
     #[cfg(windows)]
-    let fail_cmd = "Write-Output failed_marker; exit 7";
+    let fail_cmd = "Get-Content marker.txt; exit 7";
     #[cfg(not(windows))]
-    let fail_cmd = "echo failed_marker; exit 7";
+    let fail_cmd = "cat marker.txt; exit 7";
 
     let core = Core::new(RecordingToolAdapter {
         calls: vec![
@@ -111,7 +118,7 @@ async fn validates_arguments_and_reports_nonzero_exit_to_model() {
                 name: EXEC_COMMAND_TOOL.into(),
                 arguments: json!({
                     "command": fail_cmd,
-                    "working_dir": cwd,
+                    "working_dir": "relative dir",
                     "timeout_ms": 10_000
                 }),
             },
@@ -181,9 +188,9 @@ async fn validates_arguments_and_reports_nonzero_exit_to_model() {
 
 #[tokio::test]
 async fn writes_interactive_stdin_and_cleans_up_session_after_exit() {
-    let cwd = env::current_dir().unwrap().display().to_string();
+    let cwd = env::current_dir().unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let runtime = ShellRuntime::new();
+    let runtime = ShellRuntime::new(&cwd);
     #[cfg(windows)]
     let interactive_cmd = "$v = Read-Host 'prompt'; Write-Output \"got:$v\"";
     #[cfg(not(windows))]
@@ -281,9 +288,9 @@ async fn writes_interactive_stdin_and_cleans_up_session_after_exit() {
 
 #[tokio::test]
 async fn cancelling_foreground_or_wait_preserves_existing_background_session_and_ctrl_c_stops_it() {
-    let cwd = env::current_dir().unwrap().display().to_string();
+    let cwd = env::current_dir().unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let runtime = ShellRuntime::new();
+    let runtime = ShellRuntime::new(&cwd);
     #[cfg(windows)]
     let bg_cmd = "Write-Output bg_alive; Start-Sleep -Seconds 30";
     #[cfg(not(windows))]
