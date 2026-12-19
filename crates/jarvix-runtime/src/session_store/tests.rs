@@ -591,6 +591,33 @@ fn deletion_removes_only_matching_children_and_prevents_late_writes() {
 }
 
 #[test]
+fn session_ids_are_case_sensitive_on_disk() {
+    let dir = tempdir().unwrap();
+    let store = SessionStore::new(dir.path().to_path_buf(), dir.path().join("archive"));
+    let mut meta = store.create(dir.path(), "mock::test").meta().clone();
+    meta.id = "abcdef12-3456-4789-8abc-def012345678".into();
+    let id = &meta.id;
+    let other = id.to_ascii_uppercase();
+    let path = dir.path().join(format!("{id}.jsonl"));
+    fs::write(path, serde_json::to_vec(&meta).unwrap()).unwrap();
+
+    assert!(matches!(
+        store.open(&other),
+        Err(SessionStoreError::NotFound(_))
+    ));
+    assert!(store.open(&other[..8]).is_err());
+    assert!(store.archive(&other).is_err());
+    assert!(store.delete_active(&other).is_err());
+    assert_eq!(store.open(&id[..8]).unwrap().id(), id);
+
+    store.archive(id).unwrap();
+    assert!(store.restore(&other).is_err());
+    assert!(store.delete_archived(&other).is_err());
+    store.restore(id).unwrap();
+    assert_eq!(store.open(id).unwrap().id(), id);
+}
+
+#[test]
 fn archive_restore_ordering_and_delete_preserve_history_and_reject_direct_open() {
     let dir = tempdir().unwrap();
     let ws_a = tempdir().unwrap();
