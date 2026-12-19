@@ -65,6 +65,7 @@ impl Runtime {
         state.activate(&self.core, fresh)
     }
     pub fn resume_session(&self, id: &str) -> Result<(), String> {
+        let id = id.trim();
         let mut state = self.state();
         if id == state.session.id() {
             return Ok(());
@@ -83,6 +84,7 @@ impl Runtime {
         self.remove_active(id, false)
     }
     fn remove_active(&self, id: &str, archive: bool) -> Result<bool, String> {
+        let id = id.trim();
         let mut state = self.state();
         let active = id == state.session.id();
         if active {
@@ -107,6 +109,7 @@ impl Runtime {
         self.state().store.restore(id).map_err(|e| e.to_string())
     }
     pub fn delete_archived_session(&self, id: &str) -> Result<(), String> {
+        let id = id.trim();
         let state = self.state();
         state.store.delete_archived(id).map_err(|e| e.to_string())?;
         state.cleanup_deleted_session(id);

@@ -167,7 +167,11 @@ test('real SDK session, live interrupt, tool delegation and resume', { timeout: 
     const first = await client.sendMessage({ text: 'hold-open', images: [] });
     assert.deepEqual(await partial, { ...first, delta: 'partial' });
     assert.equal((await client.snapshot()).activeTurnId, first.turnId);
-    await assert.rejects(client.newSession(), e => e instanceof RpcFailure && e.code === ErrorCode.OperationFailed);
+    const padded = { sessionId: ` ${info.sessionId}\t` };
+    const busy = e => e instanceof RpcFailure && e.code === ErrorCode.OperationFailed && e.message === 'A turn is running';
+    await assert.rejects(client.newSession(), busy);
+    await assert.rejects(client.archiveSession(padded), busy);
+    await assert.rejects(client.deleteSession(padded), busy);
     assert.equal(await client.interrupt(first), true);
     assert.deepEqual(await done, { ...first, reason: { status: 'cancelled' } });
     assert.equal((await cancelled).status, 'cancelled');
@@ -301,7 +305,7 @@ test('archiving the active session rotates it and restoring preserves the transc
     await client.sendMessage({ text: 'archive me', images: [] });
     assert.equal((await idle).status, 'completed');
     const changed = nextEvent(client, 'session/changed');
-    assert.equal(await client.archiveSession(original), true);
+    assert.equal(await client.archiveSession({ sessionId: ` ${original.sessionId} ` }), true);
     const fresh = await changed;
     assert.notEqual(fresh.sessionId, original.sessionId);
     assert.equal((await client.snapshot()).sessionId, fresh.sessionId);

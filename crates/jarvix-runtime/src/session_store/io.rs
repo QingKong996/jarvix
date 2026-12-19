@@ -17,7 +17,18 @@ pub(super) fn exact_session_path(dir: &Path, id: &str) -> Result<PathBuf, Sessio
     if query.is_empty() || query.contains('/') || query.contains('\\') || query.contains("..") {
         return Err(SessionStoreError::NotFound(id.to_owned()));
     }
-    Ok(dir.join(format!("{query}.jsonl")))
+    let name = format!("{query}.jsonl");
+    let path = dir.join(&name);
+    // Case-insensitive filesystems can resolve a different session ID.
+    if path.is_file() {
+        for entry in fs::read_dir(dir)? {
+            if entry?.file_name() == name.as_str() {
+                return Ok(path);
+            }
+        }
+        return Err(SessionStoreError::NotFound(query.to_owned()));
+    }
+    Ok(path)
 }
 
 pub(super) fn resolve_session_path(
