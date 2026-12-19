@@ -6,6 +6,7 @@ use std::{
     future::pending,
     io::{self, BufRead, BufReader, Read, Write},
     net::TcpListener,
+    path::Path,
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
@@ -35,13 +36,14 @@ use crate::{
 };
 use jarvix_runtime::{
     agents::{AgentsDirs, AgentsTracker},
-    apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
+    apply_patch::APPLY_PATCH_TOOL,
     checkpoint::CheckpointManager,
     config::ConfigPaths,
     models::ModelManager,
     session_store::SessionStore,
-    shell::{EXEC_COMMAND_TOOL, ShellRuntime, WRITE_STDIN_TOOL},
+    shell::{EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL},
     skills::{SkillsDirs, SkillsTracker},
+    workspace_tools,
 };
 
 fn spawn_sse_server(
@@ -132,7 +134,7 @@ fn sse_text(reasoning: Option<&str>, content: &str) -> String {
     out
 }
 
-fn build_core(endpoint: Endpoint) -> Core {
+fn build_core(endpoint: Endpoint, cwd: &Path) -> Core {
     let client = genai::Client::builder()
         .with_auth_resolver_fn(|_| Ok(Some(AuthData::from_single("test-key"))))
         .with_service_target_resolver_fn(move |mut target: ServiceTarget| {
@@ -141,11 +143,10 @@ fn build_core(endpoint: Endpoint) -> Core {
         })
         .build()
         .unwrap();
-    let shell = ShellRuntime::new();
+    let environment = workspace_tools(cwd);
     Core::new(GenaiAdapter::from(client))
-        .with_system(shell.system_prompt())
-        .with_tools(shell.tools())
-        .with_tool(ApplyPatchTool::from_current_dir())
+        .with_system(environment.system_prompt)
+        .with_tools(environment.tools)
 }
 
 fn buffer_rows(buffer: &Buffer) -> Vec<String> {
@@ -213,7 +214,7 @@ impl Write for SharedBuffer {
 
 #[tokio::test]
 async fn e2e_tui_runs_real_pty_background_session_and_multi_turn_history() {
-    let cwd = env::current_dir().unwrap().display().to_string();
+    let cwd = env::current_dir().unwrap();
     #[cfg(windows)]
     let interactive_cmd = "$v = Read-Host 'token'; Write-Output \"got:$v\"";
     #[cfg(not(windows))]
@@ -244,7 +245,7 @@ async fn e2e_tui_runs_real_pty_background_session_and_multi_turn_history() {
         sse_text(None, "All done"),
     ];
     let (endpoint, server) = spawn_sse_server(responses);
-    let core = build_core(endpoint);
+    let core = build_core(endpoint, &cwd);
     let mut events = core.subscribe();
     let mut chat = Chat::new("deepseek::deepseek-chat".into());
     let mut terminal = Terminal::new(TestBackend::new(84, 38)).unwrap();
@@ -331,7 +332,7 @@ async fn e2e_tui_runs_real_pty_background_session_and_multi_turn_history() {
     let requests = server.join().unwrap().unwrap();
     assert_eq!(requests.len(), 4);
 
-    // Request 1 carries system prompt with environment info and both tools with required params.
+    // The text-only model omits view_image.
     let system_msg = requests[0]["messages"][0]["content"].as_str().unwrap();
     assert_eq!(requests[0]["messages"][0]["role"], "system");
     assert!(system_msg.contains(&format!("OS: {}", env::consts::OS)));
@@ -409,9 +410,8 @@ async fn e2e_single_shot_cli_streams_tool_output_to_stdout_and_thinking_to_stder
         sse_text(None, "Command succeeded"),
     ];
     let (endpoint, server) = spawn_sse_server(responses);
-    let core = Arc::new(build_core(endpoint));
-
     let isolated = tempfile::tempdir().unwrap();
+    let core = Arc::new(build_core(endpoint, isolated.path()));
     let agents = AgentsTracker::new(isolated.path().to_path_buf(), AgentsDirs::default());
     let skills = SkillsTracker::new(isolated.path().to_path_buf(), SkillsDirs::default());
     let stdout = SharedBuffer::default();
@@ -470,7 +470,8 @@ async fn e2e_single_shot_cli_cancels_in_flight_command_on_interrupt() {
         }),
     )];
     let (endpoint, server) = spawn_sse_server(responses);
-    let core = Arc::new(build_core(endpoint));
+    let isolated = tempfile::tempdir().unwrap();
+    let core = Arc::new(build_core(endpoint, isolated.path()));
     let mut watcher = core.subscribe();
     let trigger = Arc::new(Notify::new());
     let trigger_clone = Arc::clone(&trigger);
@@ -484,7 +485,6 @@ async fn e2e_single_shot_cli_cancels_in_flight_command_on_interrupt() {
         }
     });
 
-    let isolated = tempfile::tempdir().unwrap();
     let agents = AgentsTracker::new(isolated.path().to_path_buf(), AgentsDirs::default());
     let skills = SkillsTracker::new(isolated.path().to_path_buf(), SkillsDirs::default());
     let started = Instant::now();
@@ -547,10 +547,7 @@ async fn e2e_single_shot_cli_applies_patch_and_reports_summary() {
     let target = dir.path().join("note.txt");
     std::fs::write(&target, "before\n").unwrap();
 
-    let patch = format!(
-        "*** Begin Patch\n*** Update File: {}\n@@\n-before\n+after\n*** End Patch",
-        target.display()
-    );
+    let patch = "*** Begin Patch\n*** Update File: note.txt\n@@\n-before\n+after\n*** End Patch";
     let responses = vec![
         sse_tool_call(
             None,
@@ -561,7 +558,7 @@ async fn e2e_single_shot_cli_applies_patch_and_reports_summary() {
         sse_text(None, "Updated note.txt"),
     ];
     let (endpoint, server) = spawn_sse_server(responses);
-    let core = Arc::new(build_core(endpoint));
+    let core = Arc::new(build_core(endpoint, dir.path()));
 
     let agents = AgentsTracker::new(dir.path().to_path_buf(), AgentsDirs::default());
     let skills = SkillsTracker::new(dir.path().to_path_buf(), SkillsDirs::default());
@@ -584,10 +581,7 @@ async fn e2e_single_shot_cli_applies_patch_and_reports_summary() {
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "after\n");
     let out = stdout.text();
     assert!(out.contains("± apply_patch"), "stdout: {out:?}");
-    assert!(
-        out.contains(&format!("M {}", target.display())),
-        "stdout: {out:?}"
-    );
+    assert!(out.contains("M note.txt"), "stdout: {out:?}");
     assert!(out.contains("[1 file]"), "stdout: {out:?}");
     assert!(out.contains("Updated note.txt"), "stdout: {out:?}");
 
@@ -640,7 +634,7 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
     ]);
     let session_b = Arc::new(store.create(ws_current.path(), "deepseek::deepseek-chat"));
     let session_b_id = session_b.id().to_owned();
-    let core = build_core(endpoint).with_session(Arc::clone(&session_b));
+    let core = build_core(endpoint, ws_current.path()).with_session(Arc::clone(&session_b));
     let mut events = core.subscribe();
     let checkpoints_dir = tempfile::tempdir().unwrap();
     let runtime = jarvix_runtime::Workspace::new(

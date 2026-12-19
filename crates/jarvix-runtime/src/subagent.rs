@@ -10,7 +10,11 @@ use crate::{
 };
 pub use jarvix_core::subagent::*;
 use jarvix_core::{ConversationSession, ModelAdapter};
-use std::{env, path::PathBuf, sync::Arc};
+use std::{
+    env,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use tokio::sync::mpsc;
 pub use whiteboard::open_whiteboard;
 
@@ -27,6 +31,17 @@ pub fn default_whiteboards_dir() -> Option<PathBuf> {
         env::home_dir()?.join(JARVIX_DIR)
     };
     Some(base.join(WHITEBOARDS_SUBDIR))
+}
+
+pub fn workspace_tools(cwd: &Path) -> AgentTools {
+    let shell = ShellRuntime::new(cwd);
+    let mut tools = shell.tools();
+    tools.push(Arc::new(ApplyPatchTool::new(cwd.to_path_buf())));
+    tools.push(Arc::new(ViewImageTool::new(cwd.to_path_buf())));
+    AgentTools {
+        system_prompt: shell.system_prompt(),
+        tools,
+    }
 }
 
 struct LocalSubagentHost {
@@ -54,14 +69,7 @@ pub fn open_subagents(
 
 impl SubagentHost for LocalSubagentHost {
     fn tools(&self) -> AgentTools {
-        let shell = ShellRuntime::new();
-        let mut tools = shell.tools();
-        tools.push(Arc::new(ApplyPatchTool::new(self.cwd.clone())));
-        tools.push(Arc::new(ViewImageTool::new(self.cwd.clone())));
-        AgentTools {
-            system_prompt: shell.system_prompt(),
-            tools,
-        }
+        workspace_tools(&self.cwd)
     }
 
     fn create_session(

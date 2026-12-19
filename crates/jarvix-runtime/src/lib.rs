@@ -19,6 +19,7 @@ pub use jarvix_core::{
     is_compaction_summary,
 };
 pub use jarvix_session::Session;
+pub use subagent::workspace_tools;
 pub use workspace::Workspace;
 pub use workspace::rewind::{RewindEntry, RewindMode, RewindResult};
 mod open;

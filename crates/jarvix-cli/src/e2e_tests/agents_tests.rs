@@ -15,10 +15,10 @@ use super::{
 use crate::tui::{state::Chat, view};
 use jarvix_runtime::{
     agents::{AgentsDirs, AgentsTracker},
-    apply_patch::{APPLY_PATCH_TOOL, ApplyPatchTool},
+    apply_patch::APPLY_PATCH_TOOL,
     session_store::SessionStore,
-    shell::ShellRuntime,
     skills::{SkillsDirs, SkillsTracker},
+    workspace_tools,
 };
 
 #[tokio::test]
@@ -68,11 +68,10 @@ async fn e2e_agents_loads_hierarchy_lazy_injects_on_patch_and_updates_on_resume(
             })
             .build()
             .unwrap();
-        let shell = ShellRuntime::new();
+        let environment = workspace_tools(repo.path());
         Core::new(GenaiAdapter::from(client))
-            .with_system(shell.system_prompt())
-            .with_tools(shell.tools())
-            .with_tool(ApplyPatchTool::new(repo.path().to_path_buf()))
+            .with_system(environment.system_prompt)
+            .with_tools(environment.tools)
     };
 
     let dirs = AgentsDirs {

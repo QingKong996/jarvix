@@ -81,18 +81,16 @@ impl ShellSpec {
         }
     }
 
-    pub fn system_prompt(&self) -> String {
+    pub fn system_prompt(&self, cwd: &Path) -> String {
         let os = env::consts::OS;
-        let cwd = env::current_dir()
-            .map(|path| path.display().to_string())
-            .unwrap_or_else(|_| ".".into());
+        let cwd = cwd.display();
         format!(
             "Environment:\n- OS: {os}\n- Shell: {} ({})\n- Initial working directory: {cwd}",
             self.label, self.program,
         )
     }
 
-    fn command_builder(&self, command: &str, working_dir: &str) -> CommandBuilder {
+    fn command_builder(&self, command: &str, working_dir: &Path) -> CommandBuilder {
         let mut cmd = CommandBuilder::new(&self.program);
         #[cfg(windows)]
         {
@@ -137,26 +135,18 @@ fn find_in_path(name: &str) -> Option<PathBuf> {
 }
 
 pub struct ShellRuntime {
-    spec: ShellSpec,
     sessions: Arc<SessionManager>,
 }
 
-impl Default for ShellRuntime {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 impl ShellRuntime {
-    pub fn new() -> Self {
-        let spec = ShellSpec::detect();
+    pub fn new(cwd: &Path) -> Self {
         Self {
-            spec: spec.clone(),
-            sessions: Arc::new(SessionManager::new(spec)),
+            sessions: Arc::new(SessionManager::new(cwd)),
         }
     }
 
     pub fn system_prompt(&self) -> String {
-        self.spec.system_prompt()
+        self.sessions.spec.system_prompt(&self.sessions.cwd)
     }
 
     pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
@@ -172,15 +162,17 @@ impl ShellRuntime {
 }
 
 struct SessionManager {
+    cwd: PathBuf,
     spec: ShellSpec,
     next_id: AtomicU64,
     sessions: Mutex<HashMap<u64, Arc<PtySession>>>,
 }
 
 impl SessionManager {
-    fn new(spec: ShellSpec) -> Self {
+    fn new(cwd: &Path) -> Self {
         Self {
-            spec,
+            cwd: cwd.to_path_buf(),
+            spec: ShellSpec::detect(),
             next_id: AtomicU64::new(1),
             sessions: Mutex::new(HashMap::new()),
         }
@@ -236,7 +228,7 @@ struct PtySession {
 }
 
 impl PtySession {
-    fn spawn(spec: &ShellSpec, command: &str, working_dir: &str) -> Result<Self, String> {
+    fn spawn(spec: &ShellSpec, command: &str, working_dir: &Path) -> Result<Self, String> {
         let pty = native_pty_system();
         let pair = pty
             .openpty(PtySize {
@@ -548,7 +540,7 @@ impl Tool for ExecCommandTool {
                     },
                     "working_dir": {
                         "type": "string",
-                        "description": "Working directory where the command runs"
+                        "description": "Absolute path or a path relative to the initial working directory"
                     },
                     "timeout_ms": {
                         "type": "integer",
@@ -577,7 +569,8 @@ impl Tool for ExecCommandTool {
             if args.timeout_ms == 0 {
                 return tool_error("invalid arguments", "timeout_ms must be greater than 0");
             }
-            if args.working_dir.trim().is_empty() || !Path::new(&args.working_dir).is_dir() {
+            let working_dir = self.sessions.cwd.join(&args.working_dir);
+            if args.working_dir.trim().is_empty() || !working_dir.is_dir() {
                 return tool_error(
                     "invalid working_dir",
                     format!(
@@ -587,11 +580,11 @@ impl Tool for ExecCommandTool {
                 );
             }
 
-            let session =
-                match PtySession::spawn(&self.sessions.spec, &args.command, &args.working_dir) {
-                    Ok(session) => Arc::new(session),
-                    Err(error) => return tool_error("spawn failed", error),
-                };
+            let session = match PtySession::spawn(&self.sessions.spec, &args.command, &working_dir)
+            {
+                Ok(session) => Arc::new(session),
+                Err(error) => return tool_error("spawn failed", error),
+            };
             let mut guard = KillOnDrop(Some(Arc::clone(&session)));
             let timeout = Duration::from_millis(args.timeout_ms);
 

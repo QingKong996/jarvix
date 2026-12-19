@@ -1,18 +1,15 @@
 use crate::{
     agents::{AgentsDirs, AgentsTracker},
-    apply_patch::ApplyPatchTool,
     checkpoint::CheckpointManager,
     config::ConfigPaths,
     execution::Runtime,
     models::ModelManager,
     session_store::SessionStore,
-    shell::ShellRuntime,
     skills::{SkillsDirs, SkillsTracker},
     subagent::{
         SubagentModelContext, WhiteboardLimits, default_whiteboards_dir, main_agent_system_prompt,
-        open_subagents, open_whiteboard,
+        open_subagents, open_whiteboard, workspace_tools,
     },
-    view_image::ViewImageTool,
     workspace::Workspace,
 };
 use chrono::Utc;
@@ -41,7 +38,6 @@ impl Runtime {
         let skills_dirs = SkillsDirs::default_locations();
         let models = ModelManager::load(&cwd, ConfigPaths::default_locations());
         let reasoning_effort = models.default_reasoning_effort(effort);
-        let shell = ShellRuntime::new();
 
         let (session, model) = match start {
             SessionStart::New => {
@@ -96,11 +92,10 @@ impl Runtime {
             session.id(),
         );
         session.switch_model(&model)?;
+        let environment = workspace_tools(&cwd);
         let core = Core::new(adapter)
-            .with_system(main_agent_system_prompt(&shell.system_prompt()))
-            .with_tools(shell.tools())
-            .with_tool(ApplyPatchTool::from_current_dir())
-            .with_tool(ViewImageTool::new(cwd.clone()))
+            .with_system(main_agent_system_prompt(&environment.system_prompt))
+            .with_tools(environment.tools)
             .with_tools(subagents.main_tools())
             .with_step_hook(move || {
                 step_checkpoints
