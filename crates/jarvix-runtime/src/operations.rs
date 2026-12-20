@@ -126,27 +126,7 @@ impl Runtime {
     pub fn rewind(&self, id: &str, mode: RewindMode) -> Result<RewindResult, String> {
         let mut state = self.state();
         state.ensure_idle()?;
-        state.shutdown_subagents();
-        let Workspace {
-            cwd,
-            session,
-            checkpoints,
-            agents,
-            skills,
-            ..
-        } = &mut *state;
-        let result = rewind::execute_rewind(
-            cwd,
-            session,
-            &mut checkpoints
-                .lock()
-                .expect("checkpoint manager lock poisoned"),
-            agents,
-            skills,
-            &self.core,
-            id,
-            mode,
-        );
+        let result = rewind::execute_rewind(&mut state, &self.core, id, mode);
         state.sync_subagent_agents_prompt();
         result
     }

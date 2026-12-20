@@ -299,6 +299,17 @@ impl CheckpointManager {
         turn_seq: u64,
         now_ms: i64,
     ) -> Result<(Option<String>, DiffSummary), CheckpointError> {
+        self.restore_tree_with(target_tree, session_id, turn_seq, now_ms, || {})
+    }
+
+    pub(crate) fn restore_tree_with(
+        &mut self,
+        target_tree: &str,
+        session_id: &str,
+        turn_seq: u64,
+        now_ms: i64,
+        before_capture: impl FnOnce(),
+    ) -> Result<(Option<String>, DiffSummary), CheckpointError> {
         let shadow_dir = self
             .shadow_dir
             .clone()
@@ -307,6 +318,7 @@ impl CheckpointManager {
             return Err(CheckpointError::SnapshotMissing);
         }
 
+        before_capture();
         let before_tree = self.capture_current_tree()?;
         if before_tree == target_tree {
             self.last_tree_hash = Some(target_tree.to_owned());

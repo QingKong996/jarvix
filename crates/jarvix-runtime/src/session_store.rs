@@ -530,37 +530,56 @@ impl SessionStore {
     }
 
     pub fn archive(&self, id: &str) -> Result<DateTime<Utc>, SessionStoreError> {
-        let src = exact_session_path(&self.dir, id)?;
-        if !src.is_file() {
-            return Err(SessionStoreError::NotFound(id.to_owned()));
-        }
-        let archived_at = Utc::now();
-        let record = ArchiveRecord {
-            role: ArchiveTag::Archive,
-            archived_at: archived_at.to_rfc3339_opts(SecondsFormat::Millis, true),
-        };
-        let mut line = serde_json::to_string(&record)?;
-        line.push('\n');
-        append_session_records(&src, &line)?;
-
-        fs::create_dir_all(&self.archive_dir)?;
-        let dst = exact_session_path(&self.archive_dir, id)?;
-        fs::rename(&src, &dst)?;
-        Ok(archived_at)
+        self.move_session(id, &self.dir, &self.archive_dir, |src| {
+            let archived_at = Utc::now();
+            let record = ArchiveRecord {
+                role: ArchiveTag::Archive,
+                archived_at: archived_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+            };
+            let mut line = serde_json::to_string(&record)?;
+            line.push('\n');
+            append_session_records(src, &line)?;
+            Ok(archived_at)
+        })
     }
 
     pub fn restore(&self, id: &str) -> Result<(), SessionStoreError> {
-        let src = exact_session_path(&self.archive_dir, id)?;
+        self.move_session(id, &self.archive_dir, &self.dir, |_| Ok(()))
+    }
+
+    fn move_session<T>(
+        &self,
+        id: &str,
+        from: &Path,
+        to: &Path,
+        prepare: impl FnOnce(&Path) -> Result<T, SessionStoreError>,
+    ) -> Result<T, SessionStoreError> {
+        // Both directions must lock the same stable file across the rename.
+        let lock_path = self.archive_dir.with_file_name(".session-move.lock");
+        if let Some(parent) = lock_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(lock_path)?;
+        lock.lock()?;
+
+        let src = exact_session_path(from, id)?;
         if !src.is_file() {
             return Err(SessionStoreError::NotFound(id.to_owned()));
         }
-        fs::create_dir_all(&self.dir)?;
-        let dst = exact_session_path(&self.dir, id)?;
-        if dst.exists() {
-            return Err(SessionStoreError::AlreadyExists(id.to_owned()));
+        fs::create_dir_all(to)?;
+        let dst = exact_session_path(to, id)?;
+        match fs::symlink_metadata(&dst) {
+            Ok(_) => return Err(SessionStoreError::AlreadyExists(id.to_owned())),
+            Err(error) if error.kind() == stdio::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
+        let result = prepare(&src)?;
         fs::rename(&src, &dst)?;
-        Ok(())
+        Ok(result)
     }
 
     pub fn delete_active(&self, id: &str) -> Result<(), SessionStoreError> {
