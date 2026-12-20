@@ -341,20 +341,91 @@ async fn oneshot_cli_waits_for_subagent_and_runs_wakeup_turn() {
     );
 }
 
-async fn run_with_workers(
+#[tokio::test]
+async fn rewind_stops_workers_only_after_validation_in_every_mode() {
+    use crate::RewindMode::{ChatAndCode, ChatOnly, CodeOnly};
+    use jarvix_session::{CheckpointKind, SessionCheckpoint};
+
+    let home = tempdir().unwrap();
+    let dir = tempdir().unwrap();
+    let store = SessionStore::new(home.path().join("sessions"), home.path().join("archive"));
+    let parent = Arc::new(store.create(dir.path(), "mock"));
+    let adapter = RoutedAdapter::shared(vec![]);
+    let (workers, events) = open_subagents(
+        adapter.clone(),
+        dir.path().to_owned(),
+        Arc::new(open_whiteboard(
+            None,
+            parent.id(),
+            WhiteboardLimits::default(),
+        )),
+        default_model_context(),
+        store,
+        parent.id(),
+    );
+    let core = Core::new(adapter).with_session(parent.clone());
+    let mut workspace = worker_workspace(dir.path(), workers.clone(), events, Some(parent.clone()));
+    workspace.checkpoints = Arc::new(Mutex::new(
+        crate::checkpoint::CheckpointManager::with_roots(
+            dir.path().to_owned(),
+            home.path().join("checkpoints"),
+        ),
+    ));
+    let tree = workspace
+        .checkpoints
+        .lock()
+        .unwrap()
+        .capture_current_tree()
+        .unwrap();
+    for (id, tree_hash) in [
+        ("chat", None),
+        ("missing", Some("0".repeat(40))),
+        ("valid", Some(tree)),
+    ] {
+        parent
+            .record_checkpoint(SessionCheckpoint {
+                id: id.into(),
+                kind: CheckpointKind::Turn,
+                turn_seq: 1,
+                history_len: 0,
+                tree_hash,
+                label: id.into(),
+                prompt: None,
+                created_at: chrono::Utc::now().to_rfc3339(),
+            })
+            .unwrap();
+    }
+    let runtime = crate::Runtime::new(Arc::new(core), workspace);
+    workers.spawn("work".into(), None).unwrap();
+    for (id, mode) in [
+        ("unknown", ChatOnly),
+        ("chat", CodeOnly),
+        ("missing", ChatAndCode),
+    ] {
+        assert!(runtime.rewind(id, mode).is_err());
+        assert!(workers.has_running());
+    }
+    runtime.rewind("chat", ChatOnly).unwrap();
+    assert!(!workers.has_running());
+    for mode in [CodeOnly, ChatAndCode] {
+        workers.spawn("work".into(), None).unwrap();
+        runtime.rewind("valid", mode).unwrap();
+        assert!(!workers.has_running());
+    }
+}
+
+fn worker_workspace(
     dir: &std::path::Path,
-    core: Core,
     subagents: SubagentManager,
     subagent_rx: tokio::sync::mpsc::UnboundedReceiver<MainSubagentEvent>,
     session: Option<Arc<jarvix_session::Session>>,
-    prompt: &str,
-) -> (TurnExitReason, Vec<u8>) {
+) -> crate::Workspace {
     let agents = AgentsTracker::new(dir.to_owned(), AgentsDirs::default());
     let skills = SkillsTracker::new(dir.to_owned(), SkillsDirs::default());
     let store_for_run =
         crate::session_store::SessionStore::new(dir.join("local"), dir.join("archive"));
     let session = session.unwrap_or_else(|| Arc::new(store_for_run.create(dir, "test::model")));
-    let workspace = crate::Workspace::new(
+    crate::Workspace::new(
         store_for_run,
         dir.to_owned(),
         session,
@@ -368,7 +439,18 @@ async fn run_with_workers(
             ),
         )),
     )
-    .with_subagents(subagents, subagent_rx);
+    .with_subagents(subagents, subagent_rx)
+}
+
+async fn run_with_workers(
+    dir: &std::path::Path,
+    core: Core,
+    subagents: SubagentManager,
+    subagent_rx: tokio::sync::mpsc::UnboundedReceiver<MainSubagentEvent>,
+    session: Option<Arc<jarvix_session::Session>>,
+    prompt: &str,
+) -> (TurnExitReason, Vec<u8>) {
+    let workspace = worker_workspace(dir, subagents, subagent_rx, session);
     let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
     let runtime = crate::Runtime::new(Arc::new(core), workspace).connect(move |event| {
         let _ = tx.send(event);

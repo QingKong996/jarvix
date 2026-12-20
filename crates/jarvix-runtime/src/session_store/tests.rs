@@ -618,6 +618,56 @@ fn session_ids_are_case_sensitive_on_disk() {
 }
 
 #[test]
+fn archive_conflict_preserves_both_files() {
+    let home = tempdir().unwrap();
+    let store = SessionStore::new(home.path().join("sessions"), home.path().join("archive"));
+    let session = store.create(home.path(), "mock");
+    session
+        .push(Message::User(UserMessage::text("active")))
+        .unwrap();
+    let name = format!("{}.jsonl", session.id());
+    let src = store.dir.join(&name);
+    let dst = store.archive_dir.join(name);
+    let original = fs::read(&src).unwrap();
+    fs::create_dir_all(&store.archive_dir).unwrap();
+    fs::write(&dst, b"occupied").unwrap();
+
+    assert!(matches!(
+        store.archive(session.id()),
+        Err(SessionStoreError::AlreadyExists(id)) if id == session.id()
+    ));
+    assert_eq!(fs::read(src).unwrap(), original);
+    assert_eq!(fs::read(dst).unwrap(), b"occupied");
+}
+
+#[test]
+fn concurrent_archives_append_only_one_archive_record() {
+    let home = tempdir().unwrap();
+    let store = SessionStore::new(home.path().join("sessions"), home.path().join("archive"));
+    let session = store.create(home.path(), "mock");
+    session
+        .push(Message::User(UserMessage::text("active")))
+        .unwrap();
+    let id = session.id();
+    let barrier = std::sync::Barrier::new(2);
+    let archive = || {
+        barrier.wait();
+        store.archive(id)
+    };
+    let results = thread::scope(|scope| {
+        let other = scope.spawn(archive);
+        [archive(), other.join().unwrap()]
+    });
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    assert!(matches!(
+        results.into_iter().find_map(Result::err),
+        Some(SessionStoreError::NotFound(missing)) if missing == id
+    ));
+    let archived = fs::read_to_string(store.archive_dir.join(format!("{id}.jsonl"))).unwrap();
+    assert_eq!(archived.matches(r#""role":"archive""#).count(), 1);
+}
+
+#[test]
 fn archive_restore_ordering_and_delete_preserve_history_and_reject_direct_open() {
     let dir = tempdir().unwrap();
     let ws_a = tempdir().unwrap();

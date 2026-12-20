@@ -151,17 +151,13 @@ pub(crate) fn build_rewind_entries(
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn execute_rewind(
-    cwd: &Path,
-    session: &Session,
-    checkpoints: &mut CheckpointManager,
-    agents: &mut AgentsTracker,
-    skills: &mut SkillsTracker,
+    workspace: &mut super::Workspace,
     core: &Core,
     checkpoint_id: &str,
     mode: RewindMode,
 ) -> Result<RewindResult, String> {
+    let session = &workspace.session;
     let Some(target) = session.find_checkpoint(checkpoint_id) else {
         return Err(format!("checkpoint not found: {checkpoint_id}"));
     };
@@ -179,15 +175,21 @@ pub(crate) fn execute_rewind(
 
     let mut code_summary = None;
     if mode.restores_code() {
-        let Some(tree_hash) = target.tree_hash.as_deref() else {
-            return Err("selected checkpoint has no file snapshot".into());
-        };
+        let tree_hash = target
+            .tree_hash
+            .as_deref()
+            .ok_or("selected checkpoint has no file snapshot")?;
+        let mut checkpoints = workspace
+            .checkpoints
+            .lock()
+            .expect("checkpoint manager lock poisoned");
         let now = Utc::now();
-        match checkpoints.restore_tree(
+        match checkpoints.restore_tree_with(
             tree_hash,
             session.id(),
             target.turn_seq,
             now.timestamp_millis(),
+            || workspace.shutdown_subagents(),
         ) {
             Ok((backup_tree, diff)) => {
                 if let Some(backup_hash) = backup_tree {
@@ -211,8 +213,13 @@ pub(crate) fn execute_rewind(
                 return Err(error.to_string());
             }
         }
+    } else {
+        workspace.shutdown_subagents();
     }
 
+    let cwd = &workspace.cwd;
+    let agents = &mut workspace.agents;
+    let skills = &mut workspace.skills;
     let mut updated_view_history = None;
 
     match mode {
