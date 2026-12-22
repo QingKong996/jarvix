@@ -3,7 +3,7 @@ use crate::{
     models::{ModelChoice, ModelsSnapshot, ProviderDraft},
     session_store::{ArchivedSessionSummary, SessionSummary},
     skills::SkillEntry,
-    workspace::rewind,
+    workspace::{fork, rewind},
     *,
 };
 use std::path::PathBuf;
@@ -57,6 +57,14 @@ impl Runtime {
             .store
             .list_archived_for_workspace(&state.cwd)
             .map_err(|e| e.to_string())
+    }
+    pub fn list_fork_points(&self) -> Vec<ForkPoint> {
+        fork::list_fork_points(&self.core.history())
+    }
+    pub fn fork_session(&self, message_index: Option<usize>) -> Result<ForkResult, String> {
+        let mut state = self.state();
+        state.ensure_idle()?;
+        fork::execute_fork(&mut state, &self.core, message_index)
     }
     pub fn new_session(&self) -> Result<(), String> {
         let mut state = self.state();

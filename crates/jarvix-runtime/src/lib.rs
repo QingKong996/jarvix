@@ -21,6 +21,7 @@ pub use jarvix_core::{
 pub use jarvix_session::Session;
 pub use subagent::workspace_tools;
 pub use workspace::Workspace;
+pub use workspace::fork::{ForkPoint, ForkResult};
 pub use workspace::rewind::{RewindEntry, RewindMode, RewindResult};
 mod open;
 pub use open::SessionStart;

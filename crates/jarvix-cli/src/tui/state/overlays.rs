@@ -13,17 +13,68 @@ use jarvix_transport::{
     subagent::wakeup_parts,
 };
 
-const BUILTIN_SLASH_COMMANDS: [(&str, &str); 10] = [
-    ("/archive", "Manage archived sessions"),
-    ("/clear", "Start a new session"),
-    ("/compact", "Compact conversation history"),
-    ("/models", "Switch model and reasoning effort"),
-    ("/new", "Start a new session"),
-    ("/provider", "Configure providers and sync models"),
-    ("/rewind", "Rewind conversation or files to a checkpoint"),
-    ("/sessions", "Manage workspace sessions"),
-    ("/skills", "Enable or disable skills"),
-    ("/subagents", "Toggle subagents sidebar"),
+struct SlashCommand {
+    name: &'static str,
+    aliases: &'static [&'static str],
+    summary: &'static str,
+}
+
+const BUILTIN_SLASH_COMMANDS: [SlashCommand; 11] = [
+    SlashCommand {
+        name: "/archive",
+        aliases: &[],
+        summary: "Manage archived sessions",
+    },
+    SlashCommand {
+        name: "/compact",
+        aliases: &[],
+        summary: "Compact conversation history",
+    },
+    SlashCommand {
+        name: "/exit",
+        aliases: &["/quit"],
+        summary: "Exit Jarvix",
+    },
+    SlashCommand {
+        name: "/fork",
+        aliases: &[],
+        summary: "Fork conversation into a new session",
+    },
+    SlashCommand {
+        name: "/models",
+        aliases: &[],
+        summary: "Switch model and reasoning effort",
+    },
+    SlashCommand {
+        name: "/new",
+        aliases: &["/clear"],
+        summary: "Start a new session",
+    },
+    SlashCommand {
+        name: "/provider",
+        aliases: &[],
+        summary: "Configure providers and sync models",
+    },
+    SlashCommand {
+        name: "/rewind",
+        aliases: &[],
+        summary: "Rewind conversation or files to a checkpoint",
+    },
+    SlashCommand {
+        name: "/sessions",
+        aliases: &["/resume"],
+        summary: "Manage workspace sessions",
+    },
+    SlashCommand {
+        name: "/skills",
+        aliases: &[],
+        summary: "Enable or disable skills",
+    },
+    SlashCommand {
+        name: "/subagents",
+        aliases: &[],
+        summary: "Toggle subagents sidebar",
+    },
 ];
 
 pub(crate) struct SkillsPicker {
@@ -96,12 +147,21 @@ pub(super) fn detect_completion(
         if line.starts_with('/') && !line.chars().any(char::is_whitespace) {
             let query = line.to_ascii_lowercase();
             let items: Vec<CompletionItem> = BUILTIN_SLASH_COMMANDS
-                .into_iter()
-                .filter(|(name, _)| name.starts_with(&query))
-                .map(|(name, summary)| CompletionItem {
-                    name: name.to_owned(),
-                    tag: None,
-                    summary: summary.to_owned(),
+                .iter()
+                .filter_map(|cmd| {
+                    let matched = if cmd.name.starts_with(&query) {
+                        Some(cmd.name)
+                    } else {
+                        cmd.aliases
+                            .iter()
+                            .copied()
+                            .find(|alias| alias.starts_with(&query))
+                    }?;
+                    Some(CompletionItem {
+                        name: matched.to_owned(),
+                        tag: None,
+                        summary: cmd.summary.to_owned(),
+                    })
                 })
                 .collect();
             if !items.is_empty() {
@@ -176,6 +236,9 @@ pub(super) fn resolve_slash_command(prompt: &str) -> Option<KeyAction> {
     if trimmed == "/clear" || trimmed == "/new" {
         return Some(KeyAction::NewSession);
     }
+    if trimmed == "/exit" || trimmed == "/quit" {
+        return Some(KeyAction::Quit);
+    }
     if trimmed == "/compact" {
         return Some(KeyAction::Compact(None));
     }
@@ -190,13 +253,19 @@ pub(super) fn resolve_slash_command(prompt: &str) -> Option<KeyAction> {
     if trimmed == "/provider" {
         return Some(KeyAction::OpenProvider);
     }
+    if trimmed == "/fork" {
+        return Some(KeyAction::OpenFork);
+    }
     if trimmed == "/rewind" {
         return Some(KeyAction::OpenRewind);
     }
-    if trimmed == "/sessions" {
+    if trimmed == "/sessions" || trimmed == "/resume" {
         return Some(KeyAction::OpenSessions);
     }
-    if let Some(id) = trimmed.strip_prefix("/sessions ").map(str::trim)
+    if let Some(id) = trimmed
+        .strip_prefix("/sessions ")
+        .or_else(|| trimmed.strip_prefix("/resume "))
+        .map(str::trim)
         && !id.is_empty()
     {
         return Some(KeyAction::ResumeSession(id.to_owned()));

@@ -318,6 +318,8 @@ fn execute_key_action(
         KeyAction::DeleteArchivedSession(id) => {
             controller.delete_archived_session(chat, &id);
         }
+        KeyAction::OpenFork => controller.open_fork(chat),
+        KeyAction::ApplyFork { message_index } => controller.apply_fork(chat, message_index),
         KeyAction::OpenRewind => {
             controller.open_rewind(chat);
         }

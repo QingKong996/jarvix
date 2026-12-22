@@ -61,11 +61,14 @@ pub(super) fn render_sessions(frame: &mut Frame, inner: Rect, picker: &SessionPi
                     row_confirm,
                 );
                 render_row(
-                    selected,
-                    entry.id == picker.current_id,
-                    &entry.id,
-                    format_local_time(entry.updated_at),
-                    &entry.preview,
+                    SessionRow {
+                        selected,
+                        current: entry.id == picker.current_id,
+                        id: &entry.id,
+                        parent_id: entry.parent_session_id.as_deref(),
+                        time: format_local_time(entry.updated_at),
+                        preview: &entry.preview,
+                    },
                     actions,
                     width,
                 )
@@ -136,11 +139,14 @@ pub(super) fn render_archive(frame: &mut Frame, inner: Rect, picker: &ArchivePic
                     row_confirm,
                 );
                 render_row(
-                    selected,
-                    false,
-                    &entry.id,
-                    format_local_time(entry.archived_at),
-                    &entry.preview,
+                    SessionRow {
+                        selected,
+                        current: false,
+                        id: &entry.id,
+                        parent_id: entry.parent_session_id.as_deref(),
+                        time: format_local_time(entry.archived_at),
+                        preview: &entry.preview,
+                    },
                     actions,
                     width,
                 )
@@ -196,21 +202,22 @@ fn build_row_actions(
     ]
 }
 
-fn render_row<'a>(
+struct SessionRow<'a> {
     selected: bool,
     current: bool,
     id: &'a str,
+    parent_id: Option<&'a str>,
     time: String,
     preview: &'a str,
-    actions: Vec<Span<'static>>,
-    width: usize,
-) -> Line<'a> {
-    let prefix = if selected { "▸ " } else { "  " };
-    let short = short_id(id);
+}
+
+fn render_row<'a>(row: SessionRow<'a>, actions: Vec<Span<'static>>, width: usize) -> Line<'a> {
+    let prefix = if row.selected { "▸ " } else { "  " };
+    let short = short_id(row.id);
     let mut spans = vec![
         Span::styled(
             prefix,
-            if selected {
+            if row.selected {
                 theme::brand()
             } else {
                 theme::dim()
@@ -218,34 +225,53 @@ fn render_row<'a>(
         ),
         Span::styled(
             short,
-            if selected {
+            if row.selected {
                 theme::user_line()
             } else {
                 theme::muted()
             },
         ),
         Span::raw("  "),
-        Span::styled(time, theme::dim()),
+        Span::styled(row.time, theme::dim()),
     ];
-    if current {
+    if row.current {
         spans.push(Span::styled(" ●", theme::notice()));
     }
 
     let action_width: usize = actions.iter().map(Span::width).sum();
     let mut used: usize = spans.iter().map(Span::width).sum();
     let show_actions = used + 2 + action_width <= width;
-    let preview_limit = if show_actions {
-        width.saturating_sub(used + 2 + action_width + 2)
+    let mut remaining = if show_actions {
+        width.saturating_sub(used + action_width + 2)
     } else {
-        width.saturating_sub(used + 2)
+        width.saturating_sub(used)
     };
-    if !preview.is_empty() && preview_limit > 0 {
-        let shown = truncate_preview(preview, preview_limit);
+    if let Some(parent) = row.parent_id {
+        let full = format!("[fork ← {}]", short_id(parent));
+        let badge = if remaining >= 2 + Span::raw(full.as_str()).width() {
+            Some(full)
+        } else if remaining >= 8 {
+            Some("[fork]".into())
+        } else {
+            None
+        };
+        if let Some(badge) = badge {
+            let badge_width = Span::raw(badge.as_str()).width();
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled(badge, theme::dim()));
+            used += 2 + badge_width;
+            remaining -= 2 + badge_width;
+        }
+    }
+
+    let preview_limit = remaining.saturating_sub(2);
+    if !row.preview.is_empty() && preview_limit > 0 {
+        let shown = truncate_preview(row.preview, preview_limit);
         let shown_width = Span::raw(shown.as_str()).width();
         spans.push(Span::raw("  "));
         spans.push(Span::styled(
             shown,
-            if selected {
+            if row.selected {
                 theme::user_line()
             } else {
                 theme::muted()

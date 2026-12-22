@@ -369,8 +369,11 @@ async fn chat_up_down_history_handles_multiline_drafts_slash_commands_and_busy_t
         "/models",
         "/models ",
         "/sessions",
+        "/resume ",
         "/new ",
         "/clear",
+        "/exit",
+        "/quit ",
         "/compact ",
     ] {
         type_text(&mut chat, &core, cmd);
@@ -658,4 +661,28 @@ fn composer_editor_input_maps_all_keys_and_modifiers() {
         assert_eq!(mapped.alt, alt);
         assert_eq!(mapped.shift, shift);
     }
+}
+
+#[test]
+fn resume_alias_with_id_is_recorded_in_prompt_history() {
+    let dir = tempdir().unwrap();
+    let history_path = dir.path().join("history.jsonl");
+    let core = Core::new(PendingAdapter);
+    let mut chat = Chat::new("test-model".into());
+    chat.set_input_history(InputHistory::from_store(PromptHistoryStore::new(
+        history_path.clone(),
+    )));
+
+    type_text(&mut chat, &core, "/resume def456");
+    assert!(matches!(
+        chat.handle_key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE), &core),
+        KeyAction::ResumeSession(ref id) if id == "def456"
+    ));
+
+    let mut reloaded = Chat::new("test-model".into());
+    reloaded.set_input_history(InputHistory::from_store(PromptHistoryStore::new(
+        history_path,
+    )));
+    reloaded.handle_key(KeyEvent::new(KeyCode::Up, Modifiers::NONE), &core);
+    assert_eq!(input_text(&reloaded), "/resume def456");
 }

@@ -89,6 +89,23 @@ impl SessionPersistence for RecordingPersistence {
     }
 }
 
+#[test]
+fn session_lineage_round_trips_and_legacy_headers_default_to_none() {
+    let mut meta = sample_meta("fork");
+    let legacy = serde_json::to_value(&meta).unwrap();
+    assert_eq!(legacy["version"], 1);
+    assert!(legacy.get("parent_session_id").is_none());
+    let restored: SessionMeta = serde_json::from_value(legacy).unwrap();
+    assert_eq!(restored.parent_session_id, None);
+
+    meta.parent_session_id = Some("parent".into());
+    let header = serde_json::to_value(meta).unwrap();
+    assert_eq!(header["parent_session_id"], "parent");
+    assert!(header.get("subagent").is_none());
+    let restored: SessionMeta = serde_json::from_value(header).unwrap();
+    assert_eq!(restored.parent_session_id.as_deref(), Some("parent"));
+}
+
 fn sample_meta(id: &str) -> SessionMeta {
     SessionMeta {
         version: SESSION_VERSION,
@@ -96,6 +113,7 @@ fn sample_meta(id: &str) -> SessionMeta {
         cwd: "/ws".into(),
         model: "test-model".into(),
         created_at: "2026-01-01T00:00:00Z".into(),
+        parent_session_id: None,
         subagent: None,
     }
 }
