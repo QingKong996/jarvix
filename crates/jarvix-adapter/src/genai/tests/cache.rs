@@ -371,3 +371,148 @@ async fn anthropic_and_openai_wire_payloads_emit_expected_prompt_cache_fields() 
     assert!(chat_req.get("prompt_cache_key").is_none());
     assert!(chat_req.get("prompt_cache_retention").is_none());
 }
+
+#[tokio::test]
+async fn btw_fork_reuses_main_prompt_cache_prefix_on_anthropic_and_openai_responses() {
+    use jarvix_core::SystemMessage;
+
+    let anth_sse = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-sonnet-4-5\"}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n",
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+    );
+    let anth_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let anth_url = format!("http://{}/", anth_listener.local_addr().unwrap());
+    let anth_server = thread::spawn(move || {
+        (0..3)
+            .map(|_| serve_sse(&anth_listener, anth_sse).unwrap())
+            .collect::<Vec<_>>()
+    });
+    let anth_router = ProviderRouter::new([ProviderRoute {
+        id: "mock-anth".into(),
+        protocol: ProviderProtocol::Anthropic,
+        base_url: Some(anth_url),
+        api_key: Some("key".into()),
+        api_key_env: None,
+        env_fallbacks: Vec::new(),
+        headers: Vec::new(),
+    }]);
+
+    let main_anth = Core::new(GenaiAdapter::with_router(anth_router).unwrap())
+        .with_system("Main system prompt")
+        .with_tool(StubTool("t1"))
+        .with_tool(StubTool("t2"))
+        .with_history(vec![
+            Message::User(UserMessage::text("turn 1")),
+            Message::Assistant(AssistantMessage {
+                content: vec![AssistantContent::Text(TextContent {
+                    text: "reply 1".into(),
+                })],
+            }),
+        ]);
+    async fn run_turn(core: &Core, req: TurnRequest) {
+        let mut events = core.subscribe();
+        let id = core.take_turn(req).unwrap();
+        loop {
+            let ev = events.recv().await.unwrap();
+            if ev.turn_id == id
+                && let TurnEventKind::Exited(reason) = ev.kind
+            {
+                assert_eq!(reason, TurnExitReason::Completed);
+                break;
+            }
+        }
+    }
+    let opts = ModelOptions {
+        prompt_cache_key: Some("sess-kv".into()),
+        ..ModelOptions::default()
+    };
+    run_turn(
+        &main_anth,
+        TurnRequest::new("mock-anth::claude-sonnet-4-5", "turn 2").with_options(opts.clone()),
+    )
+    .await;
+
+    let mut btw_seed = main_anth.history();
+    btw_seed.push(Message::System(SystemMessage::text("No tools in btw.")));
+    let btw_anth = main_anth.fork_without_tool_execution_history(btw_seed);
+    run_turn(
+        &btw_anth,
+        TurnRequest::new("mock-anth::claude-sonnet-4-5", "btw 1").with_options(opts.clone()),
+    )
+    .await;
+    run_turn(
+        &btw_anth,
+        TurnRequest::new("mock-anth::claude-sonnet-4-5", "btw 2").with_options(opts.clone()),
+    )
+    .await;
+
+    let anth_reqs = anth_server.join().unwrap();
+    assert_eq!(anth_reqs[1]["system"], anth_reqs[0]["system"]);
+    assert_eq!(anth_reqs[1]["tools"], anth_reqs[0]["tools"]);
+    assert!(anth_reqs[1].get("tool_choice").is_none());
+    let main_msgs = anth_reqs[0]["messages"].as_array().unwrap();
+    let btw1_msgs = anth_reqs[1]["messages"].as_array().unwrap();
+    let btw2_msgs = anth_reqs[2]["messages"].as_array().unwrap();
+    assert_eq!(btw1_msgs[2], main_msgs[2]);
+    assert_eq!(
+        btw1_msgs[2]["content"][0]["cache_control"],
+        json!({ "type": "ephemeral" })
+    );
+    assert_eq!(
+        btw2_msgs[4]["content"][0]["cache_control"],
+        json!({ "type": "ephemeral" })
+    );
+
+    let resp_sse = concat!(
+        "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n",
+        "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"model\":\"gpt-5\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":12}}}\n\n"
+    );
+    let resp_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let resp_url = format!("http://{}/v1", resp_listener.local_addr().unwrap());
+    let resp_server = thread::spawn(move || {
+        (0..2)
+            .map(|_| serve_sse(&resp_listener, resp_sse).unwrap())
+            .collect::<Vec<_>>()
+    });
+    let resp_router = ProviderRouter::new([ProviderRoute {
+        id: "mock-resp".into(),
+        protocol: ProviderProtocol::OpenAiResponses,
+        base_url: Some(resp_url),
+        api_key: Some("key".into()),
+        api_key_env: None,
+        env_fallbacks: Vec::new(),
+        headers: Vec::new(),
+    }]);
+    let main_resp = Core::new(GenaiAdapter::with_router(resp_router).unwrap())
+        .with_system("Main system prompt")
+        .with_tool(StubTool("t1"));
+    run_turn(
+        &main_resp,
+        TurnRequest::new("mock-resp::gpt-5", "turn 1").with_options(opts.clone()),
+    )
+    .await;
+    let mut btw_resp_seed = main_resp.history();
+    btw_resp_seed.push(Message::System(SystemMessage::text("No tools in btw.")));
+    let btw_resp = main_resp.fork_without_tool_execution_history(btw_resp_seed);
+    run_turn(
+        &btw_resp,
+        TurnRequest::new("mock-resp::gpt-5", "btw 1").with_options(opts),
+    )
+    .await;
+
+    let resp_reqs = resp_server.join().unwrap();
+    assert_eq!(resp_reqs[1]["instructions"], resp_reqs[0]["instructions"]);
+    assert_eq!(resp_reqs[1]["tools"], resp_reqs[0]["tools"]);
+    assert_eq!(
+        resp_reqs[1]["prompt_cache_key"],
+        resp_reqs[0]["prompt_cache_key"]
+    );
+    assert!(resp_reqs[1].get("tool_choice").is_none());
+    let main_input = resp_reqs[0]["input"].as_array().unwrap();
+    let btw_input = resp_reqs[1]["input"].as_array().unwrap();
+    assert_eq!(&btw_input[..main_input.len()], main_input.as_slice());
+}

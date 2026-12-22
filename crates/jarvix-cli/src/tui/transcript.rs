@@ -115,6 +115,14 @@ impl TranscriptViewport {
         *self = Self::default();
     }
 
+    pub(super) fn hide_area(&mut self) {
+        self.area = Rect::default();
+        self.body = Rect::default();
+        self.visible.clear();
+        self.pressed_toggle = None;
+        self.selection = None;
+    }
+
     pub(super) fn follow_latest(&mut self) {
         self.offset = None;
         self.clear_selection();
@@ -282,7 +290,7 @@ impl TranscriptViewport {
     ) {
         self.area = area;
         if area.is_empty() {
-            self.clear_area();
+            self.hide_area();
             return;
         }
 

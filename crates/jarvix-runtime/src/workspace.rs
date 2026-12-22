@@ -1,3 +1,4 @@
+pub mod btw;
 pub mod fork;
 pub mod rewind;
 
@@ -32,6 +33,8 @@ pub struct Workspace {
     pub(crate) active: Option<TurnId>,
     pub(crate) compacting: bool,
     pub(crate) waiting_for_children: bool,
+    pub(crate) btw: Option<btw::ActiveBtw>,
+    pub(crate) next_btw_id: u64,
     pub(crate) subagents: Option<SubagentManager>,
     subagent_events: Option<mpsc::UnboundedReceiver<MainSubagentEvent>>,
 }
@@ -52,6 +55,8 @@ impl Workspace {
             active: None,
             compacting: false,
             waiting_for_children: false,
+            btw: None,
+            next_btw_id: 1,
             store,
             cwd,
             session,
@@ -190,6 +195,7 @@ impl Workspace {
         }
         self.sync_subagent_model();
         self.sync_subagent_agents_prompt();
+        self.restore_btw(core);
         Ok(())
     }
 }

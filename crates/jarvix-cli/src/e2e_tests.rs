@@ -683,7 +683,7 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
     assert_eq!(b_lines.len(), 3);
 
     chat.handle_key(KeyCode::Char('/').into(), &core);
-    for _ in 0..8 {
+    for _ in 0..9 {
         chat.handle_key(KeyCode::Down.into(), &core);
     }
     terminal
@@ -781,7 +781,7 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
     assert_eq!(a_lines[0], a_header_before);
 
     chat.handle_key(KeyCode::Char('/').into(), &core);
-    for _ in 0..8 {
+    for _ in 0..9 {
         chat.handle_key(KeyCode::Down.into(), &core);
     }
     chat.handle_key(KeyCode::Char(' ').into(), &core);

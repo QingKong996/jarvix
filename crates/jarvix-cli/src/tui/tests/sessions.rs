@@ -213,6 +213,7 @@ async fn slash_completion_aligns_filters_accepts_and_ignores_non_commands() {
     );
 
     for (cmd, desc) in [
+        ("/btw", "Open a side chat without tools"),
         ("/compact", "Compact conversation history"),
         ("/exit", "Exit Jarvix"),
         ("/fork", "Fork conversation into a new session"),
@@ -436,7 +437,9 @@ fn dollar_completion_tags_user_invocable_skills_and_replaces_inline() {
     chat.handle_key(KeyCode::Char('/').into(), &core);
     let slash_screen = render_text(&mut chat, 96, 20);
     assert!(
-        slash_screen.contains("/archive") && slash_screen.contains("/fork"),
+        slash_screen.contains("/archive")
+            && slash_screen.contains("/btw")
+            && slash_screen.contains("/fork"),
         "screen:\n{slash_screen}"
     );
     assert!(!slash_screen.contains("deploy"), "screen:\n{slash_screen}");

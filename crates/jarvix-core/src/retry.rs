@@ -114,14 +114,14 @@ pub(crate) async fn stream_step_with_retry(
     request: ModelRequest,
     retry_policy: RetryPolicy,
     cancellation: &CancellationToken,
-    emit: impl Fn(TurnEventKind),
+    mut emit: impl FnMut(TurnEventKind),
 ) -> Result<(AssistantMessage, Option<TokenUsage>), TurnExitReason> {
     let mut attempt = 0_u32;
     loop {
         let outcome = tokio::select! {
             biased;
             _ = cancellation.cancelled() => StepStreamOutcome::Cancelled,
-            outcome = consume_model_stream(adapter, request.clone(), cancellation, &emit) => outcome,
+            outcome = consume_model_stream(adapter, request.clone(), cancellation, &mut emit) => outcome,
         };
         match outcome {
             StepStreamOutcome::Completed(assistant, usage) => {
@@ -154,7 +154,7 @@ async fn consume_model_stream(
     adapter: &dyn ModelAdapter,
     request: ModelRequest,
     cancellation: &CancellationToken,
-    emit: &impl Fn(TurnEventKind),
+    emit: &mut impl FnMut(TurnEventKind),
 ) -> StepStreamOutcome {
     let mut events = adapter.stream(request);
     let mut usage = None;

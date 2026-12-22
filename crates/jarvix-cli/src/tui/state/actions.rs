@@ -1,6 +1,6 @@
-use jarvix_transport::ReasoningEffort;
+use jarvix_transport::{ReasoningEffort, TurnId};
 
-use super::RewindMode;
+use super::{RewindMode, attachments::PreparedSubmission};
 use jarvix_transport::{config::ModelConfig, models::ProviderDraft, skills::SkillEntry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +32,13 @@ pub(crate) enum KeyAction {
     InterruptSubagents,
     ToggleSubagentsSidebar,
     SendToSubagent(String),
+    OpenBtw(Option<PreparedSubmission>),
+    SendBtw,
+    InterruptBtw {
+        btw_id: u64,
+        turn_id: TurnId,
+    },
+    CloseBtw,
     Copy(String),
     PasteClipboard {
         allow_text_fallback: bool,

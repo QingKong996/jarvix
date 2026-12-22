@@ -34,10 +34,24 @@ pub trait ConversationSession: Send + Sync {
 
 #[derive(Default)]
 pub(crate) struct MemorySession {
+    id: Option<String>,
     messages: Mutex<Vec<Message>>,
 }
 
+impl MemorySession {
+    pub(crate) fn with_id(id: Option<String>, messages: Vec<Message>) -> Self {
+        Self {
+            id,
+            messages: Mutex::new(messages),
+        }
+    }
+}
+
 impl ConversationSession for MemorySession {
+    fn id(&self) -> Option<&str> {
+        self.id.as_deref()
+    }
+
     fn message_count(&self) -> usize {
         self.messages
             .lock()

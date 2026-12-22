@@ -6,7 +6,8 @@ use jarvix_transport::{
 use termina::event::{KeyCode, Modifiers};
 
 use super::{
-    Exchange, ExchangeItem, KeyAction, ToolCard, ToolCardStatus, attachments::image_placeholder,
+    Exchange, ExchangeItem, KeyAction, ToolCard, ToolCardStatus,
+    attachments::{image_placeholder, parse_inline_submission},
 };
 use jarvix_transport::{
     skills::{SkillEntry, is_dollar_blocker, is_skill_name_char},
@@ -19,11 +20,16 @@ struct SlashCommand {
     summary: &'static str,
 }
 
-const BUILTIN_SLASH_COMMANDS: [SlashCommand; 11] = [
+const BUILTIN_SLASH_COMMANDS: [SlashCommand; 12] = [
     SlashCommand {
         name: "/archive",
         aliases: &[],
         summary: "Manage archived sessions",
+    },
+    SlashCommand {
+        name: "/btw",
+        aliases: &[],
+        summary: "Open a side chat without tools",
     },
     SlashCommand {
         name: "/compact",
@@ -232,6 +238,14 @@ pub(super) fn resolve_slash_command(prompt: &str) -> Option<KeyAction> {
     let trimmed = prompt.trim();
     if trimmed == "/archive" {
         return Some(KeyAction::OpenArchive);
+    }
+    if trimmed == "/btw" {
+        return Some(KeyAction::OpenBtw(None));
+    }
+    if let Some(question) = trimmed.strip_prefix("/btw ").map(str::trim) {
+        return Some(KeyAction::OpenBtw(
+            (!question.is_empty()).then(|| parse_inline_submission(question, &[])),
+        ));
     }
     if trimmed == "/clear" || trimmed == "/new" {
         return Some(KeyAction::NewSession);

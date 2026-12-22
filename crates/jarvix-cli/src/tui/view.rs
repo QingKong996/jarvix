@@ -1,3 +1,4 @@
+mod btw;
 mod fork;
 mod model_form;
 mod model_popup;
@@ -51,29 +52,37 @@ pub(crate) fn render(frame: &mut Frame, chat: &mut Chat, dt: Duration) {
 
     let active_model = chat.active_model_label().to_owned();
     let active_effort = chat.active_effort();
-    if let Some(picker) = &chat.view.providers {
-        chat.view.transcript.clear_area();
-        chat.view.subagents.clear_area();
-        provider::render(frame, inner, picker);
-    } else if let Some(picker) = &chat.view.fork {
-        chat.view.transcript.clear_area();
-        chat.view.subagents.clear_area();
-        fork::render(frame, inner, picker);
-    } else if let Some(picker) = &chat.view.rewind {
-        chat.view.transcript.clear_area();
-        chat.view.subagents.clear_area();
-        rewind::render(frame, inner, picker);
+    if chat.view.providers.is_some() {
+        clear_conversation_areas(&mut chat.view);
+        if let Some(picker) = &chat.view.providers {
+            provider::render(frame, inner, picker);
+        }
+    } else if chat.view.fork.is_some() {
+        clear_conversation_areas(&mut chat.view);
+        if let Some(picker) = &chat.view.fork {
+            fork::render(frame, inner, picker);
+        }
+    } else if chat.view.rewind.is_some() {
+        clear_conversation_areas(&mut chat.view);
+        if let Some(picker) = &chat.view.rewind {
+            rewind::render(frame, inner, picker);
+        }
     } else if chat.view.skills.is_some() {
         chat.view.subagents.clear_area();
+        if let Some(btw) = chat.view.btw.as_mut() {
+            btw.clear_areas();
+        }
         render_skills_picker(frame, inner, &mut chat.view, dt);
-    } else if let Some(picker) = &chat.view.archive {
-        chat.view.transcript.clear_area();
-        chat.view.subagents.clear_area();
-        sessions::render_archive(frame, inner, picker);
-    } else if let Some(picker) = &chat.view.sessions {
-        chat.view.transcript.clear_area();
-        chat.view.subagents.clear_area();
-        sessions::render_sessions(frame, inner, picker);
+    } else if chat.view.archive.is_some() {
+        clear_conversation_areas(&mut chat.view);
+        if let Some(picker) = &chat.view.archive {
+            sessions::render_archive(frame, inner, picker);
+        }
+    } else if chat.view.sessions.is_some() {
+        clear_conversation_areas(&mut chat.view);
+        if let Some(picker) = &chat.view.sessions {
+            sessions::render_sessions(frame, inner, picker);
+        }
     } else if chat.view.is_landing() {
         chat.view.subagents.clear_area();
         render_landing(
@@ -95,6 +104,14 @@ pub(crate) fn render(frame: &mut Frame, chat: &mut Chat, dt: Duration) {
             active_effort,
             dt,
         );
+    }
+}
+
+fn clear_conversation_areas(view: &mut ViewState) {
+    view.transcript.clear_area();
+    view.subagents.clear_area();
+    if let Some(btw) = view.btw.as_mut() {
+        btw.clear_areas();
     }
 }
 
@@ -204,8 +221,14 @@ fn render_conversation(
     ])
     .areas(inner);
 
-    let sb_width = subagents::sidebar_width(main_row.width, view.subagents.is_visible());
-    let chat_col = if sb_width > 0 {
+    let btw_open = view.btw.is_some();
+    let allow_sidebar = btw::allows_subagents_sidebar(main_row.width, btw_open);
+    let sb_width = if allow_sidebar {
+        subagents::sidebar_width(main_row.width, view.subagents.is_visible())
+    } else {
+        0
+    };
+    let content_row = if sb_width > 0 {
         let [sidebar, _, conversation] = Layout::horizontal([
             Constraint::Length(sb_width),
             Constraint::Length(1),
@@ -219,43 +242,79 @@ fn render_conversation(
         main_row
     };
 
-    let max_composer_height = chat_col.height.saturating_sub(gap_height + 1);
-    let composer_height = composer::height(&view.input, chat_col.width, max_composer_height);
-    let [transcript, _, composer_area] = Layout::vertical([
-        Constraint::Min(1),
-        Constraint::Length(gap_height),
-        Constraint::Length(composer_height),
-    ])
-    .areas(chat_col);
-
-    view.transcript.render(
-        frame,
-        transcript,
-        view.subagents.visible(&view.exchanges),
-        view.submit_error.as_deref(),
-    );
-
-    view.motion.process_transcript_enter(frame, transcript, dt);
-    view.input.set_cursor_style(if view.subagents.focused() {
-        Style::default()
+    let btw_width = btw::split_width(content_row.width, btw_open);
+    let (chat_col, btw_col) = if btw_width > 0 {
+        let [conversation, _, sep_col, _, side] = Layout::horizontal([
+            Constraint::Min(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(btw_width),
+        ])
+        .areas(content_row);
+        let rule_lines: Vec<Line<'static>> = (0..sep_col.height)
+            .map(|_| Line::styled("│", Style::new().fg(theme::RULE)))
+            .collect();
+        frame.render_widget(Paragraph::new(rule_lines), sep_col);
+        (Some(conversation), Some(side))
+    } else if btw_open && view.btw_focused() {
+        (None, Some(content_row))
     } else {
-        theme::editor_cursor()
-    });
+        (Some(content_row), None)
+    };
 
-    composer::render(
-        frame,
-        composer_area,
-        &view.input,
-        activity.is_some(),
-        active_model,
-        active_effort,
-        view.subagents.recipient(),
-    );
-    let compacting = matches!(activity, Some(Activity::Compacting));
-    if let Some(popup) = &view.model_popup {
-        model_popup::render(frame, chat_col, composer_area, popup, false);
-    } else if let Some(completion) = view.completion(compacting) {
-        render_completion_popup(frame, chat_col, composer_area, &completion, false);
+    if let Some(chat_col) = chat_col {
+        let max_composer_height = chat_col.height.saturating_sub(gap_height + 1);
+        let composer_height = composer::height(&view.input, chat_col.width, max_composer_height);
+        let [transcript, _, composer_area] = Layout::vertical([
+            Constraint::Min(1),
+            Constraint::Length(gap_height),
+            Constraint::Length(composer_height),
+        ])
+        .areas(chat_col);
+
+        view.transcript.render(
+            frame,
+            transcript,
+            view.subagents.visible(&view.exchanges),
+            view.submit_error.as_deref(),
+        );
+
+        view.motion.process_transcript_enter(frame, transcript, dt);
+        let main_unfocused = view.subagents.focused() || view.btw_focused();
+        view.input.set_cursor_style(if main_unfocused {
+            Style::default()
+        } else {
+            theme::editor_cursor()
+        });
+
+        composer::render(
+            frame,
+            composer_area,
+            &view.input,
+            activity.is_some() || view.btw_focused(),
+            active_model,
+            active_effort,
+            view.subagents.recipient(),
+        );
+        let compacting = matches!(activity, Some(Activity::Compacting));
+        if let Some(popup) = &view.model_popup {
+            model_popup::render(frame, chat_col, composer_area, popup, false);
+        } else if !view.btw_focused()
+            && let Some(completion) = view.completion(compacting)
+        {
+            render_completion_popup(frame, chat_col, composer_area, &completion, false);
+        }
+    } else {
+        view.transcript.clear_area();
+    }
+
+    if let Some(side) = btw_col
+        && let Some(btw_panel) = view.btw.as_mut()
+    {
+        btw::render(frame, side, btw_panel, gap_height);
+    } else if let Some(btw_panel) = view.btw.as_mut() {
+        btw_panel.clear_areas();
     }
     let context_usage = (!view.exchanges.is_empty())
         .then_some(view.context_window)
@@ -618,11 +677,14 @@ fn render_status(
     };
 
     let queued = view.queued_command_summary();
+    let btw_hidden =
+        !view.has_overlay() && view.btw.as_ref().is_some_and(|btw| btw.area.is_empty());
     let right_line = status_right_line(
         queued.as_deref(),
         view.transcript.scroll_percent(),
         context_usage,
         view.running_subagents,
+        btw_hidden,
         activity.is_some(),
     );
 
@@ -682,11 +744,15 @@ fn status_right_line(
     scroll_percent: Option<u8>,
     context_usage: Option<(u64, u64, Option<u64>)>,
     running_subagents: usize,
+    btw_hidden: bool,
     busy: bool,
 ) -> Option<Line<'static>> {
     let mut parts: Vec<Span<'static>> = Vec::new();
     if let Some(queued) = queued {
         parts.push(Span::styled(queued.to_owned(), theme::muted()));
+    }
+    if btw_hidden {
+        parts.push(Span::styled("btw", theme::muted()));
     }
     if running_subagents > 0 {
         let label = if running_subagents == 1 {

@@ -138,6 +138,7 @@ pub enum TurnEventKind {
         history_len: usize,
         snapshot: Option<String>,
     },
+    StepRolledBack,
     Usage(TokenUsage),
     Compacted(CompactionOutcome),
     Retrying {
@@ -164,6 +165,7 @@ pub(crate) struct TurnRun {
     pub(crate) retry_policy: RetryPolicy,
     pub(crate) system: Option<String>,
     pub(crate) user_message: Message,
+    pub(crate) allow_tool_execution: bool,
 }
 
 pub(crate) struct TurnOutcome {
@@ -173,6 +175,8 @@ pub(crate) struct TurnOutcome {
 }
 
 const MAX_PARALLEL_CALLS: usize = 4;
+const MAX_BLOCKED_TOOL_RETRIES: usize = 2;
+pub const TOOL_EXECUTION_DISABLED_ERROR: &str = "Tool execution is disabled in this side conversation. Do not call any tools; answer directly using only the existing conversation context.";
 
 struct ScheduledCall<'a> {
     call: &'a ToolCallContent,
@@ -215,6 +219,7 @@ impl Turn {
             retry_policy,
             system,
             user_message,
+            allow_tool_execution,
         } = run;
 
         let available_tools: Vec<Arc<dyn Tool>> = tools
@@ -228,6 +233,7 @@ impl Turn {
             .collect();
         let mut user_committed = false;
         let mut unrecorded_systems: Vec<Message> = Vec::new();
+        let mut blocked_tool_steps = 0_usize;
 
         loop {
             if self.cancellation.is_cancelled() {
@@ -351,12 +357,24 @@ impl Turn {
                 messages: request_messages,
                 tools: definitions.clone(),
             };
+            let mut streamed_output = false;
             let (assistant, step_usage) = match stream_step_with_retry(
                 adapter,
                 request,
                 retry_policy,
                 &self.cancellation,
-                |kind| self.emit(kind),
+                |kind| {
+                    match &kind {
+                        TurnEventKind::TextDelta(_) | TurnEventKind::ThinkingDelta(_) => {
+                            streamed_output = true;
+                        }
+                        TurnEventKind::Retrying { .. } => {
+                            streamed_output = false;
+                        }
+                        _ => {}
+                    }
+                    self.emit(kind);
+                },
             )
             .await
             {
@@ -426,6 +444,51 @@ impl Turn {
                 }
                 for wakeup in wakeups {
                     self.emit(TurnEventKind::WakeupDelivered(wakeup));
+                }
+                continue;
+            }
+
+            if !allow_tool_execution {
+                blocked_tool_steps += 1;
+                let results: Vec<Message> = assistant
+                    .tool_calls()
+                    .map(|call| {
+                        Message::ToolResult(ToolResultMessage::text(
+                            call.call_id.clone(),
+                            call.name.clone(),
+                            TOOL_EXECUTION_DISABLED_ERROR,
+                            true,
+                        ))
+                    })
+                    .collect();
+                let results_len = results.len();
+                let mut batch = Vec::with_capacity(2 + unrecorded_systems.len() + results_len);
+                if !user_committed {
+                    batch.push(user_message.clone());
+                    user_committed = true;
+                }
+                batch.append(&mut unrecorded_systems);
+                batch.push(Message::Assistant(assistant));
+                batch.extend(results);
+                session.append(&batch);
+                let history_len = session.messages().len();
+                if let Some(usage) = step_usage {
+                    state
+                        .lock()
+                        .expect("core state lock poisoned")
+                        .record_usage(usage, history_len, results_len);
+                }
+                if streamed_output {
+                    self.emit(TurnEventKind::StepRolledBack);
+                }
+                if blocked_tool_steps > MAX_BLOCKED_TOOL_RETRIES {
+                    return TurnOutcome {
+                        reason: TurnExitReason::Failed(
+                            "model attempted to call tools while tools are disabled".into(),
+                        ),
+                        user_committed,
+                        unrecorded_systems,
+                    };
                 }
                 continue;
             }

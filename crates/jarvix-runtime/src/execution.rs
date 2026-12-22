@@ -9,6 +9,7 @@ use tokio::sync::oneshot;
 #[derive(Clone)]
 pub enum Event {
     Turn(TurnEvent),
+    BtwTurn { btw_id: u64, event: TurnEvent },
     Wakeup { id: TurnId, prompt: String },
     SubagentsChanged,
     Idle(TurnExitReason),
@@ -56,7 +57,8 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    pub fn new(core: Arc<Core>, workspace: Workspace) -> Self {
+    pub fn new(core: Arc<Core>, mut workspace: Workspace) -> Self {
+        workspace.restore_btw(&core);
         Self {
             core,
             state: Mutex::new(workspace),
@@ -228,8 +230,61 @@ impl Runtime {
         self.core.cancel_turn(id)
     }
     pub fn interrupt_all(&self) -> bool {
-        self.state().shutdown_subagents();
+        let mut state = self.state();
+        state.shutdown_subagents();
+        state.detach_btw();
+        drop(state);
         self.core.cancel_active_turn()
+    }
+
+    pub fn btw_snapshot(&self) -> Option<BtwSnapshot> {
+        self.state().btw_snapshot()
+    }
+
+    pub fn open_btw(&self) -> Result<BtwSnapshot, String> {
+        self.state().open_btw(&self.core)
+    }
+
+    pub fn send_btw_message(
+        self: &Arc<Self>,
+        prompt: String,
+        content: Vec<UserContent>,
+    ) -> Result<TurnId, String> {
+        let mut state = self.state();
+        let (btw_id, btw_core, btw_session, request) = state.prepare_btw_turn(prompt, content)?;
+        let weak = Arc::downgrade(self);
+        let id = btw_core
+            .take_turn_observed(request, move |mut event| {
+                let Some(runtime) = weak.upgrade() else {
+                    return;
+                };
+                let emit = match &event.kind {
+                    TurnEventKind::Started => true,
+                    TurnEventKind::Exited(_) => {
+                        if matches!(event.kind, TurnEventKind::Exited(TurnExitReason::Completed))
+                            && let Some(error) = btw_session.persist_error()
+                        {
+                            event.kind = TurnEventKind::Exited(TurnExitReason::Failed(error));
+                        }
+                        runtime.state().clear_btw_active_turn(btw_id, event.turn_id)
+                    }
+                    _ => runtime.state().is_current_btw(btw_id),
+                };
+                if emit {
+                    runtime.emit(Event::BtwTurn { btw_id, event });
+                }
+            })
+            .map_err(|error| error.to_string())?;
+        state.set_btw_active_turn(btw_id, id);
+        Ok(id)
+    }
+
+    pub fn interrupt_btw(&self, btw_id: u64, id: TurnId) -> bool {
+        self.state().interrupt_btw(btw_id, id)
+    }
+
+    pub fn close_btw(&self) -> Result<(), String> {
+        self.state().close_btw()
     }
 
     pub fn interrupt_subagents(&self) {

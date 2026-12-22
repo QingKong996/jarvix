@@ -28,34 +28,17 @@ pub(crate) struct PreparedSubmission {
 
 impl ViewState {
     pub(crate) fn attach_image_content(&mut self, content: ImageContent) -> Result<(), String> {
-        self.reconcile_attachments();
-        if self.attachments.len() == MAX_PENDING_IMAGES {
-            return Err(format!(
-                "cannot attach more than {MAX_PENDING_IMAGES} images per message"
-            ));
+        if !self.has_overlay()
+            && let Some(btw) = self.btw.as_mut().filter(|btw| btw.focused)
+        {
+            return btw.attach_image_content(content);
         }
-        let id = self.next_image_id;
-        self.next_image_id += 1;
-        self.attachments.push(PendingImage { id, content });
-
-        let cursor = self.input.cursor();
-        let (row, col) = (cursor.0, cursor.1);
-        let line = self.input.lines().get(row).map_or("", String::as_str);
-        let chars: Vec<char> = line.chars().collect();
-        let need_leading = col
-            .checked_sub(1)
-            .and_then(|idx| chars.get(idx))
-            .is_some_and(|ch| !ch.is_whitespace());
-        let need_trailing = chars.get(col).is_none_or(|ch| !ch.is_whitespace());
-        let mut inserted = String::new();
-        if need_leading {
-            inserted.push(' ');
-        }
-        inserted.push_str(&image_placeholder(id));
-        if need_trailing {
-            inserted.push(' ');
-        }
-        self.input.insert_str(inserted);
+        insert_image_attachment(
+            &mut self.input,
+            &mut self.attachments,
+            &mut self.next_image_id,
+            content,
+        )?;
         self.submit_error = None;
         self.transcript.clear_selection();
         self.reset_composer_state();
@@ -63,6 +46,11 @@ impl ViewState {
     }
 
     pub(crate) fn attach_image_paths(&mut self, cwd: &Path, paths: &[PathBuf]) -> usize {
+        if !self.has_overlay()
+            && let Some(btw) = self.btw.as_mut().filter(|btw| btw.focused)
+        {
+            return btw.attach_image_paths(cwd, paths);
+        }
         self.reconcile_attachments();
         let mut attached = 0;
         let mut error = None;
@@ -88,15 +76,7 @@ impl ViewState {
     }
 
     pub(crate) fn reconcile_attachments(&mut self) {
-        if self.attachments.is_empty() {
-            return;
-        }
-        let full = self.input.lines().join("\n");
-        self.attachments
-            .retain(|img| full.contains(&image_placeholder(img.id)));
-        if self.attachments.is_empty() {
-            self.next_image_id = 1;
-        }
+        reconcile_editor_attachments(&self.input, &mut self.attachments, &mut self.next_image_id);
     }
 
     pub(crate) fn clear_attachments(&mut self) {
@@ -105,47 +85,31 @@ impl ViewState {
     }
 
     pub(super) fn delete_attachment_before_cursor(&mut self) -> bool {
-        let Some(token_chars) = self.placeholder_before_cursor() else {
+        if !delete_editor_attachment_before_cursor(
+            &mut self.input,
+            &mut self.attachments,
+            &mut self.next_image_id,
+        ) {
             return false;
-        };
-        for _ in 0..token_chars {
-            self.input.delete_char();
         }
-        self.reconcile_attachments();
         self.reset_composer_state();
         true
     }
 
     pub(super) fn delete_attachment_after_cursor(&mut self) -> bool {
-        let Some(token_chars) = self.placeholder_after_cursor() else {
+        if !delete_editor_attachment_after_cursor(
+            &mut self.input,
+            &mut self.attachments,
+            &mut self.next_image_id,
+        ) {
             return false;
-        };
-        for _ in 0..token_chars {
-            self.input.delete_next_char();
         }
-        self.reconcile_attachments();
         self.reset_composer_state();
         true
     }
 
     pub(super) fn move_cursor_over_attachment(&mut self, left: bool) -> bool {
-        let token_chars = if left {
-            self.placeholder_before_cursor()
-        } else {
-            self.placeholder_after_cursor()
-        };
-        let Some(count) = token_chars else {
-            return false;
-        };
-        let step = if left {
-            CursorMove::Back
-        } else {
-            CursorMove::Forward
-        };
-        for _ in 0..count {
-            self.input.move_cursor(step);
-        }
-        true
+        move_editor_cursor_over_attachment(&mut self.input, &self.attachments, left)
     }
 
     pub(super) fn build_submission(&self) -> PreparedSubmission {
@@ -163,6 +127,13 @@ impl ViewState {
             popup.paste(text);
             return;
         }
+        if !self.has_overlay() && self.btw_focused() {
+            let cwd = self.cwd.clone();
+            if let Some(btw) = self.btw.as_mut() {
+                btw.paste(text, cwd.as_deref());
+                return;
+            }
+        }
         if let Some(cwd) = self.cwd.clone()
             && let Some(paths) = parse_pasted_image_paths(text, &cwd)
         {
@@ -175,36 +146,148 @@ impl ViewState {
         self.reconcile_attachments();
         self.reset_composer_state();
     }
+}
 
-    fn placeholder_before_cursor(&self) -> Option<usize> {
-        if self.attachments.is_empty() {
-            return None;
-        }
-        let cursor = self.input.cursor();
-        let (row, col) = (cursor.0, cursor.1);
-        let line = self.input.lines().get(row)?;
-        let byte_col = char_col_to_byte(line, col);
-        let before = &line[..byte_col];
-        self.attachments.iter().find_map(|img| {
-            let token = image_placeholder(img.id);
-            before.ends_with(&token).then(|| token.chars().count())
-        })
+pub(super) fn insert_image_attachment(
+    input: &mut ratatui_textarea::TextArea<'static>,
+    attachments: &mut Vec<PendingImage>,
+    next_image_id: &mut usize,
+    content: ImageContent,
+) -> Result<(), String> {
+    reconcile_editor_attachments(input, attachments, next_image_id);
+    if attachments.len() == MAX_PENDING_IMAGES {
+        return Err(format!(
+            "cannot attach more than {MAX_PENDING_IMAGES} images per message"
+        ));
     }
+    let id = *next_image_id;
+    *next_image_id += 1;
+    attachments.push(PendingImage { id, content });
 
-    fn placeholder_after_cursor(&self) -> Option<usize> {
-        if self.attachments.is_empty() {
-            return None;
-        }
-        let cursor = self.input.cursor();
-        let (row, col) = (cursor.0, cursor.1);
-        let line = self.input.lines().get(row)?;
-        let byte_col = char_col_to_byte(line, col);
-        let after = &line[byte_col..];
-        self.attachments.iter().find_map(|img| {
-            let token = image_placeholder(img.id);
-            after.starts_with(&token).then(|| token.chars().count())
-        })
+    let cursor = input.cursor();
+    let (row, col) = (cursor.0, cursor.1);
+    let line = input.lines().get(row).map_or("", String::as_str);
+    let chars: Vec<char> = line.chars().collect();
+    let need_leading = col
+        .checked_sub(1)
+        .and_then(|idx| chars.get(idx))
+        .is_some_and(|ch| !ch.is_whitespace());
+    let need_trailing = chars.get(col).is_none_or(|ch| !ch.is_whitespace());
+    let mut inserted = String::new();
+    if need_leading {
+        inserted.push(' ');
     }
+    inserted.push_str(&image_placeholder(id));
+    if need_trailing {
+        inserted.push(' ');
+    }
+    input.insert_str(inserted);
+    Ok(())
+}
+
+pub(super) fn reconcile_editor_attachments(
+    input: &ratatui_textarea::TextArea<'static>,
+    attachments: &mut Vec<PendingImage>,
+    next_image_id: &mut usize,
+) {
+    if attachments.is_empty() {
+        return;
+    }
+    let full = input.lines().join("\n");
+    attachments.retain(|img| full.contains(&image_placeholder(img.id)));
+    if attachments.is_empty() {
+        *next_image_id = 1;
+    }
+}
+
+pub(super) fn delete_editor_attachment_before_cursor(
+    input: &mut ratatui_textarea::TextArea<'static>,
+    attachments: &mut Vec<PendingImage>,
+    next_image_id: &mut usize,
+) -> bool {
+    let Some(token_chars) = placeholder_before_cursor(input, attachments) else {
+        return false;
+    };
+    for _ in 0..token_chars {
+        input.delete_char();
+    }
+    reconcile_editor_attachments(input, attachments, next_image_id);
+    true
+}
+
+pub(super) fn delete_editor_attachment_after_cursor(
+    input: &mut ratatui_textarea::TextArea<'static>,
+    attachments: &mut Vec<PendingImage>,
+    next_image_id: &mut usize,
+) -> bool {
+    let Some(token_chars) = placeholder_after_cursor(input, attachments) else {
+        return false;
+    };
+    for _ in 0..token_chars {
+        input.delete_next_char();
+    }
+    reconcile_editor_attachments(input, attachments, next_image_id);
+    true
+}
+
+pub(super) fn move_editor_cursor_over_attachment(
+    input: &mut ratatui_textarea::TextArea<'static>,
+    attachments: &[PendingImage],
+    left: bool,
+) -> bool {
+    let token_chars = if left {
+        placeholder_before_cursor(input, attachments)
+    } else {
+        placeholder_after_cursor(input, attachments)
+    };
+    let Some(count) = token_chars else {
+        return false;
+    };
+    let step = if left {
+        CursorMove::Back
+    } else {
+        CursorMove::Forward
+    };
+    for _ in 0..count {
+        input.move_cursor(step);
+    }
+    true
+}
+
+fn placeholder_before_cursor(
+    input: &ratatui_textarea::TextArea<'static>,
+    attachments: &[PendingImage],
+) -> Option<usize> {
+    if attachments.is_empty() {
+        return None;
+    }
+    let cursor = input.cursor();
+    let (row, col) = (cursor.0, cursor.1);
+    let line = input.lines().get(row)?;
+    let byte_col = char_col_to_byte(line, col);
+    let before = &line[..byte_col];
+    attachments.iter().find_map(|img| {
+        let token = image_placeholder(img.id);
+        before.ends_with(&token).then(|| token.chars().count())
+    })
+}
+
+fn placeholder_after_cursor(
+    input: &ratatui_textarea::TextArea<'static>,
+    attachments: &[PendingImage],
+) -> Option<usize> {
+    if attachments.is_empty() {
+        return None;
+    }
+    let cursor = input.cursor();
+    let (row, col) = (cursor.0, cursor.1);
+    let line = input.lines().get(row)?;
+    let byte_col = char_col_to_byte(line, col);
+    let after = &line[byte_col..];
+    attachments.iter().find_map(|img| {
+        let token = image_placeholder(img.id);
+        after.starts_with(&token).then(|| token.chars().count())
+    })
 }
 
 fn char_col_to_byte(line: &str, col: usize) -> usize {

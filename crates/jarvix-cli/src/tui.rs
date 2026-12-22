@@ -7,6 +7,8 @@ mod transcript;
 pub(crate) mod view;
 
 #[cfg(test)]
+mod btw_tests;
+#[cfg(test)]
 mod subagents_tests;
 #[cfg(test)]
 mod tests;
@@ -76,6 +78,7 @@ pub(crate) async fn run(client: Client, initial_images: Vec<ImageContent>) -> io
     let mut chat = Chat::from_history(model.spec, &controller.client.history());
     chat.set_cwd(controller.client.cwd());
     controller.restore_children(&mut chat);
+    controller.restore_btw(&mut chat);
     chat.set_model_label(model.label);
     chat.set_model_options(model.options);
     chat.set_compaction_config(model.compaction);
@@ -130,6 +133,7 @@ async fn event_loop(
     controller: &mut Controller,
 ) -> io::Result<()> {
     let mut turn_events = controller.client.subscribe();
+    let mut btw_events = controller.client.subscribe_btw();
 
     let (async_tx, mut async_rx) = mpsc::unbounded_channel::<AsyncModelEvent>();
     let mut clipboard = None;
@@ -177,6 +181,11 @@ async fn event_loop(
                     Some(Event::Paste(text)) => chat.view.paste(&text),
                     Some(Event::Mouse(mouse)) if chat.view.handle_mouse(mouse) => {
                         chat.view.clear_status();
+                        if let Some(action) = chat.view.take_mouse_action()
+                            && execute_key_action(action, chat, controller, &async_tx, &mut clipboard)
+                        {
+                            return Ok(());
+                        }
                     }
                     Some(Event::WindowResized(_)) => {}
                     Some(_) => continue,
@@ -198,9 +207,25 @@ async fn event_loop(
                 }
                 redraw = true;
             }
+            event = btw_events.recv() => {
+                match event {
+                    Ok(btw) => {
+                        if chat.handle_btw_turn_event(btw.btw_id, btw.event) {
+                            controller.reconcile_btw_after_lag(chat);
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => {
+                        chat.mark_btw_lagged();
+                        controller.reconcile_btw_after_lag(chat);
+                    }
+                    Err(RecvError::Closed) => return Err(io::Error::other("btw event stream closed")),
+                }
+                redraw = true;
+            }
             event = turn_events.recv() => {
                 match event {
                     Ok(ClientEvent::SubagentsChanged) => controller.sync_subagents(chat),
+                    Ok(ClientEvent::BtwTurn { .. }) => {}
                     Ok(ClientEvent::Wakeup { id, prompt }) => chat.show_wakeup(id, prompt),
                     Ok(ClientEvent::Idle(_)) => {},
                     Ok(ClientEvent::Turn(event)) => {
@@ -270,6 +295,18 @@ fn execute_key_action(
         }
         KeyAction::ToggleSubagentsSidebar => {
             chat.view.subagents.toggle();
+        }
+        KeyAction::OpenBtw(prompt) => {
+            controller.open_btw(chat, prompt);
+        }
+        KeyAction::SendBtw => {
+            controller.send_btw(chat);
+        }
+        KeyAction::InterruptBtw { btw_id, turn_id } => {
+            controller.interrupt_btw(btw_id, turn_id);
+        }
+        KeyAction::CloseBtw => {
+            controller.close_btw(chat);
         }
         KeyAction::Copy(text) => {
             chat.view
