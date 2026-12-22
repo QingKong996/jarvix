@@ -7,6 +7,8 @@ mod transcript;
 pub(crate) mod view;
 
 #[cfg(test)]
+mod btw_tests;
+#[cfg(test)]
 mod subagents_tests;
 #[cfg(test)]
 mod tests;
@@ -76,6 +78,7 @@ pub(crate) async fn run(client: Client, initial_images: Vec<ImageContent>) -> io
     let mut chat = Chat::from_history(model.spec, &controller.client.history());
     chat.set_cwd(controller.client.cwd());
     controller.restore_children(&mut chat);
+    controller.restore_btw(&mut chat);
     chat.set_model_label(model.label);
     chat.set_model_options(model.options);
     chat.set_compaction_config(model.compaction);
@@ -177,6 +180,11 @@ async fn event_loop(
                     Some(Event::Paste(text)) => chat.view.paste(&text),
                     Some(Event::Mouse(mouse)) if chat.view.handle_mouse(mouse) => {
                         chat.view.clear_status();
+                        if let Some(action) = chat.view.take_mouse_action()
+                            && execute_key_action(action, chat, controller, &async_tx, &mut clipboard)
+                        {
+                            return Ok(());
+                        }
                     }
                     Some(Event::WindowResized(_)) => {}
                     Some(_) => continue,
@@ -201,6 +209,7 @@ async fn event_loop(
             event = turn_events.recv() => {
                 match event {
                     Ok(ClientEvent::SubagentsChanged) => controller.sync_subagents(chat),
+                    Ok(ClientEvent::BtwTurn(event)) => chat.handle_btw_turn_event(event),
                     Ok(ClientEvent::Wakeup { id, prompt }) => chat.show_wakeup(id, prompt),
                     Ok(ClientEvent::Idle(_)) => {},
                     Ok(ClientEvent::Turn(event)) => {
@@ -270,6 +279,18 @@ fn execute_key_action(
         }
         KeyAction::ToggleSubagentsSidebar => {
             chat.view.subagents.toggle();
+        }
+        KeyAction::OpenBtw(prompt) => {
+            controller.open_btw(chat, prompt);
+        }
+        KeyAction::SendBtw => {
+            controller.send_btw(chat);
+        }
+        KeyAction::InterruptBtw(id) => {
+            controller.interrupt_btw(id);
+        }
+        KeyAction::CloseBtw => {
+            controller.close_btw(chat);
         }
         KeyAction::Copy(text) => {
             chat.view

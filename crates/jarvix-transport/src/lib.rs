@@ -1,11 +1,11 @@
 mod rpc;
 use jarvix_runtime::Runtime;
 pub use jarvix_runtime::{
-    AssistantContent, CompactError, CompactionConfig, CompactionKind, CompactionOutcome,
-    Conversation, Event, ImageContent, Message, ModelOptions, ModelSettings, ProviderProtocol,
-    ReasoningEffort, RewindEntry, RewindMode, RewindResult, SessionStart, SteerError,
-    TURN_CANCELLED_NOTICE, TextContent, TurnEvent, TurnEventKind, TurnExitReason, TurnId,
-    UserContent, UserMessage, is_compaction_summary,
+    AssistantContent, BtwSnapshot, CompactError, CompactionConfig, CompactionKind,
+    CompactionOutcome, Conversation, Event, ImageContent, Message, ModelOptions, ModelSettings,
+    ProviderProtocol, ReasoningEffort, RewindEntry, RewindMode, RewindResult, SessionStart,
+    SteerError, TURN_CANCELLED_NOTICE, TextContent, TurnEvent, TurnEventKind, TurnExitReason,
+    TurnId, UserContent, UserMessage, is_compaction_summary,
 };
 #[cfg(feature = "codegen")]
 pub use rpc::protocol;
@@ -107,6 +107,25 @@ impl Client {
     }
     pub fn interrupt_subagents(&self) {
         self.runtime.interrupt_subagents()
+    }
+    pub fn btw_snapshot(&self) -> Option<BtwSnapshot> {
+        self.runtime.btw_snapshot()
+    }
+    pub fn open_btw(&self) -> Result<BtwSnapshot, String> {
+        self.runtime.open_btw()
+    }
+    pub fn send_btw_message(
+        &self,
+        prompt: String,
+        content: Vec<UserContent>,
+    ) -> Result<TurnId, String> {
+        self.runtime.send_btw_message(prompt, content)
+    }
+    pub fn interrupt_btw(&self, id: TurnId) -> bool {
+        self.runtime.interrupt_btw(id)
+    }
+    pub fn close_btw(&self) {
+        self.runtime.close_btw()
     }
     pub fn subagents(&self) -> Vec<(SubagentListItem, Conversation)> {
         self.runtime.subagents()

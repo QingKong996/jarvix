@@ -112,14 +112,14 @@ impl Server {
                 }
                 Some(notice) = background.recv() => self.notice = Some(notice),
                 event = events.recv(), if self.initialized => {
-                    self.notice = Some(match event {
-                        Ok(event) => event.into(),
+                    self.notice = match event {
+                        Ok(event) => Notice::from_event(event),
                         Err(RecvError::Lagged(missed)) => {
                             self.seq += missed;
-                            Notice::Gap(Gap { missed: missed.to_string() })
+                            Some(Notice::Gap(Gap { missed: missed.to_string() }))
                         }
                         Err(RecvError::Closed) => break,
-                    });
+                    };
                 }
             }
             if let Some(notice) = self.notice.take() {

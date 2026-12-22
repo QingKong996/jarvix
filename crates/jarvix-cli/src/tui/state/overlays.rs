@@ -13,8 +13,9 @@ use jarvix_transport::{
     subagent::wakeup_parts,
 };
 
-const BUILTIN_SLASH_COMMANDS: [(&str, &str); 10] = [
+const BUILTIN_SLASH_COMMANDS: [(&str, &str); 11] = [
     ("/archive", "Manage archived sessions"),
+    ("/btw", "Open a side chat without tools"),
     ("/clear", "Start a new session"),
     ("/compact", "Compact conversation history"),
     ("/models", "Switch model and reasoning effort"),
@@ -172,6 +173,14 @@ pub(super) fn resolve_slash_command(prompt: &str) -> Option<KeyAction> {
     let trimmed = prompt.trim();
     if trimmed == "/archive" {
         return Some(KeyAction::OpenArchive);
+    }
+    if trimmed == "/btw" {
+        return Some(KeyAction::OpenBtw(None));
+    }
+    if let Some(question) = trimmed.strip_prefix("/btw ").map(str::trim) {
+        return Some(KeyAction::OpenBtw(
+            (!question.is_empty()).then(|| question.to_owned()),
+        ));
     }
     if trimmed == "/clear" || trimmed == "/new" {
         return Some(KeyAction::NewSession);

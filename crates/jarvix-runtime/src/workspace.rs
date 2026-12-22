@@ -1,3 +1,4 @@
+pub mod btw;
 pub mod rewind;
 
 use std::{
@@ -31,6 +32,7 @@ pub struct Workspace {
     pub(crate) active: Option<TurnId>,
     pub(crate) compacting: bool,
     pub(crate) waiting_for_children: bool,
+    pub(crate) btw: Option<btw::ActiveBtw>,
     pub(crate) subagents: Option<SubagentManager>,
     subagent_events: Option<mpsc::UnboundedReceiver<MainSubagentEvent>>,
 }
@@ -51,6 +53,7 @@ impl Workspace {
             active: None,
             compacting: false,
             waiting_for_children: false,
+            btw: None,
             store,
             cwd,
             session,
@@ -170,6 +173,7 @@ impl Workspace {
         {
             warn!("failed to delete checkpoint refs for {session_id}: {error}");
         }
+        self.delete_btw_file(session_id);
     }
 
     pub(crate) fn activate(&mut self, core: &Core, session: Session) -> Result<(), String> {
@@ -189,6 +193,7 @@ impl Workspace {
         }
         self.sync_subagent_model();
         self.sync_subagent_agents_prompt();
+        self.restore_btw(core);
         Ok(())
     }
 }

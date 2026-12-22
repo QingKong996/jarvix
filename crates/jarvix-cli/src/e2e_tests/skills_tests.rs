@@ -145,7 +145,7 @@ async fn e2e_tui_skills_discovery_lazy_load_and_batched_toggle_injection() {
     runtime.sync_chat_skills(&mut chat);
 
     chat.handle_key(KeyCode::Char('/').into(), &core);
-    for _ in 0..8 {
+    for _ in 0..9 {
         chat.handle_key(KeyCode::Down.into(), &core);
     }
     assert!(matches!(

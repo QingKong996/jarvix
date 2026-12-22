@@ -344,6 +344,10 @@ impl SessionStore {
         Self { dir, archive_dir }
     }
 
+    pub(crate) fn btw_dir(&self) -> PathBuf {
+        self.dir.with_file_name("btw")
+    }
+
     pub fn create(&self, cwd: &Path, model: impl Into<String>) -> Session {
         let id = Uuid::new_v4().to_string();
         let meta = SessionMeta {

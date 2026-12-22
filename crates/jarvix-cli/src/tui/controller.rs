@@ -1,5 +1,5 @@
 use super::state::{Chat, RewindMode, short_id};
-use jarvix_transport::{Client, CompactError, CompactionOutcome, ReasoningEffort};
+use jarvix_transport::{Client, CompactError, CompactionOutcome, ReasoningEffort, TurnId};
 use jarvix_transport::{config::ModelConfig, models::ProviderDraft, skills::SkillEntry};
 use tokio::sync::oneshot;
 use tracing::warn;
@@ -16,6 +16,71 @@ impl Controller {
             Ok(children) => chat.view.subagents.restore(children),
             Err(error) => warn!("failed to list child sessions: {error}"),
         }
+    }
+    pub(crate) fn restore_btw(&self, chat: &mut Chat) {
+        chat.restore_btw(self.client.btw_snapshot());
+    }
+    pub(crate) fn open_btw(&self, chat: &mut Chat, initial_prompt: Option<String>) {
+        match self.client.open_btw() {
+            Ok(snapshot) => {
+                chat.open_btw(snapshot);
+                if let Some(prompt) = initial_prompt
+                    && !prompt.trim().is_empty()
+                {
+                    self.send_btw_text(chat, prompt);
+                }
+            }
+            Err(error) => chat.show_error(error),
+        }
+    }
+    pub(crate) fn send_btw(&self, chat: &mut Chat) {
+        let Some(btw) = chat.view.btw.as_mut() else {
+            return;
+        };
+        if btw.is_running() {
+            return;
+        }
+        let prepared = btw.build_submission();
+        if prepared.display_prompt.trim().is_empty() {
+            return;
+        }
+        if prepared.image_count > 0 && !btw.model_options.supports_images {
+            btw.submit_error = Some(format!("{} does not support image input", btw.model));
+            return;
+        }
+        match self
+            .client
+            .send_btw_message(prepared.display_prompt.clone(), prepared.content)
+        {
+            Ok(turn_id) => {
+                btw.begin_turn(turn_id, prepared.display_prompt, prepared.image_count);
+                btw.clear_input();
+            }
+            Err(error) => {
+                btw.transcript.clear_selection();
+                btw.submit_error = Some(error);
+            }
+        }
+    }
+    fn send_btw_text(&self, chat: &mut Chat, prompt: String) {
+        let Some(btw) = chat.view.btw.as_mut() else {
+            return;
+        };
+        if btw.is_running() {
+            btw.submit_error = Some("A btw turn is already running".into());
+            return;
+        }
+        match self.client.send_btw_message(prompt.clone(), Vec::new()) {
+            Ok(turn_id) => btw.begin_turn(turn_id, prompt, 0),
+            Err(error) => btw.submit_error = Some(error),
+        }
+    }
+    pub(crate) fn interrupt_btw(&self, id: TurnId) {
+        self.client.interrupt_btw(id);
+    }
+    pub(crate) fn close_btw(&self, chat: &mut Chat) {
+        self.client.close_btw();
+        chat.close_btw();
     }
     pub(crate) fn open_rewind(&self, chat: &mut Chat) {
         chat.open_rewind(self.client.list_checkpoints())
@@ -45,6 +110,7 @@ impl Controller {
         chat.reset_to_empty_session();
         self.refresh_model(chat);
         chat.reset_subagents();
+        self.restore_btw(chat);
         self.sync_chat_skills(chat);
     }
     pub(crate) fn new_session(&self, chat: &mut Chat) {
@@ -162,6 +228,7 @@ impl Controller {
         chat.set_context_tokens(self.client.context_tokens());
         chat.reset_subagents();
         self.restore_children(chat);
+        self.restore_btw(chat);
         self.sync_chat_skills(chat);
     }
     pub(crate) fn sync_chat_skills(&self, chat: &mut Chat) {

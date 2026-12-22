@@ -1,5 +1,6 @@
 mod actions;
 pub(super) mod attachments;
+mod btw;
 pub(super) mod history;
 mod items;
 pub(super) mod model_form;
@@ -36,6 +37,7 @@ use self::{
     turns::{TurnInput, TurnState, Turns, format_compaction_notice},
 };
 pub(super) use self::{
+    btw::{BtwCloseConfirm, BtwPanel},
     items::{Exchange, ExchangeItem, ExchangeSection, ToolCard, ToolCardKind, ToolCardStatus},
     model_form::ModelFormState,
     model_popup::{ModelPopup, ModelPopupStep},
@@ -92,6 +94,7 @@ pub(crate) struct ViewState {
     pub(super) context_warn_at: Option<u64>,
     pub(super) running_subagents: usize,
     pub(super) subagents: SubagentsPanel,
+    pub(super) btw: Option<BtwPanel>,
     pub(super) queued_commands: VecDeque<QueuedCommand>,
     pub(super) transcript: TranscriptViewport,
     pub(super) motion: Motion,
@@ -132,6 +135,7 @@ impl Chat {
                 context_warn_at: None,
                 running_subagents: 0,
                 subagents: SubagentsPanel::default(),
+                btw: None,
                 queued_commands: VecDeque::new(),
                 transcript: TranscriptViewport::default(),
                 motion: Motion::default(),
@@ -408,15 +412,24 @@ impl Chat {
     pub(super) fn mark_lagged(&mut self) {
         self.turns
             .handle_with_context(&TurnInput::Lagged, &mut self.view);
+        if let Some(btw) = self.view.btw.as_mut() {
+            btw.mark_lagged();
+        }
     }
 
     pub(crate) fn on_key(&mut self, key: KeyEvent, client: &dyn turns::TurnClient) -> KeyAction {
         let running = self.is_running();
         let compacting = self.compacting;
         let view = &mut self.view;
+        if let Some(action) = view.handle_btw_key(key) {
+            return action;
+        }
         let shortcut = (key.code, key.modifiers);
         if view.sidebar_key(shortcut, compacting) {
             view.clear_status();
+            return KeyAction::Continue;
+        }
+        if view.try_focus_btw_from_main(shortcut, compacting) {
             return KeyAction::Continue;
         }
         match shortcut {
@@ -623,7 +636,7 @@ impl Chat {
 
 impl ViewState {
     pub(super) fn is_landing(&self) -> bool {
-        self.exchanges.is_empty() && self.submit_error.is_none()
+        self.exchanges.is_empty() && self.submit_error.is_none() && self.btw.is_none()
     }
 
     pub(super) fn has_overlay(&self) -> bool {
@@ -729,21 +742,20 @@ impl ViewState {
         if self.has_overlay() {
             return false;
         }
+        if let Some(handled) = self.handle_btw_mouse(mouse) {
+            return handled;
+        }
+        let unfocused_btw = matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+            && self.unfocus_btw_on_outside_click();
         let position = Position::new(mouse.column, mouse.row);
-        match mouse.kind {
+        let handled = match mouse.kind {
             MouseEventKind::ScrollUp => {
-                if self.subagents.scroll_at(position, -MOUSE_SCROLL_LINES) {
-                    true
-                } else {
-                    self.transcript.scroll_at(position, -MOUSE_SCROLL_LINES)
-                }
+                self.subagents.scroll_at(position, -MOUSE_SCROLL_LINES)
+                    || self.transcript.scroll_at(position, -MOUSE_SCROLL_LINES)
             }
             MouseEventKind::ScrollDown => {
-                if self.subagents.scroll_at(position, MOUSE_SCROLL_LINES) {
-                    true
-                } else {
-                    self.transcript.scroll_at(position, MOUSE_SCROLL_LINES)
-                }
+                self.subagents.scroll_at(position, MOUSE_SCROLL_LINES)
+                    || self.transcript.scroll_at(position, MOUSE_SCROLL_LINES)
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 self.sidebar_click(position) || self.transcript.mouse_down(position)
@@ -753,10 +765,11 @@ impl ViewState {
             }
             MouseEventKind::Up(MouseButton::Left) => self.transcript.mouse_up(position),
             _ => false,
-        }
+        };
+        handled || unfocused_btw
     }
 
-    fn confirm(&mut self, action: Status) -> bool {
+    pub(super) fn confirm(&mut self, action: Status) -> bool {
         if self
             .status
             .is_some_and(|(status, deadline)| status == action && Instant::now() < deadline)

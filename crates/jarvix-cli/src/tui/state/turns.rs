@@ -354,6 +354,7 @@ impl Chat {
         if self.compacting
             || self.view.has_overlay()
             || self.view.subagents.focused()
+            || self.view.btw_focused()
             || self.view.subagents.recipient().is_some()
             || !is_submit_key(key)
             || self.view.completion(self.compacting).is_some()

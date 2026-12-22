@@ -196,7 +196,7 @@ async fn render_prompt(
         };
         match event {
             Ok(Event::Idle(reason)) => break reason,
-            Ok(Event::SubagentsChanged) => {}
+            Ok(Event::SubagentsChanged | Event::BtwTurn(_)) => {}
             Ok(Event::Wakeup { prompt, .. }) => {
                 let notice = summarize_main_wakeup_notice(&prompt)
                     .unwrap_or_else(|| "· Update from subagent".into());

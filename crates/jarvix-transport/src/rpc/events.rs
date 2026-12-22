@@ -71,21 +71,22 @@ impl Notice {
     }
 }
 
-impl From<Event> for Notice {
-    fn from(event: Event) -> Self {
+impl Notice {
+    pub(super) fn from_event(event: Event) -> Option<Self> {
         let turn = match event {
-            Event::Idle(reason) => return Self::Idle(reason.into()),
-            Event::SubagentsChanged => return Self::Agents(Empty {}),
+            Event::Idle(reason) => return Some(Self::Idle(reason.into())),
+            Event::SubagentsChanged => return Some(Self::Agents(Empty {})),
+            Event::BtwTurn(_) => return None,
             Event::Wakeup { id, prompt } => {
-                return Self::Wakeup(Wakeup {
+                return Some(Self::Wakeup(Wakeup {
                     turn_id: id.to_string(),
                     prompt,
-                });
+                }));
             }
             Event::Turn(turn) => turn,
         };
         let turn_id = turn.turn_id.to_string();
-        match turn.kind {
+        Some(match turn.kind {
             TurnEventKind::Started => Self::Started(Turn { turn_id }),
             TurnEventKind::ThinkingDelta(delta) => Self::Thinking(Delta { turn_id, delta }),
             TurnEventKind::TextDelta(delta) => Self::Text(Delta { turn_id, delta }),
@@ -156,6 +157,6 @@ impl From<Event> for Notice {
                 total_tokens: u.total_tokens.to_string(),
                 cached_tokens: u.cached_tokens.map(|n| n.to_string()),
             }),
-        }
+        })
     }
 }

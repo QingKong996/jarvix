@@ -263,6 +263,10 @@ impl SubagentsPanel {
         self.focused
     }
 
+    pub(crate) fn unfocus(&mut self) {
+        self.focused = false;
+    }
+
     fn select(&mut self, index: usize) {
         self.filter = match index {
             0 => Filter::All,
@@ -536,6 +540,7 @@ fn is_immediate_while_running(action: &KeyAction) -> bool {
     matches!(
         action,
         KeyAction::ToggleSubagentsSidebar
+            | KeyAction::OpenBtw(_)
             | KeyAction::OpenModels
             | KeyAction::OpenProvider
             | KeyAction::OpenSkills

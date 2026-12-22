@@ -32,7 +32,9 @@ pub use retry::{
 };
 pub use session::{ConversationSession, SubagentSessionMeta};
 pub use tool::{Tool, ToolContext, ToolDefinition, ToolExecution};
-pub use turn::{TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest};
+pub use turn::{
+    TOOL_EXECUTION_DISABLED_ERROR, TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest,
+};
 
 use crate::{
     compact::{
@@ -118,6 +120,7 @@ pub struct Core {
     adapter: Arc<dyn ModelAdapter>,
     system: Option<String>,
     tools: Arc<Vec<Arc<dyn Tool>>>,
+    allow_tool_execution: bool,
     step_hook: Option<StepSnapshotHook>,
     retry_policy: RetryPolicy,
     events: EventSender,
@@ -243,6 +246,7 @@ impl Core {
             adapter: Arc::new(adapter),
             system: None,
             tools: Arc::new(Vec::new()),
+            allow_tool_execution: true,
             step_hook: None,
             retry_policy: RetryPolicy::default(),
             events: EventSender {
@@ -251,6 +255,35 @@ impl Core {
             },
             state: Arc::default(),
         }
+    }
+
+    pub fn fork_without_tool_execution<S: ConversationSession + 'static>(
+        &self,
+        session: Arc<S>,
+    ) -> Self {
+        let (events, _) = broadcast::channel(EVENT_CAPACITY);
+        let state = CoreState {
+            session,
+            ..CoreState::default()
+        };
+        Self {
+            adapter: Arc::clone(&self.adapter),
+            system: self.system.clone(),
+            tools: Arc::clone(&self.tools),
+            allow_tool_execution: false,
+            step_hook: None,
+            retry_policy: self.retry_policy,
+            events: EventSender {
+                broadcast: events,
+                observer: None,
+            },
+            state: Arc::new(Mutex::new(state)),
+        }
+    }
+
+    pub fn fork_without_tool_execution_history(&self, history: Vec<Message>) -> Self {
+        let id = self.current_session().id().map(str::to_owned);
+        self.fork_without_tool_execution(Arc::new(MemorySession::with_id(id, history)))
     }
 
     pub fn with_system(mut self, system: impl Into<String>) -> Self {
@@ -538,6 +571,7 @@ impl Core {
             retry_policy: self.retry_policy,
             system: self.system.clone(),
             user_message: user_message.clone(),
+            allow_tool_execution: self.allow_tool_execution,
         };
 
         state.last_turn_id += 1;
