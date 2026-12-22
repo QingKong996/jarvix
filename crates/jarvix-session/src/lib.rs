@@ -104,6 +104,14 @@ pub trait SessionPersistence: Send + Sync {
     ) -> Result<(), String>;
 
     fn history_at_checkpoint(&self, checkpoint_id: &str) -> Result<Option<Vec<Message>>, String>;
+
+    fn ensure_materialized(
+        &self,
+        _meta: &SessionMeta,
+        _messages: &[Message],
+    ) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -177,6 +185,16 @@ impl Session {
 
     pub fn id(&self) -> &str {
         &self.meta.id
+    }
+
+    pub fn ensure_persisted(&self) -> Result<(), SessionError> {
+        let state = self.state.lock().expect("session state lock poisoned");
+        if let Some(persistence) = &self.persistence {
+            persistence
+                .ensure_materialized(&self.meta, &state.messages)
+                .map_err(SessionError::Persistence)?;
+        }
+        Ok(())
     }
 
     pub fn meta(&self) -> &SessionMeta {

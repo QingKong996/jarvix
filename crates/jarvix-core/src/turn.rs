@@ -138,6 +138,7 @@ pub enum TurnEventKind {
         history_len: usize,
         snapshot: Option<String>,
     },
+    StepRolledBack,
     Usage(TokenUsage),
     Compacted(CompactionOutcome),
     Retrying {
@@ -356,12 +357,24 @@ impl Turn {
                 messages: request_messages,
                 tools: definitions.clone(),
             };
+            let mut streamed_output = false;
             let (assistant, step_usage) = match stream_step_with_retry(
                 adapter,
                 request,
                 retry_policy,
                 &self.cancellation,
-                |kind| self.emit(kind),
+                |kind| {
+                    match &kind {
+                        TurnEventKind::TextDelta(_) | TurnEventKind::ThinkingDelta(_) => {
+                            streamed_output = true;
+                        }
+                        TurnEventKind::Retrying { .. } => {
+                            streamed_output = false;
+                        }
+                        _ => {}
+                    }
+                    self.emit(kind);
+                },
             )
             .await
             {
@@ -464,6 +477,9 @@ impl Turn {
                         .lock()
                         .expect("core state lock poisoned")
                         .record_usage(usage, history_len, results_len);
+                }
+                if streamed_output {
+                    self.emit(TurnEventKind::StepRolledBack);
                 }
                 if blocked_tool_steps > MAX_BLOCKED_TOOL_RETRIES {
                     return TurnOutcome {

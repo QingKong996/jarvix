@@ -256,3 +256,97 @@ async fn fork_without_tool_execution_fails_cleanly_after_repeated_blocked_calls(
     assert_eq!(tool_call_count, 3);
     assert_eq!(tool_result_count, 3);
 }
+
+#[tokio::test]
+async fn blocked_tool_step_with_streamed_text_emits_step_rollback() {
+    let tool_calls = Arc::new(AtomicUsize::new(0));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let adapter = CapturedAdapter {
+        requests,
+        responses: Mutex::new(vec![
+            vec![
+                Ok(ModelEvent::TextDelta("Let me check ".into())),
+                Ok(ModelEvent::Completed(AssistantMessage {
+                    content: vec![
+                        AssistantContent::Text(TextContent {
+                            text: "Let me check ".into(),
+                        }),
+                        AssistantContent::ToolCall(ToolCallContent {
+                            call_id: "c-roll".into(),
+                            name: "read_file".into(),
+                            arguments: json!({ "path": "Cargo.toml" }),
+                        }),
+                    ],
+                })),
+            ],
+            text_events("Direct answer."),
+            vec![Ok(ModelEvent::Completed(AssistantMessage {
+                content: vec![
+                    AssistantContent::Text(TextContent {
+                        text: "Unstreamed text".into(),
+                    }),
+                    AssistantContent::ToolCall(ToolCallContent {
+                        call_id: "c-unstreamed".into(),
+                        name: "read_file".into(),
+                        arguments: json!({ "path": "Cargo.toml" }),
+                    }),
+                ],
+            }))],
+            text_events("Second direct answer."),
+        ]),
+    };
+    let main_core = Core::new(adapter).with_tool(CountingTool {
+        calls: Arc::clone(&tool_calls),
+    });
+    let btw_core = main_core.fork_without_tool_execution_history(Vec::new());
+    let mut events = btw_core.subscribe();
+
+    let id = btw_core
+        .take_turn(TurnRequest::new("test-model", "answer directly"))
+        .unwrap();
+    let mut seen = Vec::new();
+    loop {
+        let event = events.recv().await.unwrap();
+        if event.turn_id == id {
+            let done = matches!(event.kind, TurnEventKind::Exited(_));
+            seen.push(event.kind);
+            if done {
+                break;
+            }
+        }
+    }
+    assert_eq!(
+        seen,
+        vec![
+            TurnEventKind::Started,
+            TurnEventKind::TextDelta("Let me check ".into()),
+            TurnEventKind::StepRolledBack,
+            TurnEventKind::TextDelta("Direct answer.".into()),
+            TurnEventKind::Exited(TurnExitReason::Completed),
+        ]
+    );
+
+    let id2 = btw_core
+        .take_turn(TurnRequest::new("test-model", "unstreamed check"))
+        .unwrap();
+    let mut seen2 = Vec::new();
+    loop {
+        let event = events.recv().await.unwrap();
+        if event.turn_id == id2 {
+            let done = matches!(event.kind, TurnEventKind::Exited(_));
+            seen2.push(event.kind);
+            if done {
+                break;
+            }
+        }
+    }
+    assert_eq!(
+        seen2,
+        vec![
+            TurnEventKind::Started,
+            TurnEventKind::TextDelta("Second direct answer.".into()),
+            TurnEventKind::Exited(TurnExitReason::Completed),
+        ]
+    );
+    assert_eq!(tool_calls.load(Ordering::SeqCst), 0);
+}

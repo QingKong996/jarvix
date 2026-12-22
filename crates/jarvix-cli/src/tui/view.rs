@@ -671,11 +671,14 @@ fn render_status(
     };
 
     let queued = view.queued_command_summary();
+    let btw_hidden =
+        !view.has_overlay() && view.btw.as_ref().is_some_and(|btw| btw.area.is_empty());
     let right_line = status_right_line(
         queued.as_deref(),
         view.transcript.scroll_percent(),
         context_usage,
         view.running_subagents,
+        btw_hidden,
         activity.is_some(),
     );
 
@@ -735,11 +738,15 @@ fn status_right_line(
     scroll_percent: Option<u8>,
     context_usage: Option<(u64, u64, Option<u64>)>,
     running_subagents: usize,
+    btw_hidden: bool,
     busy: bool,
 ) -> Option<Line<'static>> {
     let mut parts: Vec<Span<'static>> = Vec::new();
     if let Some(queued) = queued {
         parts.push(Span::styled(queued.to_owned(), theme::muted()));
+    }
+    if btw_hidden {
+        parts.push(Span::styled("btw", theme::muted()));
     }
     if running_subagents > 0 {
         let label = if running_subagents == 1 {

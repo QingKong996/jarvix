@@ -412,9 +412,6 @@ impl Chat {
     pub(super) fn mark_lagged(&mut self) {
         self.turns
             .handle_with_context(&TurnInput::Lagged, &mut self.view);
-        if let Some(btw) = self.view.btw.as_mut() {
-            btw.mark_lagged();
-        }
     }
 
     pub(crate) fn on_key(&mut self, key: KeyEvent, client: &dyn turns::TurnClient) -> KeyAction {

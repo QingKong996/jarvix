@@ -60,9 +60,16 @@ use skills::SkillEntry;
 use subagent::SubagentListItem;
 
 #[derive(Clone)]
+pub struct BtwEvent {
+    pub btw_id: u64,
+    pub event: TurnEvent,
+}
+
+#[derive(Clone)]
 pub struct Client {
     runtime: Arc<Runtime>,
     events: broadcast::Sender<Event>,
+    btw_events: broadcast::Sender<BtwEvent>,
 }
 
 impl Client {
@@ -76,14 +83,28 @@ impl Client {
     }
     pub fn connect(runtime: Runtime) -> Self {
         let (events, _) = broadcast::channel(1024);
+        let (btw_events, _) = broadcast::channel(1024);
         let tx = events.clone();
-        let runtime = runtime.connect(move |event| {
-            let _ = tx.send(event);
+        let btw_tx = btw_events.clone();
+        let runtime = runtime.connect(move |event| match event {
+            Event::BtwTurn { btw_id, event } => {
+                let _ = btw_tx.send(BtwEvent { btw_id, event });
+            }
+            other => {
+                let _ = tx.send(other);
+            }
         });
-        Self { runtime, events }
+        Self {
+            runtime,
+            events,
+            btw_events,
+        }
     }
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.events.subscribe()
+    }
+    pub fn subscribe_btw(&self) -> broadcast::Receiver<BtwEvent> {
+        self.btw_events.subscribe()
     }
     pub fn send_message(
         &self,
@@ -121,10 +142,10 @@ impl Client {
     ) -> Result<TurnId, String> {
         self.runtime.send_btw_message(prompt, content)
     }
-    pub fn interrupt_btw(&self, id: TurnId) -> bool {
-        self.runtime.interrupt_btw(id)
+    pub fn interrupt_btw(&self, btw_id: u64, id: TurnId) -> bool {
+        self.runtime.interrupt_btw(btw_id, id)
     }
-    pub fn close_btw(&self) {
+    pub fn close_btw(&self) -> Result<(), String> {
         self.runtime.close_btw()
     }
     pub fn subagents(&self) -> Vec<(SubagentListItem, Conversation)> {

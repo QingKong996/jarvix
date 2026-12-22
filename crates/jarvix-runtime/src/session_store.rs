@@ -182,6 +182,32 @@ impl JsonlState {
         self.pending_records.clear();
         Ok(())
     }
+
+    fn write_initial(
+        &mut self,
+        path: &Path,
+        meta: &SessionMeta,
+        all_messages: &[Message],
+    ) -> Result<(), String> {
+        let mut buffer = String::new();
+        buffer.push_str(&serde_json::to_string(meta).map_err(|e| e.to_string())?);
+        buffer.push('\n');
+        let mut start = 0;
+        for (position, line) in &self.pending_records {
+            let end = (*position).clamp(start, all_messages.len());
+            for message in &all_messages[start..end] {
+                buffer.push_str(&serde_json::to_string(message).map_err(|e| e.to_string())?);
+                buffer.push('\n');
+            }
+            buffer.push_str(line);
+            start = end;
+        }
+        for message in &all_messages[start..] {
+            buffer.push_str(&serde_json::to_string(message).map_err(|e| e.to_string())?);
+            buffer.push('\n');
+        }
+        self.append(path, &buffer).map_err(|e| e.to_string())
+    }
 }
 
 fn create_session_file(path: &Path, buffer: &str) -> stdio::Result<()> {
@@ -247,25 +273,25 @@ impl SessionPersistence for JsonlPersistence {
         {
             return Ok(());
         }
+        state.write_initial(&self.path, meta, all_messages)
+    }
 
-        let mut buffer = String::new();
-        buffer.push_str(&serde_json::to_string(meta).map_err(|e| e.to_string())?);
-        buffer.push('\n');
-        let mut start = 0;
-        for (position, line) in &state.pending_records {
-            let end = (*position).clamp(start, all_messages.len());
-            for message in &all_messages[start..end] {
-                buffer.push_str(&serde_json::to_string(message).map_err(|e| e.to_string())?);
-                buffer.push('\n');
+    fn ensure_materialized(
+        &self,
+        meta: &SessionMeta,
+        all_messages: &[Message],
+    ) -> Result<(), String> {
+        let mut state = self.state.lock().expect("jsonl persistence lock poisoned");
+        if state.header_written {
+            if self.path.is_file() {
+                return Ok(());
             }
-            buffer.push_str(line);
-            start = end;
+            return Err(format!(
+                "session file {} no longer exists",
+                self.path.display()
+            ));
         }
-        for message in &all_messages[start..] {
-            buffer.push_str(&serde_json::to_string(message).map_err(|e| e.to_string())?);
-            buffer.push('\n');
-        }
-        state.append(&self.path, &buffer).map_err(|e| e.to_string())
+        state.write_initial(&self.path, meta, all_messages)
     }
 
     fn on_replace(&self, meta: &SessionMeta, messages: &[Message]) -> Result<(), String> {
@@ -584,6 +610,22 @@ impl SessionStore {
         let result = prepare(&src)?;
         fs::rename(&src, &dst)?;
         Ok(result)
+    }
+
+    pub(crate) fn ensure_active_exists(&self, id: &str) -> Result<(), SessionStoreError> {
+        let path = exact_session_path(&self.dir, id)?;
+        if !path.is_file() {
+            return Err(SessionStoreError::NotFound(id.to_owned()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn ensure_archived_exists(&self, id: &str) -> Result<(), SessionStoreError> {
+        let path = exact_session_path(&self.archive_dir, id)?;
+        if !path.is_file() {
+            return Err(SessionStoreError::NotFound(id.to_owned()));
+        }
+        Ok(())
     }
 
     pub fn delete_active(&self, id: &str) -> Result<(), SessionStoreError> {

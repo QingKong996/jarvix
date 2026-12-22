@@ -33,10 +33,11 @@ pub(super) fn split_width(avail_width: u16, btw_open: bool) -> u16 {
 }
 
 pub(super) fn render(frame: &mut Frame, area: Rect, btw: &mut BtwPanel, gap_height: u16) {
-    btw.clear_areas();
     if area.width < 8 || area.height < 4 {
+        btw.clear_areas();
         return;
     }
+    btw.reset_hit_boxes();
     btw.area = area;
 
     let [header_row, sep_row, body] = Layout::vertical([

@@ -12,7 +12,7 @@ use termina::event::{KeyCode, KeyEvent, Modifiers};
 
 use super::{
     Chat, Exchange, ExchangeItem, KeyAction, Status, ToolCard, ToolCardStatus, ViewState,
-    attachments::image_placeholder,
+    attachments::{image_placeholder, parse_inline_submission},
     overlays::{resolve_slash_command, should_record_slash_action, wakeup_items},
 };
 use jarvix_transport::models::format_token_count;
@@ -149,6 +149,9 @@ impl Turns {
                 TurnEventKind::Started | TurnEventKind::StepCompleted { .. } => {
                     context.retrying = None;
                     current_exchange(context).mark_step_boundary();
+                }
+                TurnEventKind::StepRolledBack => {
+                    current_exchange(context).rollback_step_output();
                 }
                 TurnEventKind::ThinkingDelta(delta) => {
                     context.retrying = None;
@@ -302,7 +305,7 @@ impl Turns {
     fn stop_activity(context: &mut ViewState) {
         context.retrying = None;
         context.motion.stop_activity();
-        if context.status() == Some(Status::Stop) {
+        if context.status() == Some(Status::Stop) && !context.btw_focused() {
             context.clear_status();
         }
     }
@@ -379,7 +382,15 @@ impl Chat {
         client: &dyn TurnClient,
     ) -> Option<KeyAction> {
         let prompt = self.view.input.lines().join("\n");
-        if let Some(action) = resolve_slash_command(&prompt) {
+        if let Some(mut action) = resolve_slash_command(&prompt) {
+            if let KeyAction::OpenBtw(Some(_)) = &action
+                && !self.view.attachments.is_empty()
+                && let Some(rest) = prompt.trim().strip_prefix("/btw ").map(str::trim)
+                && !rest.is_empty()
+            {
+                action =
+                    KeyAction::OpenBtw(Some(parse_inline_submission(rest, &self.view.attachments)));
+            }
             if should_record_slash_action(&action) {
                 self.view.record_input_history(&prompt);
             }

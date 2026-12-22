@@ -133,6 +133,7 @@ async fn event_loop(
     controller: &mut Controller,
 ) -> io::Result<()> {
     let mut turn_events = controller.client.subscribe();
+    let mut btw_events = controller.client.subscribe_btw();
 
     let (async_tx, mut async_rx) = mpsc::unbounded_channel::<AsyncModelEvent>();
     let mut clipboard = None;
@@ -206,10 +207,25 @@ async fn event_loop(
                 }
                 redraw = true;
             }
+            event = btw_events.recv() => {
+                match event {
+                    Ok(btw) => {
+                        if chat.handle_btw_turn_event(btw.btw_id, btw.event) {
+                            controller.reconcile_btw_after_lag(chat);
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => {
+                        chat.mark_btw_lagged();
+                        controller.reconcile_btw_after_lag(chat);
+                    }
+                    Err(RecvError::Closed) => return Err(io::Error::other("btw event stream closed")),
+                }
+                redraw = true;
+            }
             event = turn_events.recv() => {
                 match event {
                     Ok(ClientEvent::SubagentsChanged) => controller.sync_subagents(chat),
-                    Ok(ClientEvent::BtwTurn(event)) => chat.handle_btw_turn_event(event),
+                    Ok(ClientEvent::BtwTurn { .. }) => {}
                     Ok(ClientEvent::Wakeup { id, prompt }) => chat.show_wakeup(id, prompt),
                     Ok(ClientEvent::Idle(_)) => {},
                     Ok(ClientEvent::Turn(event)) => {
@@ -286,8 +302,8 @@ fn execute_key_action(
         KeyAction::SendBtw => {
             controller.send_btw(chat);
         }
-        KeyAction::InterruptBtw(id) => {
-            controller.interrupt_btw(id);
+        KeyAction::InterruptBtw { btw_id, turn_id } => {
+            controller.interrupt_btw(btw_id, turn_id);
         }
         KeyAction::CloseBtw => {
             controller.close_btw(chat);

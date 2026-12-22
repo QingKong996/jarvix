@@ -90,6 +90,13 @@ impl Runtime {
         if active {
             state.ensure_idle()?;
         }
+        if !archive {
+            state
+                .store
+                .ensure_active_exists(id)
+                .map_err(|e| e.to_string())?;
+            state.remove_btw_for_session(id)?;
+        }
         if archive {
             state.store.archive(id).map(|_| ())
         } else {
@@ -110,7 +117,12 @@ impl Runtime {
     }
     pub fn delete_archived_session(&self, id: &str) -> Result<(), String> {
         let id = id.trim();
-        let state = self.state();
+        let mut state = self.state();
+        state
+            .store
+            .ensure_archived_exists(id)
+            .map_err(|e| e.to_string())?;
+        state.remove_btw_for_session(id)?;
         state.store.delete_archived(id).map_err(|e| e.to_string())?;
         state.cleanup_deleted_session(id);
         Ok(())

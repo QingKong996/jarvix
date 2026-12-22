@@ -290,6 +290,10 @@ pub(super) async fn run_subagent_actor(config: ActorConfig) {
                                 mgr.reset_live_step(&id, Some("thinking".into()));
                             }
                             TurnEventKind::Exited(reason) => break reason,
+                            TurnEventKind::StepRolledBack => {
+                                current_step_reply.clear();
+                                mgr.reset_live_step(&id, Some("thinking".into()));
+                            }
                             TurnEventKind::Usage(_) | TurnEventKind::UserSteered(_) => {}
                         },
                         Ok(_) => {}

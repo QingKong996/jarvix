@@ -76,7 +76,7 @@ impl Notice {
         let turn = match event {
             Event::Idle(reason) => return Some(Self::Idle(reason.into())),
             Event::SubagentsChanged => return Some(Self::Agents(Empty {})),
-            Event::BtwTurn(_) => return None,
+            Event::BtwTurn { .. } => return None,
             Event::Wakeup { id, prompt } => {
                 return Some(Self::Wakeup(Wakeup {
                     turn_id: id.to_string(),
@@ -125,6 +125,7 @@ impl Notice {
                 history_len,
                 snapshot,
             }),
+            TurnEventKind::StepRolledBack => return None,
             TurnEventKind::UserSteered(m) => Self::Steered(Delivered {
                 turn_id,
                 content: user_parts(m),

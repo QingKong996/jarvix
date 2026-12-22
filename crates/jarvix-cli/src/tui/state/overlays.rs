@@ -6,7 +6,8 @@ use jarvix_transport::{
 use termina::event::{KeyCode, Modifiers};
 
 use super::{
-    Exchange, ExchangeItem, KeyAction, ToolCard, ToolCardStatus, attachments::image_placeholder,
+    Exchange, ExchangeItem, KeyAction, ToolCard, ToolCardStatus,
+    attachments::{image_placeholder, parse_inline_submission},
 };
 use jarvix_transport::{
     skills::{SkillEntry, is_dollar_blocker, is_skill_name_char},
@@ -179,7 +180,7 @@ pub(super) fn resolve_slash_command(prompt: &str) -> Option<KeyAction> {
     }
     if let Some(question) = trimmed.strip_prefix("/btw ").map(str::trim) {
         return Some(KeyAction::OpenBtw(
-            (!question.is_empty()).then(|| question.to_owned()),
+            (!question.is_empty()).then(|| parse_inline_submission(question, &[])),
         ));
     }
     if trimmed == "/clear" || trimmed == "/new" {

@@ -4,8 +4,8 @@ use std::{
 };
 
 use jarvix_transport::{
-    BtwSnapshot, ImageContent, ModelOptions, TurnEvent, TurnEventKind, TurnId,
-    view_image::load_image_from_path,
+    BtwSnapshot, ImageContent, ModelOptions, TurnEvent, TurnEventKind, TurnExitReason, TurnId,
+    UserContent, view_image::load_image_from_path,
 };
 use ratatui::{
     layout::{Position, Rect},
@@ -63,6 +63,7 @@ impl BtwCloseConfirm {
 }
 
 pub(crate) struct BtwPanel {
+    pub(crate) id: u64,
     pub(crate) model: String,
     pub(crate) model_label: String,
     pub(crate) model_options: ModelOptions,
@@ -73,6 +74,7 @@ pub(crate) struct BtwPanel {
     pub(crate) transcript: TranscriptViewport,
     pub(crate) active_turn: Option<TurnId>,
     pub(crate) retrying: Option<(u32, u32, u64)>,
+    pub(crate) needs_resync: bool,
     pub(crate) submit_error: Option<String>,
     pub(crate) focused: bool,
     pub(crate) confirm_close: Option<BtwCloseConfirm>,
@@ -88,6 +90,7 @@ impl BtwPanel {
         let mut transcript = TranscriptViewport::default();
         transcript.follow_latest();
         Self {
+            id: snapshot.id,
             model: snapshot.model,
             model_label: snapshot.model_label,
             model_options: snapshot.options,
@@ -96,8 +99,9 @@ impl BtwPanel {
             next_image_id: 1,
             exchanges: exchanges_from_history(&snapshot.messages),
             transcript,
-            active_turn: None,
+            active_turn: snapshot.active_turn,
             retrying: None,
+            needs_resync: false,
             submit_error: None,
             focused,
             confirm_close: None,
@@ -137,18 +141,43 @@ impl BtwPanel {
         }
     }
 
-    pub(crate) fn clear_areas(&mut self) {
-        self.area = Rect::default();
+    pub(crate) fn reset_hit_boxes(&mut self) {
         self.close_button_area = Rect::default();
         self.cancel_button_area = Rect::default();
         self.confirm_button_area = Rect::default();
-        self.transcript.clear_area();
+    }
+
+    pub(crate) fn clear_areas(&mut self) {
+        self.area = Rect::default();
+        self.reset_hit_boxes();
+        self.transcript.hide_area();
     }
 
     pub(crate) fn clear_input(&mut self) {
         self.input = composer::new_editor();
         self.attachments.clear();
         self.next_image_id = 1;
+    }
+
+    pub(crate) fn restore_submission(&mut self, prepared: &PreparedSubmission) -> bool {
+        if !self.input.lines().iter().all(String::is_empty) || !self.attachments.is_empty() {
+            return false;
+        }
+        self.input = composer::new_editor();
+        self.input.insert_str(&prepared.display_prompt);
+        self.attachments.clear();
+        let mut next_id = 1_usize;
+        for part in &prepared.content {
+            if let UserContent::Image(image) = part {
+                self.attachments.push(PendingImage {
+                    id: next_id,
+                    content: image.clone(),
+                });
+                next_id += 1;
+            }
+        }
+        self.next_image_id = next_id;
+        true
     }
 
     pub(crate) fn build_submission(&self) -> PreparedSubmission {
@@ -238,6 +267,11 @@ impl BtwPanel {
                     exchange.mark_step_boundary();
                 }
             }
+            TurnEventKind::StepRolledBack => {
+                if let Some(exchange) = self.exchanges.last_mut() {
+                    exchange.rollback_step_output();
+                }
+            }
             TurnEventKind::ThinkingDelta(delta) => {
                 self.retrying = None;
                 if let Some(exchange) = self.exchanges.last_mut() {
@@ -286,6 +320,7 @@ impl BtwPanel {
     }
 
     pub(crate) fn mark_lagged(&mut self) {
+        self.needs_resync = true;
         if self.is_running()
             && let Some(exchange) = self.exchanges.last_mut()
         {
@@ -379,11 +414,15 @@ impl ViewState {
                 self.clear_status();
                 return Some(KeyAction::Continue);
             }
-            if let Some(turn_id) = self.btw.as_ref().and_then(|btw| btw.active_turn) {
+            if let Some((btw_id, turn_id)) = self
+                .btw
+                .as_ref()
+                .and_then(|btw| btw.active_turn.map(|turn_id| (btw.id, turn_id)))
+            {
                 if key.kind != KeyEventKind::Press || !self.confirm(Status::Stop) {
                     return Some(KeyAction::Continue);
                 }
-                return Some(KeyAction::InterruptBtw(turn_id));
+                return Some(KeyAction::InterruptBtw { btw_id, turn_id });
             }
             self.clear_status();
             if let Some(btw) = self.btw.as_mut() {
@@ -553,7 +592,9 @@ impl Chat {
         self.view.clear_overlays();
         self.view.transcript.clear_selection();
         self.view.subagents.unfocus();
-        if let Some(btw) = self.view.btw.as_mut() {
+        if let Some(btw) = self.view.btw.as_mut()
+            && btw.id == snapshot.id
+        {
             btw.focused = true;
             btw.confirm_close = None;
         } else {
@@ -562,26 +603,105 @@ impl Chat {
     }
 
     pub(crate) fn close_btw(&mut self) {
+        let was_focused = self.view.btw_focused();
         self.view.btw = None;
         if self.view.status() == Some(Status::Stop)
-            && !self.is_running()
-            && self.view.running_subagents == 0
+            && (was_focused || (!self.is_running() && self.view.running_subagents == 0))
         {
             self.view.clear_status();
         }
     }
 
-    pub(crate) fn handle_btw_turn_event(&mut self, event: TurnEvent) {
+    pub(crate) fn mark_btw_lagged(&mut self) {
+        if let Some(btw) = self.view.btw.as_mut() {
+            btw.mark_lagged();
+        }
+    }
+
+    pub(crate) fn restore_main_btw_draft(&mut self, prepared: &PreparedSubmission) {
+        if !self.view.input.lines().iter().all(String::is_empty)
+            || !self.view.attachments.is_empty()
+        {
+            return;
+        }
+        self.view.input = composer::new_editor();
+        self.view
+            .input
+            .insert_str(format!("/btw {}", prepared.display_prompt));
+        self.view.attachments.clear();
+        let mut next_id = 1_usize;
+        for part in &prepared.content {
+            if let UserContent::Image(image) = part {
+                self.view.attachments.push(PendingImage {
+                    id: next_id,
+                    content: image.clone(),
+                });
+                next_id += 1;
+            }
+        }
+        self.view.next_image_id = next_id;
+    }
+
+    pub(crate) fn handle_btw_turn_event(&mut self, btw_id: u64, event: TurnEvent) -> bool {
+        let Some(btw) = self.view.btw.as_mut() else {
+            return false;
+        };
+        if btw.id != btw_id {
+            return false;
+        }
+        let exited = btw.handle_turn_event(event);
+        let needs_resync = exited && btw.needs_resync;
+        if exited
+            && self.view.status() == Some(Status::Stop)
+            && (self.view.btw_focused() || (!self.is_running() && self.view.running_subagents == 0))
+        {
+            self.view.clear_status();
+        }
+        needs_resync
+    }
+
+    pub(crate) fn reconcile_btw(&mut self, snapshot: Option<BtwSnapshot>) {
+        let Some(snapshot) = snapshot else {
+            self.close_btw();
+            return;
+        };
         let Some(btw) = self.view.btw.as_mut() else {
             return;
         };
-        let exited = btw.handle_turn_event(event);
-        if exited
-            && self.view.status() == Some(Status::Stop)
-            && !self.is_running()
-            && self.view.running_subagents == 0
-        {
-            self.view.clear_status();
+        if btw.id != snapshot.id {
+            let focused = btw.focused;
+            self.view.btw = Some(BtwPanel::from_snapshot(snapshot, focused));
+            return;
+        }
+        if snapshot.active_turn.is_none() && (btw.active_turn.is_some() || btw.needs_resync) {
+            let prev_len = btw.exchanges.len();
+            let preserved_failed = btw
+                .exchanges
+                .last()
+                .is_some_and(|ex| matches!(ex.exit, Some(TurnExitReason::Failed(_))))
+                .then(|| btw.exchanges.pop())
+                .flatten();
+            let mut synced = exchanges_from_history(&snapshot.messages);
+            if let Some(mut failed) = preserved_failed {
+                failed.skipped_output = false;
+                if synced.len() < prev_len {
+                    synced.push(failed);
+                } else if let Some(last) = synced.last_mut() {
+                    last.exit = failed.exit;
+                    last.worked = failed.worked;
+                }
+            }
+            btw.active_turn = None;
+            btw.retrying = None;
+            btw.needs_resync = false;
+            btw.exchanges = synced;
+            btw.transcript.follow_latest();
+            if self.view.status() == Some(Status::Stop)
+                && (self.view.btw_focused()
+                    || (!self.is_running() && self.view.running_subagents == 0))
+            {
+                self.view.clear_status();
+            }
         }
     }
 }
