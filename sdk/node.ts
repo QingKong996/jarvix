@@ -1,15 +1,17 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { Client, protocolVersion } from './generated.ts';
+import { Client, type Effort, protocolVersion } from './generated.ts';
 
 export async function launch(options: {
     cwd: string;
     executable?: string;
     env?: NodeJS.ProcessEnv;
     model?: string;
+    reasoningEffort?: Effort;
 }) {
     const args = ['app-server'];
     if (options.model) args.push('--model', options.model);
+    if (options.reasoningEffort) args.push('--reasoning-effort', options.reasoningEffort);
     const child = spawn(options.executable ?? 'jarvix', args, {
         cwd: options.cwd,
         env: options.env,

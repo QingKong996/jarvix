@@ -30,9 +30,10 @@ function workspace(t) {
     return { cwd, env, executable, cleanup };
 }
 
-function nextEvent(client, name) {
+function nextEvent(client, name, matches = () => true) {
     return new Promise(resolve => {
         const off = client.on(name, data => {
+            if (!matches(data)) return;
             off();
             resolve(data);
         });
@@ -86,10 +87,10 @@ test('invalid frames, initialization, notifications and EOF', { timeout: 15000 }
     assert.deepEqual(snapshot.result.model, changed.params.data);
 });
 
-async function fixture(t, respond) {
+async function fixture(t, respond, get) {
     const options = workspace(t);
     const server = createServer(async (req, res) => {
-        if (req.method === 'GET') return res.end('{}');
+        if (req.method === 'GET') return get ? get(req, res) : res.end('{}');
         let body = '';
         req.setEncoding('utf8');
         for await (const chunk of req) body += chunk;
@@ -102,6 +103,7 @@ async function fixture(t, respond) {
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
+    if (get) options.env.JARVIX_MODELS_DEV_URL = `http://127.0.0.1:${server.address().port}/catalog`;
     options.cleanup.push(() => {
         server.close();
         server.closeAllConnections();
@@ -260,6 +262,348 @@ function finishReply(send, res, text) {
     res.end('data: [DONE]\n\n');
 }
 
+test('side turns stream separately, accept images, interrupt and restore after restart', { timeout: 25000 }, async t => {
+    const requests = [];
+    const options = await fixture(t, (messages, send, res) => {
+        requests.push(messages.at(-1));
+        if (requests.length > 1) return send({ content: 'waiting' });
+        send({ reasoning_content: 'considering' });
+        send({ content: 'side answer' });
+        send({}, 'stop');
+        const usage = { prompt_tokens: 15, completion_tokens: 2, total_tokens: 17, prompt_tokens_details: { cached_tokens: 3 } };
+        res.end('data: ' + JSON.stringify({ choices: [], usage }) + '\n\ndata: [DONE]\n\n');
+    });
+    const { client, info, exited } = await startClient({ ...options, model: 'mock::test', reasoningEffort: 'high' });
+    const before = await client.snapshot();
+    assert.equal(before.model.effort, 'high');
+    assert.equal(before.btw, null);
+    assert.equal(await client.btwSnapshot(), null);
+    await assert.rejects(client.sendBtwMessage({ text: 'closed' }), e => e.code === ErrorCode.OperationFailed);
+    await client.saveModelDetail({ providerId: 'mock', modelId: 'test', inputModalities: ['text', 'image'] });
+    const changed = nextEvent(client, 'btw/changed');
+    const opened = await client.openBtw();
+    await changed;
+    assert.match(opened.btwId, /^\d+$/);
+    assert.equal(opened.model.effort, 'high');
+    assert.deepEqual(opened.history, []);
+    assert.deepEqual(await client.btwSnapshot(), opened);
+    const main = [];
+    for (const name of ['turn/started', 'turn/textDelta', 'turn/thinkingDelta', 'usage/updated', 'turn/completed', 'state/idle']) {
+        client.on(name, () => main.push(name));
+    }
+    const side = [];
+    client.on('btw/turn', data => side.push(data));
+    const completed = nextEvent(client, 'btw/turn', data => data.event.type === 'completed');
+    const image = { mediaType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aTWQAAAAASUVORK5CYII=' };
+    const first = await client.sendBtwMessage({ text: 'describe', images: [image] });
+    assert.deepEqual((await completed).event, { type: 'completed', ...first, reason: { status: 'completed' } });
+    assert.ok(side.every(({ btwId, event }) => btwId === opened.btwId && event.turnId === first.turnId));
+    const events = side.map(data => data.event);
+    assert.equal(events[0].type, 'started');
+    assert.equal(events.find(event => event.type === 'thinkingDelta').delta, 'considering');
+    assert.equal(events.find(event => event.type === 'textDelta').delta, 'side answer');
+    assert.deepEqual(events.find(event => event.type === 'usage'), {
+        type: 'usage', ...first, inputTokens: '15', outputTokens: '2', totalTokens: '17', cachedTokens: '3',
+    });
+    assert.ok(JSON.stringify(requests[0]).includes(image.data));
+    const snapshot = await client.snapshot();
+    assert.deepEqual(snapshot.history, before.history);
+    assert.deepEqual(snapshot.btw, await client.btwSnapshot());
+    assert.deepEqual(snapshot.btw.history[0].content, [{ type: 'text', text: 'describe' }, { type: 'image', ...image }]);
+    assert.deepEqual(assistantTexts(snapshot.btw.history), ['side answer']);
+    const partial = nextEvent(client, 'btw/turn', data => data.event.type === 'textDelta');
+    const current = await client.sendBtwMessage({ text: 'hold', images: [] });
+    await partial;
+    assert.equal((await client.snapshot()).btw.activeTurnId, current.turnId);
+    const target = { btwId: opened.btwId, ...current };
+    const invalid = e => e instanceof RpcFailure && e.code === ErrorCode.InvalidParams;
+    await assert.rejects(client.interruptBtw({ ...target, btwId: '18446744073709551616' }), invalid);
+    await assert.rejects(client.interruptBtw({ ...target, turnId: '01' }), invalid);
+    const ended = e => e instanceof RpcFailure && e.code === ErrorCode.TurnEnded;
+    await assert.rejects(client.interruptBtw({ ...target, ...first }), ended);
+    await assert.rejects(client.interruptBtw({ ...target, btwId: '9007199254740993' }), ended);
+    const cancelled = nextEvent(client, 'btw/turn', data => data.event.type === 'completed');
+    assert.equal(await client.interruptBtw(target), true);
+    assert.deepEqual((await cancelled).event, { type: 'completed', ...current, reason: { status: 'cancelled' } });
+    const saved = await client.btwSnapshot();
+    assert.equal(saved.activeTurnId, null);
+    assert.deepEqual(main, []);
+    await client.shutdown();
+    assert.equal(await exited, 0);
+
+    const { client: resumed } = await startClient(options);
+    const switched = nextEvent(resumed, 'session/changed');
+    await resumed.resumeSession({ sessionId: info.sessionId });
+    assert.equal((await switched).sessionId, info.sessionId);
+    const restored = (await resumed.snapshot()).btw;
+    assert.deepEqual(restored.history, saved.history);
+    assert.deepEqual(restored.model, saved.model);
+    const closed = nextEvent(resumed, 'btw/changed');
+    await resumed.closeBtw();
+    await closed;
+    assert.equal((await resumed.snapshot()).btw, null);
+    await resumed.newSession();
+    await resumed.resumeSession({ sessionId: info.sessionId });
+    assert.equal(await resumed.btwSnapshot(), null);
+    await resumed.shutdown();
+});
+
+test('global interrupt cancels a main turn and detaches the side chat', { timeout: 15000 }, async t => {
+    const options = await fixture(t, (_, send) => send({ content: 'waiting' }));
+    const { client } = await startClient({ ...options, model: 'mock::test' });
+    assert.equal(await client.interruptAll(), false);
+    await client.openBtw();
+    const side = nextEvent(client, 'btw/turn', data => data.event.type === 'textDelta');
+    await client.sendBtwMessage({ text: 'side', images: [] });
+    await side;
+    const main = nextEvent(client, 'turn/textDelta');
+    const turn = await client.sendMessage({ text: 'main', images: [] });
+    await main;
+    const changed = nextEvent(client, 'btw/changed');
+    const completed = nextEvent(client, 'turn/completed');
+    assert.equal(await client.interruptAll(), true);
+    await changed;
+    assert.deepEqual(await completed, { ...turn, reason: { status: 'cancelled' } });
+    assert.equal(await client.btwSnapshot(), null);
+    await client.shutdown();
+});
+
+test('skill toggles persist and control prompt injection atomically', { timeout: 20000 }, async t => {
+    const invoked = [];
+    const options = await fixture(t, (messages, send, res) => {
+        invoked.push(JSON.stringify(messages).includes('skill-body-marker'));
+        finishReply(send, res, 'ok');
+    });
+    const dir = join(options.env.AGENTS_HOME, 'skills', 'assist');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'SKILL.md'), '---\nname: assist\ndescription: Help out\n---\nskill-body-marker\n');
+    const first = await startClient({ ...options, model: 'mock::test' });
+    const toggle = { name: 'assist', enabled: false };
+    const enabled = async client => (await client.listSkills()).find(entry => entry.name === 'assist').enabled;
+    assert.equal(await enabled(first.client), true);
+    for (const extra of [toggle, { name: 'unknown', enabled: false }]) {
+        await assert.rejects(first.client.applySkills({ entries: [toggle, extra] }), e => e.code === ErrorCode.InvalidParams);
+        assert.equal(await enabled(first.client), true);
+    }
+    await first.client.applySkills({ entries: [toggle] });
+    await first.client.shutdown();
+    assert.equal(await first.exited, 0);
+    const { client, exited } = await startClient({ ...options, model: 'mock::test' });
+    const invoke = async () => {
+        const idle = nextEvent(client, 'state/idle');
+        await client.sendMessage({ text: '$assist review', images: [] });
+        assert.equal((await idle).status, 'completed');
+    };
+    assert.equal(await enabled(client), false);
+    await invoke();
+    await client.applySkills({ entries: [{ name: 'assist', enabled: true }] });
+    await invoke();
+    assert.deepEqual(invoked, [false, true]);
+    await client.shutdown();
+    assert.equal(await exited, 0);
+    const last = await startClient(options);
+    assert.equal(await enabled(last.client), true);
+    await last.client.shutdown();
+});
+
+test('provider model details round-trip and only active changes notify', { timeout: 15000 }, async t => {
+    const options = await fixture(t);
+    const { client } = await startClient({ ...options, model: 'mock::test' });
+    const changed = [];
+    client.on('model/changed', model => changed.push(model));
+    const provider = { providerId: 'mock' };
+    const detail = {
+        ...provider, modelId: 'vision', name: 'Vision', contextWindow: '9007199254740993', maxOutputTokens: '8192',
+        reasoning: true, reasoningEfforts: ['low', 'high'], inputModalities: ['text', 'image'],
+        cost: { input: 1.25, output: 3, cacheRead: 0.25 },
+    };
+    for (const invalid of [{ providerId: 'mock::test' }, { contextWindow: '-1' }, { maxOutputTokens: '1e5' }, { maxOutputTokens: '4294967296' },
+        { cost: { input: -1 } }, { apiKey: 'private' }]) {
+        await assert.rejects(client.saveModelDetail({ ...detail, ...invalid }),
+            e => e.code === ErrorCode.InvalidParams && !e.message.includes('private'));
+    }
+    assert.equal(await client.saveModelDetail({ ...provider, modelId: 'other' }), false);
+    assert.equal(await client.saveModelDetail({ ...detail, originalModelId: 'test' }), true);
+    const models = await client.providerModels(provider);
+    assert.ok(!models.some(m => m.modelId === 'test'));
+    assert.ok(models.some(m => m.modelId === 'other'));
+    assert.deepEqual(models.find(m => m.modelId === 'vision'), {
+        modelId: 'vision', displayName: 'Vision', spec: 'mock::vision',
+        contextWindow: detail.contextWindow, maxOutputTokens: detail.maxOutputTokens,
+        reasoning: true, reasoningEfforts: detail.reasoningEfforts, inputModalities: detail.inputModalities, cost: detail.cost,
+    });
+    assert.deepEqual(changed, [{ spec: 'mock::vision', label: 'Vision', supportsImages: true, effort: null }]);
+    assert.deepEqual((await client.snapshot()).model, changed[0]);
+    await client.shutdown();
+});
+
+test('updating the side chat model metadata emits btw/changed', { timeout: 15000 }, async t => {
+    const options = await fixture(t);
+    const { client } = await startClient({ ...options, model: 'mock::initial' });
+    const opened = nextEvent(client, 'btw/changed');
+    await client.openBtw();
+    await opened;
+    const switched = nextEvent(client, 'model/changed');
+    await client.switchModel({ spec: 'mock::test' });
+    await switched;
+    const modelChanged = [];
+    client.on('model/changed', model => modelChanged.push(model));
+    const sideChanged = nextEvent(client, 'btw/changed');
+    assert.equal(await client.saveModelDetail({
+        providerId: 'mock',
+        modelId: 'initial',
+        name: 'Side Vision',
+        inputModalities: ['text', 'image'],
+    }), false);
+    await sideChanged;
+    assert.deepEqual(modelChanged, []);
+    assert.deepEqual((await client.btwSnapshot()).model, {
+        spec: 'mock::initial',
+        label: 'Side Vision',
+        effort: null,
+        supportsImages: true,
+    });
+    await client.shutdown();
+});
+
+test('provider listing filters non-finite TOML costs', { timeout: 15000 }, async t => {
+    const options = await fixture(t);
+    const path = join(options.env.JARVIX_HOME, 'config.toml');
+    writeFileSync(path, readFileSync(path, 'utf8') + '\n[providers.mock.models.test.cost]\ninput = nan\noutput = 2.5\ncache_read = inf\n');
+    const { client } = await startClient(options);
+    const models = await client.providerModels({ providerId: 'mock' });
+    assert.deepEqual(models.find(m => m.modelId === 'test').cost, { input: null, output: 2.5, cacheRead: null });
+    await client.shutdown();
+});
+
+test('changing a provider during sync discards the old endpoint response', { timeout: 15000 }, async t => {
+    const held = Promise.withResolvers();
+    const options = await fixture(t, undefined, (req, res) => {
+        if (req.url === '/v1/models') return held.resolve(res);
+        res.end(JSON.stringify({ data: [{ id: 'fresh' }] }));
+    });
+    const { client } = await startClient({ ...options, model: 'mock::test' });
+    const provider = { providerId: 'mock' };
+    const syncing = client.syncProvider(provider);
+    const old = await held.promise;
+    const path = join(options.env.JARVIX_HOME, 'config.toml');
+    const config = readFileSync(path, 'utf8').replace('[providers.mock.models.test]', '[providers.mock.models.test]\nname = "Reloaded"');
+    writeFileSync(path, config);
+    const changed = nextEvent(client, 'model/changed');
+    await client.saveProvider({
+        id: 'mock', name: 'Mock', protocol: 'openai', apiKey: 'new-key', apiKeyEnv: '',
+        baseUrl: new URL('/replacement/v1', options.env.JARVIX_MODELS_DEV_URL).href,
+    });
+    assert.equal((await changed).label, 'Reloaded');
+    old.end(JSON.stringify({ data: [{ id: 'obsolete' }] }));
+    await assert.rejects(syncing, e => e.code === ErrorCode.OperationFailed && /configuration changed/.test(e.message));
+    assert.equal(await client.syncProvider(provider), 1);
+    const ids = (await client.providerModels(provider)).map(model => model.modelId);
+    assert.ok(ids.includes('fresh') && !ids.includes('obsolete'));
+    assert.ok(!readFileSync(path, 'utf8').includes('obsolete'));
+    await client.shutdown();
+});
+
+test('shutdown settles every held request after the background job limit is reached', { timeout: 15000 }, async t => {
+    const held = Promise.withResolvers();
+    let count = 0;
+    const options = await fixture(t, undefined, () => {
+        if (++count === 4) held.resolve();
+    });
+    const { client, exited } = await startClient(options);
+    const sync = () => client.syncProvider({ providerId: 'mock' });
+    const cancelled = Promise.all([client.refreshCatalog(), sync(), sync(), sync()].map(promise =>
+        assert.rejects(promise, e => e instanceof RpcFailure && e.code === ErrorCode.OperationFailed && /shutting down/.test(e.message))));
+    await held.promise;
+    await assert.rejects(sync(), e => e.code === ErrorCode.OperationFailed && /Too many/.test(e.message));
+    await Promise.all([client.shutdown(), cancelled]);
+    assert.equal(await exited, 0);
+    assert.equal(count, 4);
+});
+
+test('session transitions publish side chat and model changes in order', { timeout: 15000 }, async t => {
+    const options = await fixture(t);
+    const { client, info } = await startClient({ ...options, model: 'mock::initial' });
+    await client.openBtw();
+    await client.snapshot();
+    const notices = [];
+    for (const name of ['session/changed', 'btw/changed', 'model/changed']) {
+        client.on(name, (data, seq) => notices.push({ name, data, seq }));
+    }
+    await client.newSession();
+    assert.equal((await client.snapshot()).btw, null);
+    assert.deepEqual(notices.map(n => n.name), ['session/changed', 'btw/changed']);
+    await client.switchModel({ spec: 'mock::test' });
+    const before = await client.snapshot();
+    notices.length = 0;
+    await client.resumeSession({ sessionId: info.sessionId });
+    const after = await client.snapshot();
+    assert.ok(after.btw);
+    assert.equal(after.model.spec, 'mock::initial');
+    assert.deepEqual(notices.map(n => n.name), ['session/changed', 'btw/changed', 'model/changed']);
+    assert.deepEqual(notices.map(n => n.seq), [1n, 2n, 3n].map(i => String(BigInt(before.seq) + i)));
+    assert.deepEqual(notices[2].data, after.model);
+    await client.shutdown();
+});
+
+test('provider sync and catalog refresh leave stdio responsive and report failures safely', { timeout: 20000 }, async t => {
+    const sync = Promise.withResolvers();
+    const catalog = Promise.withResolvers();
+    let fail = false;
+    const options = await fixture(t, (_, send, res) => finishReply(send, res, 'still streaming'), (req, res) => {
+        if (fail) {
+            res.writeHead(503);
+            return res.end('secret-marker');
+        }
+        if (req.url === '/v1/models') sync.resolve(res);
+        else if (req.url === '/catalog') catalog.resolve(res);
+        else res.writeHead(404).end();
+    });
+    const { client } = await startClient({ ...options, model: 'mock::test' });
+    const provider = { providerId: 'mock' };
+    const syncing = client.syncProvider(provider);
+    const refreshing = client.refreshCatalog();
+    const [syncResponse, catalogResponse] = await Promise.all([sync.promise, catalog.promise]);
+    await assert.rejects(client.refreshCatalog(), e => e.code === ErrorCode.OperationFailed && /already running/.test(e.message));
+    const delta = nextEvent(client, 'turn/textDelta');
+    const idle = nextEvent(client, 'state/idle');
+    const turn = await client.sendMessage({ text: 'while pending', images: [] });
+    assert.deepEqual(await delta, { ...turn, delta: 'still streaming' });
+    assert.equal((await idle).status, 'completed');
+    assert.deepEqual(assistantTexts((await client.snapshot()).history), ['still streaming']);
+    const catalogUpdate = nextEvent(client, 'model/changed');
+    const body = {
+        mock: { models: { test: { name: 'Catalog title' } } },
+        remote: { models: { entry: { name: 'Catalog model', limit: { context: 12345 } } } },
+    };
+    catalogResponse.end(JSON.stringify(body));
+    assert.equal(await refreshing, 2);
+    assert.equal((await catalogUpdate).label, 'Catalog title');
+    assert.deepEqual(JSON.parse(readFileSync(join(options.env.JARVIX_HOME, 'cache', 'models-dev.json'), 'utf8')), body);
+    const [entry] = await client.providerModels({ providerId: 'remote' });
+    assert.equal(entry.displayName, 'Catalog model');
+    assert.equal(entry.contextWindow, '12345');
+    const syncUpdate = nextEvent(client, 'model/changed');
+    syncResponse.end(JSON.stringify({ data: [
+        { id: 'first' }, { id: 'second' }, { id: 'test', name: 'Synced title', input_modalities: ['text', 'image'] },
+    ] }));
+    assert.equal(await syncing, 3);
+    assert.deepEqual(await syncUpdate, { spec: 'mock::test', label: 'Synced title', effort: null, supportsImages: true });
+    const models = await client.providerModels(provider);
+    assert.ok(['first', 'second'].every(id => models.some(m => m.modelId === id)));
+    fail = true;
+    const unavailable = e => e instanceof RpcFailure && e.code === ErrorCode.OperationFailed &&
+        e.message.includes('503') && !e.message.includes('secret-marker') && !e.message.includes('127.0.0.1');
+    await assert.rejects(client.syncProvider(provider), unavailable);
+    await assert.rejects(client.refreshCatalog(), unavailable);
+    await assert.rejects(client.syncProvider({ providerId: 'missing' }),
+        e => e.code === ErrorCode.OperationFailed && e.message.includes('base URL'));
+    writeFileSync(join(options.env.JARVIX_HOME, 'config.toml'), 'api_key = "secret-marker');
+    await assert.rejects(client.saveModelDetail({ ...provider, modelId: 'test' }),
+        e => e.code === ErrorCode.OperationFailed && e.message.includes('invalid configuration') && !e.message.includes('secret-marker'));
+    await client.shutdown();
+});
+
 test('stale commands cannot affect a new turn and steering reaches the next model step once', { timeout: 20000 }, async t => {
     const requests = [];
     const release = Promise.withResolvers();
@@ -330,6 +674,7 @@ test('session forks preserve lineage and slice inclusively through an agent repl
     let replies = 0;
     const options = await fixture(t, (_, send, res) => finishReply(send, res, `answer ${++replies}`));
     const { client, info } = await startClient({ ...options, model: 'mock::test' });
+    assert.deepEqual(await client.listForkPoints(), []);
     await assert.rejects(client.forkSession({}), e => e.code === ErrorCode.OperationFailed);
     let idle = nextEvent(client, 'state/idle');
     await client.sendMessage({ text: 'first', images: [] });
@@ -338,13 +683,18 @@ test('session forks preserve lineage and slice inclusively through an agent repl
     await client.sendMessage({ text: 'second', images: [] });
     assert.equal((await idle).status, 'completed');
     const parent = await client.snapshot();
+    const points = await client.listForkPoints();
+    assert.deepEqual(points, [
+        { messageIndex: parent.history.findIndex(m => m.role === 'assistant'), turnNumber: 1, preview: 'answer 1', isLatest: false },
+        { messageIndex: parent.history.findLastIndex(m => m.role === 'assistant'), turnNumber: 2, preview: 'answer 2', isLatest: true },
+    ]);
     const changed = nextEvent(client, 'session/changed');
     const latest = await client.forkSession({});
     assert.equal((await changed).sessionId, latest.sessionId);
     assert.equal(latest.notice, '· Forked from ' + info.sessionId.slice(0, 8));
     assert.deepEqual((await client.snapshot()).history, parent.history);
     assert.deepEqual(await client.listCheckpoints(), []);
-    const messageIndex = parent.history.findIndex(message => message.role === 'assistant');
+    const { messageIndex } = points[0];
     const switched = nextEvent(client, 'session/changed');
     const earlier = await client.forkSession({ messageIndex });
     assert.equal((await switched).sessionId, earlier.sessionId);

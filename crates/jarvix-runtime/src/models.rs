@@ -10,6 +10,7 @@ pub use self::format::{format_cost, format_modalities, format_token_count, forma
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use jarvix_adapter::{ProviderProtocol, ProviderRoute, ProviderRouter};
@@ -85,35 +86,49 @@ impl CatalogRefreshJob {
 
 pub struct ProviderSyncJob {
     client: reqwest::Client,
+    source: ProviderSyncSource,
+    catalog: Arc<ModelsCatalog>,
+}
+
+#[derive(PartialEq)]
+struct ProviderSyncSource {
     provider_id: String,
+    name: Option<String>,
+    protocol: ProviderProtocol,
     base_url: String,
     api_key: Option<String>,
+    api_key_env: Option<String>,
     headers: BTreeMap<String, String>,
-    catalog: ModelsCatalog,
+}
+
+pub struct FetchedProviderModels {
+    source: ProviderSyncSource,
+    models: Vec<(String, ModelConfig)>,
 }
 
 impl ProviderSyncJob {
     pub fn provider_id(&self) -> &str {
-        &self.provider_id
+        &self.source.provider_id
     }
 
-    pub async fn run(self) -> Result<(String, Vec<(String, ModelConfig)>), String> {
+    pub async fn run(self) -> Result<FetchedProviderModels, String> {
+        let source = self.source;
         let models = fetch_openai_models(
             &self.client,
-            &self.base_url,
-            self.api_key.as_deref(),
-            &self.headers,
+            &source.base_url,
+            source.api_key.as_deref(),
+            &source.headers,
             &self.catalog,
-            &self.provider_id,
+            &source.provider_id,
         )
         .await?;
-        Ok((self.provider_id, models))
+        Ok(FetchedProviderModels { source, models })
     }
 }
 
 pub struct ModelManager {
     config: ConfigStore,
-    catalog: ModelsCatalog,
+    catalog: Arc<ModelsCatalog>,
     catalog_stale: bool,
     router: ProviderRouter,
     http: reqwest::Client,
@@ -135,7 +150,7 @@ impl ModelManager {
             .unwrap_or_default();
         let mut manager = Self {
             config,
-            catalog,
+            catalog: Arc::new(catalog),
             catalog_stale,
             router: ProviderRouter::default(),
             http,
@@ -561,6 +576,9 @@ impl ModelManager {
         if provider_id.is_empty() || model_id.is_empty() {
             return Err("provider and model ID cannot be empty".into());
         }
+        if provider_id.contains("::") {
+            return Err("provider ID cannot contain '::'".into());
+        }
         let renamed_from = original_model_id
             .map(str::trim)
             .filter(|old| !old.is_empty() && *old != model_id)
@@ -587,14 +605,16 @@ impl ModelManager {
 
     pub fn apply_fetched_provider_models(
         &mut self,
-        provider_id: &str,
-        fetched: Vec<(String, ModelConfig)>,
+        fetched: FetchedProviderModels,
     ) -> Result<usize, String> {
-        let count = fetched.len();
-        let id = provider_id.to_owned();
+        let FetchedProviderModels { source, models } = fetched;
+        if self.provider_sync_source(&source.provider_id).as_ref() != Ok(&source) {
+            return Err("Provider configuration changed during sync".into());
+        }
+        let count = models.len();
         self.config.update_global(|config| {
-            let provider = config.providers.entry(id).or_default();
-            for (model_id, model_cfg) in fetched {
+            let provider = config.providers.entry(source.provider_id).or_default();
+            for (model_id, model_cfg) in models {
                 provider.merge_discovered_model(model_id, model_cfg);
             }
         })?;
@@ -603,7 +623,7 @@ impl ModelManager {
     }
 
     pub fn apply_refreshed_catalog(&mut self, catalog: ModelsCatalog) {
-        self.catalog = catalog;
+        self.catalog = Arc::new(catalog);
         self.catalog_stale = false;
         self.refresh_router();
     }
@@ -617,6 +637,14 @@ impl ModelManager {
     }
 
     pub fn prepare_provider_sync(&self, provider_id: &str) -> Result<ProviderSyncJob, String> {
+        Ok(ProviderSyncJob {
+            client: self.http.clone(),
+            source: self.provider_sync_source(provider_id)?,
+            catalog: Arc::clone(&self.catalog),
+        })
+    }
+
+    fn provider_sync_source(&self, provider_id: &str) -> Result<ProviderSyncSource, String> {
         let configured = self.config.effective().providers.get(provider_id);
         let catalog_entry = self.catalog.providers.get(provider_id);
         let base_url = configured
@@ -631,13 +659,18 @@ impl ModelManager {
         let headers = configured
             .map(|cfg| cfg.headers.clone())
             .unwrap_or_default();
-        Ok(ProviderSyncJob {
-            client: self.http.clone(),
+        Ok(ProviderSyncSource {
             provider_id: provider_id.to_owned(),
+            name: configured.and_then(|cfg| cfg.name.clone()),
+            protocol: configured
+                .map(|cfg| cfg.protocol)
+                .filter(|protocol| *protocol != ProviderProtocol::Auto)
+                .or_else(|| catalog_entry.map(|entry| entry.protocol))
+                .unwrap_or(ProviderProtocol::Auto),
             base_url,
             api_key,
+            api_key_env: configured.and_then(|cfg| cfg.api_key_env.clone()),
             headers,
-            catalog: self.catalog.clone(),
         })
     }
 

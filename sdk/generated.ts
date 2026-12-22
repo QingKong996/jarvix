@@ -21,6 +21,7 @@ export type Initialize = { protocolVersion: number, };
 export type Initialized = { protocolVersion: number, cwd: string, sessionId: string, };
 export type RpcError = { code: number, message: string, };
 export type Turn = { turnId: string, };
+export type BtwTurn = { btwId: string, turnId: string, };
 export type Image = { mediaType: string, data: string, };
 export type Prompt = { text: string, images: Array<Image>, };
 export type Steer = { turnId: string, text: string, images: Array<Image>, };
@@ -30,6 +31,7 @@ export type SessionInfo = { parentSessionId: string | null, sessionId: string, p
 export type Mode = "chatAndCode" | "chatOnly" | "codeOnly";
 export type Fork = { messageIndex?: number | null, };
 export type Forked = { sessionId: string, notice: string, };
+export type ForkPoint = { messageIndex: number | null, turnNumber: number | null, preview: string, isLatest: boolean, };
 export type Rewind = { checkpointId: string, mode: Mode, };
 export type Checkpoint = { checkpointId: string, label: string, createdAt: string, modes: Array<Mode>, };
 export type Rewound = { prefill: string | null, notice: string, };
@@ -38,15 +40,25 @@ export type SetEffort = { effort: Effort, };
 export type SwitchModel = { spec: string, effort?: Effort | null, };
 export type SelectedModel = { spec: string, label: string, effort: Effort | null, supportsImages: boolean, };
 export type Model = { spec: string, displayName: string, providerId: string, contextWindow: string | null, maxOutputTokens: string | null, reasoningEfforts: Array<Effort>, };
+export type Modality = "text" | "image" | "pdf" | "audio" | "video";
+export type ModelCost = { input?: number | null, output?: number | null, cacheRead?: number | null, };
+export type ModelDetail = { modelId: string, displayName: string, spec: string, contextWindow: string | null, maxOutputTokens: string | null, reasoning: boolean, reasoningEfforts: Array<Effort>, inputModalities: Array<Modality>, cost: ModelCost | null, };
+export type ProviderId = { providerId: string, };
+export type SaveModelDetail = { providerId: string, originalModelId?: string | null, modelId: string, name?: string | null, contextWindow?: string | null, maxOutputTokens?: string | null, reasoning?: boolean | null, reasoningEfforts?: Array<Effort> | null, inputModalities?: Array<Modality> | null, cost?: ModelCost | null, };
 export type Protocol = "auto" | "openai" | "openai_responses" | "anthropic" | "gemini";
 export type Provider = { id: string, name: string, protocol: Protocol, configured: boolean, hasCredentials: boolean, };
 export type SaveProvider = { id: string, name: string, protocol: Protocol, baseUrl: string, apiKey: string, apiKeyEnv: string, };
 export type AgentMessage = { agentId: string, text: string, images: Array<Image>, };
 export type Agent = { agentId: string, name: string | null, status: string, task: string, activity: string | null, history: Array<ChatMessage>, };
 export type Skill = { name: string, description: string, argumentHint: string | null, enabled: boolean, };
+export type SkillToggle = { name: string, enabled: boolean, };
+export type ApplySkills = { entries: Array<SkillToggle>, };
 export type Part = { "type": "text", text: string, } | { "type": "image" } & Image | { "type": "thinking", text: string, } | { "type": "toolCall", callId: string, name: string, arguments: JsonValue, };
 export type ChatMessage = { "role": "system", text: string, } | { "role": "user", content: Array<Part>, } | { "role": "assistant", content: Array<Part>, } | { "role": "toolResult", callId: string, name: string, isError: boolean, content: Array<Part>, };
-export type Snapshot = { seq: string, sessionId: string, model: SelectedModel, activeTurnId: string | null, compacting: boolean, contextTokens: string, history: Array<ChatMessage>, subagents: Array<Agent>, };
+export type Snapshot = { seq: string, sessionId: string, model: SelectedModel, activeTurnId: string | null, compacting: boolean, contextTokens: string, history: Array<ChatMessage>, subagents: Array<Agent>, btw: BtwSnapshot | null, };
+export type BtwSnapshot = { btwId: string, model: SelectedModel, activeTurnId: string | null, history: Array<ChatMessage>, };
+export type BtwEvent = { btwId: string, event: TurnPayload, };
+export type TurnPayload = { "type": "started" } & Turn | { "type": "textDelta" } & Delta | { "type": "thinkingDelta" } & Delta | { "type": "steered" } & Delivered | { "type": "wakeupDelivered" } & Delivered | { "type": "retrying" } & Retry | { "type": "stepCompleted" } & Step | { "type": "stepRolledBack" } & Turn | { "type": "completed" } & Completion | { "type": "toolStarted" } & ToolStart | { "type": "toolOutput" } & ToolOutput | { "type": "toolCompleted" } & ToolEnd | { "type": "usage" } & Usage | { "type": "compacted" } & Compacted;
 export type Exit = { "status": "completed" } | { "status": "cancelled" } | { "status": "failed", message: string, };
 export type Completion = { turnId: string, reason: Exit, };
 export type Delta = { turnId: string, delta: string, };
@@ -76,6 +88,8 @@ export interface Events {
     "tool/completed": ToolEnd;
     "usage/updated": Usage;
     "session/changed": SessionId;
+    "btw/changed": Empty;
+    "btw/turn": BtwEvent;
     "model/changed": SelectedModel;
     "subagent/changed": Empty;
     "context/compacted": Compacted;
@@ -93,6 +107,24 @@ export class Client extends Connection<Events> {
     }
     snapshot(): Promise<Snapshot> {
         return this.request("state/snapshot", {});
+    }
+    interruptAll(): Promise<boolean> {
+        return this.request("state/interruptAll", {});
+    }
+    btwSnapshot(): Promise<BtwSnapshot | null> {
+        return this.request("btw/snapshot", {});
+    }
+    openBtw(): Promise<BtwSnapshot> {
+        return this.request("btw/open", {});
+    }
+    sendBtwMessage(params: Prompt): Promise<Turn> {
+        return this.request("btw/sendMessage", params);
+    }
+    interruptBtw(params: BtwTurn): Promise<boolean> {
+        return this.request("btw/interrupt", params);
+    }
+    closeBtw(): Promise<null> {
+        return this.request("btw/close", {});
     }
     sendMessage(params: Prompt): Promise<Turn> {
         return this.request("turn/start", params);
@@ -114,6 +146,9 @@ export class Client extends Connection<Events> {
     }
     listArchivedSessions(): Promise<Array<SessionInfo>> {
         return this.request("session/listArchived", {});
+    }
+    listForkPoints(): Promise<Array<ForkPoint>> {
+        return this.request("session/forkPoints", {});
     }
     forkSession(params: Fork): Promise<Forked> {
         return this.request("session/fork", params);
@@ -154,6 +189,12 @@ export class Client extends Connection<Events> {
     saveProvider(params: SaveProvider): Promise<string> {
         return this.request("provider/save", params);
     }
+    providerModels(params: ProviderId): Promise<Array<ModelDetail>> {
+        return this.request("provider/models", params);
+    }
+    saveModelDetail(params: SaveModelDetail): Promise<boolean> {
+        return this.request("model/saveDetail", params);
+    }
     listSubagents(): Promise<Array<Agent>> {
         return this.request("subagent/list", {});
     }
@@ -165,5 +206,14 @@ export class Client extends Connection<Events> {
     }
     listSkills(): Promise<Array<Skill>> {
         return this.request("skill/list", {});
+    }
+    applySkills(params: ApplySkills): Promise<null> {
+        return this.request("skill/apply", params);
+    }
+    syncProvider(params: ProviderId): Promise<number> {
+        return this.request("provider/sync", params);
+    }
+    refreshCatalog(): Promise<number> {
+        return this.request("model/refreshCatalog", {});
     }
 }

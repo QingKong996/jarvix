@@ -12,8 +12,8 @@ use proptest::prelude::*;
 use tempfile::tempdir;
 
 use super::{
-    ModelManager, ProviderDraft,
-    catalog::{load_cached_catalog, parse_models_dev_json},
+    FetchedProviderModels, ModelManager, ProviderDraft,
+    catalog::{load_cached_catalog, parse_models_dev_json, write_cache},
     format_cost, format_modalities, format_token_count, format_usd,
     openai::{candidate_models_urls, parse_openai_models_json},
 };
@@ -178,6 +178,47 @@ fn parses_models_dev_catalog_efforts_protocols_and_enriches_openai_models() {
     );
 }
 
+#[test]
+fn cache_replacement_preserves_previous_contents_and_cleans_failed_writes() {
+    let dir = tempdir().unwrap();
+    let cache = dir.path().join("models-dev.json");
+    write_cache(&cache, "{}").unwrap();
+    let previous = dir.path().join("previous.json");
+    fs::hard_link(&cache, &previous).unwrap();
+    write_cache(&cache, SAMPLE_MODELS_DEV).unwrap();
+    assert_eq!(fs::read_to_string(previous).unwrap(), "{}");
+    assert_eq!(fs::read_to_string(cache).unwrap(), SAMPLE_MODELS_DEV);
+    let blocked = dir.path().join("blocked");
+    fs::create_dir(&blocked).unwrap();
+    assert!(write_cache(&blocked, "{}").is_err());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+}
+
+#[test]
+fn sync_shares_catalog_and_rejects_results_after_credentials_change() {
+    let repo = tempdir().unwrap();
+    let mut manager = ModelManager::load(repo.path(), ConfigPaths::default());
+    let mut provider = ProviderDraft {
+        id: "mock".into(),
+        name: "Mock".into(),
+        protocol: ProviderProtocol::OpenAi,
+        base_url: "http://localhost/v1".into(),
+        api_key: "old".into(),
+        api_key_env: String::new(),
+    };
+    manager.save_provider(provider.clone()).unwrap();
+    let job = manager.prepare_provider_sync("mock").unwrap();
+    assert!(std::sync::Arc::ptr_eq(&job.catalog, &manager.catalog));
+    provider.api_key = "new".into();
+    manager.save_provider(provider).unwrap();
+    let fetched = FetchedProviderModels {
+        source: job.source,
+        models: vec![("stale".into(), ModelConfig::default())],
+    };
+    assert!(manager.apply_fetched_provider_models(fetched).is_err());
+    assert!(manager.provider_models("mock").is_empty());
+}
+
 #[tokio::test]
 async fn caches_models_dev_fetches_openai_models_and_updates_router() {
     let jarvix_home = tempdir().unwrap();
@@ -239,15 +280,13 @@ async fn caches_models_dev_fetches_openai_models_and_updates_router() {
         .unwrap();
     assert_eq!(saved_id, "my-relay");
 
-    let (_, fetched) = manager
+    let fetched = manager
         .prepare_provider_sync("my-relay")
         .unwrap()
         .run()
         .await
         .unwrap();
-    let count = manager
-        .apply_fetched_provider_models("my-relay", fetched)
-        .unwrap();
+    let count = manager.apply_fetched_provider_models(fetched).unwrap();
     assert_eq!(count, 1);
 
     manager
@@ -482,4 +521,20 @@ input_modalities = ["text"]
             .model_options("custom::deepseek-reasoner", None)
             .supports_images
     );
+}
+
+#[test]
+fn save_model_detail_rejects_provider_id_with_separator() {
+    let dir = tempdir().unwrap();
+    let workspace = dir.path().join("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+    let paths = ConfigPaths {
+        jarvix_home: Some(dir.path().join("home")),
+        models_dev_url: None,
+    };
+    let mut manager = ModelManager::load(&workspace, paths);
+    let err = manager
+        .save_model_detail("mock::alias", None, "test", ModelConfig::default())
+        .unwrap_err();
+    assert!(err.contains("::"), "unexpected error: {err}");
 }

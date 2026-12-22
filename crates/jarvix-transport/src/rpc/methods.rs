@@ -1,6 +1,7 @@
-use super::{Server, VERSION, events::Notice, types::*};
-use crate::{Client, TurnId, UserMessage, models::ProviderDraft};
+use super::{Background, Server, VERSION, events::Notice, types::*};
+use crate::{Client, TurnId, UserMessage, config, models::ProviderDraft};
 use serde_json::Value;
+use std::collections::HashMap;
 
 impl RpcError {
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
@@ -8,6 +9,44 @@ impl RpcError {
             code: code as i32,
             message: message.into(),
         }
+    }
+
+    fn invalid_params() -> Self {
+        Self::new(ErrorCode::InvalidParams, "Invalid params")
+    }
+
+    fn model_operation(operation: &str, error: &str) -> Self {
+        // Runtime diagnostics can contain a credential-bearing URL or a line of TOML.
+        let message = if let Some(status) = error
+            .rsplit_once(" returned HTTP ")
+            .and_then(|(_, status)| status.split_whitespace().next())
+            .and_then(|code| code.parse::<u16>().ok())
+        {
+            format!("{operation} failed (HTTP {status})")
+        } else if error == "Provider configuration changed during sync" {
+            error.into()
+        } else if error.ends_with("has no base_url configured")
+            || error.starts_with("provider base_url is required")
+        {
+            "Provider base URL is required".into()
+        } else if error.starts_with("invalid TOML in ")
+            || error.starts_with("invalid config in ")
+            || error.starts_with("fix invalid ")
+        {
+            format!("{operation} failed (invalid configuration)")
+        } else if error.starts_with("invalid models.dev JSON")
+            || error.starts_with("invalid OpenAI models JSON")
+            || error.starts_with("OpenAI models response missing")
+        {
+            format!("{operation} failed (invalid response)")
+        } else if error.starts_with("failed to write ") || error.starts_with("failed to read ") {
+            format!("{operation} failed (read or write error)")
+        } else if error.contains(" failed: ") {
+            format!("{operation} failed (request error)")
+        } else {
+            format!("{operation} failed")
+        };
+        Self::new(ErrorCode::OperationFailed, message)
     }
 }
 
@@ -17,7 +56,7 @@ impl From<String> for RpcError {
     }
 }
 
-fn selected(client: &Client) -> SelectedModel {
+pub(super) fn selected(client: &Client) -> SelectedModel {
     let m = client.model();
     SelectedModel {
         spec: m.spec,
@@ -25,6 +64,58 @@ fn selected(client: &Client) -> SelectedModel {
         effort: m.options.reasoning_effort.map(Into::into),
         supports_images: m.options.supports_images,
     }
+}
+
+pub(super) fn btw_state(client: &Client) -> Option<(u64, SelectedModel)> {
+    client.btw_snapshot().map(|btw| {
+        (
+            btw.id,
+            SelectedModel {
+                spec: btw.model,
+                label: btw.model_label,
+                effort: btw.options.reasoning_effort.map(Into::into),
+                supports_images: btw.options.supports_images,
+            },
+        )
+    })
+}
+
+pub(super) fn parse_u64(value: &str) -> Result<u64, RpcError> {
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|number| number.to_string() == value)
+        .ok_or_else(RpcError::invalid_params)
+}
+
+pub(super) fn output_limit(value: &str) -> Result<u64, RpcError> {
+    let limit = parse_u64(value)?;
+    u32::try_from(limit).map_err(|_| RpcError::invalid_params())?;
+    Ok(limit)
+}
+
+impl TryFrom<ModelCost> for config::ModelCost {
+    type Error = RpcError;
+
+    fn try_from(cost: ModelCost) -> Result<Self, Self::Error> {
+        if [cost.input, cost.output, cost.cache_read]
+            .into_iter()
+            .flatten()
+            .any(|n| !n.is_finite() || n < 0.0)
+        {
+            return Err(RpcError::invalid_params());
+        }
+        Ok(Self {
+            input: cost.input,
+            output: cost.output,
+            cache_read: cost.cache_read,
+        })
+    }
+}
+
+fn encode(value: impl serde::Serialize) -> Result<Value, RpcError> {
+    serde_json::to_value(value)
+        .map_err(|_| RpcError::new(ErrorCode::InternalError, "Internal error"))
 }
 
 fn agents(client: &Client) -> Vec<Agent> {
@@ -43,6 +134,17 @@ fn agents(client: &Client) -> Vec<Agent> {
 }
 
 impl Server {
+    fn params<T: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<T, RpcError> {
+        if !self.initialized && method != "initialize" {
+            return Err(RpcError::new(ErrorCode::NotInitialized, "Initialize first"));
+        }
+        serde_json::from_value(params).map_err(|_| RpcError::invalid_params())
+    }
+
     fn active(&self, requested: &str) -> Result<TurnId, RpcError> {
         self.client
             .runtime
@@ -50,36 +152,84 @@ impl Server {
             .filter(|id| id.to_string() == requested)
             .ok_or_else(|| RpcError::new(ErrorCode::TurnEnded, "Turn is no longer running"))
     }
-    fn session_changed(&mut self) -> SessionId {
-        let session_id = self.client.session_id();
-        self.notice = Some(Notice::Session(SessionId {
-            session_id: session_id.clone(),
+    fn session_changed(&mut self) {
+        self.notices.push_back(Notice::Session(SessionId {
+            session_id: self.client.session_id(),
         }));
-        SessionId { session_id }
     }
+
+    fn change_session<T>(
+        &mut self,
+        change: impl FnOnce(&Client) -> Result<T, String>,
+    ) -> Result<T, RpcError> {
+        let result = change(&self.client)?;
+        self.session_changed();
+        self.check_btw();
+        self.check_model();
+        Ok(result)
+    }
+
+    fn publish_model(&mut self, model: SelectedModel) {
+        self.selected_model = model.clone();
+        self.notices.push_back(Notice::Model(model));
+    }
+
+    fn check_btw(&mut self) {
+        let current = btw_state(&self.client);
+        if current != self.btw_state {
+            self.btw_state = current;
+            self.notices.push_back(Notice::BtwChanged(Empty {}));
+        }
+    }
+
+    pub(super) fn check_model(&mut self) {
+        // Read the current selection here so a late job cannot replay an older model.
+        let current = selected(&self.client);
+        if current != self.selected_model {
+            self.publish_model(current);
+        }
+        self.check_btw();
+    }
+
     fn select(&mut self, spec: &str, effort: Option<Effort>) -> Result<(), RpcError> {
         self.client.switch_model(spec, effort.map(Into::into))?;
-        self.notice = Some(Notice::Model(selected(&self.client)));
+        self.publish_model(selected(&self.client));
         Ok(())
     }
 }
 
 macro_rules! methods {
-    ($($name:ident $method:literal ($server:ident, $arg:ident: $params:ty) -> $result:ty $body:block)*) => {
+    (
+        $($name:ident $method:literal ($server:ident, $arg:ident: $params:ty) -> $result:ty $body:block)*
+        @background
+        $($job:ident $route:literal ($client:ident, $input:ident: $request:ty) -> $output:ty $work:block)*
+    ) => {
         impl Server {
             $(fn $name(&mut $server, $arg: $params) -> Result<$result, RpcError> $body)*
+            $(async fn $job($client: Client, $input: $request) -> Result<$output, RpcError> $work)*
 
-            pub(super) fn dispatch(&mut self, method: &str, params: Value) -> Result<Value, RpcError> {
+            pub(super) fn dispatch(
+                &mut self,
+                method: &str,
+                params: Value,
+                id: Option<&Value>,
+            ) -> Result<Option<Value>, RpcError> {
                 match method {
                     $($method => {
-                        if !self.initialized && stringify!($name) != "initialize" {
-                            return Err(RpcError::new(ErrorCode::NotInitialized, "Initialize first"));
-                        }
-                        let input = serde_json::from_value(params)
-                            .map_err(|_| RpcError::new(ErrorCode::InvalidParams, "Invalid params"))?;
-                        serde_json::to_value(self.$name(input)?)
-                            .map_err(|_| RpcError::new(ErrorCode::InternalError, "Internal error"))
-                    }),*
+                        let input = self.params(method, params)?;
+                        encode(self.$name(input)?).map(Some)
+                    },)*
+                    $($route => {
+                        let input = self.params(method, params)?;
+                        let future = Self::$job(self.client.clone(), input);
+                        let tx = self.background.clone();
+                        self.pending.start($route, id, async move {
+                            let result = future.await?;
+                            let _ = tx.send(Background::CheckModel).await;
+                            encode(result)
+                        })?;
+                        Ok(None)
+                    },)*
                     _ => Err(RpcError::new(ErrorCode::MethodNotFound, "Method not found")),
                 }
             }
@@ -88,12 +238,20 @@ macro_rules! methods {
         #[cfg(feature = "codegen")]
         pub(super) fn methods(cfg: &ts_rs::Config, schemas: &mut schemars::SchemaGenerator) -> Vec<Value> {
             use ts_rs::TS;
-            vec![$(serde_json::json!({
-                "method":$method, "name":stringify!($name),
-                "params":<$params>::name(cfg), "result":<$result>::name(cfg),
-                "paramsSchema":schemas.subschema_for::<$params>(),
-                "resultSchema":schemas.subschema_for::<$result>()
-            })),*]
+            macro_rules! register {
+                ($rpc:literal, $handler:ident, $p:ty, $r:ty) => {
+                    serde_json::json!({
+                        "method":$rpc, "name":stringify!($handler),
+                        "params":<$p>::name(cfg), "result":<$r>::name(cfg),
+                        "paramsSchema":schemas.subschema_for::<$p>(),
+                        "resultSchema":schemas.subschema_for::<$r>()
+                    })
+                }
+            }
+            vec![
+                $(register!($method, $name, $params, $result),)*
+                $(register!($route, $job, $request, $output),)*
+            ]
         }
     }
 }
@@ -131,7 +289,43 @@ methods! {
             context_tokens: self.client.context_tokens().to_string(),
             history: history(messages),
             subagents: agents(&self.client),
+            btw: self.client.btw_snapshot().map(Into::into),
         })
+    }
+    interrupt_all "state/interruptAll" (self, _input: Empty) -> bool {
+        let cancelled = self.client.interrupt_all();
+        self.check_btw();
+        Ok(cancelled)
+    }
+    btw_snapshot "btw/snapshot" (self, _input: Empty) -> Option<BtwSnapshot> {
+        Ok(self.client.btw_snapshot().map(Into::into))
+    }
+    open_btw "btw/open" (self, _input: Empty) -> BtwSnapshot {
+        let snapshot = self.client.open_btw()?;
+        self.btw_state = btw_state(&self.client);
+        self.notices.push_back(Notice::BtwChanged(Empty {}));
+        Ok(snapshot.into())
+    }
+    send_btw_message "btw/sendMessage" (self, input: Prompt) -> Turn {
+        let message = UserMessage::with_images(&input.text, images(input.images));
+        let id = self.client.send_btw_message(input.text, message.content)?;
+        Ok(Turn { turn_id: id.to_string() })
+    }
+    interrupt_btw "btw/interrupt" (self, input: BtwTurn) -> bool {
+        let btw_id = parse_u64(&input.btw_id)?;
+        parse_u64(&input.turn_id)?;
+        let id = self.client.btw_snapshot()
+            .filter(|btw| btw.id == btw_id)
+            .and_then(|btw| btw.active_turn)
+            .filter(|id| id.to_string() == input.turn_id)
+            .ok_or_else(|| RpcError::new(ErrorCode::TurnEnded, "Btw turn is no longer running"))?;
+        Ok(self.client.interrupt_btw(btw_id, id))
+    }
+    close_btw "btw/close" (self, _input: Empty) -> () {
+        self.client.close_btw()?;
+        self.btw_state = btw_state(&self.client);
+        self.notices.push_back(Notice::BtwChanged(Empty {}));
+        Ok(())
     }
     send_message "turn/start" (self, input: Prompt) -> Turn {
         let id = self.client.send_prompt(input.text, images(input.images))?;
@@ -155,17 +349,17 @@ methods! {
         let tx = self.background.clone();
         tokio::spawn(async move {
             let event = match result.await {
-                Ok(Ok(outcome)) => Notice::compacted(None, outcome),
+                Ok(Ok(outcome)) => Notice::Compacted(Compacted::new(None, outcome)),
                 Ok(Err(e)) => Notice::CompactFailed(e.to_string().into()),
                 Err(_) => Notice::CompactFailed(RpcError::new(ErrorCode::InternalError, "Compaction stopped")),
             };
-            let _ = tx.send(event).await;
+            let _ = tx.send(Background::Notice(event)).await;
         });
         Ok(())
     }
     new_session "session/new" (self, _input: Empty) -> SessionId {
-        self.client.new_session()?;
-        Ok(self.session_changed())
+        self.change_session(Client::new_session)?;
+        Ok(SessionId { session_id: self.client.session_id() })
     }
     list_sessions "session/list" (self, _input: Empty) -> Vec<SessionInfo> {
         Ok(self
@@ -197,22 +391,27 @@ methods! {
             })
             .collect())
     }
+    list_fork_points "session/forkPoints" (self, _input: Empty) -> Vec<ForkPoint> {
+        Ok(self.client.list_fork_points().into_iter().map(|point| ForkPoint {
+            message_index: point.message_index,
+            turn_number: point.turn_number,
+            preview: point.preview,
+            is_latest: point.is_latest,
+        }).collect())
+    }
     fork_session "session/fork" (self, input: Fork) -> Forked {
-        let result = self.client.fork_session(input.message_index)?;
-        self.session_changed();
+        let result = self.change_session(|client| client.fork_session(input.message_index))?;
         Ok(Forked {
             session_id: result.session_id,
             notice: result.notice,
         })
     }
     resume_session "session/resume" (self, input: SessionId) -> SessionId {
-        self.client.resume_session(&input.session_id)?;
-        Ok(self.session_changed())
+        self.change_session(|client| client.resume_session(&input.session_id))?;
+        Ok(SessionId { session_id: self.client.session_id() })
     }
     archive_session "session/archive" (self, input: SessionId) -> bool {
-        let active = self.client.archive_session(&input.session_id)?;
-        self.session_changed();
-        Ok(active)
+        self.change_session(|client| client.archive_session(&input.session_id))
     }
     restore_session "session/restore" (self, input: SessionId) -> () {
         self.client.restore_session(&input.session_id)?;
@@ -220,9 +419,7 @@ methods! {
         Ok(())
     }
     delete_session "session/delete" (self, input: SessionId) -> bool {
-        let active = self.client.delete_session(&input.session_id)?;
-        self.session_changed();
-        Ok(active)
+        self.change_session(|client| client.delete_session(&input.session_id))
     }
     delete_archived_session "session/deleteArchived" (self, input: SessionId) -> () {
         self.client.delete_archived_session(&input.session_id)?;
@@ -250,10 +447,7 @@ methods! {
             .collect())
     }
     rewind "session/rewind" (self, input: Rewind) -> Rewound {
-        let result = self
-            .client
-            .rewind(&input.checkpoint_id, input.mode.into())?;
-        self.session_changed();
+        let result = self.change_session(|client| client.rewind(&input.checkpoint_id, input.mode.into()))?;
         Ok(Rewound {
             prefill: result.prefill,
             notice: result.notice,
@@ -297,14 +491,48 @@ methods! {
             .collect())
     }
     save_provider "provider/save" (self, input: SaveProvider) -> String {
-        Ok(self.client.save_provider(ProviderDraft {
+        let id = self.client.save_provider(ProviderDraft {
             id: input.id,
             name: input.name,
             protocol: input.protocol.into(),
             base_url: input.base_url,
             api_key: input.api_key,
             api_key_env: input.api_key_env,
-        })?)
+        })?;
+        self.check_model();
+        Ok(id)
+    }
+    provider_models "provider/models" (self, input: ProviderId) -> Vec<ModelDetail> {
+        let id = input.provider_id.trim();
+        if id.is_empty() {
+            return Err(RpcError::invalid_params());
+        }
+        Ok(self.client.provider_models(id).into_iter().map(Into::into).collect())
+    }
+    save_model_detail "model/saveDetail" (self, input: SaveModelDetail) -> bool {
+        let provider_id = input.provider_id.trim();
+        if provider_id.is_empty() || provider_id.contains("::") || input.model_id.trim().is_empty() {
+            return Err(RpcError::invalid_params());
+        }
+        let detail = config::ModelConfig {
+            name: input.name,
+            context_window: input.context_window.as_deref().map(parse_u64).transpose()?,
+            max_output_tokens: input.max_output_tokens.as_deref().map(output_limit).transpose()?,
+            reasoning: input.reasoning,
+            reasoning_efforts: input.reasoning_efforts.map(|v| v.into_iter().map(Into::into).collect()),
+            input_modalities: input.input_modalities.map(|v| v.into_iter().map(Into::into).collect()),
+            cost: input.cost.map(TryInto::try_into).transpose()?,
+        };
+        let active = self.client.save_model_detail(
+            provider_id, input.original_model_id.as_deref(), &input.model_id, detail,
+        ).map_err(|error| RpcError::model_operation("Saving model", &error))?;
+        if active {
+            self.publish_model(selected(&self.client));
+            self.check_btw();
+        } else {
+            self.check_model();
+        }
+        Ok(active)
     }
     list_subagents "subagent/list" (self, _input: Empty) -> Vec<Agent> {
         Ok(agents(&self.client))
@@ -332,5 +560,32 @@ methods! {
                 enabled: s.enabled,
             })
             .collect())
+    }
+    apply_skills "skill/apply" (self, input: ApplySkills) -> () {
+        let mut available: HashMap<_, _> = self.client.list_skills().into_iter()
+            .map(|entry| (entry.name.clone(), entry)).collect();
+        let mut updates = Vec::with_capacity(input.entries.len());
+        for toggle in input.entries {
+            let mut entry = available.remove(&toggle.name).ok_or_else(|| {
+                RpcError::new(ErrorCode::InvalidParams, "Unknown or duplicate skill name")
+            })?;
+            entry.enabled = toggle.enabled;
+            updates.push(entry);
+        }
+        self.client.apply_skills(&updates);
+        Ok(())
+    }
+    @background
+    sync_provider "provider/sync" (client, input: ProviderId) -> usize {
+        let id = input.provider_id.trim();
+        if id.is_empty() {
+            return Err(RpcError::invalid_params());
+        }
+        client.sync_provider(id).await
+            .map_err(|error| RpcError::model_operation("Provider sync", &error))
+    }
+    refresh_catalog "model/refreshCatalog" (client, _input: Empty) -> usize {
+        client.refresh_catalog().await
+            .map_err(|error| RpcError::model_operation("Catalog refresh", &error))
     }
 }

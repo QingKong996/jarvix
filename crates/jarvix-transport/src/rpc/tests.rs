@@ -2,6 +2,205 @@ use super::*;
 use proptest::prelude::*;
 use std::io::BufReader;
 
+#[tokio::test]
+async fn background_panic_is_scoped_to_its_request_and_releases_the_refresh_slot() {
+    let mut pending = PendingJobs::default();
+    let method = "model/refreshCatalog";
+    assert!(
+        pending
+            .start(method, Some(&json!("first")), async {
+                panic!("private panic details")
+            })
+            .is_ok()
+    );
+    let frame = pending.next_response().await.unwrap();
+    assert_eq!(
+        frame,
+        json!({
+            "jsonrpc":"2.0", "id":"first",
+            "error":{"code":-32603,"message":"Internal error"}
+        })
+    );
+    assert!(
+        pending
+            .start(method, Some(&json!(null)), async { Ok(json!(2)) })
+            .is_ok()
+    );
+    assert_eq!(
+        pending.next_response().await,
+        Some(json!({"jsonrpc":"2.0","id":null,"result":2}))
+    );
+    assert!(pending.requests.is_empty());
+}
+
+#[tokio::test]
+async fn aborted_notification_releases_its_slot_without_a_response() {
+    let mut pending = PendingJobs::default();
+    assert!(
+        pending
+            .start("provider/sync", None, std::future::pending())
+            .is_ok()
+    );
+    pending.tasks.abort_all();
+    assert!(pending.next_response().await.is_none());
+    assert!(pending.requests.is_empty());
+}
+
+#[test]
+fn model_limits_and_costs_must_be_representable() {
+    assert_eq!(
+        methods::output_limit("4294967295").ok(),
+        Some(u64::from(u32::MAX))
+    );
+    assert!(matches!(
+        methods::output_limit("4294967296"),
+        Err(RpcError { code: -32602, .. })
+    ));
+    for value in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN, -0.01] {
+        let cost = types::ModelCost {
+            input: Some(1.0),
+            output: None,
+            cache_read: Some(value),
+        };
+        assert!(matches!(
+            crate::config::ModelCost::try_from(cost),
+            Err(RpcError { code: -32602, .. })
+        ));
+    }
+    let model = types::ModelDetail::from(crate::models::ModelChoice {
+        provider_id: "mock".into(),
+        provider_name: "Mock".into(),
+        model_id: "test".into(),
+        display_name: "Test".into(),
+        spec: "mock::test".into(),
+        context_window: None,
+        max_output_tokens: None,
+        reasoning: false,
+        reasoning_efforts: vec![],
+        input_modalities: vec![],
+        cost: Some(crate::config::ModelCost {
+            input: Some(f64::NAN),
+            output: Some(1.5),
+            cache_read: Some(f64::INFINITY),
+        }),
+    });
+    let cost = model.cost.unwrap();
+    assert!(cost.input.is_none());
+    assert!(cost.cache_read.is_none());
+    assert_eq!(cost.output, Some(1.5));
+}
+
+#[test]
+fn side_turn_ids_are_canonical_decimal_strings() {
+    let ids = json!({"btwId": u64::MAX.to_string(), "turnId":"9007199254740993"});
+    let turn: types::BtwTurn = serde_json::from_value(ids.clone()).unwrap();
+    assert_eq!(methods::parse_u64(&turn.btw_id).ok(), Some(u64::MAX));
+    assert_eq!(
+        methods::parse_u64(&turn.turn_id).ok(),
+        Some(9007199254740993)
+    );
+    assert_eq!(json!(turn), ids);
+    for value in ["", "01", "-1", "+2", "3 ", "4.5", "18446744073709551616"] {
+        assert!(matches!(
+            methods::parse_u64(value),
+            Err(RpcError { code: -32602, .. })
+        ));
+    }
+    for invalid in [
+        json!({"btwId":1, "turnId":"2"}),
+        json!({"btwId":"1", "turnId":2}),
+        json!({"turnId":"2"}),
+        json!({"btwId":"1", "turnId":"2", "extra":true}),
+    ] {
+        assert!(serde_json::from_value::<types::BtwTurn>(invalid).is_err());
+    }
+}
+
+#[test]
+fn model_and_skill_requests_reject_extra_fields_and_wrong_types() {
+    let model = json!({"providerId":"mock","modelId":"test"});
+    let input: types::SaveModelDetail = serde_json::from_value(model.clone()).unwrap();
+    assert!(input.original_model_id.is_none() && input.cost.is_none());
+    for (field, value) in [
+        ("contextWindow", json!(42)),
+        ("maxOutputTokens", json!(false)),
+        ("reasoningEfforts", json!(["bad"])),
+        ("inputModalities", json!(["bad"])),
+        ("cost", json!({"cache_read":0.4})),
+        ("apiKey", json!("private")),
+    ] {
+        let mut invalid = model.clone();
+        invalid[field] = value;
+        assert!(serde_json::from_value::<types::SaveModelDetail>(invalid).is_err());
+    }
+    assert!(
+        serde_json::from_value::<types::ProviderId>(json!({
+            "providerId":"mock", "apiKey":"private"
+        }))
+        .is_err()
+    );
+    for invalid in [
+        json!({"entries":[{"name":"assist", "enabled":true, "description":"text"}]}),
+        json!({"entries":[{"name":"assist", "enabled":1}]}),
+        json!({"entries":[], "extra":false}),
+    ] {
+        assert!(serde_json::from_value::<types::ApplySkills>(invalid).is_err());
+    }
+}
+
+#[test]
+fn side_events_are_tagged_and_keep_usage_out_of_the_main_stream() {
+    let event = Notice::Btw(types::BtwEvent {
+        btw_id: u64::MAX.to_string(),
+        event: types::TurnPayload::Usage(types::Usage {
+            turn_id: "1".into(),
+            input_tokens: "9007199254740993".into(),
+            output_tokens: "10".into(),
+            total_tokens: "9007199254741003".into(),
+            cached_tokens: None,
+        }),
+    });
+    let frame = event.frame(3);
+    assert_eq!(
+        frame,
+        json!({
+            "jsonrpc":"2.0", "method":"btw/turn",
+            "params":{"seq":"3", "data":{
+                "btwId":"18446744073709551615",
+                "event":{"type":"usage", "turnId":"1", "inputTokens":"9007199254740993",
+                    "outputTokens":"10", "totalTokens":"9007199254741003", "cachedTokens":null}
+            }}
+        })
+    );
+}
+
+#[test]
+fn side_snapshot_exposes_the_selected_model_and_visible_history() {
+    let snapshot = types::BtwSnapshot::from(crate::BtwSnapshot {
+        id: u64::MAX,
+        model: "mock::test".into(),
+        model_label: "Test".into(),
+        options: crate::ModelOptions {
+            reasoning_effort: Some(crate::ReasoningEffort::High),
+            supports_images: true,
+            ..Default::default()
+        },
+        messages: vec![crate::Message::User(crate::UserMessage::text(
+            "side question",
+        ))],
+        active_turn: None,
+    });
+    assert_eq!(
+        json!(snapshot),
+        json!({
+            "btwId":"18446744073709551615",
+            "model":{"spec":"mock::test","label":"Test","effort":"high","supportsImages":true},
+            "history":[{"role":"user","content":[{"type":"text","text":"side question"}]}],
+            "activeTurnId":null
+        })
+    );
+}
+
 #[test]
 fn fork_params_are_optional_nullable_and_strict() {
     for params in [json!({}), json!({"messageIndex": null})] {
