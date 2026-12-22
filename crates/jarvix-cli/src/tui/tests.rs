@@ -1,14 +1,13 @@
 mod archive;
 mod collapse;
 mod fixtures;
+mod fork;
 mod history;
 mod images;
 mod markdown;
 mod models;
 mod retry;
 mod sessions;
-
-use std::time::Duration;
 
 use jarvix_core::{
     CompactionConfig, CompactionKind, CompactionOutcome, Core, ModelAdapter, ModelRequest,
@@ -25,6 +24,7 @@ use ratatui::{
     widgets::ScrollDirection,
 };
 use serde_json::json;
+use std::time::Duration;
 use termina::event::{KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseEventKind};
 
 use super::{

@@ -137,6 +137,7 @@ pub enum SessionStoreError {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionSummary {
+    pub parent_session_id: Option<String>,
     pub id: String,
     pub created_at: String,
     pub updated_at: DateTime<Utc>,
@@ -145,6 +146,7 @@ pub struct SessionSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchivedSessionSummary {
+    pub parent_session_id: Option<String>,
     pub id: String,
     pub archived_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -374,18 +376,50 @@ impl SessionStore {
         self.dir.with_file_name("btw")
     }
 
-    pub fn create(&self, cwd: &Path, model: impl Into<String>) -> Session {
-        let id = Uuid::new_v4().to_string();
-        let meta = SessionMeta {
+    fn new_meta(
+        cwd: &Path,
+        model: impl Into<String>,
+        parent_session_id: Option<String>,
+    ) -> SessionMeta {
+        SessionMeta {
             version: SESSION_VERSION,
-            id: id.clone(),
+            id: Uuid::new_v4().to_string(),
             cwd: display_path(cwd),
             model: model.into(),
-            subagent: None,
             created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
-        };
-        let path = self.dir.join(format!("{id}.jsonl"));
+            parent_session_id,
+            subagent: None,
+        }
+    }
+
+    pub fn create(&self, cwd: &Path, model: impl Into<String>) -> Session {
+        let meta = Self::new_meta(cwd, model, None);
+        let path = self.dir.join(format!("{}.jsonl", meta.id));
         Session::new(meta, Some(Arc::new(JsonlPersistence::fresh(path))))
+    }
+
+    pub fn create_fork(
+        &self,
+        cwd: &Path,
+        model: impl Into<String>,
+        messages: Vec<Message>,
+        parent_session_id: String,
+    ) -> Result<Session, SessionStoreError> {
+        let meta = Self::new_meta(cwd, model, Some(parent_session_id));
+        let path = self.dir.join(format!("{}.jsonl", meta.id));
+        let mut buffer = serde_json::to_string(&meta)?;
+        buffer.push('\n');
+        for message in &messages {
+            buffer.push_str(&serde_json::to_string(message)?);
+            buffer.push('\n');
+        }
+        create_session_file(&path, &buffer)?;
+        Ok(Session::restore(
+            meta,
+            messages,
+            Vec::new(),
+            Some(Arc::new(JsonlPersistence::opened(path))),
+        ))
     }
 
     pub fn create_subagent(
@@ -404,6 +438,7 @@ impl SessionStore {
             cwd: display_path(cwd),
             model: model.to_owned(),
             created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+            parent_session_id: None,
             subagent: Some(SubagentSessionMeta {
                 parent_session_id: parent_id.to_owned(),
                 agent_id: agent_id.to_owned(),
@@ -534,6 +569,7 @@ impl SessionStore {
                     let summary = listing.summary;
                     summaries.push(ArchivedSessionSummary {
                         id: summary.id,
+                        parent_session_id: summary.parent_session_id,
                         archived_at: listing.archived_at.unwrap_or(summary.updated_at),
                         updated_at: summary.updated_at,
                         preview: summary.preview,

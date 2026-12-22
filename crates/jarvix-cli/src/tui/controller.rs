@@ -107,6 +107,19 @@ impl Controller {
             }
         }
     }
+    pub(crate) fn open_fork(&self, chat: &mut Chat) {
+        chat.open_fork(self.client.list_fork_points());
+    }
+
+    pub(crate) fn apply_fork(&self, chat: &mut Chat, message_index: Option<usize>) {
+        match self.client.fork_session(message_index) {
+            Ok(result) => {
+                self.load_session(chat, &result.history);
+                chat.apply_fork_view(result.notice);
+            }
+            Err(error) => chat.show_error(error),
+        }
+    }
     pub(crate) fn open_rewind(&self, chat: &mut Chat) {
         chat.open_rewind(self.client.list_checkpoints())
     }
@@ -248,11 +261,16 @@ impl Controller {
             chat.show_error(error);
             return;
         }
-        chat.load_session(self.client.model().spec, &self.client.history());
+        self.load_session(chat, &self.client.history());
+        self.restore_children(chat);
+    }
+
+    fn load_session(&self, chat: &mut Chat, history: &[jarvix_transport::Message]) {
+        chat.load_session(self.client.model().spec, history);
         self.refresh_model(chat);
         chat.set_context_tokens(self.client.context_tokens());
         chat.reset_subagents();
-        self.restore_children(chat);
+        self.sync_subagents(chat);
         self.restore_btw(chat);
         self.sync_chat_skills(chat);
     }

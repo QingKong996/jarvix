@@ -71,7 +71,7 @@ impl Chat {
     }
 }
 
-fn test_client(
+pub(super) fn test_client(
     path: &std::path::Path,
     adapter: impl jarvix_core::ModelAdapter + 'static,
 ) -> (Client, Arc<jarvix_runtime::Session>) {

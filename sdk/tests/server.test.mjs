@@ -326,6 +326,40 @@ test('archiving the active session rotates it and restoring preserves the transc
     await client.shutdown();
 });
 
+test('session forks preserve lineage and slice inclusively through an agent reply', { timeout: 20000 }, async t => {
+    let replies = 0;
+    const options = await fixture(t, (_, send, res) => finishReply(send, res, `answer ${++replies}`));
+    const { client, info } = await startClient({ ...options, model: 'mock::test' });
+    await assert.rejects(client.forkSession({}), e => e.code === ErrorCode.OperationFailed);
+    let idle = nextEvent(client, 'state/idle');
+    await client.sendMessage({ text: 'first', images: [] });
+    assert.equal((await idle).status, 'completed');
+    idle = nextEvent(client, 'state/idle');
+    await client.sendMessage({ text: 'second', images: [] });
+    assert.equal((await idle).status, 'completed');
+    const parent = await client.snapshot();
+    const changed = nextEvent(client, 'session/changed');
+    const latest = await client.forkSession({});
+    assert.equal((await changed).sessionId, latest.sessionId);
+    assert.equal(latest.notice, '· Forked from ' + info.sessionId.slice(0, 8));
+    assert.deepEqual((await client.snapshot()).history, parent.history);
+    assert.deepEqual(await client.listCheckpoints(), []);
+    const messageIndex = parent.history.findIndex(message => message.role === 'assistant');
+    const switched = nextEvent(client, 'session/changed');
+    const earlier = await client.forkSession({ messageIndex });
+    assert.equal((await switched).sessionId, earlier.sessionId);
+    const earlierHistory = (await client.snapshot()).history;
+    assert.deepEqual(earlierHistory.slice(0, messageIndex + 1), parent.history.slice(0, messageIndex + 1));
+    assert.equal(earlierHistory.length, messageIndex + 2);
+    assert.equal(earlierHistory.at(-1).role, 'system');
+    const sessions = await client.listSessions();
+    const lineage = new Map(sessions.map(s => [s.sessionId, s.parentSessionId]));
+    assert.equal(lineage.get(info.sessionId), null);
+    assert.equal(lineage.get(latest.sessionId), info.sessionId);
+    assert.equal(lineage.get(earlier.sessionId), latest.sessionId);
+    await client.shutdown();
+});
+
 test('chat-only rewind restores the prompt and preserves later file edits', { timeout: 20000 }, async t => {
     const options = await fixture(t, (_, send, res) => finishReply(send, res, 'answer'));
     const file = join(options.cwd, 'example.txt');

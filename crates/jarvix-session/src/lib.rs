@@ -74,6 +74,8 @@ pub struct SessionMeta {
     pub model: String,
     pub created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent: Option<SubagentSessionMeta>,
 }
 
@@ -144,6 +146,7 @@ impl Session {
             id: Uuid::new_v4().to_string(),
             cwd: String::new(),
             model: String::new(),
+            parent_session_id: None,
             subagent: None,
             created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
         };

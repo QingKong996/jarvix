@@ -53,6 +53,10 @@ pub(crate) enum KeyAction {
     RestoreSession(String),
     RestoreAndOpenSession(String),
     DeleteArchivedSession(String),
+    OpenFork,
+    ApplyFork {
+        message_index: Option<usize>,
+    },
     OpenRewind,
     ApplyRewind {
         checkpoint_id: String,

@@ -1,6 +1,7 @@
 mod actions;
 pub(super) mod attachments;
 mod btw;
+mod fork;
 pub(super) mod history;
 mod items;
 pub(super) mod model_form;
@@ -38,6 +39,7 @@ use self::{
 };
 pub(super) use self::{
     btw::{BtwCloseConfirm, BtwPanel},
+    fork::ForkPicker,
     items::{Exchange, ExchangeItem, ExchangeSection, ToolCard, ToolCardKind, ToolCardStatus},
     model_form::ModelFormState,
     model_popup::{ModelPopup, ModelPopupStep},
@@ -77,6 +79,7 @@ pub(crate) struct ViewState {
     pub(super) exchanges: Vec<Exchange>,
     pub(super) sessions: Option<SessionPicker>,
     pub(super) archive: Option<ArchivePicker>,
+    pub(super) fork: Option<ForkPicker>,
     pub(super) rewind: Option<RewindPicker>,
     pub(super) skills: Option<SkillsPicker>,
     pub(super) model_popup: Option<ModelPopup>,
@@ -118,6 +121,7 @@ impl Chat {
                 exchanges: Vec::new(),
                 sessions: None,
                 archive: None,
+                fork: None,
                 rewind: None,
                 skills: None,
                 model_popup: None,
@@ -209,18 +213,10 @@ impl Chat {
 
     pub(crate) fn finish_compaction(&mut self, outcome: CompactionOutcome) {
         self.compacting = false;
+        self.view.fork = None;
         self.view.motion.stop_activity();
         self.view.context_tokens = outcome.after_tokens;
-        let notice = ExchangeItem::Notice(format_compaction_notice(&outcome));
-        if let Some(exchange) = self.view.exchanges.last_mut() {
-            exchange.items.push(notice);
-        } else {
-            self.view.exchanges.push(Exchange {
-                items: vec![notice],
-                ..Exchange::default()
-            });
-        }
-        self.view.transcript.follow_latest();
+        self.append_notice(format_compaction_notice(&outcome));
     }
 
     pub(crate) fn fail_compaction(&mut self, error: String) {
@@ -253,6 +249,10 @@ impl Chat {
                 self.view.set_input(prompt);
             }
         }
+        self.append_notice(notice);
+    }
+
+    fn append_notice(&mut self, notice: String) {
         let item = ExchangeItem::Notice(notice);
         if let Some(exchange) = self.view.exchanges.last_mut() {
             exchange.items.push(item);
@@ -486,6 +486,9 @@ impl Chat {
             }
             return action;
         }
+        if view.fork.is_some() {
+            return view.handle_fork_key(shortcut);
+        }
         if let Some(picker) = view.rewind.as_mut() {
             let (close, action) = picker.handle_key(shortcut);
             if close {
@@ -639,6 +642,7 @@ impl ViewState {
     pub(super) fn has_overlay(&self) -> bool {
         self.sessions.is_some()
             || self.archive.is_some()
+            || self.fork.is_some()
             || self.rewind.is_some()
             || self.skills.is_some()
             || self.model_popup.is_some()
@@ -650,6 +654,7 @@ impl ViewState {
         self.submit_error = None;
         self.sessions = None;
         self.archive = None;
+        self.fork = None;
         self.rewind = None;
         self.skills = None;
         self.model_popup = None;
@@ -700,7 +705,7 @@ impl ViewState {
         }
     }
 
-    fn clear_input(&mut self) {
+    pub(super) fn clear_input(&mut self) {
         self.input = composer::new_editor();
         self.clear_attachments();
         self.reset_composer_state();

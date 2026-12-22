@@ -98,6 +98,7 @@ wire_types! {
     }
     #[serde(rename_all = "camelCase")]
     struct SessionInfo {
+        pub parent_session_id: Option<String>,
         pub session_id: String,
         pub preview: String,
         pub updated_at: String,
@@ -109,6 +110,17 @@ wire_types! {
         ChatAndCode,
         ChatOnly,
         CodeOnly,
+    }
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Fork {
+        #[serde(default)]
+        #[cfg_attr(feature="codegen",ts(optional=nullable))]
+        pub message_index: Option<usize>,
+    }
+    #[serde(rename_all = "camelCase")]
+    struct Forked {
+        pub session_id: String,
+        pub notice: String,
     }
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Rewind {

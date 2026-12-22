@@ -27,7 +27,7 @@ use jarvix_runtime::{
     skills::{SkillEntry, SkillInvocation, SkillsDirs, SkillsTracker},
 };
 
-fn render_text(chat: &mut Chat, width: u16, height: u16) -> String {
+pub(super) fn render_text(chat: &mut Chat, width: u16, height: u16) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal
         .draw(|frame| view::render(frame, chat, Duration::ZERO))
@@ -129,12 +129,14 @@ fn session_picker_navigates_both_directions_and_handles_empty_and_escape() {
     chat.open_sessions(
         vec![
             SessionSummary {
+                parent_session_id: None,
                 id: "11112222-aaaa-4bbb-8ccc-000000000001".into(),
                 created_at: now.to_rfc3339(),
                 updated_at: now,
                 preview: "refactor transcript".into(),
             },
             SessionSummary {
+                parent_session_id: None,
                 id: "33334444-aaaa-4bbb-8ccc-000000000002".into(),
                 created_at: now.to_rfc3339(),
                 updated_at: now,
@@ -212,8 +214,9 @@ async fn slash_completion_aligns_filters_accepts_and_ignores_non_commands() {
 
     for (cmd, desc) in [
         ("/btw", "Open a side chat without tools"),
-        ("/clear", "Start a new session"),
         ("/compact", "Compact conversation history"),
+        ("/exit", "Exit Jarvix"),
+        ("/fork", "Fork conversation into a new session"),
         ("/models", "Switch model and reasoning effort"),
         ("/new", "Start a new session"),
         ("/provider", "Configure providers and sync models"),
@@ -434,7 +437,9 @@ fn dollar_completion_tags_user_invocable_skills_and_replaces_inline() {
     chat.handle_key(KeyCode::Char('/').into(), &core);
     let slash_screen = render_text(&mut chat, 96, 20);
     assert!(
-        slash_screen.contains("/archive") && slash_screen.contains("/btw"),
+        slash_screen.contains("/archive")
+            && slash_screen.contains("/btw")
+            && slash_screen.contains("/fork"),
         "screen:\n{slash_screen}"
     );
     assert!(!slash_screen.contains("deploy"), "screen:\n{slash_screen}");

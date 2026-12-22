@@ -1,4 +1,5 @@
 mod btw;
+mod fork;
 mod model_form;
 mod model_popup;
 mod provider;
@@ -55,6 +56,11 @@ pub(crate) fn render(frame: &mut Frame, chat: &mut Chat, dt: Duration) {
         clear_conversation_areas(&mut chat.view);
         if let Some(picker) = &chat.view.providers {
             provider::render(frame, inner, picker);
+        }
+    } else if chat.view.fork.is_some() {
+        clear_conversation_areas(&mut chat.view);
+        if let Some(picker) = &chat.view.fork {
+            fork::render(frame, inner, picker);
         }
     } else if chat.view.rewind.is_some() {
         clear_conversation_areas(&mut chat.view);
