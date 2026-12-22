@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     error::Error as _,
     fs,
+    io::{self, Write},
     path::Path,
     time::{Duration, SystemTime},
 };
@@ -9,6 +10,7 @@ use std::{
 use jarvix_adapter::ProviderProtocol;
 use jarvix_core::ReasoningEffort;
 use serde::Deserialize;
+use tempfile::NamedTempFile;
 use tracing::warn;
 
 use crate::config::{Modality, ModelCost};
@@ -186,16 +188,22 @@ pub async fn fetch_and_cache_catalog(
         format!("failed to read models.dev response: {detail}")
     })?;
     let catalog = parse_models_dev_json(&body)?;
-    if let Some(path) = cache_file {
-        if let Some(parent) = path.parent()
-            && let Err(error) = fs::create_dir_all(parent)
-        {
-            warn!("failed to create {}: {error}", parent.display());
-        } else if let Err(error) = fs::write(path, &body) {
-            warn!("failed to cache {}: {error}", path.display());
-        }
+    if let Some(path) = cache_file
+        && let Err(error) = write_cache(path, &body)
+    {
+        warn!("failed to cache {}: {error}", path.display());
     }
     Ok(catalog)
+}
+
+pub(super) fn write_cache(path: &Path, body: &str) -> io::Result<()> {
+    let parent = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut temp = NamedTempFile::new_in(parent)?;
+    temp.write_all(body.as_bytes())?;
+    temp.as_file().sync_all()?;
+    temp.persist(path)?;
+    Ok(())
 }
 
 pub fn parse_models_dev_json(raw: &str) -> Result<ModelsCatalog, String> {

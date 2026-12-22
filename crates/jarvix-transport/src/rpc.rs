@@ -7,23 +7,85 @@ mod types;
 use crate::Client;
 use events::Notice;
 use serde_json::{Value, json};
-use std::io::{self, BufRead, Read};
+use std::{
+    collections::{HashMap, VecDeque},
+    io::{self, BufRead, Read},
+};
 use tokio::{
     io::{AsyncWrite, AsyncWriteExt},
     sync::{broadcast::error::RecvError, mpsc},
+    task::{Id, JoinSet},
 };
-use types::{ErrorCode, Gap, RpcError};
+use types::{ErrorCode, Gap, RpcError, SelectedModel};
 
 const VERSION: u32 = 1;
 const MAX_FRAME: usize = 32 * 1024 * 1024;
+const MAX_BACKGROUND_JOBS: usize = 4;
+
+enum Background {
+    Notice(Notice),
+    CheckModel,
+}
+
+#[derive(Default)]
+struct PendingJobs {
+    tasks: JoinSet<Result<Value, RpcError>>,
+    requests: HashMap<Id, (&'static str, Option<Value>)>,
+}
+
+impl PendingJobs {
+    fn start(
+        &mut self,
+        method: &'static str,
+        id: Option<&Value>,
+        job: impl Future<Output = Result<Value, RpcError>> + Send + 'static,
+    ) -> Result<(), RpcError> {
+        if self.tasks.len() >= MAX_BACKGROUND_JOBS {
+            return Err(RpcError::new(
+                ErrorCode::OperationFailed,
+                "Too many background requests",
+            ));
+        }
+        if method == "model/refreshCatalog"
+            && self.requests.values().any(|(name, _)| *name == method)
+        {
+            return Err(RpcError::new(
+                ErrorCode::OperationFailed,
+                "Catalog refresh already running",
+            ));
+        }
+        let task = self.tasks.spawn(job);
+        self.requests.insert(task.id(), (method, id.cloned()));
+        Ok(())
+    }
+
+    async fn next_response(&mut self) -> Option<Value> {
+        let (task, result) = match self.tasks.join_next_with_id().await? {
+            Ok(result) => result,
+            Err(error) => {
+                let failure = if error.is_cancelled() {
+                    RpcError::new(ErrorCode::OperationFailed, "Server shutting down")
+                } else {
+                    RpcError::new(ErrorCode::InternalError, "Internal error")
+                };
+                (error.id(), Err(failure))
+            }
+        };
+        let (_, id) = self.requests.remove(&task).expect("registered RPC task");
+        response(id, result)
+    }
+}
 
 struct Server {
     client: Client,
     initialized: bool,
     stopping: bool,
     seq: u64,
-    notice: Option<Notice>,
-    background: mpsc::Sender<Notice>,
+    notices: VecDeque<Notice>,
+    selected_model: SelectedModel,
+    btw_state: Option<(u64, SelectedModel)>,
+    background: mpsc::Sender<Background>,
+    pending: PendingJobs,
 }
 
 #[cfg(feature = "codegen")]
@@ -44,6 +106,14 @@ pub fn protocol() -> Value {
 
 fn failure(id: Value, error: RpcError) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":error})
+}
+
+fn response(id: Option<Value>, result: Result<Value, RpcError>) -> Option<Value> {
+    let id = id?;
+    Some(match result {
+        Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
+        Err(error) => failure(id, error),
+    })
 }
 
 struct Request {
@@ -84,45 +154,74 @@ impl Server {
             Err(error) => return Some(failure(Value::Null, error)),
         };
         let result = if request.params.is_object() {
-            self.dispatch(&request.method, request.params)
+            self.dispatch(&request.method, request.params, request.id.as_ref())
         } else {
             Err(RpcError::new(ErrorCode::InvalidParams, "Invalid params"))
         };
-        let id = request.id?;
-        Some(match result {
-            Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
-            Err(error) => failure(id, error),
-        })
+        response(request.id, result.transpose()?)
+    }
+
+    fn received(&mut self, event: Result<Option<Notice>, RecvError>) {
+        match event {
+            Ok(notice) => self.notices.extend(notice),
+            Err(RecvError::Lagged(missed)) => {
+                self.seq += missed;
+                self.notices.push_back(Notice::Gap(Gap {
+                    missed: missed.to_string(),
+                }));
+            }
+            Err(RecvError::Closed) => self.stopping = true,
+        }
+    }
+
+    fn background_event(&mut self, event: Background) {
+        match event {
+            Background::Notice(notice) => self.notices.push_back(notice),
+            Background::CheckModel => self.check_model(),
+        }
     }
 
     async fn run(
         &mut self,
         mut input: mpsc::Receiver<io::Result<Vec<u8>>>,
-        mut background: mpsc::Receiver<Notice>,
+        mut background: mpsc::Receiver<Background>,
         mut output: impl AsyncWrite + Unpin,
     ) -> io::Result<()> {
         let mut events = self.client.subscribe();
-        while !self.stopping {
+        let mut btw_events = self.client.subscribe_btw();
+        let mut eof = false;
+        while !eof || !self.pending.tasks.is_empty() {
             tokio::select! {
-                line = input.recv() => {
-                    let Some(line) = line else { break };
+                line = input.recv(), if !eof => {
+                    let Some(line) = line else {
+                        eof = true;
+                        continue;
+                    };
                     if let Some(response) = self.request(&line?) {
                         write_frame(&mut output, response).await?;
                     }
                 }
-                Some(notice) = background.recv() => self.notice = Some(notice),
-                event = events.recv(), if self.initialized => {
-                    self.notice = match event {
-                        Ok(event) => Notice::from_event(event),
-                        Err(RecvError::Lagged(missed)) => {
-                            self.seq += missed;
-                            Some(Notice::Gap(Gap { missed: missed.to_string() }))
-                        }
-                        Err(RecvError::Closed) => break,
-                    };
+                result = self.pending.next_response(), if !self.pending.tasks.is_empty() => {
+                    if let Some(response) = result {
+                        write_frame(&mut output, response).await?;
+                    }
+                    while let Ok(event) = background.try_recv() {
+                        self.background_event(event);
+                    }
+                }
+                Some(event) = background.recv() => self.background_event(event),
+                event = events.recv(), if self.initialized && !self.stopping => {
+                    self.received(event.map(Notice::from_event));
+                }
+                event = btw_events.recv(), if self.initialized && !self.stopping => {
+                    self.received(event.map(|event| Some(Notice::from_btw(event))));
                 }
             }
-            if let Some(notice) = self.notice.take() {
+            if self.stopping && !eof {
+                eof = true;
+                self.pending.tasks.abort_all();
+            }
+            while let Some(notice) = self.notices.pop_front() {
                 self.seq += 1;
                 write_frame(&mut output, notice.frame(self.seq)).await?;
             }
@@ -172,12 +271,15 @@ pub async fn serve_stdio(client: Client) -> io::Result<()> {
         })?;
     let (background, results) = mpsc::channel(4);
     let mut server = Server {
+        selected_model: methods::selected(&client),
+        btw_state: methods::btw_state(&client),
         client,
         background,
+        pending: PendingJobs::default(),
         initialized: false,
         stopping: false,
         seq: 0,
-        notice: None,
+        notices: VecDeque::new(),
     };
     let result = server.run(input, results, tokio::io::stdout()).await;
     server.client.interrupt_all();

@@ -75,6 +75,16 @@
           "items": {
             "$ref": "#/$defs/Agent"
           }
+        },
+        "btw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BtwSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -333,6 +343,34 @@
         "history"
       ]
     },
+    "BtwSnapshot": {
+      "type": "object",
+      "properties": {
+        "btwId": {
+          "type": "string"
+        },
+        "model": {
+          "$ref": "#/$defs/SelectedModel"
+        },
+        "activeTurnId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "history": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChatMessage"
+          }
+        }
+      },
+      "required": [
+        "btwId",
+        "model",
+        "history"
+      ]
+    },
     "Prompt": {
       "type": "object",
       "additionalProperties": false,
@@ -377,6 +415,22 @@
         }
       },
       "required": [
+        "turnId"
+      ]
+    },
+    "BtwTurn": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "btwId": {
+          "type": "string"
+        },
+        "turnId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "btwId",
         "turnId"
       ]
     },
@@ -462,6 +516,37 @@
         "sessionId",
         "preview",
         "updatedAt"
+      ]
+    },
+    "ForkPoint": {
+      "type": "object",
+      "properties": {
+        "messageIndex": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
+        "turnNumber": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
+        "preview": {
+          "type": "string"
+        },
+        "isLatest": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "preview",
+        "isLatest"
       ]
     },
     "Fork": {
@@ -702,6 +787,188 @@
         "apiKeyEnv"
       ]
     },
+    "ProviderId": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "providerId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "providerId"
+      ]
+    },
+    "ModelDetail": {
+      "type": "object",
+      "properties": {
+        "modelId": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "spec": {
+          "type": "string"
+        },
+        "contextWindow": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "maxOutputTokens": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reasoning": {
+          "type": "boolean"
+        },
+        "reasoningEfforts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Effort"
+          }
+        },
+        "inputModalities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Modality"
+          }
+        },
+        "cost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelCost"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "modelId",
+        "displayName",
+        "spec",
+        "reasoning",
+        "reasoningEfforts",
+        "inputModalities"
+      ]
+    },
+    "Modality": {
+      "type": "string",
+      "enum": [
+        "text",
+        "image",
+        "pdf",
+        "audio",
+        "video"
+      ]
+    },
+    "ModelCost": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "output": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "cacheRead": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      }
+    },
+    "SaveModelDetail": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "providerId": {
+          "type": "string"
+        },
+        "originalModelId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modelId": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "contextWindow": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "maxOutputTokens": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reasoning": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "reasoningEfforts": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/Effort"
+          }
+        },
+        "inputModalities": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/Modality"
+          }
+        },
+        "cost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelCost"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "providerId",
+        "modelId"
+      ]
+    },
     "AgentMessage": {
       "type": "object",
       "additionalProperties": false,
@@ -747,6 +1014,37 @@
       "required": [
         "name",
         "description",
+        "enabled"
+      ]
+    },
+    "ApplySkills": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SkillToggle"
+          }
+        }
+      },
+      "required": [
+        "entries"
+      ]
+    },
+    "SkillToggle": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
         "enabled"
       ]
     },
@@ -1007,6 +1305,215 @@
         "totalTokens"
       ]
     },
+    "BtwEvent": {
+      "type": "object",
+      "properties": {
+        "btwId": {
+          "type": "string"
+        },
+        "event": {
+          "$ref": "#/$defs/TurnPayload"
+        }
+      },
+      "required": [
+        "btwId",
+        "event"
+      ]
+    },
+    "TurnPayload": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "started"
+            },
+            "turnId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "turnId"
+          ]
+        },
+        {
+          "$ref": "#/$defs/Delta",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "textDelta"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/Delta",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "thinkingDelta"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/Delivered",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "steered"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/Delivered",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "wakeupDelivered"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/Retry",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "retrying"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/Step",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "stepCompleted"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "stepRolledBack"
+            },
+            "turnId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "turnId"
+          ]
+        },
+        {
+          "$ref": "#/$defs/Completion",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "completed"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/ToolStart",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "toolStarted"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/ToolOutput",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "toolOutput"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/ToolEnd",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "toolCompleted"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/Usage",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "usage"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/Compacted",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "compacted"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        }
+      ]
+    },
     "Compacted": {
       "type": "object",
       "properties": {
@@ -1131,6 +1638,158 @@
         },
         "method": {
           "const": "state/snapshot"
+        },
+        "params": {
+          "$ref": "#/$defs/Empty"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "state/interruptAll"
+        },
+        "params": {
+          "$ref": "#/$defs/Empty"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "btw/snapshot"
+        },
+        "params": {
+          "$ref": "#/$defs/Empty"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "btw/open"
+        },
+        "params": {
+          "$ref": "#/$defs/Empty"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "btw/sendMessage"
+        },
+        "params": {
+          "$ref": "#/$defs/Prompt"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "btw/interrupt"
+        },
+        "params": {
+          "$ref": "#/$defs/BtwTurn"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "btw/close"
         },
         "params": {
           "$ref": "#/$defs/Empty"
@@ -1310,6 +1969,31 @@
         },
         "method": {
           "const": "session/listArchived"
+        },
+        "params": {
+          "$ref": "#/$defs/Empty"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "session/forkPoints"
         },
         "params": {
           "$ref": "#/$defs/Empty"
@@ -1655,6 +2339,58 @@
       "type": "object",
       "required": [
         "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "provider/models"
+        },
+        "params": {
+          "$ref": "#/$defs/ProviderId"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "model/saveDetail"
+        },
+        "params": {
+          "$ref": "#/$defs/SaveModelDetail"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
         "method"
       ],
       "properties": {
@@ -1746,6 +2482,83 @@
         },
         "method": {
           "const": "skill/list"
+        },
+        "params": {
+          "$ref": "#/$defs/Empty"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "skill/apply"
+        },
+        "params": {
+          "$ref": "#/$defs/ApplySkills"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "provider/sync"
+        },
+        "params": {
+          "$ref": "#/$defs/ProviderId"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "model/refreshCatalog"
         },
         "params": {
           "$ref": "#/$defs/Empty"
@@ -2198,6 +3011,68 @@
           "const": "2.0"
         },
         "method": {
+          "const": "btw/changed"
+        },
+        "params": {
+          "type": "object",
+          "required": [
+            "seq",
+            "data"
+          ],
+          "properties": {
+            "seq": {
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/Empty"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "method": {
+          "const": "btw/turn"
+        },
+        "params": {
+          "type": "object",
+          "required": [
+            "seq",
+            "data"
+          ],
+          "properties": {
+            "seq": {
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/BtwEvent"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "method": {
           "const": "model/changed"
         },
         "params": {
@@ -2402,6 +3277,31 @@
               "$ref": "#/$defs/Snapshot"
             },
             {
+              "type": "boolean"
+            },
+            {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BtwSnapshot"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            {
+              "$ref": "#/$defs/BtwSnapshot"
+            },
+            {
+              "$ref": "#/$defs/Turn"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            },
+            {
               "$ref": "#/$defs/Turn"
             },
             {
@@ -2426,6 +3326,12 @@
               "type": "array",
               "items": {
                 "$ref": "#/$defs/SessionInfo"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ForkPoint"
               }
             },
             {
@@ -2479,6 +3385,15 @@
             {
               "type": "array",
               "items": {
+                "$ref": "#/$defs/ModelDetail"
+              }
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "array",
+              "items": {
                 "$ref": "#/$defs/Agent"
               }
             },
@@ -2493,6 +3408,19 @@
               "items": {
                 "$ref": "#/$defs/Skill"
               }
+            },
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            },
+            {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
             }
           ]
         }

@@ -229,11 +229,9 @@ impl Runtime {
 
     pub async fn sync_provider(&self, id: &str) -> Result<usize, String> {
         let job = self.state().models.prepare_provider_sync(id)?;
-        let (provider, models) = job.run().await?;
+        let fetched = job.run().await?;
         let mut state = self.state();
-        let count = state
-            .models
-            .apply_fetched_provider_models(&provider, models)?;
+        let count = state.models.apply_fetched_provider_models(fetched)?;
         state.sync_subagent_model();
         Ok(count)
     }

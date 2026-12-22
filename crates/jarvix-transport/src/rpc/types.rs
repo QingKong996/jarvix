@@ -70,6 +70,11 @@ wire_types! {
         pub turn_id: String,
     }
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct BtwTurn {
+        pub btw_id: String,
+        pub turn_id: String,
+    }
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Image {
         pub media_type: String,
         pub data: String,
@@ -122,6 +127,13 @@ wire_types! {
         pub session_id: String,
         pub notice: String,
     }
+    #[serde(rename_all = "camelCase")]
+    struct ForkPoint {
+        pub message_index: Option<usize>,
+        pub turn_number: Option<usize>,
+        pub preview: String,
+        pub is_latest: bool,
+    }
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Rewind {
         pub checkpoint_id: String,
@@ -138,6 +150,7 @@ wire_types! {
         pub prefill: Option<String>,
         pub notice: String,
     }
+    #[derive(Clone, PartialEq)]
     #[serde(rename_all = "lowercase")]
     enum Effort {
         Off,
@@ -157,6 +170,7 @@ wire_types! {
         #[cfg_attr(feature="codegen",ts(optional=nullable))]
         pub effort: Option<Effort>,
     }
+    #[derive(Clone, PartialEq)]
     #[serde(rename_all = "camelCase")]
     struct SelectedModel {
         pub spec: String,
@@ -172,6 +186,60 @@ wire_types! {
         pub context_window: Option<String>,
         pub max_output_tokens: Option<String>,
         pub reasoning_efforts: Vec<Effort>,
+    }
+    #[serde(rename_all = "lowercase")]
+    enum Modality {
+        Text,
+        Image,
+        Pdf,
+        Audio,
+        Video,
+    }
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct ModelCost {
+        #[cfg_attr(feature="codegen",ts(optional=nullable))]
+        pub input: Option<f64>,
+        #[cfg_attr(feature="codegen",ts(optional=nullable))]
+        pub output: Option<f64>,
+        #[cfg_attr(feature="codegen",ts(optional=nullable))]
+        pub cache_read: Option<f64>,
+    }
+    #[serde(rename_all = "camelCase")]
+    struct ModelDetail {
+        pub model_id: String,
+        pub display_name: String,
+        pub spec: String,
+        pub context_window: Option<String>,
+        pub max_output_tokens: Option<String>,
+        pub reasoning: bool,
+        pub reasoning_efforts: Vec<Effort>,
+        pub input_modalities: Vec<Modality>,
+        pub cost: Option<ModelCost>,
+    }
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct ProviderId {
+        pub provider_id: String,
+    }
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct SaveModelDetail {
+        pub provider_id: String,
+        #[cfg_attr(feature="codegen",ts(optional=nullable))]
+        pub original_model_id: Option<String>,
+        pub model_id: String,
+        #[cfg_attr(feature="codegen",ts(optional=nullable))]
+        pub name: Option<String>,
+        #[cfg_attr(feature="codegen",ts(optional=nullable))]
+        pub context_window: Option<String>,
+        #[cfg_attr(feature="codegen",ts(optional=nullable))]
+        pub max_output_tokens: Option<String>,
+        #[cfg_attr(feature="codegen",ts(optional=nullable))]
+        pub reasoning: Option<bool>,
+        #[cfg_attr(feature="codegen",ts(optional=nullable))]
+        pub reasoning_efforts: Option<Vec<Effort>>,
+        #[cfg_attr(feature="codegen",ts(optional=nullable))]
+        pub input_modalities: Option<Vec<Modality>>,
+        #[cfg_attr(feature="codegen",ts(optional=nullable))]
+        pub cost: Option<ModelCost>,
     }
     #[serde(rename_all = "snake_case")]
     enum Protocol {
@@ -222,6 +290,15 @@ wire_types! {
         pub description: String,
         pub argument_hint: Option<String>,
         pub enabled: bool,
+    }
+    #[serde(deny_unknown_fields)]
+    struct SkillToggle {
+        pub name: String,
+        pub enabled: bool,
+    }
+    #[serde(deny_unknown_fields)]
+    struct ApplySkills {
+        pub entries: Vec<SkillToggle>,
     }
     #[serde(
         tag = "type",
@@ -274,6 +351,36 @@ wire_types! {
         pub context_tokens: String,
         pub history: Vec<ChatMessage>,
         pub subagents: Vec<Agent>,
+        pub btw: Option<BtwSnapshot>,
+    }
+    #[serde(rename_all = "camelCase")]
+    struct BtwSnapshot {
+        pub btw_id: String,
+        pub model: SelectedModel,
+        pub active_turn_id: Option<String>,
+        pub history: Vec<ChatMessage>,
+    }
+    #[serde(rename_all = "camelCase")]
+    struct BtwEvent {
+        pub btw_id: String,
+        pub event: TurnPayload,
+    }
+    #[serde(tag = "type", rename_all = "camelCase")]
+    enum TurnPayload {
+        Started(Turn),
+        TextDelta(Delta),
+        ThinkingDelta(Delta),
+        Steered(Delivered),
+        WakeupDelivered(Delivered),
+        Retrying(Retry),
+        StepCompleted(Step),
+        StepRolledBack(Turn),
+        Completed(Completion),
+        ToolStarted(ToolStart),
+        ToolOutput(ToolOutput),
+        ToolCompleted(ToolEnd),
+        Usage(Usage),
+        Compacted(Compacted),
     }
     #[serde(tag = "status", rename_all = "camelCase")]
     enum Exit {
@@ -383,6 +490,15 @@ mapping!(
 );
 mapping!(Mode, crate::RewindMode, ChatAndCode, ChatOnly, CodeOnly);
 mapping!(
+    Modality,
+    crate::config::Modality,
+    Text,
+    Image,
+    Pdf,
+    Audio,
+    Video
+);
+mapping!(
     Protocol,
     crate::ProviderProtocol,
     Auto,
@@ -391,6 +507,46 @@ mapping!(
     Anthropic,
     Gemini
 );
+
+impl From<crate::BtwSnapshot> for BtwSnapshot {
+    fn from(snapshot: crate::BtwSnapshot) -> Self {
+        Self {
+            btw_id: snapshot.id.to_string(),
+            model: SelectedModel {
+                spec: snapshot.model,
+                label: snapshot.model_label,
+                effort: snapshot.options.reasoning_effort.map(Into::into),
+                supports_images: snapshot.options.supports_images,
+            },
+            active_turn_id: snapshot.active_turn.map(|id| id.to_string()),
+            history: history(snapshot.messages),
+        }
+    }
+}
+
+impl From<crate::models::ModelChoice> for ModelDetail {
+    fn from(model: crate::models::ModelChoice) -> Self {
+        Self {
+            model_id: model.model_id,
+            display_name: model.display_name,
+            spec: model.spec,
+            context_window: model.context_window.map(|n| n.to_string()),
+            max_output_tokens: model.max_output_tokens.map(|n| n.to_string()),
+            reasoning: model.reasoning,
+            reasoning_efforts: model
+                .reasoning_efforts
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+            input_modalities: model.input_modalities.into_iter().map(Into::into).collect(),
+            cost: model.cost.map(|cost| ModelCost {
+                input: cost.input.filter(|n| n.is_finite()),
+                output: cost.output.filter(|n| n.is_finite()),
+                cache_read: cost.cache_read.filter(|n| n.is_finite()),
+            }),
+        }
+    }
+}
 
 impl From<ImageContent> for Image {
     fn from(image: ImageContent) -> Self {
