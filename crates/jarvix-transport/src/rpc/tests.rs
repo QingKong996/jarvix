@@ -3,6 +3,27 @@ use proptest::prelude::*;
 use std::io::BufReader;
 
 #[test]
+fn fork_params_are_optional_nullable_and_strict() {
+    for params in [json!({}), json!({"messageIndex": null})] {
+        assert_eq!(
+            serde_json::from_value::<types::Fork>(params)
+                .unwrap()
+                .message_index,
+            None
+        );
+    }
+    assert_eq!(
+        serde_json::from_value::<types::Fork>(json!({"messageIndex": 0}))
+            .unwrap()
+            .message_index,
+        Some(0)
+    );
+    for invalid in [json!({"messageIndex": -1}), json!({"index": 2})] {
+        assert!(serde_json::from_value::<types::Fork>(invalid).is_err());
+    }
+}
+
+#[test]
 fn invalid_utf8_does_not_consume_the_next_unterminated_frame() {
     let mut reader = &b"\xff\n{\"jsonrpc\":\"2.0\",\"method\":\"session/list\"}"[..];
     let invalid = read_frame(&mut reader, MAX_FRAME).unwrap().unwrap();

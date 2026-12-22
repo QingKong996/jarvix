@@ -2,10 +2,10 @@ mod rpc;
 use jarvix_runtime::Runtime;
 pub use jarvix_runtime::{
     AssistantContent, CompactError, CompactionConfig, CompactionKind, CompactionOutcome,
-    Conversation, Event, ImageContent, Message, ModelOptions, ModelSettings, ProviderProtocol,
-    ReasoningEffort, RewindEntry, RewindMode, RewindResult, SessionStart, SteerError,
-    TURN_CANCELLED_NOTICE, TextContent, TurnEvent, TurnEventKind, TurnExitReason, TurnId,
-    UserContent, UserMessage, is_compaction_summary,
+    Conversation, Event, ForkPoint, ForkResult, ImageContent, Message, ModelOptions, ModelSettings,
+    ProviderProtocol, ReasoningEffort, RewindEntry, RewindMode, RewindResult, SessionStart,
+    SteerError, TURN_CANCELLED_NOTICE, TextContent, TurnEvent, TurnEventKind, TurnExitReason,
+    TurnId, UserContent, UserMessage, is_compaction_summary,
 };
 #[cfg(feature = "codegen")]
 pub use rpc::protocol;
@@ -158,6 +158,12 @@ impl Client {
     }
     pub fn delete_archived_session(&self, id: &str) -> Result<(), String> {
         self.runtime.delete_archived_session(id)
+    }
+    pub fn list_fork_points(&self) -> Vec<ForkPoint> {
+        self.runtime.list_fork_points()
+    }
+    pub fn fork_session(&self, message_index: Option<usize>) -> Result<ForkResult, String> {
+        self.runtime.fork_session(message_index)
     }
     pub fn list_checkpoints(&self) -> Vec<RewindEntry> {
         self.runtime.list_checkpoints()

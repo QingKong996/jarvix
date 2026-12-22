@@ -256,6 +256,7 @@ pub(super) fn read_summary(
 
     let summary = SessionSummary {
         id: meta.id,
+        parent_session_id: meta.parent_session_id,
         created_at: meta.created_at,
         updated_at,
         preview,

@@ -173,6 +173,7 @@ methods! {
             .list_sessions()?
             .into_iter()
             .map(|s| SessionInfo {
+                parent_session_id: s.parent_session_id,
                 session_id: s.id,
                 preview: s.preview,
                 updated_at: s.updated_at.to_rfc3339(),
@@ -187,6 +188,7 @@ methods! {
             .list_archived_sessions()?
             .into_iter()
             .map(|s| SessionInfo {
+                parent_session_id: s.parent_session_id,
                 session_id: s.id,
                 preview: s.preview,
                 updated_at: s.updated_at.to_rfc3339(),
@@ -194,6 +196,14 @@ methods! {
                 archived_at: Some(s.archived_at.to_rfc3339()),
             })
             .collect())
+    }
+    fork_session "session/fork" (self, input: Fork) -> Forked {
+        let result = self.client.fork_session(input.message_index)?;
+        self.session_changed();
+        Ok(Forked {
+            session_id: result.session_id,
+            notice: result.notice,
+        })
     }
     resume_session "session/resume" (self, input: SessionId) -> SessionId {
         self.client.resume_session(&input.session_id)?;

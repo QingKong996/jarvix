@@ -98,12 +98,14 @@ fn sessions_picker_visible_buttons_shortcuts_and_safe_delete_confirmation() {
     chat.open_sessions(
         vec![
             SessionSummary {
+                parent_session_id: None,
                 id: id1.clone(),
                 created_at: now.to_rfc3339(),
                 updated_at: now,
                 preview: "first session".into(),
             },
             SessionSummary {
+                parent_session_id: None,
                 id: id2.clone(),
                 created_at: now.to_rfc3339(),
                 updated_at: now,
@@ -307,12 +309,14 @@ fn archive_picker_slash_completion_visible_buttons_and_delete_confirm() {
     let id_old = "bbbb2222-aaaa-4bbb-8ccc-000000000002".to_owned();
     chat.open_archive(vec![
         ArchivedSessionSummary {
+            parent_session_id: None,
             id: id_new.clone(),
             archived_at: now,
             updated_at: now,
             preview: "newer archive".into(),
         },
         ArchivedSessionSummary {
+            parent_session_id: None,
             id: id_old.clone(),
             archived_at: now - chrono::Duration::minutes(5),
             updated_at: now - chrono::Duration::minutes(5),
@@ -397,6 +401,7 @@ fn archive_picker_slash_completion_visible_buttons_and_delete_confirm() {
     assert_eq!(chat.view.archive.as_ref().unwrap().selected, 1);
     chat.refresh_archive(
         vec![ArchivedSessionSummary {
+            parent_session_id: None,
             id: id_new.clone(),
             archived_at: now,
             updated_at: now,

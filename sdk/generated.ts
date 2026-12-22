@@ -26,8 +26,10 @@ export type Prompt = { text: string, images: Array<Image>, };
 export type Steer = { turnId: string, text: string, images: Array<Image>, };
 export type Compact = { focus?: string | null, };
 export type SessionId = { sessionId: string, };
-export type SessionInfo = { sessionId: string, preview: string, updatedAt: string, createdAt: string | null, archivedAt: string | null, };
+export type SessionInfo = { parentSessionId: string | null, sessionId: string, preview: string, updatedAt: string, createdAt: string | null, archivedAt: string | null, };
 export type Mode = "chatAndCode" | "chatOnly" | "codeOnly";
+export type Fork = { messageIndex?: number | null, };
+export type Forked = { sessionId: string, notice: string, };
 export type Rewind = { checkpointId: string, mode: Mode, };
 export type Checkpoint = { checkpointId: string, label: string, createdAt: string, modes: Array<Mode>, };
 export type Rewound = { prefill: string | null, notice: string, };
@@ -112,6 +114,9 @@ export class Client extends Connection<Events> {
     }
     listArchivedSessions(): Promise<Array<SessionInfo>> {
         return this.request("session/listArchived", {});
+    }
+    forkSession(params: Fork): Promise<Forked> {
+        return this.request("session/fork", params);
     }
     resumeSession(params: SessionId): Promise<SessionId> {
         return this.request("session/resume", params);

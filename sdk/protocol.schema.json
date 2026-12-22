@@ -430,6 +430,12 @@
     "SessionInfo": {
       "type": "object",
       "properties": {
+        "parentSessionId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "sessionId": {
           "type": "string"
         },
@@ -456,6 +462,36 @@
         "sessionId",
         "preview",
         "updatedAt"
+      ]
+    },
+    "Fork": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "messageIndex": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0,
+          "default": null
+        }
+      }
+    },
+    "Forked": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "notice": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "notice"
       ]
     },
     "Checkpoint": {
@@ -1277,6 +1313,32 @@
         },
         "params": {
           "$ref": "#/$defs/Empty"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "session/fork"
+        },
+        "params": {
+          "$ref": "#/$defs/Fork"
         }
       }
     },
@@ -2365,6 +2427,9 @@
               "items": {
                 "$ref": "#/$defs/SessionInfo"
               }
+            },
+            {
+              "$ref": "#/$defs/Forked"
             },
             {
               "$ref": "#/$defs/SessionId"

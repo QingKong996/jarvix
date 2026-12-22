@@ -79,7 +79,7 @@ fn draw_screen(terminal: &mut Terminal<TestBackend>, chat: &mut Chat) -> (Buffer
     (buf, text)
 }
 
-fn sample_image(tag: &str, w: u32, h: u32) -> ImageContent {
+pub(super) fn sample_image(tag: &str, w: u32, h: u32) -> ImageContent {
     ImageContent {
         media_type: "image/png".into(),
         data: tag.into(),

@@ -503,6 +503,9 @@ impl Chat {
     }
 
     pub(super) fn dispatch_slash_action(&mut self, label: String, action: KeyAction) -> KeyAction {
+        if matches!(action, KeyAction::Quit) {
+            return action;
+        }
         if matches!(action, KeyAction::ToggleSubagentsSidebar) {
             self.view.subagents.toggle();
             return KeyAction::Continue;

@@ -124,6 +124,7 @@ impl Turns {
             }
             TurnInput::Wakeup { id, prompt } => {
                 let id = *id;
+                context.fork = None;
                 context.exchanges.push(Exchange {
                     items: wakeup_items(prompt).unwrap_or_else(|| {
                         vec![ExchangeItem::UserPrompt {
@@ -191,6 +192,7 @@ impl Turns {
                 }
                 TurnEventKind::Compacted(outcome) => {
                     context.retrying = None;
+                    context.fork = None;
                     context.context_tokens = outcome.after_tokens;
                     let exchange = current_exchange(context);
                     exchange.push_notice(format_compaction_notice(outcome));

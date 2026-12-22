@@ -616,3 +616,96 @@ fn filtered_subagent_keeps_running_tool_calls_ungrouped_until_completed() {
         "{done_screen}"
     );
 }
+
+#[tokio::test]
+async fn exit_and_quit_slash_commands_quit_immediately_even_while_busy() {
+    let core = Core::new(PendingAdapter);
+    let mut events = core.subscribe();
+    let mut chat = Chat::new("mock::model".into());
+
+    type_text(&mut chat, &core, "/");
+    let names: Vec<String> = chat
+        .view
+        .completion(false)
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|item| item.name)
+        .collect();
+    assert!(
+        names.iter().any(|n| n == "/exit")
+            && names.iter().any(|n| n == "/new")
+            && names.iter().any(|n| n == "/sessions")
+    );
+    assert!(
+        !names.iter().any(|n| n == "/quit")
+            && !names.iter().any(|n| n == "/clear")
+            && !names.iter().any(|n| n == "/resume")
+    );
+    chat.handle_key(key(KeyCode::Backspace), &core);
+
+    type_text(&mut chat, &core, "/res");
+    let resume_popup = render_screen(&mut chat, 80, 16);
+    assert!(resume_popup.contains("/resume") && resume_popup.contains("Manage workspace sessions"));
+    assert!(matches!(
+        chat.handle_key(key(KeyCode::Enter), &core),
+        KeyAction::OpenSessions
+    ));
+
+    type_text(&mut chat, &core, "/resume abc123");
+    assert!(matches!(
+        chat.handle_key(key(KeyCode::Enter), &core),
+        KeyAction::ResumeSession(ref id) if id == "abc123"
+    ));
+
+    type_text(&mut chat, &core, "/cl");
+    let clear_popup = render_screen(&mut chat, 80, 16);
+    assert!(clear_popup.contains("/clear") && clear_popup.contains("Start a new session"));
+    assert!(matches!(
+        chat.handle_key(key(KeyCode::Enter), &core),
+        KeyAction::NewSession
+    ));
+
+    type_text(&mut chat, &core, "/ex");
+    assert!(render_screen(&mut chat, 80, 16).contains("Exit Jarvix"));
+    assert!(matches!(
+        chat.handle_key(key(KeyCode::Enter), &core),
+        KeyAction::Quit
+    ));
+
+    type_text(&mut chat, &core, "/qu");
+    assert!(render_screen(&mut chat, 80, 16).contains("/quit"));
+    assert!(matches!(
+        chat.handle_key(key(KeyCode::Enter), &core),
+        KeyAction::Quit
+    ));
+
+    type_text(&mut chat, &core, "start work");
+    chat.handle_key(key(KeyCode::Enter), &core);
+    let started = events.recv().await.unwrap();
+    let turn_id = started.turn_id;
+    chat.handle_turn_event(started);
+    assert!(chat.is_busy());
+
+    type_text(&mut chat, &core, "/exit");
+    assert!(matches!(
+        chat.handle_key(key(KeyCode::Enter), &core),
+        KeyAction::Quit
+    ));
+    assert!(chat.view.queued_command_summary().is_none());
+
+    core.cancel_turn(turn_id);
+    chat.handle_turn_event(TurnEvent {
+        turn_id,
+        kind: TurnEventKind::Exited(TurnExitReason::Cancelled),
+    });
+
+    chat.begin_compaction();
+    assert!(chat.is_busy());
+    type_text(&mut chat, &core, "/quit");
+    assert!(matches!(
+        chat.handle_key(key(KeyCode::Enter), &core),
+        KeyAction::Quit
+    ));
+    assert!(chat.view.queued_command_summary().is_none());
+}
