@@ -314,7 +314,7 @@ impl SubagentManager {
         let core = Core::new(Arc::clone(&self.inner.adapter))
             .with_system(system)
             .with_tools(environment.tools)
-            .with_tools(subagent_tools(self.clone(), id.clone()));
+            .with_tools(subagent_tools(self, id.clone()));
         let session = session.unwrap_or_else(|| Arc::new(MemorySession::default()));
         let core = Arc::new(core.with_shared_session(Arc::clone(&session)));
         let pending = PendingPrompts::new(session.as_ref(), &message);

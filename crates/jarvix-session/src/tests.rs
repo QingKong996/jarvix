@@ -130,6 +130,8 @@ fn in_memory_session_holds_messages_and_checkpoints_without_persistence() {
     });
     session.push(msg1.clone()).unwrap();
     session.append(std::slice::from_ref(&msg2)).unwrap();
+    assert_eq!(session.message_count(), 2);
+    assert_eq!(ConversationSession::message_count(&session), 2);
     assert_eq!(session.messages(), vec![msg1.clone(), msg2.clone()]);
     assert_eq!(
         ConversationSession::messages(&session),

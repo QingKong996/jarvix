@@ -222,6 +222,7 @@ async fn fork_without_tool_execution_fails_cleanly_after_repeated_blocked_calls(
             tool_call_events("c1", "read_file"),
             tool_call_events("c2", "read_file"),
             tool_call_events("c3", "read_file"),
+            text_events("unexpected extra retry"),
         ]),
     };
     let main_core = Core::new(adapter).with_tool(CountingTool {
@@ -349,4 +350,45 @@ async fn blocked_tool_step_with_streamed_text_emits_step_rollback() {
         ]
     );
     assert_eq!(tool_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn retry_discards_partial_output_before_an_unstreamed_blocked_call() {
+    let adapter = CapturedAdapter {
+        requests: Arc::default(),
+        responses: Mutex::new(vec![
+            vec![
+                Ok(ModelEvent::TextDelta("partial".into())),
+                Err(ModelError::retryable("disconnected")),
+            ],
+            tool_call_events("blocked", "read_file"),
+            text_events("recovered"),
+        ]),
+    };
+    let core = Core::new(adapter)
+        .with_retry_policy(RetryPolicy {
+            base_delay: std::time::Duration::from_millis(1),
+            ..Default::default()
+        })
+        .fork_without_tool_execution_history(vec![]);
+    let mut events = core.subscribe();
+    core.take_turn(TurnRequest::new("test", "question"))
+        .unwrap();
+    let mut retries = 0;
+    loop {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(3), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match event.kind {
+            TurnEventKind::Retrying { .. } => retries += 1,
+            TurnEventKind::StepRolledBack => panic!("retry already discarded the failed stream"),
+            TurnEventKind::Exited(reason) => {
+                assert_eq!(reason, TurnExitReason::Completed);
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(retries, 1);
 }

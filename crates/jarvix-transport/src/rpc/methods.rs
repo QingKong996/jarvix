@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod tests;
+
 use super::{Background, Server, VERSION, events::Notice, types::*};
 use crate::{Client, TurnId, UserMessage, config, models::ProviderDraft};
 use serde_json::Value;
