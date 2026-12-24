@@ -113,7 +113,7 @@ fn clean_path(path: &Path) -> PathBuf {
         }
         match cursor.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => cursor = parent,
-            _ => break strip_verbatim_prefix(path),
+            _ => return normalize_lexically(path),
         }
     };
     let mut out = resolved_base;

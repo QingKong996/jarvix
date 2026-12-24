@@ -688,3 +688,42 @@ fn move_to_equivalent_path_or_case_only_rename_preserves_file() {
         .collect();
     assert_eq!(names, vec!["Foo.txt".to_string()]);
 }
+
+#[test]
+fn whiteboard_preview_preserves_marker_like_context_and_requires_a_complete_heredoc() {
+    use super::{apply_patch_to_text, preview_text_patch_diff};
+    let body = "@@\n *** End Patch\n-before\n+after";
+    for start in ["<<EOF", "<<'EOF'", "<<\"EOF\""] {
+        let patch = format!("{start}\n{body}\n*** End of File\nEOF");
+        assert_eq!(preview_text_patch_diff(&patch), body);
+        assert_eq!(
+            apply_patch_to_text("*** End Patch\nbefore\n", "board", &patch).unwrap(),
+            "*** End Patch\nafter\n"
+        );
+        let incomplete = format!("{start}\n@@\n-before\n+after\n+still EOF");
+        assert!(apply_patch_to_text("before\n", "board", &incomplete).is_err());
+        assert!(preview_text_patch_diff(&incomplete).is_empty());
+    }
+    for header in ["*** Add File: a", "*** Delete File: a"] {
+        assert!(super::normalize_text_patch("board", header).is_err());
+    }
+    let patch = wrap_patch(
+        "*** Add File: a\n+x\n*** Update File: b\n*** Move to: c\n@@\n-y\n+z\n*** Delete File: d",
+    );
+    assert_eq!(preview_text_patch_diff(&patch), "+x\n@@\n-y\n+z");
+    assert!(parse_patch_text(&format!("<<EOF\n{patch}\nNOTEOF"), ParseMode::Lenient).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn moving_to_a_symlink_alias_does_not_replace_the_link_or_delete_its_target() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("source");
+    let alias = dir.path().join("alias");
+    fs::write(&file, "before\n").unwrap();
+    std::os::unix::fs::symlink("source", &alias).unwrap();
+    let patch = wrap_patch("*** Update File: source\n*** Move to: alias\n@@\n-before\n+after");
+    apply_patch(&patch, dir.path(), &mut Vec::new(), &mut Vec::new()).unwrap();
+    assert!(alias.is_symlink());
+    assert_eq!(fs::read_to_string(file).unwrap(), "after\n");
+}

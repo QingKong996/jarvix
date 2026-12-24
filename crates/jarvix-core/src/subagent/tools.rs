@@ -1,4 +1,7 @@
-use std::{fmt::Write as _, sync::Arc};
+use std::{
+    fmt::Write as _,
+    sync::{Arc, Weak},
+};
 
 use crate::{Tool, ToolContext, ToolDefinition, ToolExecution};
 use futures_util::future::BoxFuture;
@@ -8,10 +11,25 @@ use serde_json::{Value, json};
 use super::{
     KILL_SUBAGENT_TOOL, LIST_SUBAGENTS_TOOL, MAIN_AGENT_ID, SEND_MESSAGE_TOOL, SPAWN_SUBAGENT_TOOL,
     WHITEBOARD_APPEND_TOOL, WHITEBOARD_PATCH_TOOL, WHITEBOARD_READ_TOOL,
-    manager::{SubagentManager, SubagentStatus},
+    manager::{SubagentManager, SubagentManagerInner, SubagentStatus},
     wait::wait_subagent_tool,
     whiteboard::{Whiteboard, WhiteboardError},
 };
+
+// A worker's core is owned by its manager, so its tools must not keep the manager alive.
+enum ManagerRef {
+    Main(SubagentManager),
+    Worker(Weak<SubagentManagerInner>),
+}
+
+impl ManagerRef {
+    fn get(&self) -> Option<SubagentManager> {
+        match self {
+            Self::Main(manager) => Some(manager.clone()),
+            Self::Worker(manager) => manager.upgrade().map(|inner| SubagentManager { inner }),
+        }
+    }
+}
 
 pub(super) fn main_tools(manager: SubagentManager) -> Vec<Arc<dyn Tool>> {
     let whiteboard = manager.whiteboard();
@@ -20,14 +38,14 @@ pub(super) fn main_tools(manager: SubagentManager) -> Vec<Arc<dyn Tool>> {
             manager: manager.clone(),
         }),
         Arc::new(SendMessageTool {
-            manager: manager.clone(),
+            manager: ManagerRef::Main(manager.clone()),
             sender_id: MAIN_AGENT_ID.to_owned(),
         }),
         Arc::new(KillSubagentTool {
             manager: manager.clone(),
         }),
         Arc::new(ListSubagentsTool {
-            manager: manager.clone(),
+            manager: ManagerRef::Main(manager.clone()),
             requester_id: MAIN_AGENT_ID.to_owned(),
         }),
         wait_subagent_tool(manager),
@@ -45,15 +63,15 @@ pub(super) fn main_tools(manager: SubagentManager) -> Vec<Arc<dyn Tool>> {
     ]
 }
 
-pub(super) fn subagent_tools(manager: SubagentManager, self_id: String) -> Vec<Arc<dyn Tool>> {
+pub(super) fn subagent_tools(manager: &SubagentManager, self_id: String) -> Vec<Arc<dyn Tool>> {
     let whiteboard = manager.whiteboard();
     vec![
         Arc::new(SendMessageTool {
-            manager: manager.clone(),
+            manager: ManagerRef::Worker(Arc::downgrade(&manager.inner)),
             sender_id: self_id.clone(),
         }),
         Arc::new(ListSubagentsTool {
-            manager,
+            manager: ManagerRef::Worker(Arc::downgrade(&manager.inner)),
             requester_id: self_id.clone(),
         }),
         Arc::new(WhiteboardReadTool {
@@ -148,7 +166,7 @@ struct SendMessageArgs {
 }
 
 struct SendMessageTool {
-    manager: SubagentManager,
+    manager: ManagerRef,
     sender_id: String,
 }
 
@@ -190,10 +208,10 @@ impl Tool for SendMessageTool {
                 Ok(args) => args,
                 Err(error) => return tool_error("invalid arguments", error.to_string(), &context),
             };
-            match self
-                .manager
-                .send_message(&self.sender_id, &args.to, args.content)
-            {
+            let Some(manager) = self.manager.get() else {
+                return tool_error("send failed", "subagent manager closed", &context);
+            };
+            match manager.send_message(&self.sender_id, &args.to, args.content) {
                 Ok(outcome) => {
                     let output = format!(
                         "delivered: true\nfrom: {}\nto: {}\nrecipient_status: {}",
@@ -278,7 +296,7 @@ impl Tool for KillSubagentTool {
 struct ListSubagentsArgs {}
 
 struct ListSubagentsTool {
-    manager: SubagentManager,
+    manager: ManagerRef,
     requester_id: String,
 }
 
@@ -310,7 +328,10 @@ impl Tool for ListSubagentsTool {
             if let Err(error) = serde_json::from_value::<ListSubagentsArgs>(arguments) {
                 return tool_error("invalid arguments", error.to_string(), &context);
             }
-            let items = self.manager.list(&self.requester_id);
+            let Some(manager) = self.manager.get() else {
+                return tool_error("list failed", "subagent manager closed", &context);
+            };
+            let items = manager.list(&self.requester_id);
             if items.is_empty() {
                 let output = "(no subagents)".to_owned();
                 context.emit_output(format!("{output}\n"));

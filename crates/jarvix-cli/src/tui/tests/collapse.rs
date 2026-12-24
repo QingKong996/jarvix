@@ -733,3 +733,29 @@ fn empty_chat_compaction_and_mouse_scroll_down_update_transcript() {
     }));
     assert_eq!(chat.view.transcript.scroll_percent(), None);
 }
+
+#[test]
+fn collapsed_whiteboard_patches_count_both_sides_and_fall_back_to_output() {
+    for (patch, expected) in [
+        ("@@\n-old\n+one\n+two", "+2 -1"),
+        ("@@\n keep\n+new", "+1 -0"),
+        ("@@\n-old\n keep", "+0 -1"),
+        ("", "invalid patch"),
+    ] {
+        let mut card =
+            ToolCard::from_call("edit".into(), "whiteboard_patch", &json!({"patch":patch}));
+        card.status = ToolCardStatus::Finished {
+            summary: "done".into(),
+            is_error: false,
+        };
+        card.output = "invalid patch\nmore".into();
+        let mut chat = Chat::new("mock".into());
+        chat.view.exchanges.push(Exchange {
+            prompt: "edit".into(),
+            items: vec![ExchangeItem::ToolCall(card)],
+            ..Default::default()
+        });
+        let (rows, _) = render_rows(&mut chat, 80, 14);
+        assert!(rows.iter().any(|row| row.contains(expected)), "{rows:?}");
+    }
+}

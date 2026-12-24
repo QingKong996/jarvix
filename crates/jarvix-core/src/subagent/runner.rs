@@ -187,6 +187,8 @@ pub(super) async fn run_subagent_actor(config: ActorConfig) {
             }
         };
 
+        drop(mgr);
+
         let mut current_step_reply = String::new();
         let mut last_reply = String::new();
         let mut pending_sends: HashMap<String, String> = HashMap::new();
@@ -212,6 +214,7 @@ pub(super) async fn run_subagent_actor(config: ActorConfig) {
                 biased;
                 _ = notified => {}
                 event = events.recv() => {
+                    let Some(mgr) = manager.upgrade() else { return };
                     match event {
                         Ok(event) if event.turn_id == turn_id => match event.kind {
                             TurnEventKind::Started | TurnEventKind::StepCompleted { .. } => {
@@ -314,6 +317,9 @@ pub(super) async fn run_subagent_actor(config: ActorConfig) {
             return;
         }
 
+        let Some(mgr) = manager.upgrade() else {
+            return;
+        };
         let reply_opt = (!last_reply.trim().is_empty()).then_some(last_reply);
         if control.take_interrupt_requested() || exit_reason == TurnExitReason::Cancelled {
             mgr.on_turn_interrupted(&id, reply_opt);

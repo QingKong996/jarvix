@@ -369,3 +369,125 @@ max_output_tokens = 100
         Message::User(UserMessage { .. })
     ));
 }
+
+#[test]
+fn stale_close_preserves_newer_revision_and_compaction_only_replaces_model_history() {
+    use jarvix_core::ConversationSession;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("parent.json");
+    let writer = super::BtwSession::create(
+        "parent".into(),
+        path.clone(),
+        "mock::m1".into(),
+        None,
+        0,
+        vec![],
+    )
+    .unwrap();
+    let reload = || {
+        super::BtwSession::load(path.clone(), "parent")
+            .unwrap()
+            .unwrap()
+    };
+    let stale = reload();
+    let conversation = [
+        Message::User(UserMessage::text("one")),
+        Message::User(UserMessage::text("two")),
+    ];
+    writer.append(&conversation);
+    assert_eq!(writer.message_count(), 2);
+    stale.append(&conversation);
+    assert_eq!(stale.message_count(), 0);
+    assert!(stale.check_writable().is_err());
+    stale.close_and_delete().unwrap();
+    assert_eq!(reload().messages(), conversation);
+
+    writer.replace(vec![Message::User(UserMessage::text("summary"))]);
+    let current = reload();
+    assert_eq!(current.id(), Some("parent"));
+    assert_eq!(current.messages(), writer.messages());
+    assert_eq!(current.message_count(), 1);
+    assert_eq!(current.display_messages(), conversation);
+    current.retire();
+    current.append(&conversation);
+    assert_eq!(reload().message_count(), 1);
+    fs::write(&path, b"broken").unwrap();
+    assert!(writer.close_and_delete().is_err());
+    assert_eq!(fs::read(path).unwrap(), b"broken");
+}
+
+#[test]
+fn btw_paths_require_a_single_session_identifier() {
+    let dir = tempfile::tempdir().unwrap();
+    for id in [" ", "a/b", "a\\b", "a..b"] {
+        assert!(super::btw_file_path(dir.path(), id).is_err());
+    }
+    super::remove_file_checked(&dir.path().join("absent")).unwrap();
+}
+
+#[tokio::test]
+async fn only_the_current_side_chat_can_interrupt_its_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let started = Arc::new(Notify::new());
+    let (runtime, _, events) = build_runtime(
+        dir.path(),
+        GatedAdapter {
+            started: started.clone(),
+            release: Arc::new(Notify::new()),
+            dropped: Arc::new(Notify::new()),
+        },
+        None,
+        None,
+    );
+    let old = runtime.open_btw().unwrap().id;
+    runtime.close_btw().unwrap();
+    let current = runtime.open_btw().unwrap().id;
+    assert_ne!(old, current);
+    let turn = runtime.send_btw_message("hold".into(), vec![]).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), started.notified())
+        .await
+        .unwrap();
+    assert!(
+        matches!(events.lock().unwrap().first(), Some(Event::BtwTurn { btw_id, event }) if *btw_id == current && matches!(event.kind, TurnEventKind::Started))
+    );
+    assert!(!runtime.interrupt_btw(old, turn));
+    assert!(!runtime.state().clear_btw_active_turn(old, turn));
+    assert_eq!(runtime.btw_snapshot().unwrap().active_turn, Some(turn));
+    assert!(runtime.interrupt_btw(current, turn));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while runtime.btw_snapshot().unwrap().active_turn.is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!runtime.interrupt_btw(current, turn));
+}
+
+#[tokio::test]
+async fn deleting_from_the_wrong_store_cannot_remove_the_side_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, id, _) = build_runtime(
+        dir.path(),
+        QueueAdapter {
+            replies: Mutex::default(),
+        },
+        None,
+        None,
+    );
+    let side = dir.path().join("btw").join(format!("{id}.json"));
+    runtime.open_btw().unwrap();
+    assert!(runtime.delete_archived_session(&id).is_err());
+    assert!(runtime.btw_snapshot().is_some());
+    assert!(runtime.archive_session(&id).unwrap());
+    assert!(runtime.delete_session(&id).is_err());
+    assert!(side.is_file());
+    runtime.restore_session(&id).unwrap();
+    runtime.resume_session(&id).unwrap();
+    assert!(runtime.btw_snapshot().is_some());
+    runtime.new_session().unwrap();
+    assert!(!runtime.archive_session(&id).unwrap());
+    runtime.delete_archived_session(&id).unwrap();
+    assert!(!side.exists());
+    assert!(runtime.restore_session(&id).is_err());
+}

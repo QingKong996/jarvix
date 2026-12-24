@@ -17,6 +17,7 @@ use tracing::warn;
 use uuid::Uuid;
 
 use super::Workspace;
+use crate::session_store::entry_exists;
 
 const BTW_VERSION: u32 = 1;
 const BTW_LOCK_FILE: &str = ".btw.lock";
@@ -79,12 +80,8 @@ impl BtwSession {
         messages: Vec<Message>,
     ) -> Result<Self, String> {
         let _lock = lock_btw_dir(&path)?;
-        match fs::symlink_metadata(&path) {
-            Ok(_) => {
-                return Err(format!("btw file already exists at {}", path.display()));
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("failed to stat {}: {error}", path.display())),
+        if btw_file_exists(&path)? {
+            return Err(format!("btw file already exists at {}", path.display()));
         }
         let file_id = Some(Uuid::new_v4().to_string());
         let record = BtwRecord {
@@ -117,15 +114,8 @@ impl BtwSession {
     }
 
     fn load(path: PathBuf, expected_session_id: &str) -> Result<Option<Self>, String> {
-        match fs::symlink_metadata(&path) {
-            Ok(_) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => {
-                return Err(format!(
-                    "failed to inspect btw file {}: {error}",
-                    path.display()
-                ));
-            }
+        if !btw_file_exists(&path)? {
+            return Ok(None);
         }
         let _lock = lock_btw_dir(&path)?;
         let raw = match fs::read(&path) {
@@ -217,14 +207,27 @@ impl BtwSession {
     fn close_and_delete(&self) -> Result<(), String> {
         let mut state = self.state.lock().expect("btw session lock poisoned");
         let _lock = lock_btw_dir(&self.path)?;
-        if let Ok(raw) = fs::read(&self.path)
-            && let Ok(existing) = serde_json::from_slice::<BtwRecord>(&raw)
-            && (existing.session_id != self.session_id || existing.file_id != self.file_id)
-        {
-            state.retired = true;
-            return Ok(());
+        match fs::read(&self.path) {
+            Ok(raw) => {
+                let existing: BtwRecord = serde_json::from_slice(&raw).map_err(|error| {
+                    format!("invalid btw file {}: {error}", self.path.display())
+                })?;
+                if existing.session_id == self.session_id
+                    && existing.file_id == self.file_id
+                    && existing.version == BTW_VERSION
+                    && existing.revision == state.revision
+                {
+                    remove_file_checked(&self.path)?;
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!(
+                    "failed to read btw file {}: {error}",
+                    self.path.display()
+                ));
+            }
         }
-        remove_file_checked(&self.path)?;
         state.retired = true;
         Ok(())
     }
@@ -250,7 +253,8 @@ impl BtwSession {
             state.persist_error = Some(message.clone());
             message
         })?;
-        if existing.session_id != self.session_id
+        if existing.version != BTW_VERSION
+            || existing.session_id != self.session_id
             || existing.file_id != self.file_id
             || existing.revision != state.revision
         {
@@ -485,27 +489,26 @@ impl Workspace {
     }
 
     pub(crate) fn remove_btw_for_session(&mut self, session_id: &str) -> Result<(), String> {
+        self.delete_btw_file_checked(session_id)?;
         if session_id.trim() == self.session.id() {
-            return self.close_btw();
+            self.detach_btw();
         }
-        self.delete_btw_file_checked(session_id)
+        Ok(())
     }
 
     fn delete_btw_file_checked(&self, session_id: &str) -> Result<(), String> {
         let path = btw_file_path(&self.store.btw_dir(), session_id)?;
-        match fs::symlink_metadata(&path) {
-            Ok(_) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(error) => {
-                return Err(format!(
-                    "failed to inspect btw file {}: {error}",
-                    path.display()
-                ));
-            }
+        if !btw_file_exists(&path)? {
+            return Ok(());
         }
         let _lock = lock_btw_dir(&path)?;
         remove_file_checked(&path)
     }
+}
+
+fn btw_file_exists(path: &Path) -> Result<bool, String> {
+    entry_exists(path)
+        .map_err(|error| format!("failed to inspect btw file {}: {error}", path.display()))
 }
 
 fn lock_btw_dir(path: &Path) -> Result<File, String> {
