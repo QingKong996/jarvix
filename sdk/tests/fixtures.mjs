@@ -3,6 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { launch } from '../node.ts';
+
+const executable = process.env.JARVIX_TEST_BIN;
 
 export function workspace(t) {
     const home = mkdtempSync(join(tmpdir(), 'jarvix-rpc-'));
@@ -19,7 +22,17 @@ export function workspace(t) {
         AGENTS_HOME: join(home, 'agents'),
         JARVIX_MODELS_DEV_URL: 'http://127.0.0.1:1/catalog',
     };
-    return { cwd, env, executable: process.env.JARVIX_TEST_BIN, cleanup };
+    return { cwd, env, executable, cleanup };
+}
+
+export function nextEvent(client, name, matches = () => true) {
+    return new Promise(resolve => {
+        const off = client.on(name, data => {
+            if (!matches(data)) return;
+            off();
+            resolve(data);
+        });
+    });
 }
 
 export async function fixture(t, respond, get, respondTitle) {
@@ -29,16 +42,16 @@ export async function fixture(t, respond, get, respondTitle) {
         let body = '';
         req.setEncoding('utf8');
         for await (const chunk of req) body += chunk;
-        const { messages, model } = JSON.parse(body);
+        const { messages, model, tools } = JSON.parse(body);
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
         const send = (delta, finish_reason) => {
             res.write('data: ' + JSON.stringify({ choices: [{ delta, finish_reason }] }) + '\n\n');
         };
         if (messages.some(message => message.role === 'system' && JSON.stringify(message.content).includes('single-line title'))) {
-            if (respondTitle) return respondTitle(messages, send, res, model);
+            if (respondTitle) return respondTitle(messages, send, res, model, tools);
             return finishReply(send, res, 'Session title');
         }
-        respond(messages, send, res, model);
+        respond(messages, send, res, model, tools);
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -64,4 +77,13 @@ export function finishReply(send, res, text) {
     send({ content: text });
     send({}, 'stop');
     res.end('data: [DONE]\n\n');
+}
+
+export async function startClient(options) {
+    const session = await launch(options);
+    options.cleanup.push(async () => {
+        session.terminate();
+        await session.exited;
+    });
+    return session;
 }

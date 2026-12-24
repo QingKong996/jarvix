@@ -33,7 +33,7 @@ pub use retry::{
     RetryPolicy,
 };
 pub use session::{ConversationSession, SubagentSessionMeta};
-pub use tool::{Tool, ToolContext, ToolDefinition, ToolExecution};
+pub use tool::{Tool, ToolContext, ToolDefinition, ToolExecution, ask_user};
 pub use turn::{TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest};
 
 use crate::{

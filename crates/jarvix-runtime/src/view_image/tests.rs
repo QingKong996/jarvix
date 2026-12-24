@@ -342,6 +342,7 @@ async fn view_image_tool_executes_and_validates_through_core_and_renders_card() 
         .save_with_format(dir.path().join("huge.png"), ImageFormat::Png)
         .unwrap();
     let tool = ViewImageTool::new(dir.path().to_path_buf());
+    assert!(tool.supports_parallel(&json!({"path":"small.png"})));
     assert!(tool.requires_image_input());
     assert_eq!(tool.definition().name, VIEW_IMAGE_TOOL);
 

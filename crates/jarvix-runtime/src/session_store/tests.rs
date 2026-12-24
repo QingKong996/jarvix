@@ -892,3 +892,5 @@ fn session_persists_user_images_and_summarizes_image_only_previews() {
         Err(SessionStoreError::NoHomeDir)
     ));
 }
+
+mod moves;

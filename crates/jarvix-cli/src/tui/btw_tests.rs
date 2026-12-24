@@ -1,3 +1,5 @@
+mod editor_tests;
+
 use std::{
     path::Path,
     sync::{Arc, Mutex},
@@ -397,6 +399,9 @@ fn btw_focus_switches_via_tab_edge_arrows_and_mouse_and_strips_blocked_tool_arti
     assert!(!chat.view.btw_focused());
 
     chat.view.paste("abc");
+    chat.on_key(key(KeyCode::Left), &controller.client);
+    chat.on_key(key(KeyCode::Right), &controller.client);
+    assert!(!chat.view.btw_focused());
     chat.on_key(key(KeyCode::Right), &controller.client);
     assert!(chat.view.btw_focused());
 
@@ -500,10 +505,38 @@ async fn btw_redraw_preserves_scroll_collapse_and_selection_copy() {
 
     let initial = render_screen(&mut chat, 120, 18);
     assert!(!initial.contains("Secret reasoning detail"));
+    let area = chat.view.btw.as_ref().unwrap().transcript.area;
+    for (kind, scrolled) in [
+        (MouseEventKind::ScrollUp, true),
+        (MouseEventKind::ScrollDown, false),
+    ] {
+        assert!(chat.view.handle_mouse(MouseEvent {
+            kind,
+            column: area.x + 1,
+            row: area.y + 1,
+            modifiers: Modifiers::NONE
+        }));
+        assert_eq!(
+            chat.view
+                .btw
+                .as_ref()
+                .unwrap()
+                .transcript
+                .scroll_percent()
+                .is_some(),
+            scrolled
+        );
+    }
 
     chat.on_key(key(KeyCode::PageUp), &controller.client);
     let scrolled = chat.view.btw.as_ref().unwrap().transcript.scroll_percent();
     assert!(scrolled.is_some());
+    chat.on_key(key(KeyCode::PageDown), &controller.client);
+    assert_ne!(
+        chat.view.btw.as_ref().unwrap().transcript.scroll_percent(),
+        scrolled
+    );
+    chat.on_key(key(KeyCode::PageUp), &controller.client);
     let _ = render_screen(&mut chat, 120, 18);
     let _ = render_screen(&mut chat, 120, 18);
     assert_eq!(

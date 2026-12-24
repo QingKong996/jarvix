@@ -80,6 +80,13 @@ context_window = 64000
         }
         let request: Value = serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
         let messages = request["messages"].as_array().unwrap();
+        if let Some(tools) = request["tools"].as_array() {
+            assert!(
+                tools
+                    .iter()
+                    .all(|tool| tool["function"]["name"] != "ask_user")
+            );
+        }
         let reply = if raw.contains("single-line title") {
             sse_reply("Delegate a review")
         } else if !delegated {

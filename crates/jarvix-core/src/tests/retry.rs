@@ -420,7 +420,10 @@ async fn cancelling_during_backoff_exits_immediately_and_tool_steps_get_fresh_re
     let mut panic_events = panic_core.subscribe();
     let p1 = panic_core.take_turn(TurnRequest::new("m", "p1")).unwrap();
     loop {
-        let ev = panic_events.recv().await.unwrap();
+        let ev = tokio::time::timeout(Duration::from_secs(2), panic_events.recv())
+            .await
+            .unwrap()
+            .unwrap();
         if ev.turn_id == p1
             && let TurnEventKind::Exited(reason) = ev.kind
         {
@@ -430,7 +433,10 @@ async fn cancelling_during_backoff_exits_immediately_and_tool_steps_get_fresh_re
     }
     let p2 = panic_core.take_turn(TurnRequest::new("m", "p2")).unwrap();
     loop {
-        let ev = panic_events.recv().await.unwrap();
+        let ev = tokio::time::timeout(Duration::from_secs(2), panic_events.recv())
+            .await
+            .unwrap()
+            .unwrap();
         if ev.turn_id == p2
             && let TurnEventKind::Exited(reason) = ev.kind
         {

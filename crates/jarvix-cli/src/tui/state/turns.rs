@@ -11,7 +11,7 @@ use statig::{
 use termina::event::{KeyCode, KeyEvent, Modifiers};
 
 use super::{
-    Chat, Exchange, ExchangeItem, KeyAction, Status, ToolCard, ToolCardStatus, ViewState,
+    Chat, Exchange, ExchangeItem, KeyAction, Status, ToolCard, ToolCardKind, ViewState,
     attachments::{image_placeholder, parse_inline_submission},
     overlays::{resolve_slash_command, should_record_slash_action, wakeup_items},
 };
@@ -151,6 +151,7 @@ impl Turns {
                     context.retrying = None;
                     current_exchange(context).mark_step_boundary();
                 }
+                TurnEventKind::AskUserChanged(prompt) => context.set_ask_user(prompt.clone()),
                 TurnEventKind::ThinkingDelta(delta) => {
                     context.retrying = None;
                     current_exchange(context).append_thinking(delta);
@@ -181,10 +182,7 @@ impl Turns {
                 } => {
                     if let Some(card) = current_exchange(context).tool_card_mut(call_id) {
                         card.record_running_summary(summary);
-                        card.status = ToolCardStatus::Finished {
-                            summary: summary.clone(),
-                            is_error: *is_error,
-                        };
+                        card.finish(summary, *is_error);
                     }
                 }
                 TurnEventKind::Usage(usage) => {
@@ -240,9 +238,18 @@ impl Turns {
                     context.transcript.follow_latest();
                 }
                 TurnEventKind::Exited(reason) => {
+                    context.set_ask_user(None);
                     context.retrying = None;
                     let exchange = current_exchange(context);
                     let leftover = exchange.take_unconsumed_steers();
+                    for item in &mut exchange.items {
+                        if let ExchangeItem::ToolCall(card) = item
+                            && matches!(card.kind, ToolCardKind::AskUser { .. })
+                            && card.is_running()
+                        {
+                            card.finish("interrupted", false);
+                        }
+                    }
                     exchange.exit = Some(reason.clone());
                     exchange.worked = exchange.started_at.map(|start| start.elapsed());
                     if *reason != TurnExitReason::Completed {

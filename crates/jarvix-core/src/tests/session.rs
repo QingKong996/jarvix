@@ -536,3 +536,84 @@ async fn manual_compact_appends_system_messages_injected_during_compaction() {
         Some(Message::System(sys)) if sys.text == "queued during compact"
     ));
 }
+
+#[test]
+fn message_counts_follow_replacements_for_default_and_in_memory_sessions() {
+    let memory = crate::session::MemorySession::default();
+    let recording = RecordingSession::new("test", vec![]);
+    for session in [&memory as &dyn ConversationSession, &recording] {
+        session.append(&[
+            Message::User(UserMessage::text("one")),
+            Message::User(UserMessage::text("two")),
+        ]);
+        assert_eq!(session.message_count(), 2);
+        session.replace(vec![]);
+        assert_eq!(session.message_count(), 0);
+    }
+}
+
+#[test]
+fn shared_adapter_delegates_both_token_estimates() {
+    let adapter = Arc::new(InterruptedAdapter);
+    let message = Message::User(UserMessage::text("some text"));
+    let options = ModelOptions::default();
+    let single = adapter
+        .as_ref()
+        .estimate_message_tokens("model", &options, &message);
+    assert!(single > 1);
+    assert_eq!(
+        adapter.estimate_message_tokens("model", &options, &message),
+        single
+    );
+    assert_eq!(
+        adapter.estimate_tokens("model", &options, None, &[message.clone(), message]),
+        2 * single
+    );
+}
+
+#[tokio::test]
+async fn observer_and_subscriber_receive_the_same_cancelled_turn_and_release_ownership() {
+    let core = Core::new(InterruptedAdapter);
+    let mut events = core.subscribe();
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let sink = observed.clone();
+    let request = TurnRequest::new("model", "question");
+    let id = core
+        .take_turn_observed(request.clone(), move |event| {
+            sink.lock().unwrap().push(event.kind)
+        })
+        .unwrap();
+    assert_eq!(id.to_string(), "1");
+    assert!(core.cancel_active_turn());
+    let mut received = Vec::new();
+    for _ in 0..2 {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.turn_id, id);
+        received.push(event.kind);
+    }
+    assert_eq!(
+        received,
+        [
+            TurnEventKind::Started,
+            TurnEventKind::Exited(TurnExitReason::Cancelled)
+        ]
+    );
+    assert_eq!(*observed.lock().unwrap(), received);
+    assert!(!core.cancel_active_turn());
+    assert_ne!(core.take_turn(request).unwrap(), id);
+}
+
+#[test]
+fn truncation_gives_the_odd_byte_to_the_tail_and_respects_utf8() {
+    assert_eq!(
+        crate::truncate_middle_out("123456789", 5),
+        "12\n... [4 bytes truncated] ...\n789"
+    );
+    assert_eq!(
+        crate::truncate_middle_out("a中间b", 4),
+        "a\n... [6 bytes truncated] ...\nb"
+    );
+}

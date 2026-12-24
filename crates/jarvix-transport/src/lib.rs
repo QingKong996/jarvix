@@ -5,7 +5,8 @@ pub use jarvix_runtime::{
     CompactionOutcome, Conversation, Event, ForkPoint, ForkResult, ImageContent, Message,
     ModelOptions, ModelSettings, ProviderProtocol, ReasoningEffort, RewindEntry, RewindMode,
     RewindResult, SessionStart, SteerError, TURN_CANCELLED_NOTICE, TextContent, TurnEvent,
-    TurnEventKind, TurnExitReason, TurnId, UserContent, UserMessage, is_compaction_summary,
+    TurnEventKind, TurnExitReason, TurnId, UserContent, UserMessage, ask_user,
+    is_compaction_summary,
 };
 #[cfg(feature = "codegen")]
 pub use rpc::protocol;
@@ -122,6 +123,16 @@ impl Client {
     }
     pub fn interrupt(&self, id: TurnId) -> bool {
         self.runtime.interrupt(id)
+    }
+    pub fn pending_ask_user(&self) -> Option<ask_user::Prompt> {
+        self.runtime.pending_ask_user()
+    }
+    pub fn respond_ask_user(
+        &self,
+        request_id: u64,
+        answers: Option<Vec<ask_user::Answer>>,
+    ) -> Result<(), String> {
+        self.runtime.respond_ask_user(request_id, answers)
     }
     pub fn interrupt_all(&self) -> bool {
         self.runtime.interrupt_all()

@@ -154,7 +154,10 @@ impl SubagentHost for TestHost {
 }
 
 impl WhiteboardBackend for TestHost {
-    fn load(&self, _: &str) -> (String, u64) {
+    fn load(&self, id: &str) -> (String, u64) {
+        if id == "saved" {
+            return ("one\ntwo\nthree".into(), 1);
+        }
         (String::new(), 0)
     }
 
@@ -404,7 +407,9 @@ async fn failed_and_interrupted_subagents_can_be_resumed_by_send_message() {
     manager
         .send_message(MAIN_AGENT_ID, "sa-1", "retry now".into())
         .unwrap();
-    started.notified().await;
+    tokio::time::timeout(Duration::from_secs(2), started.notified())
+        .await
+        .unwrap();
 
     assert_eq!(manager.interrupt_running(), 1);
     wait_until(Duration::from_secs(2), || {
@@ -479,7 +484,12 @@ async fn wait_all_returns_answers_and_errors_without_duplicate_wakeups() {
             use crate::TurnEventKind;
             match events.recv().await.unwrap().kind {
                 TurnEventKind::ToolCallOutput { delta, .. } => output.push_str(&delta),
-                TurnEventKind::ToolCallFinished { is_error, .. } => failed = is_error,
+                TurnEventKind::ToolCallFinished {
+                    is_error, summary, ..
+                } => {
+                    assert_eq!(summary, "1 failed · 1 idle");
+                    failed = is_error;
+                }
                 TurnEventKind::Exited(reason) => {
                     assert_eq!(reason, TurnExitReason::Completed);
                     break;
@@ -520,6 +530,8 @@ async fn wait_any_leaves_other_workers_running_and_timeout_preserves_notificatio
         .await
         .unwrap();
     assert!(timeout.timed_out);
+    assert_eq!(timeout.entries.len(), 1);
+    assert_eq!(timeout.entries[0].id, "sa-2");
     assert_eq!(manager.running_count(), 1);
     manager.inner.on_turn_failed("sa-2", "late failure".into());
     assert!(manager.take_main_inbox()[0].body.contains("late failure"));
@@ -708,4 +720,155 @@ proptest! {
         prop_assert_eq!(delivered, sent);
         prop_assert!(!manager.has_pending_main_inbox());
     }
+}
+
+#[tokio::test]
+async fn resumed_worker_tracks_live_output_until_interrupted_or_switched() {
+    let manager = test_manager(RoutedAdapter::shared(vec![(
+        "sa-1",
+        vec![
+            reply_step("done"),
+            Box::new(|_| Box::pin(stream::pending())),
+        ],
+    )]));
+    manager.spawn("initial".into(), None).unwrap();
+    wait_until(Duration::from_secs(2), || manager.has_pending_main_inbox()).await;
+    assert_eq!(manager.running_count(), 0);
+    manager.take_main_inbox();
+    assert!(
+        manager
+            .send_user_message("sa-1", UserMessage::text(" "))
+            .is_err()
+    );
+    manager
+        .send_user_message("sa-1", UserMessage::text("continue"))
+        .unwrap();
+    let current = || manager.list(MAIN_AGENT_ID).remove(0);
+    assert_eq!(current().pending.start(), 2);
+    assert_eq!(manager.running_count(), 1);
+    let inner = &manager.inner;
+    inner.push_thinking_delta("sa-1", "plan");
+    inner.push_thinking_delta("sa-1", "ning");
+    inner.push_text_delta("sa-1", "work");
+    inner.push_text_delta("sa-1", "ing");
+    inner.push_tool_call_started("sa-1", "c".into(), "search".into(), json!({}));
+    inner.push_tool_call_output("sa-1", "other", "wrong");
+    inner.push_tool_call_output("sa-1", "c", "result");
+    inner.push_tool_call_finished("sa-1", "c", "found".into(), false);
+    let step = current().live_step;
+    assert_eq!(step.committed_len, 2);
+    assert_eq!(
+        step.items,
+        [
+            LiveStepItem::Thinking("planning".into()),
+            LiveStepItem::Reply("working".into()),
+            LiveStepItem::ToolCall {
+                call_id: "c".into(),
+                name: "search".into(),
+                arguments: json!({}),
+                output: "result".into(),
+                finished: Some(("found".into(), false))
+            }
+        ]
+    );
+    inner.reset_live_step("sa-1", Some("next".into()));
+    assert!(current().live_step.items.is_empty());
+    assert_eq!(current().live_step.committed_len, 2);
+    assert_eq!(manager.interrupt_running(), 1);
+    inner.push_text_delta("sa-1", "late");
+    assert!(current().live_step.items.is_empty());
+    manager.switch_session("new");
+    assert!(manager.list(MAIN_AGENT_ID).is_empty());
+    assert!(!manager.has_pending_main_inbox());
+}
+
+#[test]
+fn collaboration_labels_distinguish_targets_and_include_workspace_instructions() {
+    assert_eq!(wait_label(&json!({})), "all");
+    assert_eq!(wait_label(&json!({"ids":["sa-1"]})), "sa-1");
+    assert_eq!(
+        wait_label(&json!({"ids":["sa-1","sa-2"],"mode":"any"})),
+        "any · sa-1, sa-2"
+    );
+    let main = main_agent_system_prompt("workspace rules");
+    assert!(main.contains("workspace rules") && main.contains(SPAWN_SUBAGENT_TOOL));
+    let child = subagent_system_prompt("base", "sa-1", None, Some("project rules"));
+    assert!(child.contains("project rules"));
+}
+
+#[tokio::test]
+async fn worker_tools_report_partial_ranges_and_running_and_finished_counts() {
+    use crate::{EventSender, ToolContext, TurnId};
+    let manager = test_manager(RoutedAdapter::shared(vec![(
+        "sa-1",
+        vec![reply_step("answer")],
+    )]));
+    let tools = manager.main_tools();
+    let find = |name: &str| {
+        tools
+            .iter()
+            .find(|tool| tool.definition().name == name)
+            .unwrap()
+    };
+    let context = || {
+        ToolContext::new(
+            TurnId(42),
+            "call".into(),
+            Default::default(),
+            EventSender {
+                broadcast: tokio::sync::broadcast::channel(1).0,
+                observer: None,
+            },
+        )
+    };
+    let list = find(LIST_SUBAGENTS_TOOL);
+    assert!(list.supports_parallel(&json!({})));
+    manager.spawn("research".into(), None).unwrap();
+    let running = list.execute(json!({}), context()).await;
+    assert_eq!(running.summary, "1 total · 1 running");
+    wait_until(Duration::from_secs(2), || !manager.has_running()).await;
+    let stopped = list.execute(json!({}), context()).await;
+    assert_eq!(stopped.summary, "1 subagent");
+    assert!(stopped.output.contains("last_reply: answer"));
+
+    let read = find(WHITEBOARD_READ_TOOL);
+    assert!(read.supports_parallel(&json!({})));
+    assert_eq!(
+        read.execute(json!({}), context()).await.summary,
+        "v0 · empty"
+    );
+    manager.whiteboard().switch_session("saved");
+    for (params, summary) in [
+        (json!({}), "v1 · 3 lines"),
+        (json!({"start_line":2}), "v1 · L2-L3 / 3"),
+        (json!({"end_line":2}), "v1 · L1-L2 / 3"),
+        (json!({"start_line":4}), "v1 · out of range (3 lines)"),
+    ] {
+        assert_eq!(read.execute(params, context()).await.summary, summary);
+    }
+}
+
+#[tokio::test]
+async fn dropping_last_manager_cancels_a_worker_with_a_pending_model_stream() {
+    let started = Arc::new(Notify::new());
+    let ready = started.clone();
+    let adapter = RoutedAdapter::shared(vec![(
+        "sa-1",
+        vec![Box::new(move |request| {
+            assert_eq!(request.model, "updated");
+            assert!(request.system.unwrap().contains("updated rules"));
+            ready.notify_one();
+            Box::pin(stream::pending())
+        })],
+    )]);
+    let weak = Arc::downgrade(&adapter);
+    let manager = test_manager(adapter);
+    manager.update_model_context("updated".into(), Default::default(), Default::default());
+    manager.update_agents_prompt(Some("updated rules".into()));
+    manager.spawn("hold".into(), None).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), started.notified())
+        .await
+        .unwrap();
+    drop(manager);
+    wait_until(Duration::from_secs(2), || weak.upgrade().is_none()).await;
 }

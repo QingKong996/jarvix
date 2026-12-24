@@ -2,26 +2,13 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { workspace, fixture, finishReply } from './fixture.mjs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { ErrorCode, protocolVersion, RpcFailure } from '../generated.ts';
-import { launch } from '../node.ts';
+import { finishReply, fixture, nextEvent, startClient, workspace } from './fixtures.mjs';
 
-const executable = process.env.JARVIX_TEST_BIN;
-
-function nextEvent(client, name, matches = () => true) {
-    return new Promise(resolve => {
-        const off = client.on(name, data => {
-            if (!matches(data)) return;
-            off();
-            resolve(data);
-        });
-    });
-}
-
-function startRawServer({ cwd, env, cleanup }, ...args) {
+function startRawServer({ cwd, env, cleanup, executable }, ...args) {
     const child = spawn(executable, ['app-server', ...args], { cwd, env, stdio: ['pipe', 'pipe', 'inherit'] });
     const closed = once(child, 'close');
     cleanup.push(async () => {
@@ -68,15 +55,6 @@ test('invalid frames, initialization, notifications and EOF', { timeout: 15000 }
     assert.deepEqual(snapshot.result.model, changed.params.data);
 });
 
-async function startClient(options) {
-    const session = await launch(options);
-    options.cleanup.push(async () => {
-        session.terminate();
-        await session.exited;
-    });
-    return session;
-}
-
 function assistantTexts(history) {
     return history.filter(message => message.role === 'assistant')
         .flatMap(message => message.content.filter(part => part.type === 'text').map(part => part.text));
@@ -84,7 +62,9 @@ function assistantTexts(history) {
 
 test('real SDK session, live interrupt, tool delegation and resume', { timeout: 30000 }, async t => {
     let delegated = false;
-    const options = await fixture(t, (messages, send, res) => {
+    const options = await fixture(t, (messages, send, res, model, tools) => {
+        const worker = messages.some(m => m.role === 'system' && JSON.stringify(m.content).includes('You are subagent'));
+        assert.equal(tools.some(tool => tool.function.name === 'ask_user'), !worker);
         if (JSON.stringify(messages.at(-1)).includes('hold-open')) {
             send({ content: 'partial' });
             return;
@@ -97,7 +77,6 @@ test('real SDK session, live interrupt, tool delegation and resume', { timeout: 
             }] });
             send({}, 'tool_calls');
         } else {
-            const worker = messages.some(m => m.role === 'system' && JSON.stringify(m.content).includes('You are subagent'));
             send({ content: worker ? 'worker-done' : 'review-done' });
             send({}, 'stop');
         }

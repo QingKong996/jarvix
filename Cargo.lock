@@ -1529,11 +1529,14 @@ dependencies = [
 name = "jarvix-transport"
 version = "0.1.1"
 dependencies = [
+ "futures-util",
+ "jarvix-core",
  "jarvix-runtime",
  "proptest",
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "ts-rs",
 ]

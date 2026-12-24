@@ -304,6 +304,7 @@ impl BtwPanel {
                 return true;
             }
             TurnEventKind::ToolCallStarted { .. }
+            | TurnEventKind::AskUserChanged(_)
             | TurnEventKind::ToolCallOutput { .. }
             | TurnEventKind::ToolCallFinished { .. }
             | TurnEventKind::Usage(_)

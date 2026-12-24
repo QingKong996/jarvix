@@ -111,18 +111,11 @@ pub fn preview_text_patch_diff(patch: &str) -> String {
         return String::new();
     }
     let mut out = Vec::new();
-    let mut in_patch = false;
-    for line in normalized.lines() {
-        let trimmed = line.trim();
-        if !in_patch {
-            if trimmed == BEGIN_PATCH_MARKER {
-                in_patch = true;
-            }
-            continue;
-        }
-        if trimmed == END_PATCH_MARKER {
-            break;
-        }
+    let mut lines = normalized.lines();
+    lines.next();
+    lines.next_back();
+    for line in lines {
+        let trimmed = line.trim_end();
         if trimmed == EOF_MARKER
             || trimmed.starts_with(UPDATE_FILE_MARKER)
             || trimmed.starts_with(ADD_FILE_MARKER)
@@ -150,7 +143,7 @@ fn normalize_text_patch(label: &str, patch: &str) -> Result<String, ApplyPatchEr
     let inner = match lines {
         [first, .., last]
             if matches!(first.trim(), "<<EOF" | "<<'EOF'" | "<<\"EOF\"")
-                && last.trim().ends_with("EOF")
+                && last.trim() == "EOF"
                 && lines.len() >= 3 =>
         {
             &lines[1..lines.len() - 1]

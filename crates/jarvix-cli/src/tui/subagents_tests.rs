@@ -709,3 +709,62 @@ async fn exit_and_quit_slash_commands_quit_immediately_even_while_busy() {
     ));
     assert!(chat.view.queued_command_summary().is_none());
 }
+
+#[test]
+fn scrolled_sidebar_click_selects_the_visible_worker_and_resize_keeps_it_visible() {
+    use ratatui::layout::{Position, Rect};
+    use termina::event::{MouseButton, MouseEvent, MouseEventKind};
+    let mut chat = Chat::new("mock".into());
+    chat.sync_subagents(sample_subagents());
+    let panel = &mut chat.view.subagents;
+    let area = Rect::new(2, 4, 22, 5);
+    panel.set_layout(area, 7, vec![0, 1, 2, 5, 9]);
+    assert!(panel.scroll_at(Position::new(3, 5), 3));
+    assert_eq!(panel.scroll_offset(), 3);
+    assert!(chat.view.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 3,
+        row: 6,
+        modifiers: Modifiers::NONE
+    }));
+    let panel = &mut chat.view.subagents;
+    assert_eq!(panel.selected(), 3);
+    assert_eq!(panel.recipient(), Some("sa-2"));
+    panel.set_layout(area, 7, vec![0, 1, 2, 5, 9]);
+    assert_eq!(panel.scroll_offset(), 4);
+    panel.set_layout(Rect::new(2, 4, 22, 3), 9, vec![0, 1, 2, 5, 9]);
+    assert_eq!(panel.scroll_offset(), 5);
+    chat.reset_subagents();
+    assert!(chat.view.subagents.items().is_empty());
+}
+
+#[test]
+fn collaboration_tools_show_their_targets_and_whiteboard_edits() {
+    use super::state::{ToolCard, ToolCardKind};
+    use serde_json::json;
+    let args = json!({"name":" worker ","to":"sa-1","id":"sa-2","ids":["sa-1","sa-2"],"start_line":2,"end_line":4,"content":"note","patch":"@@\n-old\n+new"});
+    let card = |name| ToolCard::from_call("call".into(), name, &args).kind;
+    assert!(
+        matches!(card("spawn_subagent"),ToolCardKind::SpawnSubagent{name:Some(name),..} if name=="worker")
+    );
+    assert!(
+        matches!(card("send_message"),ToolCardKind::SendMessage{to,content} if to=="sa-1" && content=="note")
+    );
+    assert!(matches!(card("kill_subagent"),ToolCardKind::KillSubagent{id} if id=="sa-2"));
+    assert!(
+        matches!(card("wait_subagent"),ToolCardKind::WaitSubagent{targets} if targets=="all · sa-1, sa-2")
+    );
+    assert!(matches!(
+        card("whiteboard_read"),
+        ToolCardKind::WhiteboardRead {
+            start_line: Some(2),
+            end_line: Some(4)
+        }
+    ));
+    assert!(
+        matches!(card("whiteboard_append"),ToolCardKind::WhiteboardAppend{content} if content=="note")
+    );
+    assert!(
+        matches!(card("whiteboard_patch"),ToolCardKind::WhiteboardPatch{diff} if diff=="@@\n-old\n+new")
+    );
+}

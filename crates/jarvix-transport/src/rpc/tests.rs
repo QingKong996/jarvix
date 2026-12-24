@@ -1,6 +1,27 @@
+mod server;
+
 use super::*;
 use proptest::prelude::*;
 use std::io::BufReader;
+
+#[test]
+fn ask_user_replies_are_explicit_and_cleared_prompts_are_observable() {
+    let reply = json!({"requestId":"17", "answers":[{"selected":["A"],"custom":"more"}]});
+    let parsed: types::AskUserReply = serde_json::from_value(reply.clone()).unwrap();
+    assert_eq!(json!(parsed), reply);
+    assert!(serde_json::from_value::<types::AskUserCancel>(reply).is_err());
+    assert!(serde_json::from_value::<types::AskUserReply>(json!({"requestId":"17"})).is_err());
+    let frame = Notice::AskUserChanged(types::AskUserChanged {
+        turn_id: "3".into(),
+        prompt: None,
+    })
+    .frame(9);
+    assert_eq!(frame["method"], "askUser/changed");
+    assert_eq!(
+        frame["params"],
+        json!({"seq": "9", "data": {"turnId": "3", "prompt": null}})
+    );
+}
 
 #[tokio::test]
 async fn background_panic_is_scoped_to_its_request_and_releases_the_refresh_slot() {

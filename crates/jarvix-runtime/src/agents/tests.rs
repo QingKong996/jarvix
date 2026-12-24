@@ -305,3 +305,40 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn shell_working_directory_loads_nonempty_rules_and_missing_relative_paths_are_not_duplicated() {
+    use jarvix_core::agents::InstructionSource;
+    use std::path::Path;
+    let root = tempdir().unwrap();
+    let sub = root.path().join("sub");
+    fs::create_dir(&sub).unwrap();
+    let file = sub.join("AGENTS.md");
+    fs::write(&file, " \n").unwrap();
+    let source = AgentsDirs::default();
+    assert!(source.is_dir(&sub));
+    assert!(!source.is_dir(&file));
+    assert!(source.read(&file).is_none());
+    let missing = Path::new("missing-rules-directory/file.rs");
+    assert_eq!(source.resolve(missing), missing);
+    assert!(
+        source
+            .tool_paths(EXEC_COMMAND_TOOL, &json!({"working_dir":"  "}))
+            .is_empty()
+    );
+    fs::write(file, "nested rules").unwrap();
+    let core = Core::new(NoopAdapter);
+    let mut tracker = AgentsTracker::new(root.path().into(), source);
+    tracker.observe_tool_call(&core, EXEC_COMMAND_TOOL, &json!({"working_dir":" sub "}));
+    assert!(
+        system_texts(&core)
+            .iter()
+            .any(|text| text.contains("nested rules"))
+    );
+    assert!(
+        tracker
+            .current_instructions()
+            .unwrap()
+            .contains("nested rules")
+    );
+}

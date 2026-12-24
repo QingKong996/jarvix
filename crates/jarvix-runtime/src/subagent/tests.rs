@@ -403,6 +403,18 @@ async fn rewind_stops_workers_only_after_validation_in_every_mode() {
             .unwrap();
     }
     let runtime = crate::Runtime::new(Arc::new(core), workspace);
+    let entries = runtime.list_checkpoints();
+    let chat_only = entries.iter().find(|entry| entry.id == "chat").unwrap();
+    assert_eq!(chat_only.available_modes(), [ChatOnly]);
+    for (mode, label, chat, code) in [
+        (ChatOnly, "Restore chat only", true, false),
+        (CodeOnly, "Restore code only", false, true),
+        (ChatAndCode, "Restore chat & code", true, true),
+    ] {
+        assert_eq!(mode.label(), label);
+        assert_eq!(mode.restores_chat(), chat);
+        assert_eq!(mode.restores_code(), code);
+    }
     workers.spawn("work".into(), None).unwrap();
     for (id, mode) in [
         ("unknown", ChatOnly),
@@ -547,4 +559,81 @@ proptest! {
             prop_assert_eq!(&current.content, &content);
         }
     }
+}
+
+#[test]
+fn switching_and_deleting_whiteboards_is_scoped_and_idempotent() {
+    let dir = tempdir().unwrap();
+    let board = open_whiteboard(
+        Some(dir.path().into()),
+        "first",
+        WhiteboardLimits::default(),
+    );
+    board.append("main", "alpha\nbeta").unwrap();
+    let range = board.read(Some(2), Some(2)).unwrap();
+    assert_eq!(range.content, "beta");
+    assert_eq!(range.append_limit_bytes, 32768);
+    assert_eq!(range.hard_limit_bytes, 65536);
+    board.switch_session("other");
+    assert_eq!(board.read(None, None).unwrap().total_lines, 0);
+    board.append("main", "other").unwrap();
+    board.switch_session("first");
+    assert_eq!(board.read(None, None).unwrap().content, "alpha\nbeta");
+    board.delete_session("other").unwrap();
+    board.delete_session("other").unwrap();
+    assert!(!dir.path().join("other.md").exists());
+    assert!(dir.path().join("first.md").exists());
+    std::fs::create_dir(dir.path().join("blocked.md")).unwrap();
+    for id in ["blocked", " ", "a/b", "a\\b", "a..b"] {
+        assert!(board.delete_session(id).is_err());
+    }
+}
+
+#[tokio::test]
+async fn saved_workers_can_be_resumed_and_new_workers_skip_occupied_ids() {
+    let dir = tempdir().unwrap();
+    let store = SessionStore::new(dir.path().join("sessions"), dir.path().join("archive"));
+    let child = store
+        .create_subagent(dir.path(), "mock", "parent", "sa-1", Some("saved".into()))
+        .unwrap();
+    child
+        .push(jarvix_core::Message::User(jarvix_core::UserMessage::text(
+            "first",
+        )))
+        .unwrap();
+    let adapter = RoutedAdapter::shared(vec![
+        ("sa-1", vec![reply_step("resumed")]),
+        ("sa-2", vec![reply_step("new")]),
+    ]);
+    let (manager, mut events) = open_subagents(
+        adapter,
+        dir.path().into(),
+        Arc::new(open_whiteboard(None, "parent", WhiteboardLimits::default())),
+        default_model_context(),
+        store.clone(),
+        "parent",
+    );
+    assert_eq!(manager.spawn("new".into(), None).unwrap().id, "sa-2");
+    manager
+        .send_user_message("sa-1", jarvix_core::UserMessage::text("continue"))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while manager.has_running() {
+            events.recv().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let saved = store.open(child.id()).unwrap();
+    assert_eq!(saved.message_count(), 3);
+    assert_eq!(
+        saved.meta().subagent.as_ref().unwrap().name.as_deref(),
+        Some("saved")
+    );
+    manager.switch_session("another");
+    assert!(
+        manager
+            .send_user_message("sa-1", jarvix_core::UserMessage::text("wrong parent"))
+            .is_err()
+    );
 }

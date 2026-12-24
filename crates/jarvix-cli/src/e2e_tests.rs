@@ -1,5 +1,6 @@
 mod agents_tests;
 mod skills_tests;
+mod tool_headers_tests;
 
 use std::{
     env,
@@ -837,17 +838,6 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
             .iter()
             .any(|msg| msg["content"] == "session B turn 1"),
         "session B history leaked into session A request: {second_messages:?}",
-    );
-}
-
-#[test]
-fn format_tool_header_formats_view_image_path() {
-    assert_eq!(
-        super::format_tool_header(
-            jarvix_transport::view_image::VIEW_IMAGE_TOOL,
-            &json!({ "path": "screenshots/ui.png" })
-        ),
-        "▣ view_image screenshots/ui.png"
     );
 }
 

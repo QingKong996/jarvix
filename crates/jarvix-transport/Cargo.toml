@@ -22,6 +22,9 @@ name = "protocol"
 required-features = ["codegen"]
 
 [dev-dependencies]
+jarvix-core = { path = "../jarvix-core" }
+futures-util.workspace = true
+tempfile = "3"
 proptest.workspace = true
 
 [lints]
