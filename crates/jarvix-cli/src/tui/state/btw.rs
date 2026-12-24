@@ -282,6 +282,7 @@ impl BtwPanel {
             }
             TurnEventKind::ToolCallStarted { ref name, .. } if name != VIEW_IMAGE_TOOL => {}
             TurnEventKind::ToolCallStarted { .. }
+            | TurnEventKind::AskUserChanged(_)
             | TurnEventKind::ToolCallOutput { .. }
             | TurnEventKind::ToolCallFinished { .. } => {
                 self.retrying = None;

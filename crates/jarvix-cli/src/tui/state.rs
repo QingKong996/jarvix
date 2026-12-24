@@ -1,4 +1,5 @@
 mod actions;
+pub(super) mod ask_user;
 pub(super) mod attachments;
 mod btw;
 mod files;
@@ -73,6 +74,7 @@ pub(crate) struct Chat {
 }
 
 pub(crate) struct ViewState {
+    pub(super) ask_user: Option<ask_user::Questionnaire>,
     pub(super) input: TextArea<'static>,
     pub(super) attachments: Vec<PendingImage>,
     pub(super) next_image_id: usize,
@@ -115,6 +117,7 @@ impl Chat {
             compacting: false,
             turns: Turns.state_machine(),
             view: ViewState {
+                ask_user: None,
                 input: composer::new_editor(),
                 attachments: Vec::new(),
                 next_image_id: 1,
@@ -359,6 +362,7 @@ impl Chat {
         self.model = model;
         self.turns = Turns.state_machine();
         self.view.retrying = None;
+        self.view.ask_user = None;
         self.view.queued_commands.clear();
         self.view.clear_overlays();
         self.view.clear_attachments();
@@ -417,6 +421,9 @@ impl Chat {
     }
 
     pub(crate) fn on_key(&mut self, key: KeyEvent, client: &dyn turns::TurnClient) -> KeyAction {
+        if self.view.ask_user.is_some() {
+            return self.ask_user_key(key, client);
+        }
         if !self.view.subagents.focused()
             && let Some(action) = self.handle_completion_key(key)
         {
@@ -596,16 +603,6 @@ impl ViewState {
         self.exchanges.is_empty() && self.submit_error.is_none() && self.btw.is_none()
     }
 
-    pub(super) fn has_overlay(&self) -> bool {
-        self.sessions.is_some()
-            || self.archive.is_some()
-            || self.fork.is_some()
-            || self.rewind.is_some()
-            || self.skills.is_some()
-            || self.model_popup.is_some()
-            || self.providers.is_some()
-    }
-
     pub(super) fn clear_overlays(&mut self) {
         self.transcript.clear_selection();
         self.submit_error = None;
@@ -685,10 +682,12 @@ impl ViewState {
     }
 
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent) -> bool {
-        if self.has_overlay() {
+        if self.ask_user.is_none() && self.has_overlay() {
             return false;
         }
-        if let Some(handled) = self.handle_btw_mouse(mouse) {
+        if self.ask_user.is_none()
+            && let Some(handled) = self.handle_btw_mouse(mouse)
+        {
             return handled;
         }
         let unfocused_btw = matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))

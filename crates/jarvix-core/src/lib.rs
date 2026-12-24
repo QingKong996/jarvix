@@ -31,7 +31,7 @@ pub use retry::{
     RetryPolicy,
 };
 pub use session::{ConversationSession, SubagentSessionMeta};
-pub use tool::{Tool, ToolContext, ToolDefinition, ToolExecution};
+pub use tool::{Tool, ToolContext, ToolDefinition, ToolExecution, ask_user};
 pub use turn::{
     TOOL_EXECUTION_DISABLED_ERROR, TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest,
 };

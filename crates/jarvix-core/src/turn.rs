@@ -119,6 +119,7 @@ pub enum TurnEventKind {
     Started,
     ThinkingDelta(String),
     TextDelta(String),
+    AskUserChanged(Option<crate::ask_user::Prompt>),
     ToolCallStarted {
         call_id: String,
         name: String,

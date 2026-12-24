@@ -26,6 +26,7 @@ pub(super) fn push_tool_card<'a>(
 ) {
     let corners = ["╭", "╮", "╰", "╯"];
     let badge = match &card.kind {
+        ToolCardKind::AskUser { .. } => "? ask_user".into(),
         ToolCardKind::ExecCommand { .. } => "$ shell".into(),
         ToolCardKind::WriteStdin { session_id, .. } => format!("$ shell #{session_id}"),
         ToolCardKind::ApplyPatch { .. } => "± apply_patch".into(),
@@ -41,6 +42,7 @@ pub(super) fn push_tool_card<'a>(
         ToolCardKind::Other { name, .. } => format!("⚙ {name}"),
     };
     let status_text = match &card.status {
+        ToolCardStatus::Running if matches!(card.kind, ToolCardKind::AskUser { .. }) => "waiting…",
         ToolCardStatus::Running => "running…",
         ToolCardStatus::Finished { summary, .. } => summary.as_str(),
     };
@@ -103,6 +105,21 @@ pub(super) fn push_tool_card<'a>(
 
     let rows_before_body = rows.len();
     match &card.kind {
+        ToolCardKind::AskUser { questions } => {
+            if card.output.is_empty() || card.is_error() {
+                for question in questions {
+                    for line in textwrap::wrap(question, inner_width) {
+                        push_card_row(
+                            rows,
+                            Span::styled(line, theme::user_line()),
+                            inner_width,
+                            border,
+                            None,
+                        );
+                    }
+                }
+            }
+        }
         ToolCardKind::ExecCommand {
             command,
             working_dir,
@@ -451,6 +468,13 @@ fn push_collapsed_card(
 
 fn collapsed_summary(card: &ToolCard) -> String {
     match &card.kind {
+        ToolCardKind::AskUser { questions } => {
+            if card.output.is_empty() {
+                single_line(&questions.join(" · "))
+            } else {
+                first_non_empty_line(&card.output)
+            }
+        }
         ToolCardKind::ExecCommand { command, .. } => single_line(command),
         ToolCardKind::WriteStdin { command, input, .. } => {
             if !input.is_empty() {

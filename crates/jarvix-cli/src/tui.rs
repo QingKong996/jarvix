@@ -261,7 +261,10 @@ async fn event_loop(
                             return Ok(());
                         }
                     }
-                    Err(RecvError::Lagged(_)) => chat.mark_lagged(),
+                    Err(RecvError::Lagged(_)) => {
+                        chat.mark_lagged();
+                        chat.view.set_ask_user(controller.client.pending_ask_user());
+                    }
                     Err(RecvError::Closed) => return Err(io::Error::other("core event stream closed")),
                 }
                 redraw = true;
@@ -293,6 +296,15 @@ fn execute_key_action(
 ) -> bool {
     match action {
         KeyAction::Continue => {}
+        KeyAction::RespondAskUser {
+            request_id,
+            answers,
+        } => {
+            if let Err(error) = controller.client.respond_ask_user(request_id, answers) {
+                chat.show_error(error);
+            }
+            chat.view.set_ask_user(controller.client.pending_ask_user());
+        }
         KeyAction::Quit => {
             controller.client.interrupt_all();
             return true;
@@ -514,6 +526,12 @@ pub(super) fn handle_clipboard_paste_with(
     cwd: &std::path::Path,
     allow_text_fallback: bool,
 ) {
+    if let Some(form) = &mut chat.view.ask_user {
+        if let Ok(text) = reader.text() {
+            form.paste(&text);
+        }
+        return;
+    }
     if let Ok(paths) = reader.file_list()
         && chat.view.paste_paths(&paths, cwd)
     {

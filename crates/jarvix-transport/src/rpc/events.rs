@@ -36,6 +36,7 @@ notifications! {
     ToolStarted(ToolStart) => "tool/started",
     ToolOutput(ToolOutput) => "tool/output",
     ToolCompleted(ToolEnd) => "tool/completed",
+    AskUserChanged(AskUserChanged) => "askUser/changed",
     Usage(Usage) => "usage/updated",
     Session(SessionId) => "session/changed",
     BtwChanged(Empty) => "btw/changed",
@@ -103,6 +104,7 @@ impl Notice {
             TurnPayload::ToolStarted(data) => Self::ToolStarted(data),
             TurnPayload::ToolOutput(data) => Self::ToolOutput(data),
             TurnPayload::ToolCompleted(data) => Self::ToolCompleted(data),
+            TurnPayload::AskUserChanged(data) => Self::AskUserChanged(data),
             TurnPayload::StepCompleted(data) => Self::Step(data),
             TurnPayload::StepRolledBack(_) => return None,
             TurnPayload::Steered(data) => Self::Steered(data),
@@ -120,6 +122,10 @@ impl From<TurnEvent> for TurnPayload {
         let turn_id = turn.turn_id.to_string();
         match turn.kind {
             TurnEventKind::Started => Self::Started(Turn { turn_id }),
+            TurnEventKind::AskUserChanged(prompt) => Self::AskUserChanged(AskUserChanged {
+                turn_id,
+                prompt: prompt.map(Into::into),
+            }),
             TurnEventKind::ThinkingDelta(delta) => Self::ThinkingDelta(Delta { turn_id, delta }),
             TurnEventKind::TextDelta(delta) => Self::TextDelta(Delta { turn_id, delta }),
             TurnEventKind::ToolCallStarted {

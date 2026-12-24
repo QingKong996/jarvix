@@ -125,7 +125,7 @@ pub(super) fn render(
         None,
     );
     if let Some(menu) = completion {
-        super::render_completion_popup(frame, body, composer_area, menu, false);
+        super::completion::render(frame, body, composer_area, menu, false);
     }
 }
 

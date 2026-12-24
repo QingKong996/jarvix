@@ -99,7 +99,7 @@ pub(super) fn test_client(
         ))),
     );
     let core = Core::new(adapter).with_session(session.clone());
-    let client = Client::connect(Runtime::new(Arc::new(core), workspace));
+    let client = Client::connect(Runtime::interactive(core, workspace));
     (client, session)
 }
 

@@ -52,6 +52,7 @@ impl From<jarvix_core::SteerTurnError> for SteerError {
 
 pub struct Runtime {
     pub(crate) core: Arc<Core>,
+    ask_user: Option<Arc<ask_user::AskUser>>,
     state: Mutex<Workspace>,
     output: Option<Box<dyn Fn(Event) + Send + Sync>>,
 }
@@ -61,9 +62,33 @@ impl Runtime {
         workspace.restore_btw(&core);
         Self {
             core,
+            ask_user: None,
             state: Mutex::new(workspace),
             output: None,
         }
+    }
+
+    pub fn interactive(core: Core, workspace: Workspace) -> Self {
+        let tool = Arc::new(ask_user::AskUser::default());
+        let core = core.with_tools([tool.clone() as Arc<dyn jarvix_core::Tool>]);
+        let mut runtime = Self::new(Arc::new(core), workspace);
+        runtime.ask_user = Some(tool);
+        runtime
+    }
+
+    pub fn pending_ask_user(&self) -> Option<ask_user::Prompt> {
+        self.ask_user.as_ref()?.pending()
+    }
+
+    pub fn respond_ask_user(
+        &self,
+        request_id: u64,
+        answers: Option<Vec<ask_user::Answer>>,
+    ) -> Result<(), String> {
+        self.ask_user
+            .as_ref()
+            .ok_or("User questions unavailable")?
+            .respond(request_id, answers)
     }
 
     pub(crate) fn state(&self) -> MutexGuard<'_, Workspace> {
