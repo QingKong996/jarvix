@@ -208,6 +208,8 @@ fn sync_shares_catalog_and_rejects_results_after_credentials_change() {
     };
     manager.save_provider(provider.clone()).unwrap();
     let job = manager.prepare_provider_sync("mock").unwrap();
+    assert_eq!(job.provider_id(), "mock");
+    assert_eq!(job.source.protocol, ProviderProtocol::OpenAi);
     assert!(std::sync::Arc::ptr_eq(&job.catalog, &manager.catalog));
     provider.api_key = "new".into();
     manager.save_provider(provider).unwrap();

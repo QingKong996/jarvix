@@ -359,6 +359,14 @@ pub struct SessionStore {
     archive_dir: PathBuf,
 }
 
+pub(crate) fn entry_exists(path: &Path) -> stdio::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == stdio::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 impl SessionStore {
     pub fn default_location() -> Result<Self, SessionStoreError> {
         let base = resolve_store_base(env::var_os(JARVIX_HOME_ENV), env::home_dir())?;
@@ -638,10 +646,8 @@ impl SessionStore {
         }
         fs::create_dir_all(to)?;
         let dst = exact_session_path(to, id)?;
-        match fs::symlink_metadata(&dst) {
-            Ok(_) => return Err(SessionStoreError::AlreadyExists(id.to_owned())),
-            Err(error) if error.kind() == stdio::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+        if entry_exists(&dst)? {
+            return Err(SessionStoreError::AlreadyExists(id.to_owned()));
         }
         let result = prepare(&src)?;
         fs::rename(&src, &dst)?;
