@@ -53,15 +53,17 @@ fn spawn_sse_server(
     let endpoint = Endpoint::from_owned(format!("http://{}/", listener.local_addr().unwrap()));
     let handle = thread::spawn(move || {
         let mut requests = Vec::with_capacity(responses.len());
-        for response in responses {
-            requests.push(serve_sse(&listener, &response)?);
+        while let Some(response) = responses.get(requests.len()) {
+            if let Some(request) = serve_sse(&listener, response)? {
+                requests.push(request);
+            }
         }
         Ok(requests)
     });
     (endpoint, handle)
 }
 
-fn serve_sse(listener: &TcpListener, response: &str) -> io::Result<Value> {
+fn serve_sse(listener: &TcpListener, response: &str) -> io::Result<Option<Value>> {
     let (mut socket, _) = listener.accept()?;
     socket.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut reader = BufReader::new(&mut socket);
@@ -79,13 +81,19 @@ fn serve_sse(listener: &TcpListener, response: &str) -> io::Result<Value> {
     }
     let mut request = vec![0; content_length];
     reader.read_exact(&mut request)?;
+    let request: Value = serde_json::from_slice(&request).expect("valid request JSON");
+    let title = request["messages"][0]["content"]
+        .to_string()
+        .contains("single-line title");
+    let title_reply = sse_text(None, "Session title");
+    let response = if title { &title_reply } else { response };
 
     write!(
         socket,
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
         response.len(),
     )?;
-    Ok(serde_json::from_slice(&request).expect("valid request JSON"))
+    Ok((!title).then_some(request))
 }
 
 fn sse_tool_call(reasoning: Option<&str>, call_id: &str, name: &str, args: &Value) -> String {

@@ -39,6 +39,13 @@ impl RoutedAdapter {
 
 impl ModelAdapter for RoutedAdapter {
     fn stream(&self, request: ModelRequest) -> ModelStream<'_> {
+        if request
+            .system
+            .as_deref()
+            .is_some_and(|system| system.contains("single-line title"))
+        {
+            return reply_step("Task title")(request);
+        }
         let key = detect_agent_key(request.system.as_deref());
         let mut step = self
             .queues
@@ -320,7 +327,7 @@ async fn oneshot_cli_waits_for_subagent_and_runs_wakeup_turn() {
     assert!(out.contains("spawned worker"));
     assert!(out.contains("final summary: 42"));
     let child = store.open(&format!("{}--sa-1", parent.id())).unwrap();
-    let link = child.meta().subagent.as_ref().unwrap();
+    let link = child.meta().subagent.unwrap();
     assert_eq!(link.parent_session_id, parent.id());
     assert_eq!(link.agent_id, "sa-1");
     assert_eq!(link.name.as_deref(), Some("worker"));

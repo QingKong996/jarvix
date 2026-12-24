@@ -133,7 +133,6 @@ async fn fork_without_tool_execution_preserves_prefix_and_blocks_tool_calls() {
     let adapter = CapturedAdapter {
         requests: Arc::clone(&requests),
         responses: Mutex::new(vec![
-            tool_call_events("btw-c1", "read_file"),
             text_events("It is a workspace based on the context."),
             text_events("Second turn answer."),
         ]),
@@ -191,7 +190,7 @@ async fn fork_without_tool_execution_preserves_prefix_and_blocks_tool_calls() {
     assert_eq!(main_core.history(), main_history);
 
     let captured = requests.lock().unwrap();
-    assert_eq!(captured.len(), 3);
+    assert_eq!(captured.len(), 2);
     for req in captured.iter() {
         assert_eq!(req.system.as_deref(), Some("Main system prompt"));
         assert_eq!(req.tools.len(), 1);
@@ -203,150 +202,46 @@ async fn fork_without_tool_execution_preserves_prefix_and_blocks_tool_calls() {
             Message::System(SystemMessage::text("Side chat: tools disabled."))
         );
     }
-    assert!(matches!(
-        &captured[1].messages[main_history.len() + 3],
-        Message::ToolResult(result)
-            if result.call_id == "btw-c1"
-                && result.is_error
-                && result.text_body() == TOOL_EXECUTION_DISABLED_ERROR
-    ));
+    assert_eq!(captured[1].messages.len(), btw_seed.len() + 3);
 }
 
 #[tokio::test]
-async fn fork_without_tool_execution_fails_cleanly_after_repeated_blocked_calls() {
-    let tool_calls = Arc::new(AtomicUsize::new(0));
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let adapter = CapturedAdapter {
-        requests,
-        responses: Mutex::new(vec![
-            tool_call_events("c1", "read_file"),
-            tool_call_events("c2", "read_file"),
-            tool_call_events("c3", "read_file"),
-        ]),
-    };
-    let main_core = Core::new(adapter).with_tool(CountingTool {
-        calls: Arc::clone(&tool_calls),
-    });
-    let btw_core = main_core.fork_without_tool_execution_history(Vec::new());
-    let mut events = btw_core.subscribe();
-
-    let id = btw_core
-        .take_turn(TurnRequest::new("test-model", "keep trying"))
-        .unwrap();
-    let exit = loop {
-        let event = events.recv().await.unwrap();
-        if event.turn_id == id
-            && let TurnEventKind::Exited(reason) = event.kind
-        {
-            break reason;
+async fn disabled_tools_preserve_only_reply_text_and_accept_empty_results() {
+    for with_text in [false, true] {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let mut response = tool_call_events("unexpected", "read_file");
+        if with_text && let Ok(ModelEvent::Completed(reply)) = &mut response[0] {
+            reply.content.push(AssistantContent::Text(TextContent {
+                text: "Answer".into(),
+            }));
+            response.insert(0, Ok(ModelEvent::TextDelta("Answer".into())));
         }
-    };
-    assert!(matches!(exit, TurnExitReason::Failed(_)));
-    assert_eq!(tool_calls.load(Ordering::SeqCst), 0);
-
-    let history = btw_core.history();
-    let tool_call_count = history
-        .iter()
-        .filter(|msg| matches!(msg, Message::Assistant(a) if a.has_tool_calls()))
-        .count();
-    let tool_result_count = history
-        .iter()
-        .filter(|msg| matches!(msg, Message::ToolResult(r) if r.is_error))
-        .count();
-    assert_eq!(tool_call_count, 3);
-    assert_eq!(tool_result_count, 3);
-}
-
-#[tokio::test]
-async fn blocked_tool_step_with_streamed_text_emits_step_rollback() {
-    let tool_calls = Arc::new(AtomicUsize::new(0));
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let adapter = CapturedAdapter {
-        requests,
-        responses: Mutex::new(vec![
-            vec![
-                Ok(ModelEvent::TextDelta("Let me check ".into())),
-                Ok(ModelEvent::Completed(AssistantMessage {
-                    content: vec![
-                        AssistantContent::Text(TextContent {
-                            text: "Let me check ".into(),
-                        }),
-                        AssistantContent::ToolCall(ToolCallContent {
-                            call_id: "c-roll".into(),
-                            name: "read_file".into(),
-                            arguments: json!({ "path": "Cargo.toml" }),
-                        }),
-                    ],
-                })),
-            ],
-            text_events("Direct answer."),
-            vec![Ok(ModelEvent::Completed(AssistantMessage {
-                content: vec![
-                    AssistantContent::Text(TextContent {
-                        text: "Unstreamed text".into(),
-                    }),
-                    AssistantContent::ToolCall(ToolCallContent {
-                        call_id: "c-unstreamed".into(),
-                        name: "read_file".into(),
-                        arguments: json!({ "path": "Cargo.toml" }),
-                    }),
-                ],
-            }))],
-            text_events("Second direct answer."),
-        ]),
-    };
-    let main_core = Core::new(adapter).with_tool(CountingTool {
-        calls: Arc::clone(&tool_calls),
-    });
-    let btw_core = main_core.fork_without_tool_execution_history(Vec::new());
-    let mut events = btw_core.subscribe();
-
-    let id = btw_core
-        .take_turn(TurnRequest::new("test-model", "answer directly"))
-        .unwrap();
-    let mut seen = Vec::new();
-    loop {
-        let event = events.recv().await.unwrap();
-        if event.turn_id == id {
-            let done = matches!(event.kind, TurnEventKind::Exited(_));
-            seen.push(event.kind);
-            if done {
-                break;
-            }
+        let core = Core::new(CapturedAdapter {
+            requests: requests.clone(),
+            responses: Mutex::new(vec![response]),
+        })
+        .fork_without_tool_execution_history(Vec::new());
+        let mut events = core.subscribe();
+        core.take_turn(TurnRequest::new("m", "hello")).unwrap();
+        assert_eq!(events.recv().await.unwrap().kind, TurnEventKind::Started);
+        if with_text {
+            assert_eq!(
+                events.recv().await.unwrap().kind,
+                TurnEventKind::TextDelta("Answer".into())
+            );
+        }
+        assert_eq!(
+            events.recv().await.unwrap().kind,
+            TurnEventKind::Exited(TurnExitReason::Completed)
+        );
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        if with_text {
+            assert!(
+                matches!(core.history().as_slice(), [Message::User(_), Message::Assistant(reply)]
+                if matches!(reply.content.as_slice(), [AssistantContent::Text(text)] if text.text == "Answer"))
+            );
+        } else {
+            assert!(core.history().is_empty());
         }
     }
-    assert_eq!(
-        seen,
-        vec![
-            TurnEventKind::Started,
-            TurnEventKind::TextDelta("Let me check ".into()),
-            TurnEventKind::StepRolledBack,
-            TurnEventKind::TextDelta("Direct answer.".into()),
-            TurnEventKind::Exited(TurnExitReason::Completed),
-        ]
-    );
-
-    let id2 = btw_core
-        .take_turn(TurnRequest::new("test-model", "unstreamed check"))
-        .unwrap();
-    let mut seen2 = Vec::new();
-    loop {
-        let event = events.recv().await.unwrap();
-        if event.turn_id == id2 {
-            let done = matches!(event.kind, TurnEventKind::Exited(_));
-            seen2.push(event.kind);
-            if done {
-                break;
-            }
-        }
-    }
-    assert_eq!(
-        seen2,
-        vec![
-            TurnEventKind::Started,
-            TurnEventKind::TextDelta("Second direct answer.".into()),
-            TurnEventKind::Exited(TurnExitReason::Completed),
-        ]
-    );
-    assert_eq!(tool_calls.load(Ordering::SeqCst), 0);
 }

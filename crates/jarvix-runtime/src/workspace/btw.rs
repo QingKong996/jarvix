@@ -165,6 +165,12 @@ impl BtwSession {
                 .filter_map(strip_blocked_tool_artifacts)
                 .collect(),
         };
+        let mut messages = record.messages;
+        let side_messages: Vec<_> = messages
+            .drain(prefix_len..)
+            .filter_map(|message| strip_blocked_tool_artifacts(&message))
+            .collect();
+        messages.extend(side_messages);
         Ok(Some(Self {
             session_id: record.session_id,
             file_id: record.file_id,
@@ -174,7 +180,7 @@ impl BtwSession {
             state: Mutex::new(BtwSessionState {
                 revision: record.revision,
                 prefix_len,
-                messages: record.messages,
+                messages,
                 display_messages,
                 retired: false,
                 persist_error: None,

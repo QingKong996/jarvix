@@ -114,6 +114,8 @@ fn sample_meta(id: &str) -> SessionMeta {
         model: "test-model".into(),
         created_at: "2026-01-01T00:00:00Z".into(),
         parent_session_id: None,
+        title: None,
+        title_source: None,
         subagent: None,
     }
 }
@@ -284,4 +286,19 @@ fn model_switch_commits_once_and_can_retry_after_persistence_failure() {
         sink.events(),
         [PersistEvent::ModelChanged("other".into(), 0)]
     );
+}
+
+#[test]
+fn titles_are_optional_in_version_one_headers() {
+    let mut meta = sample_meta("session");
+    let legacy = serde_json::to_value(&meta).unwrap();
+    assert_eq!(legacy["version"], 1);
+    assert!(legacy.get("title").is_none() && legacy.get("title_source").is_none());
+    assert_eq!(serde_json::from_value::<SessionMeta>(legacy).unwrap(), meta);
+    for source in [crate::TitleSource::Auto, crate::TitleSource::Manual] {
+        meta.title = Some("Refactor parser".into());
+        meta.title_source = Some(source);
+        let json = serde_json::to_string(&meta).unwrap();
+        assert_eq!(serde_json::from_str::<SessionMeta>(&json).unwrap(), meta);
+    }
 }

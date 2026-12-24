@@ -361,12 +361,17 @@ methods! {
         self.change_session(Client::new_session)?;
         Ok(SessionId { session_id: self.client.session_id() })
     }
+    generate_session_title "session/generateTitle" (self, input: GenerateSessionTitle) -> bool {
+        Ok(self.client.generate_session_title(&input.session_id, input.force.unwrap_or(false))?)
+    }
     list_sessions "session/list" (self, _input: Empty) -> Vec<SessionInfo> {
         Ok(self
             .client
             .list_sessions()?
             .into_iter()
             .map(|s| SessionInfo {
+                title: s.title,
+                title_generating: s.title_generating,
                 parent_session_id: s.parent_session_id,
                 session_id: s.id,
                 preview: s.preview,
@@ -382,6 +387,8 @@ methods! {
             .list_archived_sessions()?
             .into_iter()
             .map(|s| SessionInfo {
+                title: s.title,
+                title_generating: s.title_generating,
                 parent_session_id: s.parent_session_id,
                 session_id: s.id,
                 preview: s.preview,

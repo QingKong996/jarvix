@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { workspace, fixture, finishReply } from './fixture.mjs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
@@ -11,24 +10,6 @@ import { ErrorCode, protocolVersion, RpcFailure } from '../generated.ts';
 import { launch } from '../node.ts';
 
 const executable = process.env.JARVIX_TEST_BIN;
-
-function workspace(t) {
-    const home = mkdtempSync(join(tmpdir(), 'jarvix-rpc-'));
-    const cwd = join(home, 'workspace');
-    mkdirSync(cwd);
-    const cleanup = [];
-    t.after(async () => {
-        for (const action of cleanup.reverse()) await action();
-        rmSync(home, { force: true, recursive: true, maxRetries: 3 });
-    });
-    const env = {
-        ...process.env,
-        JARVIX_HOME: home,
-        AGENTS_HOME: join(home, 'agents'),
-        JARVIX_MODELS_DEV_URL: 'http://127.0.0.1:1/catalog',
-    };
-    return { cwd, env, executable, cleanup };
-}
 
 function nextEvent(client, name, matches = () => true) {
     return new Promise(resolve => {
@@ -86,40 +67,6 @@ test('invalid frames, initialization, notifications and EOF', { timeout: 15000 }
     assert.equal(changed.params.data.spec, 'mock::test');
     assert.deepEqual(snapshot.result.model, changed.params.data);
 });
-
-async function fixture(t, respond, get) {
-    const options = workspace(t);
-    const server = createServer(async (req, res) => {
-        if (req.method === 'GET') return get ? get(req, res) : res.end('{}');
-        let body = '';
-        req.setEncoding('utf8');
-        for await (const chunk of req) body += chunk;
-        const { messages, model } = JSON.parse(body);
-        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-        const send = (delta, finish_reason) => {
-            res.write('data: ' + JSON.stringify({ choices: [{ delta, finish_reason }] }) + '\n\n');
-        };
-        respond(messages, send, res, model);
-    });
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    if (get) options.env.JARVIX_MODELS_DEV_URL = `http://127.0.0.1:${server.address().port}/catalog`;
-    options.cleanup.push(() => {
-        server.close();
-        server.closeAllConnections();
-    });
-    writeFileSync(join(options.env.JARVIX_HOME, 'config.toml'), `
-[providers.mock]
-protocol = "openai"
-base_url = "http://127.0.0.1:${server.address().port}/v1"
-api_key = "secret-marker"
-[providers.mock.models.test]
-context_window = 2000000
-[providers.mock.models.initial]
-context_window = 2000000
-`);
-    return options;
-}
 
 async function startClient(options) {
     const session = await launch(options);
@@ -255,12 +202,6 @@ test('a stalled reader detects missing events and recovers committed history', {
     assert.equal((await closed)[0], 0);
     assert.ok(missed > 0n && recovered);
 });
-
-function finishReply(send, res, text) {
-    send({ content: text });
-    send({}, 'stop');
-    res.end('data: [DONE]\n\n');
-}
 
 test('side turns stream separately, accept images, interrupt and restore after restart', { timeout: 25000 }, async t => {
     const requests = [];
@@ -641,6 +582,39 @@ test('stale commands cannot affect a new turn and steering reaches the next mode
     await client.shutdown();
 });
 
+test('title notifications follow a switched session and allow explicit regeneration', { timeout: 20000 }, async t => {
+    const release = Promise.withResolvers();
+    let titles = 0;
+    const options = await fixture(t, (_, send, res) => finishReply(send, res, 'plain response'), undefined,
+        (messages, send, res, model) => {
+            assert.equal(model, 'test');
+            assert.equal(messages.length, 2);
+            assert.equal(messages[1].content, 'User: fix parser\nAssistant: plain response');
+            const title = ++titles === 1 ? '**Parser fix**' : 'Revised title';
+            release.promise.then(() => finishReply(send, res, title));
+        });
+    const { client, info } = await startClient({ ...options, model: 'mock::test' });
+    const target = { sessionId: info.sessionId };
+    const started = nextEvent(client, 'session/titleChanged', data => data.titleGenerating);
+    const finished = nextEvent(client, 'session/titleChanged', data => !data.titleGenerating);
+    await client.sendMessage({ text: 'fix parser', images: [] });
+    assert.deepEqual(await started, { ...target, title: null, titleGenerating: true });
+    assert.equal((await client.listSessions())[0].titleGenerating, true);
+    assert.equal(await client.generateSessionTitle(target), false);
+    await client.newSession();
+    release.resolve();
+    assert.deepEqual(await finished, { ...target, title: 'Parser fix', titleGenerating: false });
+    const changed = nextEvent(client, 'session/titleChanged', data => !data.titleGenerating);
+    assert.equal(await client.generateSessionTitle({ ...target, force: true }), true);
+    assert.equal((await changed).title, 'Revised title');
+    await client.archiveSession(target);
+    const [archived] = await client.listArchivedSessions();
+    assert.equal(archived.title, 'Revised title');
+    assert.equal(archived.preview, 'fix parser');
+    assert.equal(archived.titleGenerating, false);
+    await client.shutdown();
+});
+
 test('archiving the active session rotates it and restoring preserves the transcript', { timeout: 20000 }, async t => {
     const options = await fixture(t, (_, send, res) => finishReply(send, res, 'persisted reply'));
     const { client, info } = await startClient({ ...options, model: 'mock::test' });
@@ -779,8 +753,10 @@ test('failed session append leaves the active and default model intact and allow
     const { client, info } = await startClient(options);
     await client.switchModel({ spec: 'mock::initial' });
     const idle = nextEvent(client, 'state/idle');
+    const titled = nextEvent(client, 'session/titleChanged', data => !data.titleGenerating);
     await client.sendMessage({ text: 'persist session', images: [] });
     assert.equal((await idle).status, 'completed');
+    await titled;
     const path = join(options.env.JARVIX_HOME, 'sessions', info.sessionId + '.jsonl');
     const changed = [];
     client.on('model/changed', event => changed.push(event.spec));

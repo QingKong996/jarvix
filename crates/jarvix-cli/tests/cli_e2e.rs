@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use common::{PtySession, read_http_request, sse_reply, wait_until};
+use common::{PtySession, accept_request, sse_reply, wait_until};
 use serde_json::{Value, json};
 
 #[test]
@@ -248,8 +248,7 @@ fn cli_e2e_tui_sessions_archive_restore_and_confirmed_delete() {
     let api = TcpListener::bind("127.0.0.1:0").unwrap();
     let api_addr = api.local_addr().unwrap();
     let server = thread::spawn(move || {
-        let (mut stream, _) = api.accept().unwrap();
-        let raw = read_http_request(&mut stream);
+        let (mut stream, raw) = accept_request(&api);
         let (_, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
         let payload: Value = serde_json::from_str(body).unwrap();
         let sse = sse_reply("Ack first turn");
@@ -429,8 +428,7 @@ fn cli_e2e_tui_input_history_persists_globally_across_restarts_and_workspaces() 
     let server = thread::spawn(move || {
         let mut prompts = Vec::new();
         while prompts.len() < 4 {
-            let (mut stream, _) = api.accept().unwrap();
-            let raw = read_http_request(&mut stream);
+            let (mut stream, raw) = accept_request(&api);
             if raw.starts_with("GET ") {
                 let body = "{}";
                 let response = format!(
@@ -693,8 +691,7 @@ fn cli_e2e_image_flag_sends_user_image_in_single_shot_and_preattaches_in_tui() {
         let mut captured = Vec::new();
         for reply in ["Vision ok", "Image-only ok"] {
             loop {
-                let (mut stream, _) = listener.accept().unwrap();
-                let raw = read_http_request(&mut stream);
+                let (mut stream, raw) = accept_request(&listener);
                 if raw.starts_with("GET ") {
                     let _ = stream.write_all(
                         b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",

@@ -1,3 +1,5 @@
+mod agent;
+pub use agent::{AgentLifecycle, AgentRunner, TitleAgent, TitleContext};
 pub mod agents;
 mod compact;
 mod model;
@@ -32,9 +34,7 @@ pub use retry::{
 };
 pub use session::{ConversationSession, SubagentSessionMeta};
 pub use tool::{Tool, ToolContext, ToolDefinition, ToolExecution};
-pub use turn::{
-    TOOL_EXECUTION_DISABLED_ERROR, TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest,
-};
+pub use turn::{TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest};
 
 use crate::{
     compact::{
@@ -257,28 +257,22 @@ impl Core {
         }
     }
 
+    pub fn without_tool_execution(mut self) -> Self {
+        self.allow_tool_execution = false;
+        self
+    }
+
     pub fn fork_without_tool_execution<S: ConversationSession + 'static>(
         &self,
         session: Arc<S>,
     ) -> Self {
-        let (events, _) = broadcast::channel(EVENT_CAPACITY);
-        let state = CoreState {
-            session,
-            ..CoreState::default()
-        };
-        Self {
-            adapter: Arc::clone(&self.adapter),
-            system: self.system.clone(),
-            tools: Arc::clone(&self.tools),
-            allow_tool_execution: false,
-            step_hook: None,
-            retry_policy: self.retry_policy,
-            events: EventSender {
-                broadcast: events,
-                observer: None,
-            },
-            state: Arc::new(Mutex::new(state)),
-        }
+        let mut fork = Core::new(Arc::clone(&self.adapter))
+            .without_tool_execution()
+            .with_retry_policy(self.retry_policy)
+            .with_session(session);
+        fork.system.clone_from(&self.system);
+        fork.tools = Arc::clone(&self.tools);
+        fork
     }
 
     pub fn fork_without_tool_execution_history(&self, history: Vec<Message>) -> Self {
@@ -571,6 +565,7 @@ impl Core {
             retry_policy: self.retry_policy,
             system: self.system.clone(),
             user_message: user_message.clone(),
+            max_steps: request.max_steps,
             allow_tool_execution: self.allow_tool_execution,
         };
 

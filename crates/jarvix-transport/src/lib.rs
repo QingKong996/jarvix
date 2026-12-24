@@ -175,6 +175,9 @@ impl Client {
     pub fn context_tokens(&self) -> u64 {
         self.runtime.context_tokens()
     }
+    pub fn generate_session_title(&self, id: &str, force: bool) -> Result<bool, String> {
+        self.runtime.generate_session_title(id, force)
+    }
     pub fn list_sessions(&self) -> Result<Vec<SessionSummary>, String> {
         self.runtime.list_sessions()
     }

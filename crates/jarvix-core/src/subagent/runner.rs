@@ -7,8 +7,8 @@ use std::{
 };
 
 use crate::{
-    CompactionConfig, Core, DeliverWakeupError, ModelOptions, TurnEventKind, TurnExitReason,
-    TurnRequest, UserMessage,
+    AgentLifecycle, AgentRunner, CompactionConfig, Core, DeliverWakeupError, ModelOptions,
+    TurnEventKind, TurnExitReason, TurnRequest, UserMessage,
 };
 use serde_json::Value;
 use tokio::sync::{Notify, broadcast::error::RecvError};
@@ -139,6 +139,7 @@ pub(super) async fn run_subagent_actor(config: ActorConfig) {
         options,
         compaction,
     } = config;
+    let mut agent = AgentRunner::new(&id, core.clone(), AgentLifecycle::Persistent);
 
     loop {
         if control.is_killed() {
@@ -174,13 +175,12 @@ pub(super) async fn run_subagent_actor(config: ActorConfig) {
         }
 
         mgr.on_turn_started(&id);
-        let mut events = core.subscribe();
         let request = TurnRequest::new(model.clone(), prompt.text_body())
             .with_content(prompt.content)
             .with_options(options.clone())
             .with_compaction(compaction);
-        let turn_id = match core.take_turn(request) {
-            Ok(turn_id) => turn_id,
+        let (turn_id, mut events) = match agent.start(request) {
+            Ok(turn) => turn,
             Err(error) => {
                 mgr.on_turn_failed(&id, error.to_string());
                 continue;
@@ -290,10 +290,6 @@ pub(super) async fn run_subagent_actor(config: ActorConfig) {
                                 mgr.reset_live_step(&id, Some("thinking".into()));
                             }
                             TurnEventKind::Exited(reason) => break reason,
-                            TurnEventKind::StepRolledBack => {
-                                current_step_reply.clear();
-                                mgr.reset_live_step(&id, Some("thinking".into()));
-                            }
                             TurnEventKind::Usage(_) | TurnEventKind::UserSteered(_) => {}
                         },
                         Ok(_) => {}

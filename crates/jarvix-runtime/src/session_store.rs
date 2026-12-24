@@ -141,6 +141,8 @@ pub struct SessionSummary {
     pub id: String,
     pub created_at: String,
     pub updated_at: DateTime<Utc>,
+    pub title: Option<String>,
+    pub title_generating: bool,
     pub preview: String,
 }
 
@@ -150,6 +152,8 @@ pub struct ArchivedSessionSummary {
     pub id: String,
     pub archived_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub title: Option<String>,
+    pub title_generating: bool,
     pub preview: String,
 }
 
@@ -230,20 +234,23 @@ fn create_session_file(path: &Path, buffer: &str) -> stdio::Result<()> {
 }
 
 pub(super) struct JsonlPersistence {
+    store: SessionStore,
     path: PathBuf,
     state: Mutex<JsonlState>,
 }
 
 impl JsonlPersistence {
-    pub(super) fn fresh(path: PathBuf) -> Self {
+    pub(super) fn fresh(store: &SessionStore, path: PathBuf) -> Self {
         Self {
+            store: store.clone(),
             path,
             state: Mutex::new(JsonlState::default()),
         }
     }
 
-    pub(super) fn opened(path: PathBuf) -> Self {
+    pub(super) fn opened(store: &SessionStore, path: PathBuf) -> Self {
         Self {
+            store: store.clone(),
             path,
             state: Mutex::new(JsonlState {
                 header_written: true,
@@ -261,6 +268,7 @@ impl SessionPersistence for JsonlPersistence {
         appended: &[Message],
     ) -> Result<(), String> {
         let mut state = self.state.lock().expect("jsonl persistence lock poisoned");
+        let _lock = self.store.lock_sessions(true).map_err(|e| e.to_string())?;
         if state.header_written {
             let mut buffer = String::new();
             for message in appended {
@@ -284,6 +292,7 @@ impl SessionPersistence for JsonlPersistence {
         all_messages: &[Message],
     ) -> Result<(), String> {
         let mut state = self.state.lock().expect("jsonl persistence lock poisoned");
+        let _lock = self.store.lock_sessions(true).map_err(|e| e.to_string())?;
         if state.header_written {
             if self.path.is_file() {
                 return Ok(());
@@ -298,6 +307,7 @@ impl SessionPersistence for JsonlPersistence {
 
     fn on_replace(&self, meta: &SessionMeta, messages: &[Message]) -> Result<(), String> {
         let mut state = self.state.lock().expect("jsonl persistence lock poisoned");
+        let _lock = self.store.lock_sessions(true).map_err(|e| e.to_string())?;
         let mut buffer = String::new();
         if !state.header_written {
             buffer.push_str(&serde_json::to_string(meta).map_err(|e| e.to_string())?);
@@ -321,6 +331,7 @@ impl SessionPersistence for JsonlPersistence {
         checkpoint: &SessionCheckpoint,
     ) -> Result<(), String> {
         let mut state = self.state.lock().expect("jsonl persistence lock poisoned");
+        let _lock = self.store.lock_sessions(true).map_err(|e| e.to_string())?;
         state.record(
             &self.path,
             checkpoint.history_len,
@@ -333,6 +344,7 @@ impl SessionPersistence for JsonlPersistence {
 
     fn on_model_changed(&self, model: &str, history_len: usize) -> Result<(), String> {
         let mut state = self.state.lock().expect("jsonl persistence lock poisoned");
+        let _lock = self.store.lock_sessions(true).map_err(|e| e.to_string())?;
         state.record(
             &self.path,
             history_len,
@@ -372,6 +384,25 @@ impl SessionStore {
         Self { dir, archive_dir }
     }
 
+    fn lock_sessions(&self, shared: bool) -> stdio::Result<fs::File> {
+        let path = self.archive_dir.with_file_name(".session-move.lock");
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)?;
+        if shared {
+            file.lock_shared()?;
+        } else {
+            file.lock()?;
+        }
+        Ok(file)
+    }
+
     pub(crate) fn btw_dir(&self) -> PathBuf {
         self.dir.with_file_name("btw")
     }
@@ -388,6 +419,8 @@ impl SessionStore {
             model: model.into(),
             created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
             parent_session_id,
+            title: None,
+            title_source: None,
             subagent: None,
         }
     }
@@ -395,7 +428,7 @@ impl SessionStore {
     pub fn create(&self, cwd: &Path, model: impl Into<String>) -> Session {
         let meta = Self::new_meta(cwd, model, None);
         let path = self.dir.join(format!("{}.jsonl", meta.id));
-        Session::new(meta, Some(Arc::new(JsonlPersistence::fresh(path))))
+        Session::new(meta, Some(Arc::new(JsonlPersistence::fresh(self, path))))
     }
 
     pub fn create_fork(
@@ -413,12 +446,13 @@ impl SessionStore {
             buffer.push_str(&serde_json::to_string(message)?);
             buffer.push('\n');
         }
+        let _lock = self.lock_sessions(true)?;
         create_session_file(&path, &buffer)?;
         Ok(Session::restore(
             meta,
             messages,
             Vec::new(),
-            Some(Arc::new(JsonlPersistence::opened(path))),
+            Some(Arc::new(JsonlPersistence::opened(self, path))),
         ))
     }
 
@@ -439,6 +473,8 @@ impl SessionStore {
             model: model.to_owned(),
             created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
             parent_session_id: None,
+            title: None,
+            title_source: None,
             subagent: Some(SubagentSessionMeta {
                 parent_session_id: parent_id.to_owned(),
                 agent_id: agent_id.to_owned(),
@@ -446,10 +482,11 @@ impl SessionStore {
             }),
         };
         let header = format!("{}\n", serde_json::to_string(&meta)?);
+        let _lock = self.lock_sessions(true)?;
         create_session_file(&path, &header)?;
         Ok(Session::new(
             meta,
-            Some(Arc::new(JsonlPersistence::opened(path))),
+            Some(Arc::new(JsonlPersistence::opened(self, path))),
         ))
     }
 
@@ -481,8 +518,8 @@ impl SessionStore {
     pub fn children(&self, parent: &str) -> Result<Vec<Session>, SessionStoreError> {
         let mut children = Vec::new();
         for (n, path) in self.child_paths(parent)? {
-            match read_session_file(&path) {
-                Ok(session) if is_child_of(session.meta(), parent, n) => children.push(session),
+            match read_session_file(self, &path) {
+                Ok(session) if is_child_of(&session.meta(), parent, n) => children.push(session),
                 Ok(_) => {}
                 Err(error) => warn!("failed to read {}: {error}", path.display()),
             }
@@ -492,7 +529,7 @@ impl SessionStore {
 
     pub fn open(&self, id_or_prefix: &str) -> Result<Session, SessionStoreError> {
         match resolve_session_path(&self.dir, id_or_prefix) {
-            Ok(path) => read_session_file(&path),
+            Ok(path) => read_session_file(self, &path),
             Err(SessionStoreError::NotFound(missing)) => {
                 if let Ok(archived_path) = resolve_session_path(&self.archive_dir, id_or_prefix) {
                     let archived_id = archived_path
@@ -572,6 +609,8 @@ impl SessionStore {
                         parent_session_id: summary.parent_session_id,
                         archived_at: listing.archived_at.unwrap_or(summary.updated_at),
                         updated_at: summary.updated_at,
+                        title: summary.title,
+                        title_generating: false,
                         preview: summary.preview,
                     });
                 }
@@ -620,17 +659,7 @@ impl SessionStore {
         to: &Path,
         prepare: impl FnOnce(&Path) -> Result<T, SessionStoreError>,
     ) -> Result<T, SessionStoreError> {
-        // Both directions must lock the same stable file across the rename.
-        let lock_path = self.archive_dir.with_file_name(".session-move.lock");
-        if let Some(parent) = lock_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(lock_path)?;
-        lock.lock()?;
+        let _lock = self.lock_sessions(false)?;
 
         let src = exact_session_path(from, id)?;
         if !src.is_file() {
@@ -673,6 +702,7 @@ impl SessionStore {
     }
 
     fn delete_session_in_dir(&self, dir: &Path, id: &str) -> Result<(), SessionStoreError> {
+        let _lock = self.lock_sessions(false)?;
         let path = exact_session_path(dir, id)?;
         if !path.is_file() {
             return Err(SessionStoreError::NotFound(id.to_owned()));

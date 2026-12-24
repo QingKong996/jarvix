@@ -46,17 +46,25 @@ impl Runtime {
     }
     pub fn list_sessions(&self) -> Result<Vec<SessionSummary>, String> {
         let state = self.state();
-        state
+        let mut sessions = state
             .store
             .list_for_workspace(&state.cwd)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        for session in &mut sessions {
+            session.title_generating = state.title_runs.contains_key(&session.id);
+        }
+        Ok(sessions)
     }
     pub fn list_archived_sessions(&self) -> Result<Vec<ArchivedSessionSummary>, String> {
         let state = self.state();
-        state
+        let mut sessions = state
             .store
             .list_archived_for_workspace(&state.cwd)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        for session in &mut sessions {
+            session.title_generating = state.title_runs.contains_key(&session.id);
+        }
+        Ok(sessions)
     }
     pub fn list_fork_points(&self) -> Vec<ForkPoint> {
         fork::list_fork_points(&self.core.history())
@@ -116,6 +124,7 @@ impl Runtime {
             state.activate(&self.core, fresh)?;
         }
         if !archive {
+            self.cancel_title(&mut state, id);
             state.cleanup_deleted_session(id)
         }
         Ok(active)
@@ -132,6 +141,7 @@ impl Runtime {
             .map_err(|e| e.to_string())?;
         state.remove_btw_for_session(id)?;
         state.store.delete_archived(id).map_err(|e| e.to_string())?;
+        self.cancel_title(&mut state, id);
         state.cleanup_deleted_session(id);
         Ok(())
     }

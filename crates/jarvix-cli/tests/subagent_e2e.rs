@@ -71,13 +71,18 @@ context_window = 64000
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
         let raw = read_http_request(&mut stream);
+        if raw.is_empty() {
+            continue;
+        }
         if raw.starts_with("GET ") {
             stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
             continue;
         }
         let request: Value = serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
         let messages = request["messages"].as_array().unwrap();
-        let reply = if !delegated {
+        let reply = if raw.contains("single-line title") {
+            sse_reply("Delegate a review")
+        } else if !delegated {
             delegated = true;
             sse_tool_call(
                 "call_worker",

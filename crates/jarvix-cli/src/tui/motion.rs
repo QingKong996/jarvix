@@ -8,6 +8,11 @@ use super::theme;
 const TRANSCRIPT_ENTER_MS: u32 = 240;
 const ACTIVITY_PULSE_MS: u32 = 900;
 
+pub(super) fn title_spinner(elapsed: Duration) -> &'static str {
+    const FRAMES: [&str; 8] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"];
+    FRAMES[(elapsed.as_millis() / 100 % FRAMES.len() as u128) as usize]
+}
+
 #[derive(Default)]
 pub(super) struct Motion {
     rendered_landing: bool,

@@ -80,8 +80,9 @@ pub(crate) fn render(frame: &mut Frame, chat: &mut Chat, dt: Duration) {
         }
     } else if chat.view.sessions.is_some() {
         clear_conversation_areas(&mut chat.view);
-        if let Some(picker) = &chat.view.sessions {
-            sessions::render_sessions(frame, inner, picker);
+        if let Some(picker) = &mut chat.view.sessions {
+            let spinner = picker.spinner(dt);
+            sessions::render_sessions(frame, inner, picker, spinner);
         }
     } else if chat.view.is_landing() {
         chat.view.subagents.clear_area();

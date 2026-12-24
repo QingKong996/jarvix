@@ -1,3 +1,5 @@
+mod title;
+
 use crate::{
     subagent::{MAIN_AGENT_ID, MainAgentState, MainSubagentEvent, SubagentListItem},
     *,
@@ -9,9 +11,20 @@ use tokio::sync::oneshot;
 #[derive(Clone)]
 pub enum Event {
     Turn(TurnEvent),
-    BtwTurn { btw_id: u64, event: TurnEvent },
-    Wakeup { id: TurnId, prompt: String },
+    BtwTurn {
+        btw_id: u64,
+        event: TurnEvent,
+    },
+    Wakeup {
+        id: TurnId,
+        prompt: String,
+    },
     SubagentsChanged,
+    SessionTitle {
+        session_id: String,
+        title: Option<String>,
+        generating: bool,
+    },
     Idle(TurnExitReason),
 }
 
@@ -107,8 +120,12 @@ impl Runtime {
         let request = state.request(prompt, content);
         request.validate().map_err(|error| error.to_string())?;
         state.prepare_turn(&self.core, &request.prompt, prefill.as_deref())?;
+        if state.needs_title {
+            state.session.capture_title_turn();
+        }
         let result = self.start(&mut state, request, None);
         if result.is_err() {
+            state.session.take_title_turn();
             state.observe_turn_event(
                 &self.core,
                 &TurnEventKind::Exited(TurnExitReason::Cancelled),
@@ -167,9 +184,15 @@ impl Runtime {
                 }
                 state.active = None;
                 state.observe_turn_event(&self.core, &event.kind);
+                let title_context = state.session.take_title_turn();
                 let reason = reason.clone();
                 self.emit(Event::Turn(event));
                 if reason == TurnExitReason::Completed {
+                    if let Some(context) = title_context {
+                        state.needs_title = false;
+                        let session = state.session.clone();
+                        self.start_title(&mut state, &session, context, false);
+                    }
                     state.waiting_for_children = true;
                     self.flush_inbox(&mut state);
                 } else {
@@ -231,6 +254,7 @@ impl Runtime {
     }
     pub fn interrupt_all(&self) -> bool {
         let mut state = self.state();
+        self.cancel_titles(&mut state);
         state.shutdown_subagents();
         state.detach_btw();
         drop(state);

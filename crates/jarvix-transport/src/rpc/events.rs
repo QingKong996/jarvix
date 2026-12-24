@@ -38,6 +38,7 @@ notifications! {
     ToolCompleted(ToolEnd) => "tool/completed",
     Usage(Usage) => "usage/updated",
     Session(SessionId) => "session/changed",
+    Title(SessionTitle) => "session/titleChanged",
     BtwChanged(Empty) => "btw/changed",
     Btw(BtwEvent) => "btw/turn",
     Model(SelectedModel) => "model/changed",
@@ -83,6 +84,17 @@ impl Notice {
 
     pub(super) fn from_event(event: Event) -> Option<Self> {
         let turn = match event {
+            Event::SessionTitle {
+                session_id,
+                title,
+                generating,
+            } => {
+                return Some(Self::Title(SessionTitle {
+                    session_id,
+                    title,
+                    title_generating: generating,
+                }));
+            }
             Event::Idle(reason) => return Some(Self::Idle(reason.into())),
             Event::SubagentsChanged => return Some(Self::Agents(Empty {})),
             Event::BtwTurn { btw_id, event } => {
@@ -104,7 +116,6 @@ impl Notice {
             TurnPayload::ToolOutput(data) => Self::ToolOutput(data),
             TurnPayload::ToolCompleted(data) => Self::ToolCompleted(data),
             TurnPayload::StepCompleted(data) => Self::Step(data),
-            TurnPayload::StepRolledBack(_) => return None,
             TurnPayload::Steered(data) => Self::Steered(data),
             TurnPayload::WakeupDelivered(data) => Self::Delivered(data),
             TurnPayload::Completed(data) => Self::Completed(data),
@@ -157,7 +168,6 @@ impl From<TurnEvent> for TurnPayload {
                 history_len,
                 snapshot,
             }),
-            TurnEventKind::StepRolledBack => Self::StepRolledBack(Turn { turn_id }),
             TurnEventKind::UserSteered(m) => Self::Steered(Delivered {
                 turn_id,
                 content: user_parts(m),

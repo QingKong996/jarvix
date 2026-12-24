@@ -140,12 +140,34 @@ fn handle_socks5_client(mut client: TcpStream) -> io::Result<()> {
     Ok(())
 }
 
+pub fn accept_request(listener: &TcpListener) -> (TcpStream, String) {
+    loop {
+        let (mut stream, _) = listener.accept().unwrap();
+        let raw = read_http_request(&mut stream);
+        if raw.is_empty() {
+            continue;
+        }
+        if !raw.contains("single-line title") {
+            return (stream, raw);
+        }
+        let title = sse_reply("Session title");
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{title}",
+            title.len()
+        );
+    }
+}
+
 pub fn read_http_request(stream: &mut TcpStream) -> String {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     let mut expected_total: Option<usize> = None;
     loop {
-        let n = stream.read(&mut chunk).unwrap();
+        let n = match stream.read(&mut chunk) {
+            Err(error) if error.kind() == io::ErrorKind::ConnectionReset => return String::new(),
+            result => result.unwrap(),
+        };
         if n == 0 {
             break;
         }

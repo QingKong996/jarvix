@@ -38,6 +38,43 @@ impl RetryScriptAdapter {
     }
 }
 
+#[tokio::test]
+async fn step_limit_counts_inferences_after_retries_and_keeps_unknown_tool_results() {
+    for (limit, expected) in [(Some(0), 0), (Some(1), 2), (None, 3)] {
+        let (adapter, calls) = RetryScriptAdapter::new([
+            vec![Err(ModelError::retryable("transient"))],
+            vec![Ok(ModelEvent::Completed(AssistantMessage {
+                content: vec![AssistantContent::ToolCall(ToolCallContent {
+                    call_id: "c1".into(),
+                    name: "missing".into(),
+                    arguments: json!({}),
+                })],
+            }))],
+            text_complete("recovered"),
+        ]);
+        let core = Core::new(adapter).with_retry_policy(fast_policy(1));
+        let mut events = core.subscribe();
+        let mut request = TurnRequest::new("model", "question");
+        request.max_steps = limit;
+        core.take_turn(request).unwrap();
+        loop {
+            if let TurnEventKind::Exited(reason) = events.recv().await.unwrap().kind {
+                assert_eq!(reason, TurnExitReason::Completed);
+                break;
+            }
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), expected);
+        let history = core.history();
+        if expected == 0 {
+            assert!(history.is_empty());
+        } else {
+            assert!(matches!(&history[2], Message::ToolResult(result)
+                if result.is_error && result.text_body().contains("unknown tool: missing")));
+            assert_eq!(history.len(), expected + 1);
+        }
+    }
+}
+
 impl ModelAdapter for RetryScriptAdapter {
     fn stream(&self, _request: ModelRequest) -> ModelStream<'_> {
         self.calls.fetch_add(1, Ordering::SeqCst);
