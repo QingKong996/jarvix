@@ -347,6 +347,7 @@ wire_types! {
         pub session_id: String,
         pub model: SelectedModel,
         pub active_turn_id: Option<String>,
+        pub pending_ask_user: Option<AskUserPrompt>,
         pub compacting: bool,
         pub context_tokens: String,
         pub history: Vec<ChatMessage>,
@@ -368,6 +369,7 @@ wire_types! {
     #[serde(tag = "type", rename_all = "camelCase")]
     enum TurnPayload {
         Started(Turn),
+        AskUserChanged(AskUserChanged),
         TextDelta(Delta),
         ThinkingDelta(Delta),
         Steered(Delivered),
@@ -414,6 +416,44 @@ wire_types! {
         pub call_id: String,
         pub name: String,
         pub arguments: Value,
+    }
+    #[serde(rename_all = "camelCase")]
+    struct AskUserChanged {
+        pub turn_id: String,
+        pub prompt: Option<AskUserPrompt>,
+    }
+    #[serde(rename_all = "camelCase")]
+    struct AskUserPrompt {
+        pub request_id: String,
+        pub turn_id: String,
+        pub call_id: String,
+        pub questions: Vec<AskUserQuestion>,
+    }
+    #[serde(rename_all = "camelCase")]
+    struct AskUserQuestion {
+        pub question: String,
+        pub header: Option<String>,
+        pub multi_select: bool,
+        pub options: Vec<AskUserOption>,
+    }
+    struct AskUserOption {
+        pub label: String,
+        pub description: Option<String>,
+    }
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct AskUserCancel {
+        pub request_id: String,
+    }
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct AskUserReply {
+        pub request_id: String,
+        pub answers: Vec<AskUserAnswer>,
+    }
+    #[serde(deny_unknown_fields)]
+    struct AskUserAnswer {
+        pub selected: Vec<String>,
+        #[cfg_attr(feature="codegen",ts(optional=nullable))]
+        pub custom: Option<String>,
     }
     #[serde(rename_all = "camelCase")]
     struct ToolOutput {
@@ -507,6 +547,33 @@ mapping!(
     Anthropic,
     Gemini
 );
+
+impl From<crate::ask_user::Prompt> for AskUserPrompt {
+    fn from(prompt: crate::ask_user::Prompt) -> Self {
+        Self {
+            request_id: prompt.request_id.to_string(),
+            turn_id: prompt.turn_id.to_string(),
+            call_id: prompt.call_id,
+            questions: prompt
+                .questions
+                .into_iter()
+                .map(|question| AskUserQuestion {
+                    question: question.question,
+                    header: question.header,
+                    multi_select: question.multi_select,
+                    options: question
+                        .options
+                        .into_iter()
+                        .map(|choice| AskUserOption {
+                            label: choice.label,
+                            description: choice.description,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+}
 
 impl From<crate::BtwSnapshot> for BtwSnapshot {
     fn from(snapshot: crate::BtwSnapshot) -> Self {

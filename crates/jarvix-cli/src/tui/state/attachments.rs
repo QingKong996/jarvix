@@ -119,6 +119,10 @@ impl ViewState {
 
     pub(crate) fn paste(&mut self, text: &str) {
         self.clear_status();
+        if let Some(form) = &mut self.ask_user {
+            form.paste(text);
+            return;
+        }
         if let Some(picker) = self.providers.as_mut() {
             picker.paste(text);
             return;

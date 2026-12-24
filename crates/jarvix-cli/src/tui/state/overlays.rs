@@ -6,13 +6,25 @@ use jarvix_transport::{
 use termina::event::{KeyCode, Modifiers};
 
 use super::{
-    Exchange, ExchangeItem, KeyAction, ToolCard, ToolCardStatus,
+    Exchange, ExchangeItem, KeyAction, ToolCard,
     attachments::{image_placeholder, parse_inline_submission},
 };
 use jarvix_transport::{
     skills::{SkillEntry, is_dollar_blocker, is_skill_name_char},
     subagent::wakeup_parts,
 };
+
+impl super::ViewState {
+    pub(crate) fn has_overlay(&self) -> bool {
+        self.sessions.is_some()
+            || self.archive.is_some()
+            || self.fork.is_some()
+            || self.rewind.is_some()
+            || self.skills.is_some()
+            || self.model_popup.is_some()
+            || self.providers.is_some()
+    }
+}
 
 struct SlashCommand {
     name: &'static str,
@@ -396,14 +408,10 @@ pub(super) fn exchanges_from_history(history: &[Message]) -> Vec<Exchange> {
                     let output = result.text_body();
                     card.record_running_output(&output);
                     card.output = output;
-                    card.status = ToolCardStatus::Finished {
-                        summary: if result.is_error {
-                            "error".into()
-                        } else {
-                            "done".into()
-                        },
-                        is_error: result.is_error,
-                    };
+                    card.finish(
+                        if result.is_error { "error" } else { "done" },
+                        result.is_error,
+                    );
                 }
             }
         }

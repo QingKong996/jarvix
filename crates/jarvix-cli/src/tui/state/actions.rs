@@ -28,6 +28,10 @@ pub(crate) enum Status {
 
 pub(crate) enum KeyAction {
     Continue,
+    RespondAskUser {
+        request_id: u64,
+        answers: Option<Vec<jarvix_transport::ask_user::Answer>>,
+    },
     Quit,
     InterruptSubagents,
     ToggleSubagentsSidebar,

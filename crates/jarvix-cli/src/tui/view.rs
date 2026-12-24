@@ -1,3 +1,4 @@
+mod ask_user;
 mod btw;
 mod fork;
 mod model_form;
@@ -52,7 +53,9 @@ pub(crate) fn render(frame: &mut Frame, chat: &mut Chat, dt: Duration) {
 
     let active_model = chat.active_model_label().to_owned();
     let active_effort = chat.active_effort();
-    if chat.view.providers.is_some() {
+    if chat.view.ask_user.is_some() {
+        ask_user::render(frame, inner, &mut chat.view, dt);
+    } else if chat.view.providers.is_some() {
         clear_conversation_areas(&mut chat.view);
         if let Some(picker) = &chat.view.providers {
             provider::render(frame, inner, picker);
