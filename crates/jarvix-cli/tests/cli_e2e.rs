@@ -625,7 +625,7 @@ max_output_tokens = 2048
 }
 
 #[test]
-fn cli_e2e_image_flag_sends_user_image_in_single_shot_and_preattaches_in_tui() {
+fn cli_e2e_image_flag_sends_user_image_in_single_shot_and_references_path_in_tui() {
     let bin = env!("CARGO_BIN_EXE_jarvix");
     let home = tempfile::tempdir().unwrap();
     let ws = tempfile::tempdir().unwrap();
@@ -743,9 +743,9 @@ fn cli_e2e_image_flag_sends_user_image_in_single_shot_and_preattaches_in_tui() {
     );
     assert!(
         wait_until(Duration::from_secs(10), || {
-            pty.screen().contains("[Image #1]")
+            pty.screen().contains("@shot.png")
         }),
-        "TUI did not display pre-attached image placeholder: {}",
+        "TUI did not display image path reference: {}",
         pty.screen()
     );
     let pos = pty.screen().len();
@@ -753,7 +753,7 @@ fn cli_e2e_image_flag_sends_user_image_in_single_shot_and_preattaches_in_tui() {
     assert!(
         wait_until(Duration::from_secs(15), || {
             let s = &pty.screen()[pos..];
-            s.contains("Image-only ok") && s.contains("[Image #1]")
+            s.contains("Image-only ok") && s.contains("@shot.png")
         }),
         "TUI image-only turn did not complete: {}",
         pty.screen()
@@ -785,12 +785,5 @@ fn cli_e2e_image_flag_sends_user_image_in_single_shot_and_preattaches_in_tui() {
         .iter()
         .find(|m| m["role"] == "user")
         .unwrap();
-    let second_parts = second_user["content"].as_array().unwrap();
-    assert_eq!(second_parts.len(), 1);
-    assert!(
-        second_parts[0]["image_url"]["url"]
-            .as_str()
-            .unwrap()
-            .starts_with("data:image/png;base64,")
-    );
+    assert_eq!(second_user["content"], "@shot.png ");
 }

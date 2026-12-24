@@ -2,6 +2,7 @@ mod actions;
 pub(super) mod ask_user;
 pub(super) mod attachments;
 mod btw;
+mod files;
 mod fork;
 pub(super) mod history;
 mod items;
@@ -21,7 +22,7 @@ use jarvix_transport::{
     CompactionConfig, CompactionOutcome, Message, ModelOptions, ReasoningEffort, TurnEvent,
 };
 use ratatui::{layout::Position, widgets::ScrollDirection};
-use ratatui_textarea::{CursorMove, TextArea};
+use ratatui_textarea::TextArea;
 use statig::blocking::{IntoStateMachineExt as _, StateMachine};
 use termina::event::{
     KeyCode, KeyEvent, KeyEventKind, Modifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -35,7 +36,7 @@ pub(crate) use self::{
 };
 use self::{
     attachments::PendingImage,
-    overlays::{CompletionKind, detect_completion, exchanges_from_history, resolve_slash_command},
+    overlays::{CompletionState, detect_completion, exchanges_from_history},
     turns::{TurnInput, TurnState, Turns, format_compaction_notice},
 };
 pub(super) use self::{
@@ -88,8 +89,8 @@ pub(crate) struct ViewState {
     pub(super) providers: Option<ProviderPicker>,
     available_skills: Vec<SkillEntry>,
     input_history: InputHistory,
-    slash_selected: usize,
-    slash_dismissed: bool,
+    completion_state: CompletionState,
+    pub(crate) file_search: files::FileSearch,
     status: Option<(Status, Instant)>,
     pub(super) retrying: Option<(u32, u32, u64)>,
     deferred_submit: Option<(jarvix_transport::TurnId, attachments::PreparedSubmission)>,
@@ -131,8 +132,8 @@ impl Chat {
                 providers: None,
                 available_skills: Vec::new(),
                 input_history: InputHistory::default(),
-                slash_selected: 0,
-                slash_dismissed: false,
+                completion_state: CompletionState::default(),
+                file_search: files::FileSearch::default(),
                 status: None,
                 retrying: None,
                 deferred_submit: None,
@@ -273,6 +274,7 @@ impl Chat {
     }
 
     pub(crate) fn set_cwd(&mut self, cwd: PathBuf) {
+        self.view.file_search.clear();
         self.view.cwd = Some(cwd);
     }
 
@@ -422,6 +424,11 @@ impl Chat {
         if self.view.ask_user.is_some() {
             return self.ask_user_key(key, client);
         }
+        if !self.view.subagents.focused()
+            && let Some(action) = self.handle_completion_key(key)
+        {
+            return action;
+        }
         let running = self.is_running();
         let compacting = self.compacting;
         let view = &mut self.view;
@@ -524,56 +531,6 @@ impl Chat {
             }
             return action;
         }
-        if let Some(completion) = view.completion(compacting) {
-            match shortcut {
-                (KeyCode::Down, Modifiers::NONE) => {
-                    view.slash_selected = (completion.selected + 1) % completion.items.len();
-                    return KeyAction::Continue;
-                }
-                (KeyCode::Up, Modifiers::NONE) => {
-                    view.slash_selected = if completion.selected == 0 {
-                        completion.items.len() - 1
-                    } else {
-                        completion.selected - 1
-                    };
-                    return KeyAction::Continue;
-                }
-                (KeyCode::Escape, Modifiers::NONE) => {
-                    view.slash_dismissed = true;
-                    return KeyAction::Continue;
-                }
-                (KeyCode::Tab, Modifiers::NONE) | (KeyCode::Char(' '), Modifiers::NONE) => {
-                    let name = completion.items[completion.selected].name.clone();
-                    match completion.kind {
-                        CompletionKind::Slash => view.set_input(&format!("{name} ")),
-                        CompletionKind::Skill {
-                            replace_chars,
-                            trailing_space,
-                        } => view.accept_skill_completion(&name, replace_chars, trailing_space),
-                    }
-                    return KeyAction::Continue;
-                }
-                (KeyCode::Enter, Modifiers::NONE)
-                | (KeyCode::Char('s' | 'S'), Modifiers::CONTROL) => {
-                    let name = completion.items[completion.selected].name.clone();
-                    match completion.kind {
-                        CompletionKind::Slash => {
-                            view.clear_input();
-                            view.submit_error = None;
-                            if let Some(action) = resolve_slash_command(&name) {
-                                return self.dispatch_slash_action(name, action);
-                            }
-                        }
-                        CompletionKind::Skill {
-                            replace_chars,
-                            trailing_space,
-                        } => view.accept_skill_completion(&name, replace_chars, trailing_space),
-                    }
-                    return KeyAction::Continue;
-                }
-                _ => {}
-            }
-        }
         match shortcut {
             (KeyCode::Char('b' | 'B'), Modifiers::CONTROL) => {
                 view.subagents.toggle();
@@ -659,7 +616,7 @@ impl ViewState {
     }
 
     pub(super) fn completion(&self, running: bool) -> Option<CompletionMenu> {
-        if running || self.has_overlay() || self.slash_dismissed {
+        if running || self.has_overlay() || self.completion_state.dismissed {
             return None;
         }
         let cursor = self.input.cursor();
@@ -667,26 +624,13 @@ impl ViewState {
             self.input.lines(),
             (cursor.0, cursor.1),
             &self.available_skills,
-            self.slash_selected,
+            self.completion_state.selected,
         )
-    }
-
-    fn accept_skill_completion(&mut self, token: &str, replace_chars: usize, trailing_space: bool) {
-        for _ in 0..replace_chars {
-            self.input.delete_char();
-        }
-        if trailing_space {
-            self.input.insert_str(format!("{token} "));
-        } else {
-            self.input.insert_str(token);
-            self.input.move_cursor(CursorMove::Forward);
-        }
-        self.reset_composer_state();
+        .or_else(|| self.file_completion(&self.input, &self.completion_state))
     }
 
     pub(super) fn reset_composer_state(&mut self) {
-        self.slash_selected = 0;
-        self.slash_dismissed = false;
+        self.completion_state = CompletionState::default();
         self.input_history.reset_navigation();
     }
 
@@ -697,8 +641,8 @@ impl ViewState {
     fn navigate_history(&mut self, up: bool) {
         if self.input_history.navigate(&mut self.input, up) {
             self.reconcile_attachments();
-            self.slash_selected = 0;
-            self.slash_dismissed = true;
+            self.completion_state = CompletionState::default();
+            self.completion_state.dismissed = true;
         }
     }
 

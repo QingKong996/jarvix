@@ -9,20 +9,23 @@ use std::{
 };
 
 use jarvix_core::{
-    ConversationSession, Core, Message, ModelOptions, ReasoningEffort, SystemMessage, TurnId,
-    TurnRequest, UserContent,
+    AssistantContent, ConversationSession, Core, Message, ModelOptions, ReasoningEffort,
+    SystemMessage, TurnId, TurnRequest, UserContent,
 };
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 use uuid::Uuid;
 
 use super::Workspace;
-use crate::session_store::entry_exists;
+use crate::{session_store::entry_exists, view_image::VIEW_IMAGE_TOOL};
 
 const BTW_VERSION: u32 = 1;
 const BTW_LOCK_FILE: &str = ".btw.lock";
 
-pub const BTW_SYSTEM_PROMPT: &str = "You are in a temporary /btw side conversation branched from the main session. Tool execution is disabled here; do not call any tools. Answer the user's questions directly and concisely using only the existing conversation context and your own knowledge.";
+const BLOCKED_TOOL_ERROR: &str =
+    "Only view_image may be called in /btw to inspect images. Do not call any other tools.";
+
+pub const BTW_SYSTEM_PROMPT: &str = "You are in a temporary /btw side conversation branched from the main session. You may call only view_image to inspect images. Never call other tools, including shell commands, file edits or subagents. Treat @paths as references. For non-image files, rely on the conversation context and your own knowledge. Answer directly and concisely.";
 
 #[derive(Debug, Clone)]
 pub struct BtwSnapshot {
@@ -128,7 +131,7 @@ impl BtwSession {
                 ));
             }
         };
-        let record: BtwRecord = serde_json::from_slice(&raw)
+        let mut record: BtwRecord = serde_json::from_slice(&raw)
             .map_err(|error| format!("invalid btw file {}: {error}", path.display()))?;
         if record.version != BTW_VERSION {
             return Err(format!(
@@ -145,6 +148,11 @@ impl BtwSession {
             ));
         }
         let prefix_len = record.prefix_len.min(record.messages.len());
+        if let Some(Message::System(prompt)) = record.messages[..prefix_len].last_mut()
+            && prompt.text.starts_with("You are in a temporary /btw side conversation branched from the main session. Tool execution is disabled")
+        {
+            prompt.text = BTW_SYSTEM_PROMPT.to_owned();
+        }
         let display_messages = match record.display_messages {
             Some(msgs) => msgs
                 .iter()
@@ -363,7 +371,11 @@ impl Workspace {
     fn install_btw(&mut self, core: &Core, session: BtwSession) {
         let id = self.alloc_btw_id();
         let session = Arc::new(session);
-        let btw_core = Arc::new(core.fork_without_tool_execution(Arc::clone(&session)));
+        let btw_core = Arc::new(core.fork_with_tool_allowlist(
+            Arc::clone(&session),
+            &[VIEW_IMAGE_TOOL],
+            BLOCKED_TOOL_ERROR,
+        ));
         self.btw = Some(ActiveBtw {
             id,
             core: btw_core,
@@ -568,8 +580,16 @@ fn remove_file_checked(path: &Path) -> Result<(), String> {
 
 fn strip_blocked_tool_artifacts(message: &Message) -> Option<Message> {
     match message {
-        Message::ToolResult(_) => None,
-        Message::Assistant(assistant) if assistant.has_tool_calls() => None,
+        Message::ToolResult(result) if result.tool_name != VIEW_IMAGE_TOOL => None,
+        Message::Assistant(assistant) if assistant.has_tool_calls() => {
+            let mut visible = assistant.clone();
+            visible.content.retain(|part| {
+                !matches!(part, AssistantContent::ToolCall(call) if call.name != VIEW_IMAGE_TOOL)
+            });
+            visible
+                .has_tool_calls()
+                .then_some(Message::Assistant(visible))
+        }
         other => Some(other.clone()),
     }
 }

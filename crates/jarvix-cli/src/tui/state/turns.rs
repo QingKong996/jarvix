@@ -160,30 +160,11 @@ impl Turns {
                     context.retrying = None;
                     current_exchange(context).append_reply(delta);
                 }
-                TurnEventKind::ToolCallStarted {
-                    call_id,
-                    name,
-                    arguments,
-                } => {
+                TurnEventKind::ToolCallStarted { .. }
+                | TurnEventKind::ToolCallOutput { .. }
+                | TurnEventKind::ToolCallFinished { .. } => {
                     context.retrying = None;
-                    let mut card = ToolCard::from_call(call_id.clone(), name, arguments);
-                    card.link_shell_command(&context.exchanges);
-                    current_exchange(context).push_tool_call(card);
-                }
-                TurnEventKind::ToolCallOutput { call_id, delta } => {
-                    if let Some(card) = current_exchange(context).tool_card_mut(call_id) {
-                        card.output.push_str(delta);
-                    }
-                }
-                TurnEventKind::ToolCallFinished {
-                    call_id,
-                    summary,
-                    is_error,
-                } => {
-                    if let Some(card) = current_exchange(context).tool_card_mut(call_id) {
-                        card.record_running_summary(summary);
-                        card.finish(summary, *is_error);
-                    }
+                    apply_tool_event(&mut context.exchanges, &event.kind);
                 }
                 TurnEventKind::Usage(usage) => {
                     context.context_tokens = usage.input_tokens.saturating_add(usage.output_tokens);
@@ -314,6 +295,44 @@ impl Turns {
         if context.status() == Some(Status::Stop) && !context.btw_focused() {
             context.clear_status();
         }
+    }
+}
+
+pub(super) fn apply_tool_event(exchanges: &mut [Exchange], event: &TurnEventKind) {
+    match event {
+        TurnEventKind::ToolCallStarted {
+            call_id,
+            name,
+            arguments,
+        } => {
+            let mut card = ToolCard::from_call(call_id.clone(), name, arguments);
+            card.link_shell_command(exchanges);
+            if let Some(exchange) = exchanges.last_mut() {
+                exchange.push_tool_call(card);
+            }
+        }
+        TurnEventKind::ToolCallOutput { call_id, delta } => {
+            if let Some(card) = exchanges
+                .last_mut()
+                .and_then(|exchange| exchange.tool_card_mut(call_id))
+            {
+                card.output.push_str(delta);
+            }
+        }
+        TurnEventKind::ToolCallFinished {
+            call_id,
+            summary,
+            is_error,
+        } => {
+            if let Some(card) = exchanges
+                .last_mut()
+                .and_then(|exchange| exchange.tool_card_mut(call_id))
+            {
+                card.record_running_summary(summary);
+                card.finish(summary, *is_error);
+            }
+        }
+        _ => {}
     }
 }
 

@@ -219,7 +219,7 @@ async fn slash_completion_aligns_filters_accepts_and_ignores_non_commands() {
     );
 
     for (cmd, desc) in [
-        ("/btw", "Open a side chat without tools"),
+        ("/btw", "Open a side chat with image viewing"),
         ("/compact", "Compact conversation history"),
         ("/exit", "Exit Jarvix"),
         ("/fork", "Fork conversation into a new session"),

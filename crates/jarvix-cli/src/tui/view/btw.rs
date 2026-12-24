@@ -8,7 +8,7 @@ use ratatui::{
 
 use crate::tui::{
     composer,
-    state::{Activity, BtwCloseConfirm, BtwPanel},
+    state::{Activity, BtwCloseConfirm, BtwPanel, CompletionMenu},
     theme,
 };
 
@@ -32,7 +32,13 @@ pub(super) fn split_width(avail_width: u16, btw_open: bool) -> u16 {
     }
 }
 
-pub(super) fn render(frame: &mut Frame, area: Rect, btw: &mut BtwPanel, gap_height: u16) {
+pub(super) fn render(
+    frame: &mut Frame,
+    area: Rect,
+    btw: &mut BtwPanel,
+    gap_height: u16,
+    completion: Option<&CompletionMenu>,
+) {
     if area.width < 8 || area.height < 4 {
         btw.clear_areas();
         return;
@@ -118,6 +124,9 @@ pub(super) fn render(frame: &mut Frame, area: Rect, btw: &mut BtwPanel, gap_heig
         btw.model_options.reasoning_effort,
         None,
     );
+    if let Some(menu) = completion {
+        super::completion::render(frame, body, composer_area, menu, false);
+    }
 }
 
 fn render_header(frame: &mut Frame, area: Rect, btw: &mut BtwPanel) {

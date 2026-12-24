@@ -116,11 +116,17 @@ impl EventSender {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ToolAllowlist {
+    names: &'static [&'static str],
+    error: &'static str,
+}
+
 pub struct Core {
     adapter: Arc<dyn ModelAdapter>,
     system: Option<String>,
     tools: Arc<Vec<Arc<dyn Tool>>>,
-    allow_tool_execution: bool,
+    tool_allowlist: Option<ToolAllowlist>,
     step_hook: Option<StepSnapshotHook>,
     retry_policy: RetryPolicy,
     events: EventSender,
@@ -246,7 +252,7 @@ impl Core {
             adapter: Arc::new(adapter),
             system: None,
             tools: Arc::new(Vec::new()),
-            allow_tool_execution: true,
+            tool_allowlist: None,
             step_hook: None,
             retry_policy: RetryPolicy::default(),
             events: EventSender {
@@ -258,7 +264,10 @@ impl Core {
     }
 
     pub fn without_tool_execution(mut self) -> Self {
-        self.allow_tool_execution = false;
+        self.tool_allowlist = Some(ToolAllowlist {
+            names: &[],
+            error: "",
+        });
         self
     }
 
@@ -266,10 +275,19 @@ impl Core {
         &self,
         session: Arc<S>,
     ) -> Self {
+        self.fork_with_tool_allowlist(session, &[], "")
+    }
+
+    pub fn fork_with_tool_allowlist<S: ConversationSession + 'static>(
+        &self,
+        session: Arc<S>,
+        names: &'static [&'static str],
+        error: &'static str,
+    ) -> Self {
         let mut fork = Core::new(Arc::clone(&self.adapter))
-            .without_tool_execution()
             .with_retry_policy(self.retry_policy)
             .with_session(session);
+        fork.tool_allowlist = Some(ToolAllowlist { names, error });
         fork.system.clone_from(&self.system);
         fork.tools = Arc::clone(&self.tools);
         fork
@@ -566,7 +584,7 @@ impl Core {
             system: self.system.clone(),
             user_message: user_message.clone(),
             max_steps: request.max_steps,
-            allow_tool_execution: self.allow_tool_execution,
+            tool_allowlist: self.tool_allowlist,
         };
 
         state.last_turn_id += 1;
