@@ -199,7 +199,7 @@ async fn render_prompt(
         };
         match event {
             Ok(Event::Idle(reason)) => break reason,
-            Ok(Event::SubagentsChanged | Event::BtwTurn { .. }) => {}
+            Ok(Event::SessionTitle { .. } | Event::SubagentsChanged | Event::BtwTurn { .. }) => {}
             Ok(Event::Wakeup { prompt, .. }) => {
                 let notice = summarize_main_wakeup_notice(&prompt)
                     .unwrap_or_else(|| "· Update from subagent".into());
@@ -273,7 +273,6 @@ async fn render_prompt(
                 TurnEventKind::Exited(_)
                 | TurnEventKind::Started
                 | TurnEventKind::StepCompleted { .. }
-                | TurnEventKind::StepRolledBack
                 | TurnEventKind::AskUserChanged(_)
                 | TurnEventKind::Usage(_)
                 | TurnEventKind::Compacted(_)

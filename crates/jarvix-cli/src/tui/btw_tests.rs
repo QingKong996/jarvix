@@ -81,6 +81,11 @@ struct QueueAdapter {
 
 impl ModelAdapter for QueueAdapter {
     fn stream(&self, request: ModelRequest) -> ModelStream<'_> {
+        if request.options.prompt_cache_key.is_none() {
+            return Box::pin(futures_util::stream::iter([Ok(ModelEvent::Completed(
+                AssistantMessage::default(),
+            ))]));
+        }
         self.requests.lock().unwrap().push(request);
         let text = self.replies.lock().unwrap().remove(0);
         Box::pin(futures_util::stream::iter([

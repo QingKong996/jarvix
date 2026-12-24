@@ -14,7 +14,12 @@ use crate::tui::{
     theme,
 };
 
-pub(super) fn render_sessions(frame: &mut Frame, inner: Rect, picker: &SessionPicker) {
+pub(super) fn render_sessions(
+    frame: &mut Frame,
+    inner: Rect,
+    picker: &SessionPicker,
+    spinner: &'static str,
+) {
     let top_pad = u16::from(inner.height >= 14);
     let header_height = u16::from(inner.height >= 3);
     let gap_height = u16::from(inner.height >= 6);
@@ -67,7 +72,12 @@ pub(super) fn render_sessions(frame: &mut Frame, inner: Rect, picker: &SessionPi
                         id: &entry.id,
                         parent_id: entry.parent_session_id.as_deref(),
                         time: format_local_time(entry.updated_at),
-                        preview: &entry.preview,
+                        spinner: entry.title_generating.then_some(spinner),
+                        preview: entry
+                            .title
+                            .as_deref()
+                            .filter(|text| !text.trim().is_empty())
+                            .unwrap_or(&entry.preview),
                     },
                     actions,
                     width,
@@ -145,7 +155,12 @@ pub(super) fn render_archive(frame: &mut Frame, inner: Rect, picker: &ArchivePic
                         id: &entry.id,
                         parent_id: entry.parent_session_id.as_deref(),
                         time: format_local_time(entry.archived_at),
-                        preview: &entry.preview,
+                        spinner: None,
+                        preview: entry
+                            .title
+                            .as_deref()
+                            .filter(|text| !text.trim().is_empty())
+                            .unwrap_or(&entry.preview),
                     },
                     actions,
                     width,
@@ -208,6 +223,7 @@ struct SessionRow<'a> {
     id: &'a str,
     parent_id: Option<&'a str>,
     time: String,
+    spinner: Option<&'static str>,
     preview: &'a str,
 }
 
@@ -236,6 +252,11 @@ fn render_row<'a>(row: SessionRow<'a>, actions: Vec<Span<'static>>, width: usize
     ];
     if row.current {
         spans.push(Span::styled(" ●", theme::notice()));
+    }
+
+    if let Some(spinner) = row.spinner {
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(spinner, theme::brand()));
     }
 
     let action_width: usize = actions.iter().map(Span::width).sum();

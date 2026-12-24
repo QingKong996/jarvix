@@ -201,6 +201,8 @@ fn sessions_and_archive_pickers_label_forked_sessions_with_origin() {
     chat.open_sessions(
         vec![
             SessionSummary {
+                title: None,
+                title_generating: false,
                 parent_session_id: Some(parent_id.clone()),
                 id: fork_id.clone(),
                 created_at: now.to_rfc3339(),
@@ -208,6 +210,8 @@ fn sessions_and_archive_pickers_label_forked_sessions_with_origin() {
                 preview: "explore option B".into(),
             },
             SessionSummary {
+                title: None,
+                title_generating: false,
                 parent_session_id: Some(parent_id.clone()),
                 id: empty_fork_id,
                 created_at: now.to_rfc3339(),
@@ -215,6 +219,8 @@ fn sessions_and_archive_pickers_label_forked_sessions_with_origin() {
                 preview: String::new(),
             },
             SessionSummary {
+                title: None,
+                title_generating: false,
                 parent_session_id: None,
                 id: parent_id.clone(),
                 created_at: now.to_rfc3339(),
@@ -235,6 +241,8 @@ fn sessions_and_archive_pickers_label_forked_sessions_with_origin() {
     assert!(narrow.contains("[fork]") && narrow.contains("[Archive]"));
 
     chat.open_archive(vec![ArchivedSessionSummary {
+        title: Some("Archived title".into()),
+        title_generating: false,
         parent_session_id: Some(parent_id),
         id: fork_id,
         archived_at: now,
@@ -242,6 +250,7 @@ fn sessions_and_archive_pickers_label_forked_sessions_with_origin() {
         preview: "archived fork".into(),
     }]);
     let archived = render_text(&mut chat, 110, 14);
-    assert!(archived.contains("[fork ← 11112222]  archived fork"));
+    assert!(archived.contains("[fork ← 11112222]  Archived title"));
+    assert!(!archived.contains("archived fork"));
     assert!(archived.contains("[Restore]") && archived.contains("[Delete]"));
 }

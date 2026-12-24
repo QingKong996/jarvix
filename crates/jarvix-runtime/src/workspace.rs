@@ -33,6 +33,8 @@ pub struct Workspace {
     pub(crate) active: Option<TurnId>,
     pub(crate) compacting: bool,
     pub(crate) waiting_for_children: bool,
+    pub(crate) needs_title: bool,
+    pub(crate) title_runs: std::collections::HashMap<String, tokio::task::JoinHandle<()>>,
     pub(crate) btw: Option<btw::ActiveBtw>,
     pub(crate) next_btw_id: u64,
     pub(crate) subagents: Option<SubagentManager>,
@@ -55,6 +57,8 @@ impl Workspace {
             active: None,
             compacting: false,
             waiting_for_children: false,
+            needs_title: session.meta().title.is_none() && session.title_context().is_none(),
+            title_runs: Default::default(),
             btw: None,
             next_btw_id: 1,
             store,
@@ -187,6 +191,7 @@ impl Workspace {
             AgentsTracker::from_history(self.cwd.clone(), self.agents.source().clone(), &history);
         self.skills =
             SkillsTracker::from_history(self.cwd.clone(), self.skills.dirs().clone(), &history);
+        self.needs_title = session.meta().title.is_none() && session.title_context().is_none();
         self.session = session;
         self.waiting_for_children = false;
         rewind::sync_last_tree_hash(&self.session, &self.checkpoints, true);

@@ -2,7 +2,7 @@ mod common;
 
 use std::{fs, io::Write, net::TcpListener, path::Path, thread, time::Duration};
 
-use common::{PtySession, read_http_request, sse_reply, sse_reply_with_usage, wait_until};
+use common::{PtySession, accept_request, sse_reply, sse_reply_with_usage, wait_until};
 use serde_json::Value;
 
 fn read_only_session_file(home: &Path) -> Option<String> {
@@ -33,8 +33,7 @@ fn cli_e2e_tui_manual_compact_persists_checkpoint_and_resumes_cleanly() {
         ];
         let mut captured = Vec::with_capacity(replies.len());
         for sse in replies {
-            let (mut stream, _) = api_listener.accept().unwrap();
-            let raw = read_http_request(&mut stream);
+            let (mut stream, raw) = accept_request(&api_listener);
             let (_, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
             let payload: Value = serde_json::from_str(body).unwrap();
             captured.push(payload);
@@ -236,8 +235,7 @@ fn cli_e2e_tui_auto_compaction_prunes_and_summarizes_mid_tool_loop_preserving_di
         let mut saw_summary = false;
         let mut turn1_done = false;
         loop {
-            let (mut stream, _) = api_listener.accept().unwrap();
-            let raw = read_http_request(&mut stream);
+            let (mut stream, raw) = accept_request(&api_listener);
             let (_, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
             let payload: Value = serde_json::from_str(body).unwrap();
             let is_summary = payload.get("tools").is_none()

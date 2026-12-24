@@ -145,7 +145,12 @@ async fn event_loop(
 
     loop {
         let status_deadline = chat.view.status_deadline();
-        let animating = chat.view.motion.is_running();
+        let animating = chat.view.motion.is_running()
+            || chat
+                .view
+                .sessions
+                .as_ref()
+                .is_some_and(|picker| picker.animating());
         tokio::select! {
             _ = frames.tick(), if redraw || animating => {
                 let dt = if was_animating {
@@ -155,7 +160,7 @@ async fn event_loop(
                 };
                 last_frame = Instant::now();
                 terminal.draw(|frame| view::render(frame, chat, dt))?;
-                was_animating = chat.view.motion.is_running();
+                was_animating = animating;
                 redraw = false;
             }
             _ = async {
@@ -224,6 +229,9 @@ async fn event_loop(
             }
             event = turn_events.recv() => {
                 match event {
+                    Ok(ClientEvent::SessionTitle { session_id, title, generating }) => {
+                        chat.update_session_title(&session_id, title, generating);
+                    }
                     Ok(ClientEvent::SubagentsChanged) => controller.sync_subagents(chat),
                     Ok(ClientEvent::BtwTurn { .. }) => {}
                     Ok(ClientEvent::Wakeup { id, prompt }) => chat.show_wakeup(id, prompt),

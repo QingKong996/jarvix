@@ -60,8 +60,16 @@ struct QueueAdapter {
 }
 
 impl ModelAdapter for QueueAdapter {
-    fn stream(&self, _request: ModelRequest) -> ModelStream<'_> {
-        let text = self.replies.lock().unwrap().remove(0);
+    fn stream(&self, request: ModelRequest) -> ModelStream<'_> {
+        let text = if request
+            .system
+            .as_deref()
+            .is_some_and(|system| system.contains("single-line title"))
+        {
+            "Side conversation".into()
+        } else {
+            self.replies.lock().unwrap().remove(0)
+        };
         Box::pin(stream::iter([
             Ok(ModelEvent::TextDelta(text.clone())),
             Ok(ModelEvent::Completed(AssistantMessage {

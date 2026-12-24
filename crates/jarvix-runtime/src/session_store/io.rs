@@ -7,10 +7,12 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use jarvix_core::Message;
-use jarvix_session::{SESSION_VERSION, Session, SessionMeta};
+use jarvix_session::{SESSION_VERSION, Session, SessionMeta, TitleSource};
 use tracing::warn;
 
-use super::{JsonlPersistence, ModelRecord, SessionRecord, SessionStoreError, SessionSummary};
+use super::{
+    JsonlPersistence, ModelRecord, SessionRecord, SessionStore, SessionStoreError, SessionSummary,
+};
 
 pub(super) fn exact_session_path(dir: &Path, id: &str) -> Result<PathBuf, SessionStoreError> {
     let query = id.trim();
@@ -171,7 +173,10 @@ pub(super) fn append_session_records(path: &Path, buffer: &str) -> Result<(), Se
     Ok(())
 }
 
-pub(super) fn read_session_file(path: &Path) -> Result<Session, SessionStoreError> {
+pub(super) fn read_session_file(
+    store: &SessionStore,
+    path: &Path,
+) -> Result<Session, SessionStoreError> {
     let (meta, mut records) = read_session_header(path)?;
     let mut messages = Vec::new();
     let mut checkpoints = Vec::new();
@@ -189,7 +194,7 @@ pub(super) fn read_session_file(path: &Path) -> Result<Session, SessionStoreErro
             SessionRecord::Message(message) => messages.push(message),
         }
     }
-    let persistence = Arc::new(JsonlPersistence::opened(path.to_path_buf()));
+    let persistence = Arc::new(JsonlPersistence::opened(store, path.to_path_buf()));
     Ok(Session::restore_with_model(
         meta,
         model,
@@ -197,6 +202,60 @@ pub(super) fn read_session_file(path: &Path) -> Result<Session, SessionStoreErro
         checkpoints,
         Some(persistence),
     ))
+}
+
+impl SessionStore {
+    fn title_path(&self, id: &str) -> Result<PathBuf, SessionStoreError> {
+        for dir in [&self.dir, &self.archive_dir] {
+            let path = exact_session_path(dir, id)?;
+            if path.is_file() {
+                return Ok(path);
+            }
+        }
+        Err(SessionStoreError::NotFound(id.to_owned()))
+    }
+
+    pub(crate) fn open_for_title(&self, id: &str) -> Result<Session, SessionStoreError> {
+        let _lock = self.lock_sessions(true)?;
+        let session = read_session_file(self, &self.title_path(id)?)?;
+        if session.id() != id || session.meta().subagent.is_some() {
+            return Err(SessionStoreError::NotFound(id.to_owned()));
+        }
+        Ok(session)
+    }
+
+    pub(crate) fn write_title(
+        &self,
+        id: &str,
+        title: String,
+        force: bool,
+    ) -> Result<SessionMeta, SessionStoreError> {
+        let _lock = self.lock_sessions(false)?;
+        let path = self.title_path(id)?;
+        let (mut meta, mut records) = read_session_header(&path)?;
+        if meta.id != id || meta.subagent.is_some() {
+            return Err(SessionStoreError::NotFound(id.to_owned()));
+        }
+        if !force && meta.title_source == Some(TitleSource::Manual) {
+            return Ok(meta);
+        }
+        meta.title = Some(title);
+        meta.title_source = Some(TitleSource::Auto);
+        let directory = path.parent().expect("session file has a parent");
+        let mut temp = tempfile::NamedTempFile::new_in(directory)?;
+        serde_json::to_writer(&mut temp, &meta)?;
+        temp.write_all(b"\n")?;
+        std::io::copy(&mut records.reader, &mut temp)?;
+        temp.flush()?;
+        let original = records.reader.get_ref().metadata()?;
+        temp.as_file().set_modified(original.modified()?)?;
+        temp.as_file().sync_all()?;
+        drop(records);
+        temp.persist(&path).map_err(|error| error.error)?;
+        #[cfg(unix)]
+        File::open(directory)?.sync_all()?;
+        Ok(meta)
+    }
 }
 
 pub(super) fn replay_history_until_checkpoint(
@@ -258,6 +317,8 @@ pub(super) fn read_summary(
         id: meta.id,
         parent_session_id: meta.parent_session_id,
         created_at: meta.created_at,
+        title: meta.title,
+        title_generating: false,
         updated_at,
         preview,
     };

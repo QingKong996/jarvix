@@ -151,9 +151,6 @@ impl Turns {
                     context.retrying = None;
                     current_exchange(context).mark_step_boundary();
                 }
-                TurnEventKind::StepRolledBack => {
-                    current_exchange(context).rollback_step_output();
-                }
                 TurnEventKind::AskUserChanged(prompt) => context.set_ask_user(prompt.clone()),
                 TurnEventKind::ThinkingDelta(delta) => {
                     context.retrying = None;
