@@ -1,3 +1,5 @@
+mod title;
+
 use std::{fs, path::PathBuf, thread, time::Duration};
 
 use chrono::Utc;
@@ -239,13 +241,8 @@ fn rejects_unknown_ambiguous_traversal_and_unsupported_version_sessions() {
     fs::create_dir_all(&nested).unwrap();
     let nested_file = nested.join("inside.jsonl");
     let valid_meta = SessionMeta {
-        version: 1,
         id: "inside".into(),
-        cwd: empty_ws.path().display().to_string(),
-        model: "m".into(),
-        created_at: "2026-12-11T00:00:00Z".into(),
-        parent_session_id: None,
-        subagent: None,
+        ..store.create(empty_ws.path(), "m").meta()
     };
     let meta_line = format!("{}\n", serde_json::to_string(&valid_meta).unwrap());
     fs::write(&outside, &meta_line).unwrap();
@@ -383,6 +380,8 @@ fn replace_record_appends_to_jsonl_preserves_preview_and_replays_legacy_records(
         model: "m".into(),
         created_at: "2026-12-11T00:00:00Z".into(),
         parent_session_id: None,
+        title: None,
+        title_source: None,
         subagent: None,
     };
     let legacy_lines = [

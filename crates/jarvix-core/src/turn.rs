@@ -38,6 +38,7 @@ pub struct TurnRequest {
     pub prompt: String,
     pub content: Vec<UserContent>,
     pub options: ModelOptions,
+    pub max_steps: Option<usize>,
     pub compaction: Option<CompactionConfig>,
 }
 
@@ -48,6 +49,7 @@ impl TurnRequest {
             prompt: prompt.into(),
             content: Vec::new(),
             options: ModelOptions::default(),
+            max_steps: None,
             compaction: None,
         }
     }
@@ -101,6 +103,11 @@ impl TurnRequest {
         self
     }
 
+    pub fn with_max_steps(mut self, limit: usize) -> Self {
+        self.max_steps = Some(limit);
+        self
+    }
+
     pub fn with_compaction(mut self, compaction: CompactionConfig) -> Self {
         self.compaction = Some(compaction);
         self
@@ -139,7 +146,6 @@ pub enum TurnEventKind {
         history_len: usize,
         snapshot: Option<String>,
     },
-    StepRolledBack,
     Usage(TokenUsage),
     Compacted(CompactionOutcome),
     Retrying {
@@ -166,6 +172,7 @@ pub(crate) struct TurnRun {
     pub(crate) retry_policy: RetryPolicy,
     pub(crate) system: Option<String>,
     pub(crate) user_message: Message,
+    pub(crate) max_steps: Option<usize>,
     pub(crate) tool_allowlist: Option<ToolAllowlist>,
 }
 
@@ -177,7 +184,6 @@ pub(crate) struct TurnOutcome {
 
 const MAX_PARALLEL_CALLS: usize = 4;
 const MAX_BLOCKED_TOOL_RETRIES: usize = 2;
-pub const TOOL_EXECUTION_DISABLED_ERROR: &str = "Tool execution is disabled in this side conversation. Do not call any tools; answer directly using only the existing conversation context.";
 
 struct ScheduledCall<'a> {
     call: &'a ToolCallContent,
@@ -221,6 +227,7 @@ impl Turn {
             retry_policy,
             system,
             user_message,
+            max_steps,
             tool_allowlist,
         } = run;
 
@@ -236,8 +243,16 @@ impl Turn {
         let mut user_committed = false;
         let mut unrecorded_systems: Vec<Message> = Vec::new();
         let mut blocked_tool_steps = 0_usize;
+        let mut steps = 0;
 
         loop {
+            if max_steps.is_some_and(|limit| steps >= limit) {
+                return TurnOutcome {
+                    reason: TurnExitReason::Completed,
+                    user_committed,
+                    unrecorded_systems,
+                };
+            }
             if self.cancellation.is_cancelled() {
                 return TurnOutcome {
                     reason: TurnExitReason::Cancelled,
@@ -359,24 +374,12 @@ impl Turn {
                 messages: request_messages,
                 tools: definitions.clone(),
             };
-            let mut streamed_output = false;
-            let (assistant, step_usage) = match stream_step_with_retry(
+            let (mut assistant, step_usage) = match stream_step_with_retry(
                 adapter,
                 request,
                 retry_policy,
                 &self.cancellation,
-                |kind| {
-                    match &kind {
-                        TurnEventKind::TextDelta(_) | TurnEventKind::ThinkingDelta(_) => {
-                            streamed_output = true;
-                        }
-                        TurnEventKind::Retrying { .. } => {
-                            streamed_output = false;
-                        }
-                        _ => {}
-                    }
-                    self.emit(kind);
-                },
+                |kind| self.emit(kind),
             )
             .await
             {
@@ -390,6 +393,12 @@ impl Turn {
                 }
             };
 
+            steps += 1;
+            if tool_allowlist.is_some_and(|list| list.names.is_empty()) {
+                assistant
+                    .content
+                    .retain(|part| !matches!(part, crate::AssistantContent::ToolCall(_)));
+            }
             if !assistant.has_tool_calls() {
                 let (steered, wakeups) = state
                     .lock()
@@ -531,9 +540,6 @@ impl Turn {
 
             if let Some(error) = blocked_error {
                 blocked_tool_steps += 1;
-                if step_summaries.is_empty() && streamed_output {
-                    self.emit(TurnEventKind::StepRolledBack);
-                }
                 if blocked_tool_steps > MAX_BLOCKED_TOOL_RETRIES {
                     return TurnOutcome {
                         reason: TurnExitReason::Failed(error.into()),

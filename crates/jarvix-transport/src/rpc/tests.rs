@@ -138,6 +138,33 @@ fn side_turn_ids_are_canonical_decimal_strings() {
 }
 
 #[test]
+fn title_request_defaults_to_protected_and_notifies_for_the_target_session() {
+    let input: types::GenerateSessionTitle =
+        serde_json::from_value(json!({"sessionId": "old"})).unwrap();
+    assert_eq!(input.force, None);
+    assert!(
+        serde_json::from_value::<types::GenerateSessionTitle>(
+            json!({"sessionId":"old", "force":1})
+        )
+        .is_err()
+    );
+    let frame = Notice::from_event(crate::Event::SessionTitle {
+        session_id: input.session_id,
+        title: Some("A short title".into()),
+        generating: false,
+    })
+    .unwrap()
+    .frame(7);
+    assert_eq!(frame["method"], "session/titleChanged");
+    assert_eq!(
+        frame["params"],
+        json!({"seq":"7","data":{
+            "sessionId":"old", "title":"A short title", "titleGenerating":false
+        }})
+    );
+}
+
+#[test]
 fn model_and_skill_requests_reject_extra_fields_and_wrong_types() {
     let model = json!({"providerId":"mock","modelId":"test"});
     let input: types::SaveModelDetail = serde_json::from_value(model.clone()).unwrap();

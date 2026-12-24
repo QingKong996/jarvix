@@ -102,7 +102,23 @@ wire_types! {
         pub session_id: String,
     }
     #[serde(rename_all = "camelCase")]
+    #[serde(deny_unknown_fields)]
+    struct GenerateSessionTitle {
+        pub session_id: String,
+        #[serde(default)]
+        #[cfg_attr(feature="codegen", ts(optional=nullable))]
+        pub force: Option<bool>,
+    }
+    #[serde(rename_all = "camelCase")]
+    struct SessionTitle {
+        pub session_id: String,
+        pub title: Option<String>,
+        pub title_generating: bool,
+    }
+    #[serde(rename_all = "camelCase")]
     struct SessionInfo {
+        pub title: Option<String>,
+        pub title_generating: bool,
         pub parent_session_id: Option<String>,
         pub session_id: String,
         pub preview: String,
@@ -376,7 +392,6 @@ wire_types! {
         WakeupDelivered(Delivered),
         Retrying(Retry),
         StepCompleted(Step),
-        StepRolledBack(Turn),
         Completed(Completion),
         ToolStarted(ToolStart),
         ToolOutput(ToolOutput),

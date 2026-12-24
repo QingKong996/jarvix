@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use common::{PtySession, read_http_request, sse_reply, sse_tool_call, wait_until};
+use common::{PtySession, accept_request, sse_reply, sse_tool_call, wait_until};
 use serde_json::{Value, json};
 
 fn read_session_jsonl(home: &Path) -> Option<String> {
@@ -90,8 +90,7 @@ fn cli_e2e_rewind_restores_step_and_backup_injects_partial_prompt_and_survives_r
         ];
         let mut captured = Vec::with_capacity(replies.len());
         for sse in replies {
-            let (mut stream, _) = api_listener.accept().unwrap();
-            let raw = read_http_request(&mut stream);
+            let (mut stream, raw) = accept_request(&api_listener);
             let (_, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
             let payload: Value = serde_json::from_str(body).unwrap();
             captured.push(payload);

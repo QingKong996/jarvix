@@ -35,7 +35,7 @@ export function nextEvent(client, name, matches = () => true) {
     });
 }
 
-export async function fixture(t, respond, get) {
+export async function fixture(t, respond, get, respondTitle) {
     const options = workspace(t);
     const server = createServer(async (req, res) => {
         if (req.method === 'GET') return get ? get(req, res) : res.end('{}');
@@ -47,6 +47,10 @@ export async function fixture(t, respond, get) {
         const send = (delta, finish_reason) => {
             res.write('data: ' + JSON.stringify({ choices: [{ delta, finish_reason }] }) + '\n\n');
         };
+        if (messages.some(message => message.role === 'system' && JSON.stringify(message.content).includes('single-line title'))) {
+            if (respondTitle) return respondTitle(messages, send, res, model, tools);
+            return finishReply(send, res, 'Session title');
+        }
         respond(messages, send, res, model, tools);
     });
     server.listen(0, '127.0.0.1');
@@ -67,6 +71,12 @@ context_window = 2000000
 context_window = 2000000
 `);
     return options;
+}
+
+export function finishReply(send, res, text) {
+    send({ content: text });
+    send({}, 'stop');
+    res.end('data: [DONE]\n\n');
 }
 
 export async function startClient(options) {

@@ -104,6 +104,7 @@ impl DeleteConfirm {
 }
 
 pub(crate) struct SessionPicker {
+    elapsed: std::time::Duration,
     pub(crate) entries: Vec<SessionSummary>,
     pub(crate) selected: usize,
     pub(crate) current_id: String,
@@ -119,6 +120,7 @@ impl SessionPicker {
             .position(|entry| entry.id == current_id)
             .unwrap_or(0);
         Self {
+            elapsed: std::time::Duration::ZERO,
             entries,
             selected,
             current_id,
@@ -126,6 +128,15 @@ impl SessionPicker {
             confirm_delete: None,
             notice: None,
         }
+    }
+
+    pub(crate) fn animating(&self) -> bool {
+        self.entries.iter().any(|entry| entry.title_generating)
+    }
+
+    pub(crate) fn spinner(&mut self, dt: std::time::Duration) -> &'static str {
+        self.elapsed += dt;
+        crate::tui::motion::title_spinner(self.elapsed)
     }
 
     pub(crate) fn refresh(
@@ -326,6 +337,25 @@ impl ArchivePicker {
 }
 
 impl Chat {
+    pub(crate) fn update_session_title(
+        &mut self,
+        id: &str,
+        title: Option<String>,
+        generating: bool,
+    ) {
+        if let Some(picker) = &mut self.view.sessions
+            && let Some(entry) = picker.entries.iter_mut().find(|entry| entry.id == id)
+        {
+            entry.title = title;
+            entry.title_generating = generating;
+        } else if let Some(picker) = &mut self.view.archive
+            && let Some(entry) = picker.entries.iter_mut().find(|entry| entry.id == id)
+        {
+            entry.title = title;
+            entry.title_generating = generating;
+        }
+    }
+
     pub(crate) fn open_sessions(&mut self, entries: Vec<SessionSummary>, current_id: String) {
         self.view.clear_overlays();
         self.view.sessions = Some(SessionPicker::new(entries, current_id));

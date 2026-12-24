@@ -1,3 +1,5 @@
+mod titles;
+
 use std::{sync::Arc, time::Duration};
 
 use chrono::Utc;
@@ -129,6 +131,8 @@ fn session_picker_navigates_both_directions_and_handles_empty_and_escape() {
     chat.open_sessions(
         vec![
             SessionSummary {
+                title: None,
+                title_generating: false,
                 parent_session_id: None,
                 id: "11112222-aaaa-4bbb-8ccc-000000000001".into(),
                 created_at: now.to_rfc3339(),
@@ -136,6 +140,8 @@ fn session_picker_navigates_both_directions_and_handles_empty_and_escape() {
                 preview: "refactor transcript".into(),
             },
             SessionSummary {
+                title: None,
+                title_generating: false,
                 parent_session_id: None,
                 id: "33334444-aaaa-4bbb-8ccc-000000000002".into(),
                 created_at: now.to_rfc3339(),

@@ -27,7 +27,9 @@ export type Prompt = { text: string, images: Array<Image>, };
 export type Steer = { turnId: string, text: string, images: Array<Image>, };
 export type Compact = { focus?: string | null, };
 export type SessionId = { sessionId: string, };
-export type SessionInfo = { parentSessionId: string | null, sessionId: string, preview: string, updatedAt: string, createdAt: string | null, archivedAt: string | null, };
+export type GenerateSessionTitle = { sessionId: string, force?: boolean | null, };
+export type SessionTitle = { sessionId: string, title: string | null, titleGenerating: boolean, };
+export type SessionInfo = { title: string | null, titleGenerating: boolean, parentSessionId: string | null, sessionId: string, preview: string, updatedAt: string, createdAt: string | null, archivedAt: string | null, };
 export type Mode = "chatAndCode" | "chatOnly" | "codeOnly";
 export type Fork = { messageIndex?: number | null, };
 export type Forked = { sessionId: string, notice: string, };
@@ -58,7 +60,7 @@ export type ChatMessage = { "role": "system", text: string, } | { "role": "user"
 export type Snapshot = { seq: string, sessionId: string, model: SelectedModel, activeTurnId: string | null, pendingAskUser: AskUserPrompt | null, compacting: boolean, contextTokens: string, history: Array<ChatMessage>, subagents: Array<Agent>, btw: BtwSnapshot | null, };
 export type BtwSnapshot = { btwId: string, model: SelectedModel, activeTurnId: string | null, history: Array<ChatMessage>, };
 export type BtwEvent = { btwId: string, event: TurnPayload, };
-export type TurnPayload = { "type": "started" } & Turn | { "type": "askUserChanged" } & AskUserChanged | { "type": "textDelta" } & Delta | { "type": "thinkingDelta" } & Delta | { "type": "steered" } & Delivered | { "type": "wakeupDelivered" } & Delivered | { "type": "retrying" } & Retry | { "type": "stepCompleted" } & Step | { "type": "stepRolledBack" } & Turn | { "type": "completed" } & Completion | { "type": "toolStarted" } & ToolStart | { "type": "toolOutput" } & ToolOutput | { "type": "toolCompleted" } & ToolEnd | { "type": "usage" } & Usage | { "type": "compacted" } & Compacted;
+export type TurnPayload = { "type": "started" } & Turn | { "type": "askUserChanged" } & AskUserChanged | { "type": "textDelta" } & Delta | { "type": "thinkingDelta" } & Delta | { "type": "steered" } & Delivered | { "type": "wakeupDelivered" } & Delivered | { "type": "retrying" } & Retry | { "type": "stepCompleted" } & Step | { "type": "completed" } & Completion | { "type": "toolStarted" } & ToolStart | { "type": "toolOutput" } & ToolOutput | { "type": "toolCompleted" } & ToolEnd | { "type": "usage" } & Usage | { "type": "compacted" } & Compacted;
 export type Exit = { "status": "completed" } | { "status": "cancelled" } | { "status": "failed", message: string, };
 export type Completion = { turnId: string, reason: Exit, };
 export type Delta = { turnId: string, delta: string, };
@@ -96,6 +98,7 @@ export interface Events {
     "askUser/changed": AskUserChanged;
     "usage/updated": Usage;
     "session/changed": SessionId;
+    "session/titleChanged": SessionTitle;
     "btw/changed": Empty;
     "btw/turn": BtwEvent;
     "model/changed": SelectedModel;
@@ -154,6 +157,9 @@ export class Client extends Connection<Events> {
     }
     newSession(options?: RequestOptions): Promise<SessionId> {
         return this.request("session/new", {}, options);
+    }
+    generateSessionTitle(params: GenerateSessionTitle, options?: RequestOptions): Promise<boolean> {
+        return this.request("session/generateTitle", params, options);
     }
     listSessions(options?: RequestOptions): Promise<Array<SessionInfo>> {
         return this.request("session/list", {}, options);

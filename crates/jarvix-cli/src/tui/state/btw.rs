@@ -239,11 +239,6 @@ impl BtwPanel {
                     exchange.mark_step_boundary();
                 }
             }
-            TurnEventKind::StepRolledBack => {
-                if let Some(exchange) = self.exchanges.last_mut() {
-                    exchange.rollback_step_output();
-                }
-            }
             TurnEventKind::ThinkingDelta(delta) => {
                 self.retrying = None;
                 if let Some(exchange) = self.exchanges.last_mut() {

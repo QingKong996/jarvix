@@ -614,9 +614,37 @@
         "sessionId"
       ]
     },
+    "GenerateSessionTitle": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "force": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "sessionId"
+      ]
+    },
     "SessionInfo": {
       "type": "object",
       "properties": {
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "titleGenerating": {
+          "type": "boolean"
+        },
         "parentSessionId": {
           "type": [
             "string",
@@ -646,6 +674,7 @@
         }
       },
       "required": [
+        "titleGenerating",
         "sessionId",
         "preview",
         "updatedAt"
@@ -1459,6 +1488,27 @@
         "totalTokens"
       ]
     },
+    "SessionTitle": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "titleGenerating": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "sessionId",
+        "titleGenerating"
+      ]
+    },
     "BtwEvent": {
       "type": "object",
       "properties": {
@@ -1582,23 +1632,6 @@
           },
           "required": [
             "type"
-          ]
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "stepRolledBack"
-            },
-            "turnId": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "turnId"
           ]
         },
         {
@@ -2141,6 +2174,32 @@
         },
         "params": {
           "$ref": "#/$defs/Empty"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "session/generateTitle"
+        },
+        "params": {
+          "$ref": "#/$defs/GenerateSessionTitle"
         }
       }
     },
@@ -3261,6 +3320,37 @@
           "const": "2.0"
         },
         "method": {
+          "const": "session/titleChanged"
+        },
+        "params": {
+          "type": "object",
+          "required": [
+            "seq",
+            "data"
+          ],
+          "properties": {
+            "seq": {
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/SessionTitle"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "method": {
           "const": "btw/changed"
         },
         "params": {
@@ -3571,6 +3661,9 @@
             },
             {
               "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "boolean"
             },
             {
               "type": "array",

@@ -7,7 +7,7 @@ use std::{
 };
 
 use chrono::{SecondsFormat, Utc};
-use jarvix_core::{ConversationSession, Message};
+use jarvix_core::{ConversationSession, Message, TitleContext};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracing::warn;
@@ -66,6 +66,13 @@ pub struct SessionCheckpoint {
 
 pub use jarvix_core::SubagentSessionMeta;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TitleSource {
+    Auto,
+    Manual,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionMeta {
     pub version: u32,
@@ -77,6 +84,10 @@ pub struct SessionMeta {
     pub parent_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent: Option<SubagentSessionMeta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_source: Option<TitleSource>,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -118,14 +129,17 @@ pub trait SessionPersistence: Send + Sync {
 
 #[derive(Debug)]
 struct SessionState {
+    meta: SessionMeta,
     model: String,
     messages: Vec<Message>,
     checkpoints: Vec<SessionCheckpoint>,
     active_turn_seq: Option<u64>,
+    title_capture: Option<TitleContext>,
 }
 
 pub struct Session {
-    meta: SessionMeta,
+    id: String,
+    subagent: Option<SubagentSessionMeta>,
     persistence: Option<Arc<dyn SessionPersistence>>,
     state: Mutex<SessionState>,
 }
@@ -133,7 +147,7 @@ pub struct Session {
 impl fmt::Debug for Session {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Session")
-            .field("meta", &self.meta)
+            .field("meta", &self.meta())
             .field("has_persistence", &self.persistence.is_some())
             .finish()
     }
@@ -148,6 +162,8 @@ impl Session {
             model: String::new(),
             parent_session_id: None,
             subagent: None,
+            title: None,
+            title_source: None,
             created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
         };
         Self::new(meta, None)
@@ -175,33 +191,48 @@ impl Session {
         persistence: Option<Arc<dyn SessionPersistence>>,
     ) -> Self {
         Self {
-            meta,
+            id: meta.id.clone(),
+            subagent: meta.subagent.clone(),
             persistence,
             state: Mutex::new(SessionState {
+                meta,
                 model,
                 messages,
                 checkpoints,
                 active_turn_seq: None,
+                title_capture: None,
             }),
         }
     }
 
     pub fn id(&self) -> &str {
-        &self.meta.id
+        &self.id
     }
 
     pub fn ensure_persisted(&self) -> Result<(), SessionError> {
         let state = self.state.lock().expect("session state lock poisoned");
         if let Some(persistence) = &self.persistence {
             persistence
-                .ensure_materialized(&self.meta, &state.messages)
+                .ensure_materialized(&state.meta, &state.messages)
                 .map_err(SessionError::Persistence)?;
         }
         Ok(())
     }
 
-    pub fn meta(&self) -> &SessionMeta {
-        &self.meta
+    pub fn meta(&self) -> SessionMeta {
+        self.state
+            .lock()
+            .expect("session state lock poisoned")
+            .meta
+            .clone()
+    }
+
+    pub fn sync_title(&self, meta: &SessionMeta) {
+        let mut state = self.state.lock().expect("session state lock poisoned");
+        if meta.id == self.id {
+            state.meta.title.clone_from(&meta.title);
+            state.meta.title_source = meta.title_source;
+        }
     }
 
     pub fn model(&self) -> String {
@@ -234,6 +265,35 @@ impl Session {
             .len()
     }
 
+    pub fn capture_title_turn(&self) {
+        self.state
+            .lock()
+            .expect("session state lock poisoned")
+            .title_capture = Some(TitleContext::default());
+    }
+
+    pub fn take_title_turn(&self) -> Option<TitleContext> {
+        self.state
+            .lock()
+            .expect("session state lock poisoned")
+            .title_capture
+            .take()
+    }
+
+    pub fn title_context(&self) -> Option<TitleContext> {
+        let state = self.state.lock().expect("session state lock poisoned");
+        let start = if state.meta.parent_session_id.is_some() {
+            state
+                .checkpoints
+                .iter()
+                .find(|cp| cp.kind == CheckpointKind::Turn)?
+                .history_len
+        } else {
+            0
+        };
+        jarvix_core::TitleContext::from_history(state.messages.get(start..)?)
+    }
+
     pub fn messages(&self) -> Vec<Message> {
         self.state
             .lock()
@@ -251,10 +311,13 @@ impl Session {
             return Ok(());
         }
         let mut state = self.state.lock().expect("session state lock poisoned");
+        if let Some(context) = &mut state.title_capture {
+            context.observe(messages);
+        }
         state.messages.extend_from_slice(messages);
         if let Some(persistence) = &self.persistence {
             persistence
-                .on_append(&self.meta, &state.messages, messages)
+                .on_append(&state.meta, &state.messages, messages)
                 .map_err(SessionError::Persistence)?;
         }
         Ok(())
@@ -265,7 +328,7 @@ impl Session {
         state.messages = messages;
         if let Some(persistence) = &self.persistence {
             persistence
-                .on_replace(&self.meta, &state.messages)
+                .on_replace(&state.meta, &state.messages)
                 .map_err(SessionError::Persistence)?;
         }
         Ok(())
@@ -356,7 +419,7 @@ impl Session {
         state.checkpoints.push(checkpoint.clone());
         if let Some(persistence) = &self.persistence {
             persistence
-                .on_checkpoint(&self.meta, &checkpoint)
+                .on_checkpoint(&state.meta, &checkpoint)
                 .map_err(SessionError::Persistence)?;
         }
         Ok(())
@@ -368,7 +431,7 @@ impl ConversationSession for Session {
         self.message_count()
     }
     fn subagent(&self) -> Option<&SubagentSessionMeta> {
-        self.meta().subagent.as_ref()
+        self.subagent.as_ref()
     }
 
     fn id(&self) -> Option<&str> {

@@ -1,3 +1,5 @@
+mod agent;
+pub use agent::{AgentLifecycle, AgentRunner, TitleAgent, TitleContext};
 pub mod agents;
 mod compact;
 mod model;
@@ -32,9 +34,7 @@ pub use retry::{
 };
 pub use session::{ConversationSession, SubagentSessionMeta};
 pub use tool::{Tool, ToolContext, ToolDefinition, ToolExecution, ask_user};
-pub use turn::{
-    TOOL_EXECUTION_DISABLED_ERROR, TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest,
-};
+pub use turn::{TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest};
 
 use crate::{
     compact::{
@@ -263,11 +263,19 @@ impl Core {
         }
     }
 
+    pub fn without_tool_execution(mut self) -> Self {
+        self.tool_allowlist = Some(ToolAllowlist {
+            names: &[],
+            error: "",
+        });
+        self
+    }
+
     pub fn fork_without_tool_execution<S: ConversationSession + 'static>(
         &self,
         session: Arc<S>,
     ) -> Self {
-        self.fork_with_tool_allowlist(session, &[], TOOL_EXECUTION_DISABLED_ERROR)
+        self.fork_with_tool_allowlist(session, &[], "")
     }
 
     pub fn fork_with_tool_allowlist<S: ConversationSession + 'static>(
@@ -276,24 +284,13 @@ impl Core {
         names: &'static [&'static str],
         error: &'static str,
     ) -> Self {
-        let (events, _) = broadcast::channel(EVENT_CAPACITY);
-        let state = CoreState {
-            session,
-            ..CoreState::default()
-        };
-        Self {
-            adapter: Arc::clone(&self.adapter),
-            system: self.system.clone(),
-            tools: Arc::clone(&self.tools),
-            tool_allowlist: Some(ToolAllowlist { names, error }),
-            step_hook: None,
-            retry_policy: self.retry_policy,
-            events: EventSender {
-                broadcast: events,
-                observer: None,
-            },
-            state: Arc::new(Mutex::new(state)),
-        }
+        let mut fork = Core::new(Arc::clone(&self.adapter))
+            .with_retry_policy(self.retry_policy)
+            .with_session(session);
+        fork.tool_allowlist = Some(ToolAllowlist { names, error });
+        fork.system.clone_from(&self.system);
+        fork.tools = Arc::clone(&self.tools);
+        fork
     }
 
     pub fn fork_without_tool_execution_history(&self, history: Vec<Message>) -> Self {
@@ -586,6 +583,7 @@ impl Core {
             retry_policy: self.retry_policy,
             system: self.system.clone(),
             user_message: user_message.clone(),
+            max_steps: request.max_steps,
             tool_allowlist: self.tool_allowlist,
         };
 

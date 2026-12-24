@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use common::{PtySession, Socks5Proxy, gzip_bytes, read_http_request, sse_reply, wait_until};
+use common::{PtySession, Socks5Proxy, accept_request, gzip_bytes, sse_reply, wait_until};
 use serde_json::Value;
 
 #[test]
@@ -26,8 +26,7 @@ fn cli_e2e_config_layers_custom_provider_and_reasoning_override_via_socks5() {
     let api_server = thread::spawn(move || {
         let mut captured = Vec::new();
         for reply in ["Reply 1", "Reply 2"] {
-            let (mut stream, _) = api_listener.accept().unwrap();
-            let raw = read_http_request(&mut stream);
+            let (mut stream, raw) = accept_request(&api_listener);
             let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
             let payload: Value = serde_json::from_str(body).unwrap();
             captured.push((head.to_owned(), payload));
@@ -210,8 +209,7 @@ fn cli_e2e_tui_models_fetches_gzipped_models_dev_and_syncs_openai_provider_via_s
     let heads_clone = Arc::clone(&recorded_heads);
     let api_server = thread::spawn(move || {
         for _ in 0..2 {
-            let (mut stream, _) = api_listener.accept().unwrap();
-            let raw = read_http_request(&mut stream);
+            let (mut stream, raw) = accept_request(&api_listener);
             let (head, _) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
             heads_clone.lock().unwrap().push(head.to_owned());
             let first_line = head.lines().next().unwrap_or_default();
@@ -490,8 +488,7 @@ fn cli_e2e_tui_model_rename_and_live_chat_turn_via_hot_routed_provider() {
     let api_server = thread::spawn(move || {
         let mut chat_capture: Option<(String, Value)> = None;
         for _ in 0..3 {
-            let (mut stream, _) = api_listener.accept().unwrap();
-            let raw = read_http_request(&mut stream);
+            let (mut stream, raw) = accept_request(&api_listener);
             let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
             let first_line = head.lines().next().unwrap_or_default();
             if first_line.starts_with("GET /api.json ") {
