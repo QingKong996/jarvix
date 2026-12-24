@@ -569,3 +569,34 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn failed_session_commit_rolls_back_only_its_own_config_change() {
+    let home = tempdir().unwrap();
+    let path = home.path().join("config.toml");
+    fs::write(&path, "model = 'before'\n").unwrap();
+    let mut store = ConfigStore::load(
+        home.path(),
+        ConfigPaths {
+            jarvix_home: Some(home.path().into()),
+            ..Default::default()
+        },
+    );
+    let change = |cfg: &mut AppConfig| cfg.model = Some("after".into());
+    let error = store
+        .update_global_then(change, || Err("session failed".into()))
+        .unwrap_err();
+    assert_eq!(error, "session failed");
+    assert_eq!(store.effective().model.as_deref(), Some("before"));
+    let error = store
+        .update_global_then(change, || {
+            fs::write(&path, "model = 'concurrent'\n").unwrap();
+            Err("session failed".into())
+        })
+        .unwrap_err();
+    assert!(error.contains("skipped rollback"));
+    assert_eq!(store.effective().model.as_deref(), Some("concurrent"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "model = 'concurrent'\n");
+    fs::write(&path, "# first\n# second\nmodel = ]").unwrap();
+    assert!(store.update_global(change).unwrap_err().contains("line 3"));
+}

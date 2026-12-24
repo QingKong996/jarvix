@@ -1,3 +1,5 @@
+mod server;
+
 use super::*;
 use proptest::prelude::*;
 use std::io::BufReader;
