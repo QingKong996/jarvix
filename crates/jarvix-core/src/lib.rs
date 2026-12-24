@@ -116,11 +116,17 @@ impl EventSender {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ToolAllowlist {
+    names: &'static [&'static str],
+    error: &'static str,
+}
+
 pub struct Core {
     adapter: Arc<dyn ModelAdapter>,
     system: Option<String>,
     tools: Arc<Vec<Arc<dyn Tool>>>,
-    allow_tool_execution: bool,
+    tool_allowlist: Option<ToolAllowlist>,
     step_hook: Option<StepSnapshotHook>,
     retry_policy: RetryPolicy,
     events: EventSender,
@@ -246,7 +252,7 @@ impl Core {
             adapter: Arc::new(adapter),
             system: None,
             tools: Arc::new(Vec::new()),
-            allow_tool_execution: true,
+            tool_allowlist: None,
             step_hook: None,
             retry_policy: RetryPolicy::default(),
             events: EventSender {
@@ -261,6 +267,15 @@ impl Core {
         &self,
         session: Arc<S>,
     ) -> Self {
+        self.fork_with_tool_allowlist(session, &[], TOOL_EXECUTION_DISABLED_ERROR)
+    }
+
+    pub fn fork_with_tool_allowlist<S: ConversationSession + 'static>(
+        &self,
+        session: Arc<S>,
+        names: &'static [&'static str],
+        error: &'static str,
+    ) -> Self {
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         let state = CoreState {
             session,
@@ -270,7 +285,7 @@ impl Core {
             adapter: Arc::clone(&self.adapter),
             system: self.system.clone(),
             tools: Arc::clone(&self.tools),
-            allow_tool_execution: false,
+            tool_allowlist: Some(ToolAllowlist { names, error }),
             step_hook: None,
             retry_policy: self.retry_policy,
             events: EventSender {
@@ -571,7 +586,7 @@ impl Core {
             retry_policy: self.retry_policy,
             system: self.system.clone(),
             user_message: user_message.clone(),
-            allow_tool_execution: self.allow_tool_execution,
+            tool_allowlist: self.tool_allowlist,
         };
 
         state.last_turn_id += 1;

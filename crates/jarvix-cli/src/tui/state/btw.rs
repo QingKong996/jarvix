@@ -1,11 +1,8 @@
-use std::{
-    path::{Path, PathBuf},
-    time::Instant,
-};
+use std::time::Instant;
 
 use jarvix_transport::{
     BtwSnapshot, ImageContent, ModelOptions, TurnEvent, TurnEventKind, TurnExitReason, TurnId,
-    UserContent, view_image::load_image_from_path,
+    UserContent, view_image::VIEW_IMAGE_TOOL,
 };
 use ratatui::{
     layout::{Position, Rect},
@@ -20,11 +17,11 @@ use super::{
     Activity, Chat, Exchange, ExchangeItem, KeyAction, Status, ViewState,
     attachments::{
         PendingImage, PreparedSubmission, delete_editor_attachment_after_cursor,
-        delete_editor_attachment_before_cursor, insert_image_attachment,
-        move_editor_cursor_over_attachment, parse_inline_submission, parse_pasted_image_paths,
-        reconcile_editor_attachments,
+        delete_editor_attachment_before_cursor, insert_editor_paste, insert_image_attachment,
+        move_editor_cursor_over_attachment, parse_inline_submission, reconcile_editor_attachments,
     },
-    overlays::exchanges_from_history,
+    overlays::{CompletionState, exchanges_from_history},
+    turns::apply_tool_event,
 };
 use crate::tui::{composer, transcript::TranscriptViewport};
 
@@ -68,6 +65,7 @@ pub(crate) struct BtwPanel {
     pub(crate) model_label: String,
     pub(crate) model_options: ModelOptions,
     pub(crate) input: TextArea<'static>,
+    pub(super) completion: CompletionState,
     pub(crate) attachments: Vec<PendingImage>,
     pub(crate) next_image_id: usize,
     pub(crate) exchanges: Vec<Exchange>,
@@ -95,6 +93,7 @@ impl BtwPanel {
             model_label: snapshot.model_label,
             model_options: snapshot.options,
             input: composer::new_editor(),
+            completion: CompletionState::default(),
             attachments: Vec::new(),
             next_image_id: 1,
             exchanges: exchanges_from_history(&snapshot.messages),
@@ -130,6 +129,7 @@ impl BtwPanel {
         }
         let exchange = self.exchanges.last()?;
         match exchange.active_items().last() {
+            Some(ExchangeItem::ToolCall(card)) if card.is_running() => Some(Activity::RunningTool),
             Some(ExchangeItem::Reply(_)) => Some(Activity::Streaming),
             Some(ExchangeItem::Thinking(_)) => Some(Activity::Thinking),
             Some(
@@ -154,6 +154,7 @@ impl BtwPanel {
     }
 
     pub(crate) fn clear_input(&mut self) {
+        self.completion = CompletionState::default();
         self.input = composer::new_editor();
         self.attachments.clear();
         self.next_image_id = 1;
@@ -163,6 +164,7 @@ impl BtwPanel {
         if !self.input.lines().iter().all(String::is_empty) || !self.attachments.is_empty() {
             return false;
         }
+        self.completion = CompletionState::default();
         self.input = composer::new_editor();
         self.input.insert_str(&prepared.display_prompt);
         self.attachments.clear();
@@ -193,48 +195,18 @@ impl BtwPanel {
             content,
         )?;
         self.submit_error = None;
+        self.completion = CompletionState::default();
         self.transcript.clear_selection();
         Ok(())
     }
 
-    pub(crate) fn attach_image_paths(&mut self, cwd: &Path, paths: &[PathBuf]) -> usize {
-        reconcile_editor_attachments(&self.input, &mut self.attachments, &mut self.next_image_id);
-        let mut attached = 0;
-        let mut error = None;
-        for path in paths {
-            match load_image_from_path(cwd, path) {
-                Ok(loaded) => match self.attach_image_content(loaded.content) {
-                    Ok(()) => attached += 1,
-                    Err(err) => {
-                        error = Some(err);
-                        break;
-                    }
-                },
-                Err(err) => {
-                    error = Some(err);
-                    break;
-                }
-            }
-        }
-        if let Some(err) = error {
-            self.submit_error = Some(err);
-        }
-        attached
-    }
-
-    pub(crate) fn paste(&mut self, text: &str, cwd: Option<&Path>) {
+    pub(super) fn paste(&mut self, text: &str, spaced: bool) {
         if self.confirm_close.is_some() {
             return;
         }
-        if let Some(cwd) = cwd
-            && let Some(paths) = parse_pasted_image_paths(text, cwd)
-        {
-            self.attach_image_paths(cwd, &paths);
-            return;
-        }
         self.transcript.clear_selection();
-        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-        self.input.insert_str(normalized);
+        self.completion = CompletionState::default();
+        insert_editor_paste(&mut self.input, text, spaced);
         reconcile_editor_attachments(&self.input, &mut self.attachments, &mut self.next_image_id);
     }
 
@@ -308,10 +280,14 @@ impl BtwPanel {
                 }
                 return true;
             }
+            TurnEventKind::ToolCallStarted { ref name, .. } if name != VIEW_IMAGE_TOOL => {}
             TurnEventKind::ToolCallStarted { .. }
             | TurnEventKind::ToolCallOutput { .. }
-            | TurnEventKind::ToolCallFinished { .. }
-            | TurnEventKind::Usage(_)
+            | TurnEventKind::ToolCallFinished { .. } => {
+                self.retrying = None;
+                apply_tool_event(&mut self.exchanges, &event.kind);
+            }
+            TurnEventKind::Usage(_)
             | TurnEventKind::Compacted(_)
             | TurnEventKind::UserSteered(_)
             | TurnEventKind::WakeupDelivered(_) => {}
@@ -502,6 +478,7 @@ impl ViewState {
             | (KeyCode::Enter, Modifiers::ALT)
             | (KeyCode::Char('j' | 'J'), Modifiers::CONTROL) => {
                 btw.input.insert_newline();
+                btw.completion = CompletionState::default();
             }
             (KeyCode::PageUp, Modifiers::NONE) => {
                 btw.transcript.scroll_page(ScrollDirection::Backward);
@@ -515,6 +492,7 @@ impl ViewState {
             _ => {
                 btw.transcript.clear_selection();
                 if btw.input.input(composer::editor_input(key)) {
+                    btw.completion = CompletionState::default();
                     reconcile_editor_attachments(
                         &btw.input,
                         &mut btw.attachments,

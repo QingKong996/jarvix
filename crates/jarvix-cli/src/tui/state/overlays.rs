@@ -3,11 +3,13 @@ use jarvix_transport::{
     is_compaction_summary,
 };
 
-use termina::event::{KeyCode, Modifiers};
+use ratatui_textarea::{CursorMove, TextArea};
+use termina::event::{KeyCode, KeyEvent, Modifiers};
 
 use super::{
-    Exchange, ExchangeItem, KeyAction, ToolCard, ToolCardStatus,
+    Chat, Exchange, ExchangeItem, KeyAction, ToolCard, ToolCardStatus, ViewState,
     attachments::{image_placeholder, parse_inline_submission},
+    files::mention,
 };
 use jarvix_transport::{
     skills::{SkillEntry, is_dollar_blocker, is_skill_name_char},
@@ -29,7 +31,7 @@ const BUILTIN_SLASH_COMMANDS: [SlashCommand; 12] = [
     SlashCommand {
         name: "/btw",
         aliases: &[],
-        summary: "Open a side chat without tools",
+        summary: "Open a side chat with image viewing",
     },
     SlashCommand {
         name: "/compact",
@@ -122,7 +124,19 @@ impl SkillsPicker {
     }
 }
 
+#[derive(Default)]
+pub(super) struct CompletionState {
+    pub(super) selected: usize,
+    pub(super) dismissed: bool,
+    pending: Option<KeyEvent>,
+}
+
 pub(crate) enum CompletionKind {
+    File {
+        replace_chars: usize,
+        closing_quote: bool,
+        trailing_space: bool,
+    },
     Slash,
     Skill {
         replace_chars: usize,
@@ -140,6 +154,200 @@ pub(crate) struct CompletionMenu {
     pub(crate) kind: CompletionKind,
     pub(crate) items: Vec<CompletionItem>,
     pub(crate) selected: usize,
+}
+
+impl ViewState {
+    pub(crate) fn take_pending_completion(&mut self) -> Option<KeyEvent> {
+        if self.has_overlay() || self.subagents.focused() {
+            return None;
+        }
+        if let Some(btw) = self.btw.as_mut().filter(|btw| btw.focused) {
+            return btw.completion.pending.take();
+        }
+        self.completion_state.pending.take()
+    }
+
+    pub(crate) fn btw_completion(&self) -> Option<CompletionMenu> {
+        let btw = self.btw.as_ref()?;
+        if !btw.focused || btw.confirm_close.is_some() || self.has_overlay() {
+            return None;
+        }
+        self.file_completion(&btw.input, &btw.completion)
+    }
+
+    pub(super) fn file_completion(
+        &self,
+        input: &TextArea<'_>,
+        state: &CompletionState,
+    ) -> Option<CompletionMenu> {
+        let cwd = self.cwd.as_deref()?;
+        if state.dismissed {
+            return None;
+        }
+        let cursor = input.cursor();
+        let (row, col) = (cursor.0, cursor.1);
+        let line = &input.lines()[row];
+        let byte_col = line
+            .char_indices()
+            .nth(col)
+            .map_or(line.len(), |(pos, _)| pos);
+        let (before, after) = line.split_at(byte_col);
+        let Some((start, query)) = file_query(before) else {
+            self.file_search.clear();
+            return None;
+        };
+        let closing_quote = before[start..].starts_with("@\"") && after.starts_with('"');
+        let suffix = if closing_quote { &after[1..] } else { after };
+        if !suffix.is_empty() && !suffix.starts_with(char::is_whitespace) {
+            return None;
+        }
+        let paths = self.file_search.search(cwd, query);
+        if paths.as_ref().is_some_and(Vec::is_empty) {
+            return None;
+        }
+        let items: Vec<_> = paths
+            .unwrap_or_default()
+            .into_iter()
+            .map(|name| CompletionItem {
+                name,
+                tag: None,
+                summary: String::new(),
+            })
+            .collect();
+        Some(CompletionMenu {
+            kind: CompletionKind::File {
+                replace_chars: before[start..].chars().count(),
+                closing_quote,
+                trailing_space: suffix.is_empty(),
+            },
+            selected: state.selected.min(items.len().saturating_sub(1)),
+            items,
+        })
+    }
+}
+
+impl Chat {
+    pub(super) fn handle_completion_key(&mut self, event: KeyEvent) -> Option<KeyAction> {
+        let shortcut = (event.code, event.modifiers);
+        let view = &mut self.view;
+        let (key, modifiers) = shortcut;
+        let submit = shortcut == (KeyCode::Enter, Modifiers::NONE)
+            || matches!(shortcut, (KeyCode::Char('s' | 'S'), Modifiers::CONTROL));
+        if !submit
+            && (modifiers != Modifiers::NONE
+                || !matches!(
+                    key,
+                    KeyCode::Up
+                        | KeyCode::Down
+                        | KeyCode::Escape
+                        | KeyCode::Tab
+                        | KeyCode::Char(' ')
+                ))
+        {
+            return None;
+        }
+        let side = view.btw_focused();
+        let menu = if side {
+            view.btw_completion()?
+        } else {
+            view.completion(self.compacting)?
+        };
+        view.clear_status();
+        let (input, state) = if side {
+            let btw = view.btw.as_mut()?;
+            (&mut btw.input, &mut btw.completion)
+        } else {
+            (&mut view.input, &mut view.completion_state)
+        };
+        state.pending = None;
+        let count = menu.items.len();
+        match key {
+            KeyCode::Escape => {
+                state.dismissed = true;
+                view.file_search.clear();
+            }
+            _ if count == 0 => state.pending = Some(event),
+            KeyCode::Down => state.selected = (menu.selected + 1) % count,
+            KeyCode::Up => state.selected = (menu.selected + count - 1) % count,
+            _ => {
+                let name = &menu.items[menu.selected].name;
+                *state = CompletionState::default();
+                if !side {
+                    view.input_history.reset_navigation();
+                }
+                match menu.kind {
+                    CompletionKind::Slash if submit => {
+                        view.clear_input();
+                        view.submit_error = None;
+                        let action = resolve_slash_command(name)?;
+                        return Some(self.dispatch_slash_action(name.clone(), action));
+                    }
+                    CompletionKind::Slash => view.set_input(&format!("{name} ")),
+                    CompletionKind::Skill {
+                        replace_chars,
+                        trailing_space,
+                    } => {
+                        replace_token(input, replace_chars, name, trailing_space, false);
+                    }
+                    CompletionKind::File {
+                        replace_chars,
+                        closing_quote,
+                        trailing_space,
+                    } => {
+                        if closing_quote {
+                            input.delete_next_char();
+                        }
+                        let drill = key == KeyCode::Tab && name.ends_with(std::path::is_separator);
+                        replace_token(input, replace_chars, &mention(name), trailing_space, drill);
+                        if !drill {
+                            view.file_search.clear();
+                        }
+                    }
+                }
+            }
+        }
+        Some(KeyAction::Continue)
+    }
+}
+
+fn file_query(before: &str) -> Option<(usize, &str)> {
+    for (pos, _) in before.rmatch_indices('@') {
+        if before[..pos].ends_with(is_dollar_blocker) {
+            continue;
+        }
+        let raw = &before[pos + 1..];
+        if let Some(quoted) = raw.strip_prefix('"') {
+            if !quoted.contains('"') {
+                return Some((pos, quoted));
+            }
+        } else if !raw.contains(char::is_whitespace) && !raw.contains('"') {
+            return Some((pos, raw));
+        }
+    }
+    None
+}
+
+fn replace_token(
+    input: &mut TextArea<'static>,
+    count: usize,
+    token: &str,
+    trailing_space: bool,
+    drill: bool,
+) {
+    for _ in 0..count {
+        input.delete_char();
+    }
+    if drill {
+        input.insert_str(token);
+        if token.ends_with('"') {
+            input.move_cursor(CursorMove::Back);
+        }
+    } else if trailing_space {
+        input.insert_str(format!("{token} "));
+    } else {
+        input.insert_str(token);
+        input.move_cursor(CursorMove::Forward);
+    }
 }
 
 pub(super) fn detect_completion(

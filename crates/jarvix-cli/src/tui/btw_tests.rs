@@ -1,4 +1,5 @@
 mod editor_tests;
+mod files_tests;
 
 use std::{
     path::Path,
@@ -109,7 +110,13 @@ fn build_controller(
         Arc::clone(&session),
         AgentsTracker::new(dir.to_owned(), AgentsDirs::default()),
         SkillsTracker::new(dir.to_owned(), SkillsDirs::default()),
-        ModelManager::load(dir, ConfigPaths::default()),
+        ModelManager::load(
+            dir,
+            ConfigPaths {
+                jarvix_home: Some(dir.to_owned()),
+                models_dev_url: Some("http://127.0.0.1:1/unused".into()),
+            },
+        ),
         Arc::new(Mutex::new(CheckpointManager::with_roots(
             dir.to_owned(),
             dir.join("checkpoints"),
@@ -118,6 +125,9 @@ fn build_controller(
     let core = Core::new(adapter)
         .with_system("Main sys")
         .with_tool(StubTool)
+        .with_tool(jarvix_runtime::view_image::ViewImageTool::new(
+            dir.to_owned(),
+        ))
         .with_session(session);
     let client = Client::connect(Runtime::new(Arc::new(core), workspace));
     (Controller { client }, session_id)

@@ -16,14 +16,10 @@ use tempfile::tempdir;
 use termina::event::{KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseEventKind};
 
 use super::super::{
-    ClipboardReader, attach_initial_images, handle_clipboard_paste_with,
+    ClipboardReader, handle_clipboard_paste_with,
     state::{
         Chat, KeyAction, Status,
-        attachments::{
-            MAX_PENDING_IMAGES, image_placeholder, parse_inline_submission,
-            parse_pasted_image_paths, percent_decode, strip_windows_uri_leading_slash,
-            tokenize_paths, unescape_shell_path,
-        },
+        attachments::{MAX_PENDING_IMAGES, image_placeholder, parse_inline_submission},
     },
     theme, view,
 };
@@ -104,122 +100,44 @@ fn row_text(buf: &Buffer, y: u16) -> String {
 }
 
 #[test]
-fn parses_dragged_and_pasted_image_paths_across_quoting_uri_and_multiline_formats() {
+fn terminal_and_clipboard_text_preserve_literal_paths() {
     let dir = tempdir().unwrap();
-    let simple = dir.path().join("shot.png");
-    let spaced = dir.path().join("my shot.jpg");
-    let apostrophe = dir.path().join("bob's.webp");
-    let text_file = dir.path().join("notes.txt");
-    write_png(&simple, 12, 10);
-    write_png(&spaced, 12, 10);
-    write_png(&apostrophe, 12, 10);
-    fs::write(&text_file, "hello").unwrap();
-
-    assert_eq!(parse_pasted_image_paths("", dir.path()), None);
-    assert_eq!(parse_pasted_image_paths("   \n ", dir.path()), None);
-    assert_eq!(
-        parse_pasted_image_paths("shot.png", dir.path()),
-        Some(vec![simple.clone()])
-    );
-    assert_eq!(
-        parse_pasted_image_paths(&format!("  {}  ", spaced.display()), dir.path()),
-        Some(vec![spaced.clone()])
-    );
-    assert_eq!(
-        parse_pasted_image_paths(&format!("\"{}\"", spaced.display()), dir.path()),
-        Some(vec![spaced.clone()])
-    );
-    assert_eq!(
-        parse_pasted_image_paths(
-            &format!("'{}'", apostrophe.display().to_string().replace('\'', "''")),
-            dir.path()
-        ),
-        Some(vec![apostrophe.clone()])
-    );
-    assert_eq!(
-        parse_pasted_image_paths("my\\ shot.jpg", dir.path()),
-        Some(vec![spaced.clone()])
-    );
-
-    let uri_raw = spaced.to_string_lossy().replace('\\', "/");
-    let uri = if uri_raw.starts_with('/') {
-        format!("file://{uri_raw}").replace(' ', "%20")
-    } else {
-        format!("file:///{uri_raw}").replace(' ', "%20")
-    };
-    let parsed_uri = parse_pasted_image_paths(&uri, dir.path()).unwrap();
-    assert_eq!(parsed_uri.len(), 1);
-    assert!(parsed_uri[0].is_file());
-
-    let localhost_uri = uri.replacen("file://", "file://localhost", 1);
-    assert_eq!(
-        parse_pasted_image_paths(&localhost_uri, dir.path()).map(|v| v.len()),
-        Some(1)
-    );
-
-    let multi_space = format!("'{}' \"{}\"", simple.display(), spaced.display());
-    assert_eq!(
-        parse_pasted_image_paths(&multi_space, dir.path()),
-        Some(vec![simple.clone(), spaced.clone()])
-    );
-
-    let multi_line = format!(
-        "{}\n\n'{}' \"{}\"\n",
-        simple.display(),
-        apostrophe.display().to_string().replace('\'', "''"),
-        spaced.display()
-    );
-    assert_eq!(
-        parse_pasted_image_paths(&multi_line, dir.path()),
-        Some(vec![simple.clone(), apostrophe.clone(), spaced.clone()])
-    );
-
-    let multi_escaped = "shot.png my\\ shot.jpg";
-    assert_eq!(
-        parse_pasted_image_paths(multi_escaped, dir.path()),
-        Some(vec![simple.clone(), spaced.clone()])
-    );
-
-    assert_eq!(parse_pasted_image_paths("notes.txt", dir.path()), None);
-    assert_eq!(parse_pasted_image_paths("missing.png", dir.path()), None);
-    assert_eq!(
-        parse_pasted_image_paths("please inspect shot.png", dir.path()),
-        None
-    );
-    assert_eq!(
-        parse_pasted_image_paths(&format!("'{}", simple.display()), dir.path()),
-        None
-    );
-    assert_eq!(
-        parse_pasted_image_paths(&format!("{}\nmissing.png", simple.display()), dir.path()),
-        None
-    );
-
-    assert_eq!(strip_windows_uri_leading_slash("/C:/foo.png"), "C:/foo.png");
-    assert_eq!(
-        strip_windows_uri_leading_slash("/1:/foo.png"),
-        "/1:/foo.png"
-    );
-    assert_eq!(strip_windows_uri_leading_slash("/tmp/a.png"), "/tmp/a.png");
-    assert_eq!(strip_windows_uri_leading_slash("/a"), "/a");
-    assert_eq!(strip_windows_uri_leading_slash("C:/foo.png"), "C:/foo.png");
-
-    assert_eq!(
-        percent_decode("a%20b%2fc%2Fd%5Ae%7ff%ZZ%2"),
-        "a b/c/dZe\x7ff%ZZ%2"
-    );
-    assert_eq!(
-        unescape_shell_path(r"a\ b\'c\(d\)e\[f\]\\g\x"),
-        r"a b'c(d)e[f]\g\x"
-    );
-    assert_eq!(
-        tokenize_paths(r"C:\dir\a.png my\ shot.jpg bob's.webp"),
-        Some(vec![
-            r"C:\dir\a.png".into(),
-            "my shot.jpg".into(),
-            "bob's.webp".into(),
-        ])
-    );
+    let root = dir.path();
+    fs::create_dir(root.join("crates")).unwrap();
+    fs::create_dir(root.join("scripts")).unwrap();
+    fs::write(root.join("my shot.png"), "").unwrap();
+    fs::write(root.join("note.txt"), "").unwrap();
+    let mut chat = Chat::new("vision".into());
+    chat.set_cwd(root.to_owned());
+    let image = root.join("my shot.png").display().to_string();
+    let uri = format!("file://{}", image.replace('\\', "/").replace(' ', "%20"));
+    for text in [
+        "crates",
+        "scripts",
+        ".",
+        "..",
+        "note.txt",
+        &image,
+        &uri,
+        "  my shot.png  ",
+        "\"my shot.png\"",
+        "my\\ shot.png",
+        "'my shot.png' note.txt",
+        "note.txt\nmy shot.png",
+    ] {
+        chat.view.clear_input();
+        chat.view.paste(text);
+        assert_eq!(chat.view.input.lines().join("\n"), text);
+        chat.view.clear_input();
+        let mut clipboard = MockClipboard {
+            files: Ok(Vec::new()),
+            image: Err("none".into()),
+            text: Ok(text.into()),
+        };
+        handle_clipboard_paste_with(&mut clipboard, &mut chat, root, true);
+        assert_eq!(chat.view.input.lines().join("\n"), text);
+        assert!(chat.view.attachments.is_empty());
+    }
 }
 
 #[test]
@@ -227,17 +145,10 @@ fn inline_placeholders_handle_spacing_atomic_cursor_delete_reconcile_and_shortcu
     let core = Core::new(RecordingVisionAdapter {
         requests: Arc::new(Mutex::new(Vec::new())),
     });
-    let dir = tempdir().unwrap();
-    let img_path = dir.path().join("ui.png");
-    let bad_path = dir.path().join("broken.png");
-    write_png(&img_path, 40, 20);
-    fs::write(&bad_path, b"not a real png").unwrap();
-
     let mut chat = Chat::new("vision".into());
-    chat.set_cwd(dir.path().to_path_buf());
-
-    chat.view.paste(&format!("'{}'", img_path.display()));
-    assert_eq!(chat.view.attachments.len(), 1);
+    chat.view
+        .attach_image_content(sample_image("shot", 10, 10))
+        .unwrap();
     assert_eq!(chat.view.attachments[0].id, 1);
     assert_eq!(chat.view.input.lines(), &["[Image #1] "]);
 
@@ -316,19 +227,8 @@ fn inline_placeholders_handle_spacing_atomic_cursor_delete_reconcile_and_shortcu
     let (_, status_screen) = draw_screen(&mut terminal, &mut chat);
     assert!(status_screen.contains("No image in clipboard"));
 
-    chat.view.clear_attachments();
-    chat.view.paste(&bad_path.display().to_string());
-    assert!(chat.view.attachments.is_empty());
-    assert!(chat.view.submit_error.is_some());
-
-    chat.view.submit_error = None;
-    chat.view.input = super::super::composer::new_editor();
-    assert_eq!(
-        chat.view
-            .attach_image_paths(dir.path(), std::slice::from_ref(&img_path)),
-        1
-    );
-    for i in 2..=MAX_PENDING_IMAGES {
+    chat.view.clear_input();
+    for i in 1..=MAX_PENDING_IMAGES {
         chat.view
             .attach_image_content(sample_image(&format!("img{i}"), 10, 10))
             .unwrap();
@@ -338,17 +238,9 @@ fn inline_placeholders_handle_spacing_atomic_cursor_delete_reconcile_and_shortcu
             .attach_image_content(sample_image("overflow", 10, 10))
             .is_err()
     );
-    assert_eq!(
-        chat.view
-            .attach_image_paths(dir.path(), std::slice::from_ref(&img_path)),
-        0
-    );
-    assert!(
-        chat.view
-            .submit_error
-            .as_deref()
-            .is_some_and(|e| e.contains("cannot attach more than"))
-    );
+    chat.view.paste("ui.png");
+    assert_eq!(chat.view.attachments.len(), MAX_PENDING_IMAGES);
+    assert!(chat.view.input.lines()[0].ends_with(" ui.png"));
 }
 
 struct MockClipboard {
@@ -367,12 +259,12 @@ impl ClipboardReader for MockClipboard {
     }
 
     fn text(&mut self) -> Result<String, String> {
-        self.text.clone()
+        std::mem::replace(&mut self.text, Err("already read".into()))
     }
 }
 
 #[test]
-fn clipboard_paste_prioritizes_image_files_then_bitmap_then_optional_text_fallback() {
+fn clipboard_paste_prioritizes_files_then_bitmap_then_optional_text_fallback() {
     let dir = tempdir().unwrap();
     let pic = dir.path().join("pic.png");
     let txt = dir.path().join("note.txt");
@@ -388,8 +280,8 @@ fn clipboard_paste_prioritizes_image_files_then_bitmap_then_optional_text_fallba
         text: Ok("fallback".into()),
     };
     handle_clipboard_paste_with(&mut files_and_img, &mut chat, dir.path(), true);
-    assert_eq!(chat.view.attachments.len(), 1);
-    assert_eq!(chat.view.input.lines(), &["[Image #1] "]);
+    assert!(chat.view.attachments.is_empty());
+    assert_eq!(chat.view.input.lines(), &["@note.txt @pic.png "]);
 
     let mut only_non_image_file_and_bitmap = MockClipboard {
         files: Ok(vec![txt]),
@@ -402,8 +294,24 @@ fn clipboard_paste_prioritizes_image_files_then_bitmap_then_optional_text_fallba
         dir.path(),
         true,
     );
+    assert!(chat.view.attachments.is_empty());
+    assert_eq!(chat.view.input.lines(), &["@note.txt @pic.png @note.txt "]);
+
+    let mut bitmap = MockClipboard {
+        files: Ok(vec![]),
+        image: Ok((8, 6, vec![128; 4 * 8 * 6])),
+        text: Ok("pic.png".into()),
+    };
+    handle_clipboard_paste_with(&mut bitmap, &mut chat, dir.path(), true);
+    assert_eq!(bitmap.text.as_deref(), Ok("pic.png"));
+    assert_eq!(chat.view.attachments.len(), 1);
+    assert_eq!(
+        chat.view.input.lines(),
+        &["@note.txt @pic.png @note.txt [Image #1] "]
+    );
+    handle_clipboard_paste_with(&mut bitmap, &mut chat, dir.path(), false);
     assert_eq!(chat.view.attachments.len(), 2);
-    assert_eq!(chat.view.input.lines(), &["[Image #1] [Image #2] "]);
+    assert_eq!(chat.view.attachments[1].id, 2);
 
     let mut bad_bitmap = MockClipboard {
         files: Err("none".into()),
@@ -417,15 +325,16 @@ fn clipboard_paste_prioritizes_image_files_then_bitmap_then_optional_text_fallba
     let mut text_only = MockClipboard {
         files: Err("none".into()),
         image: Err("none".into()),
-        text: Ok("pasted text".into()),
+        text: Ok("note.txt".into()),
     };
     handle_clipboard_paste_with(&mut text_only, &mut chat, dir.path(), false);
     assert_eq!(chat.view.status(), Some(Status::NoClipboardImage));
+    assert_eq!(text_only.text.as_deref(), Ok("note.txt"));
 
     handle_clipboard_paste_with(&mut text_only, &mut chat, dir.path(), true);
     assert_eq!(
         chat.view.input.lines(),
-        &["[Image #1] [Image #2] pasted text"]
+        &["@note.txt @pic.png @note.txt [Image #1] [Image #2] note.txt"]
     );
 
     let mut empty_cb = MockClipboard {
@@ -435,14 +344,6 @@ fn clipboard_paste_prioritizes_image_files_then_bitmap_then_optional_text_fallba
     };
     handle_clipboard_paste_with(&mut empty_cb, &mut chat, dir.path(), true);
     assert_eq!(chat.view.status(), Some(Status::NoClipboardImage));
-
-    let mut init_chat = Chat::new("vision".into());
-    let too_many: Vec<ImageContent> = (0..=MAX_PENDING_IMAGES)
-        .map(|i| sample_image(&format!("init{i}"), 4, 4))
-        .collect();
-    attach_initial_images(&mut init_chat, too_many);
-    assert_eq!(init_chat.view.attachments.len(), MAX_PENDING_IMAGES);
-    assert!(init_chat.view.submit_error.is_some());
 }
 
 #[tokio::test]

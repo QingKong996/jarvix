@@ -23,7 +23,7 @@ use std::{
 use arboard::Clipboard;
 use futures_util::StreamExt;
 use jarvix_transport::{
-    Client, CompactError, CompactionOutcome, Event as ClientEvent, ImageContent, TurnEventKind,
+    Client, CompactError, CompactionOutcome, Event as ClientEvent, TurnEventKind,
 };
 use ratatui::{Terminal, backend::TerminaBackend};
 use termina::{
@@ -59,7 +59,7 @@ const TERMINAL_MODES: [DecPrivateModeCode; 4] = [
     DecPrivateModeCode::SGRMouse,
 ];
 
-pub(crate) async fn run(client: Client, initial_images: Vec<ImageContent>) -> io::Result<()> {
+pub(crate) async fn run(client: Client, initial_paths: Vec<PathBuf>) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other(
             "interactive chat requires a terminal. Pass a prompt to run once",
@@ -86,7 +86,10 @@ pub(crate) async fn run(client: Client, initial_images: Vec<ImageContent>) -> io
     if let Some(path) = ConfigPaths::default_locations().history_file() {
         chat.set_input_history(InputHistory::from_store(PromptHistoryStore::new(path)));
     }
-    attach_initial_images(&mut chat, initial_images);
+    if !initial_paths.is_empty() {
+        chat.view
+            .paste_paths(&initial_paths, &controller.client.cwd());
+    }
     controller.sync_chat_skills(&mut chat);
 
     let result = match enable_terminal(terminal.backend_mut()) {
@@ -140,6 +143,7 @@ async fn event_loop(
     let mut frames = time::interval(FRAME_INTERVAL);
     frames.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut redraw = true;
+    let files_ready = chat.view.file_search.ready.clone();
     let mut was_animating = false;
     let mut last_frame = Instant::now();
 
@@ -147,6 +151,15 @@ async fn event_loop(
         let status_deadline = chat.view.status_deadline();
         let animating = chat.view.motion.is_running();
         tokio::select! {
+            _ = files_ready.notified() => {
+                if let Some(key) = chat.view.take_pending_completion() {
+                    let action = chat.on_key(key, &controller.client);
+                    if execute_key_action(action, chat, controller, &async_tx, &mut clipboard) {
+                        return Ok(());
+                    }
+                }
+                redraw = true;
+            }
             _ = frames.tick(), if redraw || animating => {
                 let dt = if was_animating {
                     last_frame.elapsed().min(MAX_FRAME_DELTA)
@@ -454,15 +467,6 @@ fn copy_text(clipboard: &mut Option<Clipboard>, text: String) -> Result<(), arbo
     }
 }
 
-pub(super) fn attach_initial_images(chat: &mut Chat, initial_images: Vec<ImageContent>) {
-    for image in initial_images {
-        if let Err(error) = chat.view.attach_image_content(image) {
-            chat.show_error(error);
-            break;
-        }
-    }
-}
-
 pub(super) trait ClipboardReader {
     fn file_list(&mut self) -> Result<Vec<PathBuf>, String>;
     fn image(&mut self) -> Result<(u32, u32, Vec<u8>), String>;
@@ -510,15 +514,10 @@ pub(super) fn handle_clipboard_paste_with(
     cwd: &std::path::Path,
     allow_text_fallback: bool,
 ) {
-    if let Ok(paths) = reader.file_list() {
-        let image_paths: Vec<PathBuf> = paths
-            .into_iter()
-            .filter(|path| view_image::has_image_extension(path) && path.is_file())
-            .collect();
-        if !image_paths.is_empty() {
-            chat.view.attach_image_paths(cwd, &image_paths);
-            return;
-        }
+    if let Ok(paths) = reader.file_list()
+        && chat.view.paste_paths(&paths, cwd)
+    {
+        return;
     }
     if let Ok((width, height, rgba)) = reader.image() {
         match view_image::encode_rgba_image(width, height, rgba) {

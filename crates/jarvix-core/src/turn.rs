@@ -9,7 +9,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    CoreState,
+    CoreState, ToolAllowlist,
     compact::{
         CompactionConfig, CompactionOutcome, StepCompactionContext, StepCompactionExit,
         estimate_context_tokens_with_pending, run_step_compaction,
@@ -165,7 +165,7 @@ pub(crate) struct TurnRun {
     pub(crate) retry_policy: RetryPolicy,
     pub(crate) system: Option<String>,
     pub(crate) user_message: Message,
-    pub(crate) allow_tool_execution: bool,
+    pub(crate) tool_allowlist: Option<ToolAllowlist>,
 }
 
 pub(crate) struct TurnOutcome {
@@ -182,6 +182,7 @@ struct ScheduledCall<'a> {
     call: &'a ToolCallContent,
     tool: Option<&'a dyn Tool>,
     parallel: bool,
+    blocked: Option<&'static str>,
 }
 
 pub(crate) struct Turn {
@@ -219,7 +220,7 @@ impl Turn {
             retry_policy,
             system,
             user_message,
-            allow_tool_execution,
+            tool_allowlist,
         } = run;
 
         let available_tools: Vec<Arc<dyn Tool>> = tools
@@ -448,54 +449,12 @@ impl Turn {
                 continue;
             }
 
-            if !allow_tool_execution {
-                blocked_tool_steps += 1;
-                let results: Vec<Message> = assistant
-                    .tool_calls()
-                    .map(|call| {
-                        Message::ToolResult(ToolResultMessage::text(
-                            call.call_id.clone(),
-                            call.name.clone(),
-                            TOOL_EXECUTION_DISABLED_ERROR,
-                            true,
-                        ))
-                    })
-                    .collect();
-                let results_len = results.len();
-                let mut batch = Vec::with_capacity(2 + unrecorded_systems.len() + results_len);
-                if !user_committed {
-                    batch.push(user_message.clone());
-                    user_committed = true;
-                }
-                batch.append(&mut unrecorded_systems);
-                batch.push(Message::Assistant(assistant));
-                batch.extend(results);
-                session.append(&batch);
-                let history_len = session.messages().len();
-                if let Some(usage) = step_usage {
-                    state
-                        .lock()
-                        .expect("core state lock poisoned")
-                        .record_usage(usage, history_len, results_len);
-                }
-                if streamed_output {
-                    self.emit(TurnEventKind::StepRolledBack);
-                }
-                if blocked_tool_steps > MAX_BLOCKED_TOOL_RETRIES {
-                    return TurnOutcome {
-                        reason: TurnExitReason::Failed(
-                            "model attempted to call tools while tools are disabled".into(),
-                        ),
-                        user_committed,
-                        unrecorded_systems,
-                    };
-                }
-                continue;
-            }
-
             let calls: Vec<_> = assistant
                 .tool_calls()
                 .map(|call| {
+                    let blocked = tool_allowlist
+                        .filter(|list| !list.names.contains(&call.name.as_str()))
+                        .map(|list| list.error);
                     let tool = definitions
                         .iter()
                         .position(|definition| definition.name == call.name)
@@ -503,16 +462,30 @@ impl Turn {
                     ScheduledCall {
                         call,
                         tool,
-                        parallel: tool.is_some_and(|tool| tool.supports_parallel(&call.arguments)),
+                        blocked,
+                        parallel: blocked.is_none()
+                            && tool.is_some_and(|tool| tool.supports_parallel(&call.arguments)),
                     }
                 })
                 .collect();
             let mut results = Vec::with_capacity(calls.len());
+            let mut blocked_error = None;
             let mut step_summaries = Vec::with_capacity(calls.len());
             let batches = calls
                 .chunk_by(|left, right| left.parallel && right.parallel)
                 .flat_map(|group| group.chunks(MAX_PARALLEL_CALLS));
             for batch in batches {
+                if let Some(error) = batch[0].blocked {
+                    blocked_error = Some(error);
+                    let call = batch[0].call;
+                    results.push(Message::ToolResult(ToolResultMessage::text(
+                        call.call_id.clone(),
+                        call.name.clone(),
+                        error,
+                        true,
+                    )));
+                    continue;
+                }
                 let pending = batch
                     .iter()
                     .map(|item| self.execute_tool_call(item.tool, item.call));
@@ -553,6 +526,23 @@ impl Turn {
                     .lock()
                     .expect("core state lock poisoned")
                     .record_usage(usage, history_len, results_len);
+            }
+
+            if let Some(error) = blocked_error {
+                blocked_tool_steps += 1;
+                if step_summaries.is_empty() && streamed_output {
+                    self.emit(TurnEventKind::StepRolledBack);
+                }
+                if blocked_tool_steps > MAX_BLOCKED_TOOL_RETRIES {
+                    return TurnOutcome {
+                        reason: TurnExitReason::Failed(error.into()),
+                        user_committed,
+                        unrecorded_systems,
+                    };
+                }
+                if step_summaries.is_empty() {
+                    continue;
+                }
             }
 
             let snapshot = match &step_hook {

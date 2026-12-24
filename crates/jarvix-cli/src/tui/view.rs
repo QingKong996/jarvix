@@ -309,10 +309,11 @@ fn render_conversation(
         view.transcript.clear_area();
     }
 
+    let btw_completion = view.btw_completion();
     if let Some(side) = btw_col
         && let Some(btw_panel) = view.btw.as_mut()
     {
-        btw::render(frame, side, btw_panel, gap_height);
+        btw::render(frame, side, btw_panel, gap_height, btw_completion.as_ref());
     } else if let Some(btw_panel) = view.btw.as_mut() {
         btw_panel.clear_areas();
     }
@@ -406,6 +407,16 @@ fn render_completion_popup(
     {
         let selected = index == completion.selected;
         let marker = if selected { "▸ " } else { "  " };
+        let mut name = item.name.as_str();
+        let mut name_width = Span::raw(name).width();
+        let room = width.saturating_sub(indent.len() + 2);
+        if item.summary.is_empty() && name_width > room {
+            while name_width >= room && !name.is_empty() {
+                let next = name.chars().next().unwrap().len_utf8();
+                name_width = name_width.saturating_sub(Span::raw(&name[..next]).width());
+                name = &name[next..];
+            }
+        }
         let mut spans = vec![
             Span::raw(indent),
             Span::styled(
@@ -417,7 +428,11 @@ fn render_completion_popup(
                 },
             ),
             Span::styled(
-                item.name.as_str(),
+                if name.len() < item.name.len() {
+                    format!("…{name}")
+                } else {
+                    item.name.clone()
+                },
                 if selected {
                     theme::brand()
                 } else {

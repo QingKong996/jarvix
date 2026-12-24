@@ -4,7 +4,7 @@ use jarvix_transport::{ImageContent, TextContent, UserContent, UserMessage};
 use ratatui_textarea::CursorMove;
 
 use super::ViewState;
-use jarvix_transport::view_image::{has_image_extension, load_image_from_path};
+use super::files::{display_path, mention, resolve_path};
 
 pub(crate) const MAX_PENDING_IMAGES: usize = 10;
 
@@ -43,36 +43,6 @@ impl ViewState {
         self.transcript.clear_selection();
         self.reset_composer_state();
         Ok(())
-    }
-
-    pub(crate) fn attach_image_paths(&mut self, cwd: &Path, paths: &[PathBuf]) -> usize {
-        if !self.has_overlay()
-            && let Some(btw) = self.btw.as_mut().filter(|btw| btw.focused)
-        {
-            return btw.attach_image_paths(cwd, paths);
-        }
-        self.reconcile_attachments();
-        let mut attached = 0;
-        let mut error = None;
-        for path in paths {
-            match load_image_from_path(cwd, path) {
-                Ok(loaded) => match self.attach_image_content(loaded.content) {
-                    Ok(()) => attached += 1,
-                    Err(err) => {
-                        error = Some(err);
-                        break;
-                    }
-                },
-                Err(err) => {
-                    error = Some(err);
-                    break;
-                }
-            }
-        }
-        if let Some(err) = error {
-            self.submit_error = Some(err);
-        }
-        attached
     }
 
     pub(crate) fn reconcile_attachments(&mut self) {
@@ -127,22 +97,36 @@ impl ViewState {
             popup.paste(text);
             return;
         }
-        if !self.has_overlay() && self.btw_focused() {
-            let cwd = self.cwd.clone();
-            if let Some(btw) = self.btw.as_mut() {
-                btw.paste(text, cwd.as_deref());
-                return;
-            }
+        self.insert_paste(text, false);
+    }
+
+    pub(crate) fn paste_paths(&mut self, paths: &[PathBuf], cwd: &Path) -> bool {
+        let references = paths
+            .iter()
+            .filter_map(|path| {
+                let path = resolve_path(cwd, path)?;
+                let metadata = path.metadata().ok()?;
+                (metadata.is_file() || metadata.is_dir())
+                    .then(|| mention(&display_path(cwd, &path, metadata.is_dir())))
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        if references.is_empty() {
+            return false;
         }
-        if let Some(cwd) = self.cwd.clone()
-            && let Some(paths) = parse_pasted_image_paths(text, &cwd)
+        self.insert_paste(&references, true);
+        true
+    }
+
+    fn insert_paste(&mut self, text: &str, spaced: bool) {
+        if !self.has_overlay()
+            && let Some(btw) = self.btw.as_mut().filter(|btw| btw.focused)
         {
-            self.attach_image_paths(&cwd, &paths);
+            btw.paste(text, spaced);
             return;
         }
         self.transcript.clear_selection();
-        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-        self.input.insert_str(normalized);
+        insert_editor_paste(&mut self.input, text, spaced);
         self.reconcile_attachments();
         self.reset_composer_state();
     }
@@ -164,6 +148,19 @@ pub(super) fn insert_image_attachment(
     *next_image_id += 1;
     attachments.push(PendingImage { id, content });
 
+    insert_editor_paste(input, &image_placeholder(id), true);
+    Ok(())
+}
+
+pub(super) fn insert_editor_paste(
+    input: &mut ratatui_textarea::TextArea<'static>,
+    text: &str,
+    spaced: bool,
+) {
+    if !spaced {
+        input.insert_str(text.replace("\r\n", "\n").replace('\r', "\n"));
+        return;
+    }
     let cursor = input.cursor();
     let (row, col) = (cursor.0, cursor.1);
     let line = input.lines().get(row).map_or("", String::as_str);
@@ -177,12 +174,11 @@ pub(super) fn insert_image_attachment(
     if need_leading {
         inserted.push(' ');
     }
-    inserted.push_str(&image_placeholder(id));
+    inserted.push_str(text);
     if need_trailing {
         inserted.push(' ');
     }
     input.insert_str(inserted);
-    Ok(())
 }
 
 pub(super) fn reconcile_editor_attachments(
@@ -379,194 +375,4 @@ fn clean_history_text(raw: &str) -> String {
         .filter(|line| !line.is_empty())
         .collect();
     lines.join("\n")
-}
-
-pub(crate) fn parse_pasted_image_paths(text: &str, cwd: &Path) -> Option<Vec<PathBuf>> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some(path) = resolve_existing_image(trimmed, cwd) {
-        return Some(vec![path]);
-    }
-    if trimmed.contains(['\n', '\r']) {
-        let mut out = Vec::new();
-        for raw_line in trimmed.lines() {
-            let line = raw_line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            if let Some(path) = resolve_existing_image(line, cwd) {
-                out.push(path);
-            } else {
-                let tokens = tokenize_paths(line)?;
-                for token in tokens {
-                    out.push(resolve_existing_image(&token, cwd)?);
-                }
-            }
-        }
-        return (!out.is_empty()).then_some(out);
-    }
-    let tokens = tokenize_paths(trimmed)?;
-    let mut out = Vec::with_capacity(tokens.len());
-    for token in tokens {
-        out.push(resolve_existing_image(&token, cwd)?);
-    }
-    (!out.is_empty()).then_some(out)
-}
-
-fn resolve_existing_image(raw: &str, cwd: &Path) -> Option<PathBuf> {
-    let cleaned = strip_matching_quotes(raw.trim());
-    if cleaned.is_empty() {
-        return None;
-    }
-    if let Some(uri_path) = parse_file_uri(&cleaned) {
-        return existing_image_file(&uri_path, cwd);
-    }
-    if let Some(found) = existing_image_file(Path::new(&cleaned), cwd) {
-        return Some(found);
-    }
-    if cleaned.contains('\\') {
-        let unescaped = unescape_shell_path(&cleaned);
-        return existing_image_file(Path::new(&unescaped), cwd);
-    }
-    None
-}
-
-fn existing_image_file(path: &Path, cwd: &Path) -> Option<PathBuf> {
-    let resolved = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        cwd.join(path)
-    };
-    (has_image_extension(&resolved) && resolved.is_file()).then_some(resolved)
-}
-
-fn strip_matching_quotes(raw: &str) -> String {
-    if let Some(inner) = raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
-        return inner.replace("''", "'");
-    }
-    if let Some(inner) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        return inner.to_owned();
-    }
-    raw.to_owned()
-}
-
-fn parse_file_uri(raw: &str) -> Option<PathBuf> {
-    let rest = raw
-        .strip_prefix("file://localhost")
-        .or_else(|| raw.strip_prefix("file://"))?;
-    let decoded = percent_decode(rest);
-    let normalized = strip_windows_uri_leading_slash(&decoded);
-    Some(PathBuf::from(normalized))
-}
-
-pub(crate) fn strip_windows_uri_leading_slash(path: &str) -> &str {
-    let bytes = path.as_bytes();
-    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
-        &path[1..]
-    } else {
-        path
-    }
-}
-
-pub(crate) fn percent_decode(input: &str) -> String {
-    let mut slice = input.as_bytes();
-    let mut out = Vec::with_capacity(slice.len());
-    while let Some((&first, rest)) = slice.split_first() {
-        if first == b'%'
-            && rest.len() >= 2
-            && let (Some(hi), Some(lo)) = (hex_val(rest[0]), hex_val(rest[1]))
-        {
-            out.push(hi * 16 + lo);
-            slice = &rest[2..];
-            continue;
-        }
-        out.push(first);
-        slice = rest;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex_val(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
-}
-
-pub(crate) fn unescape_shell_path(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\\'
-            && let Some(&next) = chars.peek()
-            && matches!(
-                next,
-                ' ' | '\t' | '\'' | '"' | '\\' | '(' | ')' | '[' | ']' | '&' | ';' | '$'
-            )
-        {
-            out.push(chars.next().unwrap());
-            continue;
-        }
-        out.push(ch);
-    }
-    out
-}
-
-pub(crate) fn tokenize_paths(input: &str) -> Option<Vec<String>> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut chars = input.chars().peekable();
-    let mut quote: Option<char> = None;
-
-    while let Some(ch) = chars.next() {
-        match quote {
-            Some('\'') => {
-                if ch == '\'' {
-                    if chars.peek() == Some(&'\'') {
-                        chars.next();
-                        current.push('\'');
-                    } else {
-                        quote = None;
-                    }
-                } else {
-                    current.push(ch);
-                }
-            }
-            Some('"') => {
-                if ch == '"' {
-                    quote = None;
-                } else {
-                    current.push(ch);
-                }
-            }
-            None => match ch {
-                '\'' | '"' if current.is_empty() => quote = Some(ch),
-                '\\' if matches!(
-                    chars.peek(),
-                    Some(' ' | '\t' | '\'' | '"' | '(' | ')' | '[' | ']')
-                ) =>
-                {
-                    current.push(chars.next().unwrap());
-                }
-                c if c.is_whitespace() => {
-                    if !current.is_empty() {
-                        tokens.push(std::mem::take(&mut current));
-                    }
-                }
-                c => current.push(c),
-            },
-            Some(_) => unreachable!(),
-        }
-    }
-    if quote.is_some() {
-        return None;
-    }
-    if !current.is_empty() {
-        tokens.push(current);
-    }
-    (!tokens.is_empty()).then_some(tokens)
 }

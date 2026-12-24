@@ -47,7 +47,7 @@ struct Args {
         long = "image",
         value_name = "PATH",
         global = true,
-        help = "Attach a local image file (repeatable)"
+        help = "Reference a local image in chat or attach it to a one-shot prompt (repeatable)"
     )]
     images: Vec<PathBuf>,
     #[command(subcommand)]
@@ -124,7 +124,6 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
     if app_server && !args.images.is_empty() {
         return Err("--image requires a prompt or interactive session".into());
     }
-    let images = load_cli_images(&cwd, &args.images)?;
     let new_session = args.command.is_none();
     let start = match args.command {
         Some(Command::Resume { session_id }) => SessionStart::Resume(session_id),
@@ -136,6 +135,7 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
         return Ok(TurnExitReason::Completed);
     }
     if new_session && let Some(prompt) = args.prompt.filter(|p| !p.trim().is_empty()) {
+        let images = load_cli_images(&client.cwd(), &args.images)?;
         let stdout = io::stdout();
         let stderr = anstream::stderr();
         let shared = stdout.is_terminal() && stderr.is_terminal();
@@ -151,7 +151,21 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
         )
         .await;
     }
-    tui::run(client, images).await?;
+    let paths = args
+        .images
+        .iter()
+        .map(|path| {
+            let path = client.cwd().join(path);
+            if !path.is_file() {
+                return Err(io::Error::other(format!(
+                    "cannot reference file `{}`",
+                    path.display()
+                )));
+            }
+            Ok(path)
+        })
+        .collect::<io::Result<_>>()?;
+    tui::run(client, paths).await?;
     Ok(TurnExitReason::Completed)
 }
 
