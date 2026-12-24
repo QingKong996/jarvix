@@ -5,7 +5,10 @@ const build = execFileSync('cargo', [
 ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 16 * 1024 * 1024 });
 const binary = build.trim().split('\n').map(line => JSON.parse(line))
     .find(item => item.target?.name === 'jarvix' && item.executable);
-execFileSync(process.execPath, ['--experimental-strip-types', '--test', 'sdk/tests/connection.test.ts', 'sdk/tests/server.test.mjs'], {
+execFileSync(process.execPath, [
+    '--experimental-strip-types', '--test',
+    'sdk/tests/connection.test.ts', 'sdk/tests/server.test.mjs', 'sdk/tests/ask-user.test.mjs',
+], {
     stdio: 'inherit',
     env: { ...process.env, JARVIX_TEST_BIN: binary.executable },
 });

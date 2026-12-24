@@ -23,6 +23,7 @@ use std::{
 
 pub enum SessionStart {
     New,
+    OneShot,
     Resume(Option<String>),
 }
 
@@ -39,8 +40,9 @@ impl Runtime {
         let models = ModelManager::load(&cwd, ConfigPaths::default_locations());
         let reasoning_effort = models.default_reasoning_effort(effort);
 
+        let interactive = !matches!(start, SessionStart::OneShot);
         let (session, model) = match start {
-            SessionStart::New => {
+            SessionStart::New | SessionStart::OneShot => {
                 let model = models.default_model(model.as_deref());
                 (Arc::new(store.create(&cwd, &model)), model)
             }
@@ -109,6 +111,10 @@ impl Runtime {
             Workspace::new(store, cwd, session, agents, skills, models, checkpoints)
                 .with_subagents(subagents, subagent_rx);
         workspace.effort = reasoning_effort;
-        Ok(Self::new(Arc::new(core), workspace))
+        Ok(if interactive {
+            Self::interactive(core, workspace)
+        } else {
+            Self::new(Arc::new(core), workspace)
+        })
     }
 }

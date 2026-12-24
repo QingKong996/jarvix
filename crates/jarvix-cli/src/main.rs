@@ -125,9 +125,12 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
         return Err("--image requires a prompt or interactive session".into());
     }
     let images = load_cli_images(&cwd, &args.images)?;
-    let new_session = args.command.is_none();
+    let prompt = args
+        .prompt
+        .filter(|p| args.command.is_none() && !p.trim().is_empty());
     let start = match args.command {
         Some(Command::Resume { session_id }) => SessionStart::Resume(session_id),
+        None if prompt.is_some() => SessionStart::OneShot,
         None | Some(Command::AppServer) => SessionStart::New,
     };
     let client = Client::open(cwd, start, args.model, args.reasoning_effort)?;
@@ -135,7 +138,7 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
         jarvix_transport::serve_stdio(client).await?;
         return Ok(TurnExitReason::Completed);
     }
-    if new_session && let Some(prompt) = args.prompt.filter(|p| !p.trim().is_empty()) {
+    if let Some(prompt) = prompt {
         let stdout = io::stdout();
         let stderr = anstream::stderr();
         let shared = stdout.is_terminal() && stderr.is_terminal();
@@ -271,6 +274,7 @@ async fn render_prompt(
                 | TurnEventKind::Started
                 | TurnEventKind::StepCompleted { .. }
                 | TurnEventKind::StepRolledBack
+                | TurnEventKind::AskUserChanged(_)
                 | TurnEventKind::Usage(_)
                 | TurnEventKind::Compacted(_)
                 | TurnEventKind::UserSteered(_) => {}

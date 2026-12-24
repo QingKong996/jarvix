@@ -16,7 +16,7 @@ pub use jarvix_core::{
     AssistantContent, CompactError, CompactionConfig, CompactionKind, CompactionOutcome,
     ImageContent, Message, ModelOptions, ReasoningEffort, TURN_CANCELLED_NOTICE, TextContent,
     ToolResultContent, TurnEvent, TurnEventKind, TurnExitReason, TurnId, UserContent, UserMessage,
-    is_compaction_summary,
+    ask_user, is_compaction_summary,
 };
 pub use jarvix_session::Session;
 pub use subagent::workspace_tools;

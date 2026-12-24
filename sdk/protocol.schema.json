@@ -58,6 +58,16 @@
             "null"
           ]
         },
+        "pendingAskUser": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AskUserPrompt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "compacting": {
           "type": "boolean"
         },
@@ -135,6 +145,77 @@
         "high",
         "xhigh",
         "max"
+      ]
+    },
+    "AskUserPrompt": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "turnId": {
+          "type": "string"
+        },
+        "callId": {
+          "type": "string"
+        },
+        "questions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AskUserQuestion"
+          }
+        }
+      },
+      "required": [
+        "requestId",
+        "turnId",
+        "callId",
+        "questions"
+      ]
+    },
+    "AskUserQuestion": {
+      "type": "object",
+      "properties": {
+        "question": {
+          "type": "string"
+        },
+        "header": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "multiSelect": {
+          "type": "boolean"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AskUserOption"
+          }
+        }
+      },
+      "required": [
+        "question",
+        "multiSelect",
+        "options"
+      ]
+    },
+    "AskUserOption": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "label"
       ]
     },
     "ChatMessage": {
@@ -455,6 +536,58 @@
       "required": [
         "turnId",
         "text"
+      ]
+    },
+    "AskUserReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "answers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AskUserAnswer"
+          }
+        }
+      },
+      "required": [
+        "requestId",
+        "answers"
+      ]
+    },
+    "AskUserAnswer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "selected": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "custom": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "selected"
+      ]
+    },
+    "AskUserCancel": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId"
       ]
     },
     "Compact": {
@@ -1276,6 +1409,27 @@
         "isError"
       ]
     },
+    "AskUserChanged": {
+      "type": "object",
+      "properties": {
+        "turnId": {
+          "type": "string"
+        },
+        "prompt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AskUserPrompt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "turnId"
+      ]
+    },
     "Usage": {
       "type": "object",
       "properties": {
@@ -1337,6 +1491,19 @@
           "required": [
             "type",
             "turnId"
+          ]
+        },
+        {
+          "$ref": "#/$defs/AskUserChanged",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "askUserChanged"
+            }
+          },
+          "required": [
+            "type"
           ]
         },
         {
@@ -1871,6 +2038,58 @@
         },
         "params": {
           "$ref": "#/$defs/Turn"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "askUser/answer"
+        },
+        "params": {
+          "$ref": "#/$defs/AskUserReply"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "askUser/cancel"
+        },
+        "params": {
+          "$ref": "#/$defs/AskUserCancel"
         }
       }
     },
@@ -2949,6 +3168,37 @@
           "const": "2.0"
         },
         "method": {
+          "const": "askUser/changed"
+        },
+        "params": {
+          "type": "object",
+          "required": [
+            "seq",
+            "data"
+          ],
+          "properties": {
+            "seq": {
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/AskUserChanged"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "method": {
           "const": "usage/updated"
         },
         "params": {
@@ -3309,6 +3559,12 @@
             },
             {
               "type": "boolean"
+            },
+            {
+              "type": "null"
+            },
+            {
+              "type": "null"
             },
             {
               "type": "null"

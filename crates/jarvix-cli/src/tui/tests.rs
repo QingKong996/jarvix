@@ -1,4 +1,5 @@
 mod archive;
+mod ask_user;
 mod collapse;
 mod fixtures;
 mod fork;
@@ -8,7 +9,6 @@ mod markdown;
 mod models;
 mod retry;
 mod sessions;
-
 use jarvix_core::{
     CompactionConfig, CompactionKind, CompactionOutcome, Core, ModelAdapter, ModelRequest,
     ModelStream, TurnEventKind, TurnExitReason,

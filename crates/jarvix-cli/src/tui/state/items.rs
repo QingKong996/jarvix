@@ -5,6 +5,7 @@ use serde_json::Value;
 
 use jarvix_transport::{
     apply_patch::{APPLY_PATCH_TOOL, preview_patch_diff, preview_text_patch_diff},
+    ask_user::{ASK_USER_TOOL, Response},
     shell::{EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL},
     subagent::{
         KILL_SUBAGENT_TOOL, LIST_SUBAGENTS_TOOL, SEND_MESSAGE_TOOL, SPAWN_SUBAGENT_TOOL,
@@ -50,6 +51,9 @@ pub(crate) struct ToolCard {
 }
 
 pub(crate) enum ToolCardKind {
+    AskUser {
+        questions: Vec<String>,
+    },
     ExecCommand {
         command: String,
         working_dir: String,
@@ -106,6 +110,14 @@ pub(crate) enum ToolCardStatus {
 impl ToolCard {
     pub(crate) fn from_call(call_id: String, name: &str, arguments: &Value) -> Self {
         let kind = match name {
+            ASK_USER_TOOL => ToolCardKind::AskUser {
+                questions: arguments["questions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|item| item["question"].as_str().map(str::to_owned))
+                    .collect(),
+            },
             EXEC_COMMAND_TOOL => ToolCardKind::ExecCommand {
                 command: arguments
                     .get("command")
@@ -218,6 +230,33 @@ impl ToolCard {
 
     pub(crate) fn is_running(&self) -> bool {
         matches!(self.status, ToolCardStatus::Running)
+    }
+
+    pub(super) fn finish(&mut self, summary: &str, is_error: bool) {
+        let mut summary = summary.to_owned();
+        if let ToolCardKind::AskUser { questions } = &self.kind
+            && !is_error
+            && let Ok(response) = serde_json::from_str::<Response>(&self.output)
+        {
+            summary = if response.cancelled {
+                "cancelled"
+            } else {
+                "answered"
+            }
+            .into();
+            self.output = response
+                .answers
+                .into_iter()
+                .zip(questions)
+                .map(|(answer, question)| {
+                    let mut values = answer.selected;
+                    values.extend(answer.custom);
+                    format!("{question}  →  {}", values.join(", "))
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        self.status = ToolCardStatus::Finished { summary, is_error };
     }
 
     pub(crate) fn is_error(&self) -> bool {

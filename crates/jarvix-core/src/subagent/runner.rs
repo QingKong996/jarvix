@@ -294,7 +294,7 @@ pub(super) async fn run_subagent_actor(config: ActorConfig) {
                                 current_step_reply.clear();
                                 mgr.reset_live_step(&id, Some("thinking".into()));
                             }
-                            TurnEventKind::Usage(_) | TurnEventKind::UserSteered(_) => {}
+                            TurnEventKind::Usage(_) | TurnEventKind::UserSteered(_) | TurnEventKind::AskUserChanged(_) => {}
                         },
                         Ok(_) => {}
                         Err(RecvError::Lagged(_)) => {}

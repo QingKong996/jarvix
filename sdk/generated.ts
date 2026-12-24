@@ -55,16 +55,23 @@ export type SkillToggle = { name: string, enabled: boolean, };
 export type ApplySkills = { entries: Array<SkillToggle>, };
 export type Part = { "type": "text", text: string, } | { "type": "image" } & Image | { "type": "thinking", text: string, } | { "type": "toolCall", callId: string, name: string, arguments: JsonValue, };
 export type ChatMessage = { "role": "system", text: string, } | { "role": "user", content: Array<Part>, } | { "role": "assistant", content: Array<Part>, } | { "role": "toolResult", callId: string, name: string, isError: boolean, content: Array<Part>, };
-export type Snapshot = { seq: string, sessionId: string, model: SelectedModel, activeTurnId: string | null, compacting: boolean, contextTokens: string, history: Array<ChatMessage>, subagents: Array<Agent>, btw: BtwSnapshot | null, };
+export type Snapshot = { seq: string, sessionId: string, model: SelectedModel, activeTurnId: string | null, pendingAskUser: AskUserPrompt | null, compacting: boolean, contextTokens: string, history: Array<ChatMessage>, subagents: Array<Agent>, btw: BtwSnapshot | null, };
 export type BtwSnapshot = { btwId: string, model: SelectedModel, activeTurnId: string | null, history: Array<ChatMessage>, };
 export type BtwEvent = { btwId: string, event: TurnPayload, };
-export type TurnPayload = { "type": "started" } & Turn | { "type": "textDelta" } & Delta | { "type": "thinkingDelta" } & Delta | { "type": "steered" } & Delivered | { "type": "wakeupDelivered" } & Delivered | { "type": "retrying" } & Retry | { "type": "stepCompleted" } & Step | { "type": "stepRolledBack" } & Turn | { "type": "completed" } & Completion | { "type": "toolStarted" } & ToolStart | { "type": "toolOutput" } & ToolOutput | { "type": "toolCompleted" } & ToolEnd | { "type": "usage" } & Usage | { "type": "compacted" } & Compacted;
+export type TurnPayload = { "type": "started" } & Turn | { "type": "askUserChanged" } & AskUserChanged | { "type": "textDelta" } & Delta | { "type": "thinkingDelta" } & Delta | { "type": "steered" } & Delivered | { "type": "wakeupDelivered" } & Delivered | { "type": "retrying" } & Retry | { "type": "stepCompleted" } & Step | { "type": "stepRolledBack" } & Turn | { "type": "completed" } & Completion | { "type": "toolStarted" } & ToolStart | { "type": "toolOutput" } & ToolOutput | { "type": "toolCompleted" } & ToolEnd | { "type": "usage" } & Usage | { "type": "compacted" } & Compacted;
 export type Exit = { "status": "completed" } | { "status": "cancelled" } | { "status": "failed", message: string, };
 export type Completion = { turnId: string, reason: Exit, };
 export type Delta = { turnId: string, delta: string, };
 export type Delivered = { turnId: string, content: Array<Part>, };
 export type Wakeup = { turnId: string, prompt: string, };
 export type ToolStart = { turnId: string, callId: string, name: string, arguments: JsonValue, };
+export type AskUserChanged = { turnId: string, prompt: AskUserPrompt | null, };
+export type AskUserPrompt = { requestId: string, turnId: string, callId: string, questions: Array<AskUserQuestion>, };
+export type AskUserQuestion = { question: string, header: string | null, multiSelect: boolean, options: Array<AskUserOption>, };
+export type AskUserOption = { label: string, description: string | null, };
+export type AskUserCancel = { requestId: string, };
+export type AskUserReply = { requestId: string, answers: Array<AskUserAnswer>, };
+export type AskUserAnswer = { selected: Array<string>, custom?: string | null, };
 export type ToolOutput = { turnId: string, callId: string, delta: string, };
 export type ToolEnd = { turnId: string, callId: string, summary: string, isError: boolean, };
 export type Step = { turnId: string, summary: string, historyLen: number, snapshot: string | null, };
@@ -86,6 +93,7 @@ export interface Events {
     "tool/started": ToolStart;
     "tool/output": ToolOutput;
     "tool/completed": ToolEnd;
+    "askUser/changed": AskUserChanged;
     "usage/updated": Usage;
     "session/changed": SessionId;
     "btw/changed": Empty;
@@ -134,6 +142,12 @@ export class Client extends Connection<Events> {
     }
     interrupt(params: Turn): Promise<boolean> {
         return this.request("turn/interrupt", params);
+    }
+    answerAskUser(params: AskUserReply): Promise<null> {
+        return this.request("askUser/answer", params);
+    }
+    cancelAskUser(params: AskUserCancel): Promise<null> {
+        return this.request("askUser/cancel", params);
     }
     compact(params: Compact): Promise<null> {
         return this.request("context/compact", params);

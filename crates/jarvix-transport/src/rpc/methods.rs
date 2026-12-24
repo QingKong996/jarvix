@@ -285,6 +285,7 @@ methods! {
             session_id: self.client.session_id(),
             model: selected(&self.client),
             active_turn_id: active.map(|id| id.to_string()),
+            pending_ask_user: self.client.pending_ask_user().map(Into::into),
             compacting,
             context_tokens: self.client.context_tokens().to_string(),
             history: history(messages),
@@ -343,6 +344,18 @@ methods! {
     }
     interrupt "turn/interrupt" (self, input: Turn) -> bool {
         Ok(self.client.interrupt(self.active(&input.turn_id)?))
+    }
+    answer_ask_user "askUser/answer" (self, input: AskUserReply) -> () {
+        let answers = input.answers.into_iter().map(|answer| crate::ask_user::Answer {
+            selected: answer.selected,
+            custom: answer.custom,
+        }).collect();
+        self.client.respond_ask_user(parse_u64(&input.request_id)?, Some(answers))?;
+        Ok(())
+    }
+    cancel_ask_user "askUser/cancel" (self, input: AskUserCancel) -> () {
+        self.client.respond_ask_user(parse_u64(&input.request_id)?, None)?;
+        Ok(())
     }
     compact "context/compact" (self, input: Compact) -> () {
         let result = self.client.compact(input.focus)?;
