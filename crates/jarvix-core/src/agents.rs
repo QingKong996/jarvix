@@ -1,6 +1,6 @@
 use std::{
     collections::HashSet,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 use crate::{Core, Message, SystemMessage};
@@ -27,6 +27,7 @@ struct TrackedAgent {
 
 #[derive(Debug, Clone)]
 pub struct AgentsTracker<S> {
+    roots: Vec<PathBuf>,
     cwd: PathBuf,
     source: S,
     tracked: Vec<TrackedAgent>,
@@ -36,12 +37,19 @@ impl<S: InstructionSource> AgentsTracker<S> {
     pub fn new(cwd: PathBuf, source: S) -> Self {
         let cwd = source.resolve(&cwd);
         Self {
+            roots: vec![cwd.clone()],
             cwd,
             source,
             tracked: Vec::new(),
         }
     }
 
+    pub fn set_roots(&mut self, roots: Vec<PathBuf>) {
+        self.roots = roots;
+    }
+    pub fn roots(&self) -> &[PathBuf] {
+        &self.roots
+    }
     pub fn from_history(cwd: PathBuf, source: S, history: &[Message]) -> Self {
         let mut tracker = Self::new(cwd, source);
         for message in history {
@@ -73,13 +81,26 @@ impl<S: InstructionSource> AgentsTracker<S> {
         &self.source
     }
 
+    fn allowed(&self, path: &Path) -> bool {
+        let resolved = self.source.resolve(path);
+        self.roots
+            .iter()
+            .any(|root| crate::within_workspace(&resolved, root))
+            || self
+                .source
+                .global_dirs()
+                .into_iter()
+                .any(|dir| self.source.resolve(dir).join(AGENTS_FILENAME) == resolved)
+    }
+
     pub fn current_instructions(&self) -> Option<String> {
-        if self.tracked.is_empty() {
+        if !self.tracked.iter().any(|item| self.allowed(&item.path)) {
             return None;
         }
         Some(
             self.tracked
                 .iter()
+                .filter(|item| self.allowed(&item.path))
                 .map(|item| format_loaded(&item.path, &item.content))
                 .collect::<Vec<_>>()
                 .join("\n\n"),
@@ -100,6 +121,9 @@ impl<S: InstructionSource> AgentsTracker<S> {
         let mut reserved_contents = HashSet::new();
         let mut desired = Vec::new();
         for path in candidates {
+            if !self.allowed(&path) {
+                continue;
+            }
             let Some(content) = self.source.read(&path) else {
                 continue;
             };
@@ -134,6 +158,7 @@ impl<S: InstructionSource> AgentsTracker<S> {
 
         let disk_present: Vec<InstructionCandidate> = candidates
             .into_iter()
+            .filter(|path| self.allowed(path))
             .filter_map(|path| {
                 let content = self.source.read(&path)?;
                 let normalized = normalize_content(&content);
@@ -230,11 +255,13 @@ impl<S: InstructionSource> AgentsTracker<S> {
             parent.to_path_buf()
         };
         let normalized_dir = self.source.resolve(&target_dir);
-        let Some(children) = descendant_components(&self.cwd, &normalized_dir) else {
+        let Some((root, children)) = self.roots.iter().find_map(|root| {
+            descendant_components(root, &normalized_dir).map(|parts| (root, parts))
+        }) else {
             return;
         };
 
-        let mut cursor = self.cwd.clone();
+        let mut cursor = root.clone();
         for component in children {
             cursor.push(component);
             let candidate = cursor.join(AGENTS_FILENAME);
@@ -242,7 +269,9 @@ impl<S: InstructionSource> AgentsTracker<S> {
             if self.tracked.iter().any(|item| item.key == key) {
                 continue;
             }
-            if let Some(content) = self.source.read(&candidate) {
+            if self.allowed(&candidate)
+                && let Some(content) = self.source.read(&candidate)
+            {
                 let normalized = normalize_content(&content);
                 if self
                     .tracked
@@ -270,7 +299,7 @@ impl<S: InstructionSource> AgentsTracker<S> {
             .into_iter()
             .map(|dir| self.source.resolve(dir).join(AGENTS_FILENAME))
             .collect();
-        raw.push(self.cwd.join(AGENTS_FILENAME));
+        raw.extend(self.roots.iter().map(|root| root.join(AGENTS_FILENAME)));
 
         let mut deduped = Vec::new();
         let mut seen = HashSet::new();
@@ -355,37 +384,7 @@ fn normalize_content(content: &str) -> String {
         .to_owned()
 }
 
-fn descendant_components(base: &Path, target: &Path) -> Option<Vec<std::ffi::OsString>> {
-    let base_parts: Vec<_> = base.components().collect();
-    let target_parts: Vec<_> = target.components().collect();
-    if target_parts.len() <= base_parts.len() {
-        return None;
-    }
-    for (left, right) in base_parts.iter().zip(target_parts.iter()) {
-        if !components_equal(left, right) {
-            return None;
-        }
-    }
-    Some(
-        target_parts[base_parts.len()..]
-            .iter()
-            .map(|part| part.as_os_str().to_os_string())
-            .collect(),
-    )
-}
-
-fn components_equal(left: &Component<'_>, right: &Component<'_>) -> bool {
-    #[cfg(windows)]
-    {
-        left.as_os_str()
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&right.as_os_str().to_string_lossy())
-    }
-    #[cfg(not(windows))]
-    {
-        left == right
-    }
-}
+use crate::descendant_components;
 
 fn path_key(source: &impl InstructionSource, path: &Path) -> String {
     let cleaned = source.resolve(path);

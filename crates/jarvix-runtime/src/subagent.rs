@@ -34,10 +34,13 @@ pub fn default_whiteboards_dir() -> Option<PathBuf> {
 }
 
 pub fn workspace_tools(cwd: &Path) -> AgentTools {
-    let shell = ShellRuntime::new(cwd);
+    project_tools(&[crate::project::clean_path(cwd)])
+}
+pub(crate) fn project_tools(roots: &[PathBuf]) -> AgentTools {
+    let shell = ShellRuntime::for_roots(roots.to_vec());
     let mut tools = shell.tools();
-    tools.push(Arc::new(ApplyPatchTool::new(cwd.to_path_buf())));
-    tools.push(Arc::new(ViewImageTool::new(cwd.to_path_buf())));
+    tools.push(Arc::new(ApplyPatchTool::for_roots(roots.to_vec())));
+    tools.push(Arc::new(ViewImageTool::for_roots(roots.to_vec())));
     AgentTools {
         system_prompt: shell.system_prompt(),
         tools,
@@ -45,19 +48,24 @@ pub fn workspace_tools(cwd: &Path) -> AgentTools {
 }
 
 struct LocalSubagentHost {
-    cwd: PathBuf,
+    project_id: crate::project::ProjectId,
+    roots: Vec<PathBuf>,
     store: SessionStore,
 }
 
 pub fn open_subagents(
     adapter: Arc<dyn ModelAdapter>,
-    cwd: PathBuf,
+    project: &crate::project::ProjectInfo,
     whiteboard: Arc<Whiteboard>,
     model_context: SubagentModelContext,
     store: SessionStore,
     parent: &str,
 ) -> (SubagentManager, mpsc::UnboundedReceiver<MainSubagentEvent>) {
-    let host = LocalSubagentHost { cwd, store };
+    let host = LocalSubagentHost {
+        project_id: project.project.id.clone(),
+        roots: project.live_paths(),
+        store,
+    };
     SubagentManager::new(
         adapter,
         Box::new(host),
@@ -69,7 +77,7 @@ pub fn open_subagents(
 
 impl SubagentHost for LocalSubagentHost {
     fn tools(&self) -> AgentTools {
-        workspace_tools(&self.cwd)
+        project_tools(&self.roots)
     }
 
     fn create_session(
@@ -81,7 +89,7 @@ impl SubagentHost for LocalSubagentHost {
     ) -> Result<Arc<dyn ConversationSession>, CreateSessionError> {
         match self
             .store
-            .create_subagent(&self.cwd, model, parent, id, name)
+            .create_subagent(&self.project_id, model, parent, id, name)
         {
             Ok(session) => Ok(Arc::new(session)),
             Err(SessionStoreError::Io(error))
@@ -103,7 +111,10 @@ impl SubagentHost for LocalSubagentHost {
             .children(parent)
             .map_err(|e| e.to_string())?
             .into_iter()
-            .find(|session| session.subagent().is_some_and(|child| child.agent_id == id))
+            .find(|session| {
+                session.meta().project_id == self.project_id
+                    && session.subagent().is_some_and(|child| child.agent_id == id)
+            })
             .map(|session| Arc::new(session) as Arc<dyn ConversationSession>))
     }
 }

@@ -47,23 +47,24 @@ const cliDomainPolicy = {
     tui: new Set(),
 };
 
-const executionModules = ['workspace', 'execution', 'operations', 'open', 'shell', 'apply_patch', 'view_image', 'agents', 'skills', 'config', 'models', 'checkpoint', 'session_store', 'subagent'];
+const executionModules = ['project', 'workspace', 'execution', 'operations', 'open', 'shell', 'apply_patch', 'view_image', 'agents', 'skills', 'config', 'models', 'checkpoint', 'session_store', 'subagent'];
 const runtimeDomainPolicy = {
+    project: new Set(),
     main: new Set(executionModules),
     open: new Set(executionModules.filter((name) => name !== 'open')),
-    operations: new Set(['workspace', 'config', 'models', 'skills', 'session_store']),
+    operations: new Set(['workspace', 'config', 'models', 'skills', 'session_store', 'project']),
     execution: new Set(['subagent']),
-    workspace: new Set(['shell', 'apply_patch', 'view_image', 'agents', 'skills', 'config', 'models', 'checkpoint', 'session_store', 'subagent']),
-    shell: new Set(),
-    apply_patch: new Set(),
-    view_image: new Set(),
-    agents: new Set(['apply_patch', 'shell']),
-    skills: new Set(['apply_patch', 'shell']),
-    config: new Set(),
+    workspace: new Set(['execution', 'shell', 'apply_patch', 'view_image', 'agents', 'skills', 'config', 'models', 'checkpoint', 'session_store', 'subagent', 'project']),
+    shell: new Set(['project']),
+    apply_patch: new Set(['project']),
+    view_image: new Set(['project']),
+    agents: new Set(['apply_patch', 'shell', 'project']),
+    skills: new Set(['apply_patch', 'shell', 'project']),
+    config: new Set(['project']),
     models: new Set(['config']),
-    checkpoint: new Set(),
-    session_store: new Set(),
-    subagent: new Set(['apply_patch', 'shell', 'view_image', 'session_store']),
+    checkpoint: new Set(['project']),
+    session_store: new Set(['project']),
+    subagent: new Set(['apply_patch', 'shell', 'view_image', 'session_store', 'project']),
 };
 
 const pureCrates = new Set(['jarvix-core', 'jarvix-session']);

@@ -350,11 +350,18 @@ pub struct ConfigStore {
 
 impl ConfigStore {
     pub fn load(cwd: &Path, paths: ConfigPaths) -> Self {
+        Self::load_roots(&[cwd.to_owned()], paths)
+    }
+    pub(crate) fn load_roots(roots: &[std::path::PathBuf], paths: ConfigPaths) -> Self {
         let global = paths
             .global_config_file()
             .map(|path| file::load(&path))
             .unwrap_or_default();
-        let project_files = find_project_config_files(cwd, paths.global_config_file().as_deref());
+        let project_files: Vec<_> = roots
+            .iter()
+            .rev()
+            .flat_map(|root| find_project_config_files(root, paths.global_config_file().as_deref()))
+            .collect();
         let effective = compose_effective(&global, &project_files);
         Self {
             paths,
@@ -455,7 +462,9 @@ fn compose_effective(global: &AppConfig, project_files: &[PathBuf]) -> AppConfig
 
 fn find_project_config_files(cwd: &Path, global_path: Option<&Path>) -> Vec<PathBuf> {
     let candidate = cwd.join(JARVIX_DIR).join(CONFIG_FILE);
-    if !candidate.is_file() {
+    if !candidate.is_file()
+        || crate::project::resolve_path(&[crate::project::clean_path(cwd)], &candidate).is_err()
+    {
         return Vec::new();
     }
     let global_canon = global_path.and_then(|path| fs::canonicalize(path).ok());

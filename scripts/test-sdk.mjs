@@ -8,6 +8,7 @@ const binary = build.trim().split('\n').map(line => JSON.parse(line))
 execFileSync(process.execPath, [
     '--experimental-strip-types', '--test',
     'sdk/tests/connection.test.ts', 'sdk/tests/resilience.test.ts', 'sdk/tests/server.test.mjs', 'sdk/tests/ask-user.test.mjs',
+    'sdk/tests/projects.test.mjs',
 ], {
     stdio: 'inherit',
     env: { ...process.env, JARVIX_TEST_BIN: binary.executable },

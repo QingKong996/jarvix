@@ -140,13 +140,20 @@ pub struct ShellRuntime {
 
 impl ShellRuntime {
     pub fn new(cwd: &Path) -> Self {
+        Self::for_roots(vec![crate::project::clean_path(cwd)])
+    }
+    pub(crate) fn for_roots(roots: Vec<PathBuf>) -> Self {
         Self {
-            sessions: Arc::new(SessionManager::new(cwd)),
+            sessions: Arc::new(SessionManager::new(roots)),
         }
     }
 
     pub fn system_prompt(&self) -> String {
-        self.sessions.spec.system_prompt(&self.sessions.cwd)
+        let mut text = self.sessions.spec.system_prompt(&self.sessions.roots[0]);
+        for root in &self.sessions.roots[1..] {
+            text.push_str(&format!("\n- Additional workspace: {}", root.display()));
+        }
+        text
     }
 
     pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
@@ -162,16 +169,16 @@ impl ShellRuntime {
 }
 
 struct SessionManager {
-    cwd: PathBuf,
+    roots: Vec<PathBuf>,
     spec: ShellSpec,
     next_id: AtomicU64,
     sessions: Mutex<HashMap<u64, Arc<PtySession>>>,
 }
 
 impl SessionManager {
-    fn new(cwd: &Path) -> Self {
+    fn new(roots: Vec<PathBuf>) -> Self {
         Self {
-            cwd: cwd.to_path_buf(),
+            roots,
             spec: ShellSpec::detect(),
             next_id: AtomicU64::new(1),
             sessions: Mutex::new(HashMap::new()),
@@ -569,7 +576,7 @@ impl Tool for ExecCommandTool {
             if args.timeout_ms == 0 {
                 return tool_error("invalid arguments", "timeout_ms must be greater than 0");
             }
-            let working_dir = self.sessions.cwd.join(&args.working_dir);
+            let working_dir = self.sessions.roots[0].join(&args.working_dir);
             if args.working_dir.trim().is_empty() || !working_dir.is_dir() {
                 return tool_error(
                     "invalid working_dir",
@@ -580,6 +587,11 @@ impl Tool for ExecCommandTool {
                 );
             }
 
+            let working_dir = match crate::project::resolve_path(&self.sessions.roots, &working_dir)
+            {
+                Ok(path) => path,
+                Err(e) => return tool_error("invalid working_dir", e),
+            };
             let session = match PtySession::spawn(&self.sessions.spec, &args.command, &working_dir)
             {
                 Ok(session) => Arc::new(session),

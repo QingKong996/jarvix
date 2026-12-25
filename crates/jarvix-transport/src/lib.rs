@@ -1,15 +1,18 @@
+pub mod directory;
 mod rpc;
+pub use directory::Directory;
 use jarvix_runtime::Runtime;
 pub use jarvix_runtime::{
     AssistantContent, BtwSnapshot, CompactError, CompactionConfig, CompactionKind,
-    CompactionOutcome, Conversation, Event, ForkPoint, ForkResult, ImageContent, Message,
-    ModelOptions, ModelSettings, ProviderProtocol, ReasoningEffort, RewindEntry, RewindMode,
-    RewindResult, SessionStart, SteerError, TURN_CANCELLED_NOTICE, TextContent, TurnEvent,
-    TurnEventKind, TurnExitReason, TurnId, UserContent, UserMessage, ask_user,
+    CompactionOutcome, Conversation, Event, ForkPoint, ForkResult, IdentifiedEvent, ImageContent,
+    Message, ModelOptions, ModelSettings, ProviderProtocol, ReasoningEffort, RewindEntry,
+    RewindMode, RewindResult, SessionStart, SteerError, TURN_CANCELLED_NOTICE, TextContent,
+    TurnEvent, TurnEventKind, TurnExitReason, TurnId, UserContent, UserMessage, ask_user,
     is_compaction_summary,
 };
 #[cfg(feature = "codegen")]
 pub use rpc::protocol;
+pub use rpc::serve_directory;
 pub use rpc::serve_stdio;
 use std::{error::Error, path::PathBuf, sync::Arc};
 use tokio::sync::{broadcast, oneshot};
@@ -70,6 +73,7 @@ pub struct BtwEvent {
 #[derive(Clone)]
 pub struct Client {
     runtime: Arc<Runtime>,
+    scoped: broadcast::Sender<IdentifiedEvent>,
     events: broadcast::Sender<Event>,
     btw_events: broadcast::Sender<BtwEvent>,
 }
@@ -86,21 +90,32 @@ impl Client {
     pub fn connect(runtime: Runtime) -> Self {
         let (events, _) = broadcast::channel(1024);
         let (btw_events, _) = broadcast::channel(1024);
+        let (scoped, _) = broadcast::channel(1024);
+        let scoped_tx = scoped.clone();
         let tx = events.clone();
         let btw_tx = btw_events.clone();
-        let runtime = runtime.connect(move |event| match event {
-            Event::BtwTurn { btw_id, event } => {
-                let _ = btw_tx.send(BtwEvent { btw_id, event });
+        let runtime = runtime.connect_identified(move |item| {
+            if scoped_tx.receiver_count() > 0 {
+                let _ = scoped_tx.send(item.clone());
             }
-            other => {
-                let _ = tx.send(other);
+            match item.event {
+                Event::BtwTurn { btw_id, event } => {
+                    let _ = btw_tx.send(BtwEvent { btw_id, event });
+                }
+                other => {
+                    let _ = tx.send(other);
+                }
             }
         });
         Self {
+            scoped,
             runtime,
             events,
             btw_events,
         }
+    }
+    pub fn subscribe_identified(&self) -> broadcast::Receiver<IdentifiedEvent> {
+        self.scoped.subscribe()
     }
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.events.subscribe()
@@ -172,6 +187,25 @@ impl Client {
     ) -> Result<oneshot::Receiver<Result<CompactionOutcome, CompactError>>, String> {
         self.runtime.compact(focus)
     }
+    pub fn project_id(&self) -> String {
+        self.runtime.project_id()
+    }
+    pub fn read_only_reason(&self) -> Option<String> {
+        self.runtime.read_only_reason()
+    }
+    pub fn roots(&self) -> Vec<PathBuf> {
+        self.runtime.roots()
+    }
+    pub fn directory(&self) -> Directory {
+        Directory(self.runtime.store())
+    }
+    pub fn fork_to_project(
+        &self,
+        project: &str,
+        index: Option<usize>,
+    ) -> Result<ForkResult, String> {
+        self.runtime.fork_to_project(project, index)
+    }
     pub fn cwd(&self) -> PathBuf {
         self.runtime.cwd()
     }
@@ -229,7 +263,7 @@ impl Client {
     pub fn list_skills(&self) -> Vec<SkillEntry> {
         self.runtime.list_skills()
     }
-    pub fn apply_skills(&self, entries: &[SkillEntry]) {
+    pub fn apply_skills(&self, entries: &[SkillEntry]) -> Result<(), String> {
         self.runtime.apply_skills(entries)
     }
     pub fn model(&self) -> ModelSettings {

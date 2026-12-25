@@ -2,6 +2,8 @@ import type { RpcError } from './generated.ts';
 
 type Send<T> = (line: string, signal?: AbortSignal) => T;
 
+export interface EventSource { sessionId: string; projectId: string }
+
 export interface Transport {
     send: Send<void> | Send<Promise<void>>;
     listen(receive: (line: string) => void, closed: (error: Error) => void): void;
@@ -47,7 +49,7 @@ export class Connection<Events> {
     private nextId = 0n;
     private readonly pending = new Map<string, Pending>();
     private readonly lateReplies = new Set<string>();
-    private readonly handlers = new Map<keyof Events, Set<(data: unknown, seq: string) => Promise<void>>>();
+    private readonly handlers = new Map<keyof Events, Set<(data: unknown, seq: string, source: EventSource) => Promise<void>>>();
     private closed?: Error;
 
     constructor(transport: Transport, options: ConnectionOptions = {}) {
@@ -56,15 +58,15 @@ export class Connection<Events> {
         transport.listen(line => this.receive(line), error => this.close(error));
     }
 
-    on<K extends keyof Events>(name: K, handler: (data: Events[K], seq: string) => void) {
+    on<K extends keyof Events>(name: K, handler: (data: Events[K], seq: string, source: EventSource) => void) {
         let listeners = this.handlers.get(name);
         if (!listeners) {
             listeners = new Set();
             this.handlers.set(name, listeners);
         }
-        const listener = async (data: unknown, seq: string) => {
+        const listener = async (data: unknown, seq: string, source: EventSource) => {
             try {
-                await handler(data as Events[K], seq);
+                await handler(data as Events[K], seq, source);
             } catch (error) {
                 await this.options.onListenerError?.(error, String(name));
             }
@@ -144,7 +146,7 @@ export class Connection<Events> {
         }
         if (typeof frame.method === 'string' && typeof frame.params?.seq === 'string') {
             for (const listener of [...this.handlers.get(frame.method) ?? []]) {
-                listener(frame.params.data, frame.params.seq).catch(() => {});
+                listener(frame.params.data, frame.params.seq, { projectId: frame.params.projectId, sessionId: frame.params.sessionId }).catch(() => {});
             }
             return;
         }

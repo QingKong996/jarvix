@@ -169,7 +169,7 @@ pub(super) fn append_session_records(path: &Path, buffer: &str) -> Result<(), Se
         }
     }
     file.write_all(buffer.as_bytes())?;
-    file.flush()?;
+    file.sync_data()?;
     Ok(())
 }
 
@@ -215,6 +215,17 @@ impl SessionStore {
         Err(SessionStoreError::NotFound(id.to_owned()))
     }
 
+    pub(crate) fn check_project(
+        &self,
+        id: &str,
+        project: &jarvix_core::ProjectId,
+    ) -> Result<(), SessionStoreError> {
+        let (meta, _) = read_session_header(&self.title_path(id)?)?;
+        if &meta.project_id != project || meta.subagent.is_some() {
+            return Err(SessionStoreError::NotFound(id.into()));
+        }
+        Ok(())
+    }
     pub(crate) fn open_for_title(&self, id: &str) -> Result<Session, SessionStoreError> {
         let _lock = self.lock_sessions(true)?;
         let session = read_session_file(self, &self.title_path(id)?)?;
@@ -231,6 +242,7 @@ impl SessionStore {
         force: bool,
     ) -> Result<SessionMeta, SessionStoreError> {
         let _lock = self.lock_sessions(false)?;
+        let _writer = self.writer(id)?;
         let path = self.title_path(id)?;
         let (mut meta, mut records) = read_session_header(&path)?;
         if meta.id != id || meta.subagent.is_some() {
@@ -251,9 +263,11 @@ impl SessionStore {
         temp.as_file().set_modified(original.modified()?)?;
         temp.as_file().sync_all()?;
         drop(records);
+        self.mark_dirty(id)?;
         temp.persist(&path).map_err(|error| error.error)?;
         #[cfg(unix)]
         File::open(directory)?.sync_all()?;
+        self.sync_index(id)?;
         Ok(meta)
     }
 }
@@ -288,11 +302,10 @@ pub(super) struct SessionListing {
 
 pub(super) fn read_summary(
     path: &Path,
-    target: &str,
     archived: bool,
 ) -> Result<Option<SessionListing>, SessionStoreError> {
     let (meta, mut records) = read_session_header(path)?;
-    if meta.subagent.is_some() || workspace_key(Path::new(&meta.cwd)) != target {
+    if meta.subagent.is_some() {
         return Ok(None);
     }
 
@@ -301,7 +314,12 @@ pub(super) fn read_summary(
         result => result?,
     };
     let archived_at = if archived {
-        records.archive_time()?
+        Some(records.archive_time()?.unwrap_or_else(|| {
+            fs::metadata(path)
+                .and_then(|m| m.modified())
+                .map(DateTime::<Utc>::from)
+                .unwrap_or(DateTime::UNIX_EPOCH)
+        }))
     } else {
         None
     };
@@ -314,6 +332,7 @@ pub(super) fn read_summary(
         .unwrap_or(created);
 
     let summary = SessionSummary {
+        project_id: meta.project_id,
         id: meta.id,
         parent_session_id: meta.parent_session_id,
         created_at: meta.created_at,
@@ -393,43 +412,4 @@ fn first_line_preview(user: &jarvix_core::UserMessage) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-pub(super) fn display_path(path: &Path) -> String {
-    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    strip_verbatim_prefix(&resolved).display().to_string()
-}
-
-pub(super) fn workspace_key(path: &Path) -> String {
-    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let cleaned = strip_verbatim_prefix(&resolved);
-    let text = cleaned.to_string_lossy();
-    #[cfg(windows)]
-    {
-        text.replace('/', "\\")
-            .trim_end_matches('\\')
-            .to_ascii_lowercase()
-    }
-    #[cfg(not(windows))]
-    {
-        if text == "/" {
-            "/".into()
-        } else {
-            text.trim_end_matches('/').to_owned()
-        }
-    }
-}
-
-fn strip_verbatim_prefix(path: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        let text = path.to_string_lossy();
-        if let Some(stripped) = text.strip_prefix(r"\\?\UNC\") {
-            return PathBuf::from(format!(r"\\{stripped}"));
-        }
-        if let Some(stripped) = text.strip_prefix(r"\\?\") {
-            return PathBuf::from(stripped);
-        }
-    }
-    path.to_path_buf()
 }

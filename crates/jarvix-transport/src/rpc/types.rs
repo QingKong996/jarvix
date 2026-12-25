@@ -1,5 +1,4 @@
-use crate::{AssistantContent, ImageContent, Message, UserContent};
-use jarvix_runtime::ToolResultContent;
+pub(super) use super::conversions::{history, images, user_parts};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -57,6 +56,8 @@ wire_types! {
     }
     #[serde(rename_all = "camelCase")]
     struct Initialized {
+        pub project_id: Option<String>,
+        pub read_only_reason: Option<String>,
         pub protocol_version: u32,
         pub cwd: String,
         pub session_id: String,
@@ -117,6 +118,7 @@ wire_types! {
     }
     #[serde(rename_all = "camelCase")]
     struct SessionInfo {
+        pub project_id: String,
         pub title: Option<String>,
         pub title_generating: bool,
         pub parent_session_id: Option<String>,
@@ -134,6 +136,8 @@ wire_types! {
     }
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Fork {
+        #[cfg_attr(feature="codegen",ts(optional=nullable))]
+        pub project_id: Option<String>,
         #[serde(default)]
         #[cfg_attr(feature="codegen",ts(optional=nullable))]
         pub message_index: Option<usize>,
@@ -157,6 +161,9 @@ wire_types! {
     }
     #[serde(rename_all = "camelCase")]
     struct Checkpoint {
+        pub included: Vec<String>,
+        pub skipped: Vec<String>,
+        pub diff: Option<FileChanges>,
         pub checkpoint_id: String,
         pub label: String,
         pub created_at: String,
@@ -392,6 +399,10 @@ wire_types! {
     }
     #[serde(rename_all = "camelCase")]
     struct Snapshot {
+        pub project_id: String,
+        pub cwd: String,
+        pub read_only_reason: Option<String>,
+        pub roots: Vec<String>,
         pub seq: String,
         pub session_id: String,
         pub model: ModelState,
@@ -546,202 +557,66 @@ wire_types! {
         pub before_tokens: String,
         pub after_tokens: String,
     }
+    struct FileChanges {
+        pub added: usize,
+        pub modified: usize,
+        pub deleted: usize,
+    }
+    #[serde(rename_all = "camelCase")]
+    struct Project {
+        pub id: String,
+        pub name: String,
+        pub primary_workspace_id: String,
+        pub created_at: String,
+        pub updated_at: String,
+        pub read_only_reason: Option<String>,
+        pub workspaces: Vec<Workspace>,
+    }
+    #[serde(rename_all = "camelCase")]
+    struct Workspace {
+        pub id: String,
+        pub name: String,
+        pub path: String,
+        pub is_primary: bool,
+        pub project_id: String,
+        pub created_at: String,
+        pub updated_at: String,
+    }
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct ProjectId {
+        pub project_id: String,
+    }
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct RegisterProject {
+        pub path: String,
+        #[cfg_attr(feature="codegen",ts(optional=nullable))]
+        pub name: Option<String>,
+    }
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct WorkspacePath {
+        pub project_id: String,
+        pub path: String,
+    }
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct WorkspaceId {
+        pub project_id: String,
+        pub workspace_id: String,
+    }
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Rename {
+        pub project_id: String,
+        #[cfg_attr(feature="codegen",ts(optional=nullable))]
+        pub workspace_id: Option<String>,
+        pub name: String,
+    }
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct SessionPage {
+        pub project_id: String,
+        pub limit: u32,
+        pub offset: u32,
+        pub archived: bool,
+    }
     struct Gap {
         pub missed: String,
     }
-}
-
-macro_rules! mapping {
-    ($wire:ident, $native:path, $($case:ident),+) => {
-        impl From<$native> for $wire {
-            fn from(value: $native) -> Self {
-                use $native as Native;
-                match value { $(Native::$case => Self::$case),+ }
-            }
-        }
-        impl From<$wire> for $native {
-            fn from(value: $wire) -> Self {
-                match value { $($wire::$case => Self::$case),+ }
-            }
-        }
-    };
-}
-mapping!(
-    Effort,
-    crate::ReasoningEffort,
-    Off,
-    Low,
-    Medium,
-    High,
-    XHigh,
-    Max
-);
-mapping!(ModelRole, crate::models::ModelRole, Main, Utility, Subagent);
-
-impl From<crate::models::RoleSelection> for RoleSelection {
-    fn from(selection: crate::models::RoleSelection) -> Self {
-        Self {
-            spec: selection.spec,
-            effort: selection.effort.map(Into::into),
-            inherited: selection.inherited,
-        }
-    }
-}
-
-mapping!(Mode, crate::RewindMode, ChatAndCode, ChatOnly, CodeOnly);
-mapping!(
-    Modality,
-    crate::config::Modality,
-    Text,
-    Image,
-    Pdf,
-    Audio,
-    Video
-);
-mapping!(
-    Protocol,
-    crate::ProviderProtocol,
-    Auto,
-    OpenAi,
-    OpenAiResponses,
-    Anthropic,
-    Gemini
-);
-
-impl From<crate::ask_user::Prompt> for AskUserPrompt {
-    fn from(prompt: crate::ask_user::Prompt) -> Self {
-        Self {
-            request_id: prompt.request_id.to_string(),
-            turn_id: prompt.turn_id.to_string(),
-            call_id: prompt.call_id,
-            questions: prompt
-                .questions
-                .into_iter()
-                .map(|question| AskUserQuestion {
-                    question: question.question,
-                    header: question.header,
-                    multi_select: question.multi_select,
-                    options: question
-                        .options
-                        .into_iter()
-                        .map(|choice| AskUserOption {
-                            label: choice.label,
-                            description: choice.description,
-                        })
-                        .collect(),
-                })
-                .collect(),
-        }
-    }
-}
-
-impl From<crate::BtwSnapshot> for BtwSnapshot {
-    fn from(snapshot: crate::BtwSnapshot) -> Self {
-        Self {
-            btw_id: snapshot.id.to_string(),
-            model: SelectedModel {
-                spec: snapshot.model,
-                label: snapshot.model_label,
-                effort: snapshot.options.reasoning_effort.map(Into::into),
-                supports_images: snapshot.options.supports_images,
-            },
-            active_turn_id: snapshot.active_turn.map(|id| id.to_string()),
-            history: history(snapshot.messages),
-        }
-    }
-}
-
-impl From<crate::models::ModelChoice> for ModelDetail {
-    fn from(model: crate::models::ModelChoice) -> Self {
-        Self {
-            model_id: model.model_id,
-            display_name: model.display_name,
-            spec: model.spec,
-            context_window: model.context_window.map(|n| n.to_string()),
-            max_output_tokens: model.max_output_tokens.map(|n| n.to_string()),
-            reasoning: model.reasoning,
-            reasoning_efforts: model
-                .reasoning_efforts
-                .into_iter()
-                .map(Into::into)
-                .collect(),
-            input_modalities: model.input_modalities.into_iter().map(Into::into).collect(),
-            cost: model.cost.map(|cost| ModelCost {
-                input: cost.input.filter(|n| n.is_finite()),
-                output: cost.output.filter(|n| n.is_finite()),
-                cache_read: cost.cache_read.filter(|n| n.is_finite()),
-            }),
-        }
-    }
-}
-
-impl From<ImageContent> for Image {
-    fn from(image: ImageContent) -> Self {
-        Self {
-            media_type: image.media_type,
-            data: image.data,
-        }
-    }
-}
-pub(super) fn images(items: Vec<Image>) -> Vec<ImageContent> {
-    items
-        .into_iter()
-        .map(|image| ImageContent {
-            media_type: image.media_type,
-            data: image.data,
-            width: None,
-            height: None,
-        })
-        .collect()
-}
-
-pub(super) fn user_parts(message: crate::UserMessage) -> Vec<Part> {
-    message
-        .content
-        .into_iter()
-        .map(|part| match part {
-            UserContent::Text(t) => Part::Text { text: t.text },
-            UserContent::Image(i) => Part::Image(i.into()),
-        })
-        .collect()
-}
-
-pub(super) fn history(messages: Vec<Message>) -> Vec<ChatMessage> {
-    messages
-        .into_iter()
-        .map(|message| match message {
-            Message::System(m) => ChatMessage::System { text: m.text },
-            Message::User(m) => ChatMessage::User {
-                content: user_parts(m),
-            },
-            Message::Assistant(m) => ChatMessage::Assistant {
-                content: m
-                    .content
-                    .into_iter()
-                    .filter_map(|part| match part {
-                        AssistantContent::Text(t) => Some(Part::Text { text: t.text }),
-                        AssistantContent::Thinking(t) => t.text.map(|text| Part::Thinking { text }),
-                        AssistantContent::ToolCall(t) => Some(Part::ToolCall {
-                            call_id: t.call_id,
-                            name: t.name,
-                            arguments: t.arguments,
-                        }),
-                    })
-                    .collect(),
-            },
-            Message::ToolResult(m) => ChatMessage::ToolResult {
-                call_id: m.call_id,
-                name: m.tool_name,
-                is_error: m.is_error,
-                content: m
-                    .content
-                    .into_iter()
-                    .map(|part| match part {
-                        ToolResultContent::Text(t) => Part::Text { text: t.text },
-                        ToolResultContent::Image(i) => Part::Image(i.into()),
-                    })
-                    .collect(),
-            },
-        })
-        .collect()
 }

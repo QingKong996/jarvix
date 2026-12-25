@@ -61,11 +61,16 @@ impl ConversationSession for RecordingSession {
         *self.messages.lock().unwrap() = messages;
     }
 
-    fn on_step_completed(&self, summary: &str, history_len: usize, snapshot: Option<&str>) {
+    fn on_step_completed(
+        &self,
+        summary: &str,
+        history_len: usize,
+        snapshot: Option<&crate::StepSnapshot>,
+    ) {
         self.ops.lock().unwrap().push(SessionOp::StepCompleted(
             summary.to_owned(),
             history_len,
-            snapshot.map(str::to_owned),
+            snapshot.map(|s| s.tree_hash.clone()),
         ));
     }
 }
@@ -292,7 +297,13 @@ async fn core_delegates_incremental_storage_compaction_rewind_cache_key_and_swit
             started: Arc::clone(&started),
             release: Arc::clone(&release),
         })
-        .with_step_hook(|| Some("tree-1".into()))
+        .with_step_hook(|| {
+            Some(crate::StepSnapshot {
+                tree_hash: "tree-1".into(),
+                project_id: String::from("test").try_into().unwrap(),
+                roots: Default::default(),
+            })
+        })
         .with_session(Arc::clone(&session_a));
 
     core.inject_system("workspace rule").unwrap();

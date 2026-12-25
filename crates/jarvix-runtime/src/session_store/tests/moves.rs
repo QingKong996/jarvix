@@ -27,7 +27,10 @@ fn archive_recovery_keeps_blank_lines_and_reports_the_physical_line_of_bad_recor
     let sessions = dir.path().join("sessions");
     let archive = dir.path().join("archive");
     let store = super::SessionStore::new(sessions.clone(), archive.clone());
-    let session = store.create(dir.path(), "mock");
+    let session = store.create(
+        &store.registry().resolve(dir.path()).unwrap().project.id,
+        "mock",
+    );
     session
         .push(super::Message::User(super::UserMessage::text("first")))
         .unwrap();
@@ -45,6 +48,7 @@ fn archive_recovery_keeps_blank_lines_and_reports_the_physical_line_of_bad_recor
     assert!(text.starts_with(&prefix));
     let mut record: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
     record["archived_at"] = "2020-01-01T00:00:00Z".into();
+    store.mark_dirty(session.id()).unwrap();
     fs::write(archived, format!("{prefix}{record}\n")).unwrap();
     assert_eq!(
         store.list_archived_for_workspace(dir.path()).unwrap()[0]

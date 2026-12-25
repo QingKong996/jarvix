@@ -13,7 +13,7 @@ use jarvix_core::{
     ToolDefinition, ToolExecution, TurnEvent, TurnEventKind, TurnExitReason, UserMessage,
 };
 use jarvix_runtime::{
-    BTW_SYSTEM_PROMPT, Runtime, Workspace,
+    BTW_SYSTEM_PROMPT, Runtime, RuntimeState,
     agents::{AgentsDirs, AgentsTracker},
     checkpoint::CheckpointManager,
     config::ConfigPaths,
@@ -106,10 +106,13 @@ fn build_controller(
     let store = SessionStore::new(dir.join("sessions"), dir.join("archive"));
     let session = Arc::new(match existing_session_id {
         Some(id) => store.open(id).unwrap(),
-        None => store.create(dir, "mock::m1"),
+        None => store.create(
+            &store.registry().resolve(dir).unwrap().project.id,
+            "mock::m1",
+        ),
     });
     let session_id = session.id().to_owned();
-    let workspace = Workspace::new(
+    let workspace = RuntimeState::new(
         store,
         dir.to_owned(),
         Arc::clone(&session),
@@ -429,7 +432,10 @@ fn btw_focus_switches_via_tab_edge_arrows_and_mouse_and_strips_blocked_tool_arti
     assert!(narrow.contains("btw"));
 
     let store = SessionStore::new(dir.path().join("sessions"), dir.path().join("archive"));
-    let seeded = store.create(dir.path(), "mock::m1");
+    let seeded = store.create(
+        &store.registry().resolve(dir.path()).unwrap().project.id,
+        "mock::m1",
+    );
     seeded
         .push(Message::User(UserMessage::text("persisted main")))
         .unwrap();

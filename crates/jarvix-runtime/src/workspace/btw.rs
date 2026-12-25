@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 use uuid::Uuid;
 
-use super::Workspace;
+use super::RuntimeState;
 use crate::{session_store::entry_exists, view_image::VIEW_IMAGE_TOOL};
 
 const BTW_VERSION: u32 = 1;
@@ -361,7 +361,7 @@ pub(crate) struct ActiveBtw {
     pub(crate) active_turn: Option<TurnId>,
 }
 
-impl Workspace {
+impl RuntimeState {
     fn alloc_btw_id(&mut self) -> u64 {
         let id = self.next_btw_id;
         self.next_btw_id = self.next_btw_id.saturating_add(1);
@@ -386,6 +386,9 @@ impl Workspace {
 
     pub(crate) fn restore_btw(&mut self, core: &Core) {
         self.detach_btw();
+        if self.writable().is_err() {
+            return;
+        }
         let session_id = self.session.id().to_owned();
         let Ok(path) = btw_file_path(&self.store.btw_dir(), &session_id) else {
             return;

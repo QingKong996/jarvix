@@ -102,6 +102,11 @@ fn resume_loads_workspace_and_prefix_sessions_and_reports_missing_errors() {
     )
     .unwrap();
 
+    let store = jarvix_runtime::session_store::SessionStore::new(
+        sessions_dir.clone(),
+        home.path().join("archive"),
+    );
+    store.migrate(false).unwrap();
     let wrong_ws = Command::new(bin)
         .current_dir(ws_current.path())
         .env("JARVIX_HOME", home.path())
@@ -142,6 +147,7 @@ fn resume_loads_workspace_and_prefix_sessions_and_reports_missing_errors() {
     )
     .unwrap();
 
+    store.migrate(false).unwrap();
     for args in [vec!["resume"], vec!["resume", "cafe5678"]] {
         let output = Command::new(bin)
             .current_dir(ws_current.path())
@@ -191,6 +197,7 @@ fn resume_loads_workspace_and_prefix_sessions_and_reports_missing_errors() {
         format!("{archived_header}\n{user_msg}\n{archive_rec}\n"),
     )
     .unwrap();
+    store.migrate(false).unwrap();
     let archived_res = Command::new(bin)
         .current_dir(ws_current.path())
         .env("JARVIX_HOME", home.path())

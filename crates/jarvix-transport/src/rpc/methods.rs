@@ -234,6 +234,7 @@ macro_rules! methods {
                         })?;
                         Ok(None)
                     },)*
+                    _ if self.initialized =>super::directory::dispatch(&self.client.directory(),method,params).map(Some),
                     _ => Err(RpcError::new(ErrorCode::MethodNotFound, "Method not found")),
                 }
             }
@@ -274,6 +275,8 @@ methods! {
         self.initialized = true;
         Ok(Initialized {
             protocol_version: VERSION,
+            project_id: Some(self.client.project_id()),
+            read_only_reason: self.client.read_only_reason(),
             cwd: self.client.cwd().to_string_lossy().into_owned(),
             session_id: self.client.session_id(),
         })
@@ -286,6 +289,10 @@ methods! {
         let (active, compacting, messages) = self.client.runtime.execution_snapshot();
         Ok(Snapshot {
             seq: self.seq.to_string(),
+            project_id: self.client.project_id(),
+            cwd: self.client.cwd().display().to_string(),
+            read_only_reason: self.client.read_only_reason(),
+            roots: self.client.roots().iter().map(|p| p.display().to_string()).collect(),
             session_id: self.client.session_id(),
             model: selected(&self.client),
             active_turn_id: active.map(|id| id.to_string()),
@@ -387,6 +394,7 @@ methods! {
             .list_sessions()?
             .into_iter()
             .map(|s| SessionInfo {
+                project_id: self.client.project_id(),
                 title: s.title,
                 title_generating: s.title_generating,
                 parent_session_id: s.parent_session_id,
@@ -404,6 +412,7 @@ methods! {
             .list_archived_sessions()?
             .into_iter()
             .map(|s| SessionInfo {
+                project_id: self.client.project_id(),
                 title: s.title,
                 title_generating: s.title_generating,
                 parent_session_id: s.parent_session_id,
@@ -424,7 +433,10 @@ methods! {
         }).collect())
     }
     fork_session "session/fork" (self, input: Fork) -> Forked {
-        let result = self.change_session(|client| client.fork_session(input.message_index))?;
+        let result = self.change_session(|client| match input.project_id {
+            Some(id) => client.fork_to_project(&id, input.message_index),
+            None => client.fork_session(input.message_index),
+        })?;
         Ok(Forked {
             session_id: result.session_id,
             notice: result.notice,
@@ -463,6 +475,13 @@ methods! {
                     .collect();
                 Checkpoint {
                     checkpoint_id: entry.id,
+                    included: entry.included,
+                    skipped: entry.skipped,
+                    diff: entry.diff.map(|diff| FileChanges {
+                        added: diff.added,
+                        modified: diff.modified,
+                        deleted: diff.deleted,
+                    }),
                     label: entry.label,
                     created_at: entry.created_at.to_rfc3339(),
                     modes,
@@ -610,7 +629,7 @@ methods! {
             entry.enabled = toggle.enabled;
             updates.push(entry);
         }
-        self.client.apply_skills(&updates);
+        self.client.apply_skills(&updates)?;
         Ok(())
     }
     @background

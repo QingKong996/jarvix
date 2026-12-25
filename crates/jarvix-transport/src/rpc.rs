@@ -1,4 +1,7 @@
+mod conversions;
+mod directory;
 mod events;
+pub use directory::serve_directory;
 mod methods;
 #[cfg(test)]
 mod tests;
@@ -92,7 +95,8 @@ struct Server {
 pub fn protocol() -> Value {
     let cfg = ts_rs::Config::default().with_large_int("number");
     let mut schemas = schemars::SchemaGenerator::default();
-    let methods = methods::methods(&cfg, &mut schemas);
+    let mut methods = methods::methods(&cfg, &mut schemas);
+    methods.extend(directory::methods(&cfg, &mut schemas));
     let events = events::events(&cfg, &mut schemas);
     json!({
         "version": VERSION,
@@ -187,10 +191,10 @@ impl Server {
         mut background: mpsc::Receiver<Background>,
         mut output: impl AsyncWrite + Unpin,
     ) -> io::Result<()> {
-        let mut events = self.client.subscribe();
-        let mut btw_events = self.client.subscribe_btw();
+        let mut events = self.client.subscribe_identified();
         let mut eof = false;
         while !eof || !self.pending.tasks.is_empty() {
+            let mut source = None;
             tokio::select! {
                 line = input.recv(), if !eof => {
                     let Some(line) = line else {
@@ -211,10 +215,15 @@ impl Server {
                 }
                 Some(event) = background.recv() => self.background_event(event),
                 event = events.recv(), if self.initialized && !self.stopping => {
-                    self.received(event.map(Notice::from_event));
-                }
-                event = btw_events.recv(), if self.initialized && !self.stopping => {
-                    self.received(event.map(|event| Some(Notice::from_btw(event))));
+                    self.received(event.map(|item| {
+                        source = Some((item.session_id, item.project_id));
+                        match item.event {
+                            crate::Event::BtwTurn { btw_id, event } => {
+                                Some(Notice::from_btw(crate::BtwEvent { btw_id, event }))
+                            }
+                            other => Notice::from_event(other),
+                        }
+                    }));
                 }
             }
             if self.stopping && !eof {
@@ -223,7 +232,13 @@ impl Server {
             }
             while let Some(notice) = self.notices.pop_front() {
                 self.seq += 1;
-                write_frame(&mut output, notice.frame(self.seq)).await?;
+                let mut frame = notice.frame(self.seq);
+                let (session, project) = source
+                    .clone()
+                    .unwrap_or_else(|| (self.client.session_id(), self.client.project_id()));
+                frame["params"]["sessionId"] = session.into();
+                frame["params"]["projectId"] = project.into();
+                write_frame(&mut output, frame).await?;
             }
         }
         Ok(())
@@ -255,7 +270,7 @@ fn read_frame(reader: &mut impl BufRead, limit: usize) -> io::Result<Option<Vec<
     Ok(Some(frame))
 }
 
-pub async fn serve_stdio(client: Client) -> io::Result<()> {
+fn stdin_frames() -> io::Result<mpsc::Receiver<io::Result<Vec<u8>>>> {
     let (tx, input) = mpsc::channel(4);
     // Tokio stdin waits for a pending read on shutdown, even when the peer keeps its pipe open.
     std::thread::Builder::new()
@@ -269,6 +284,10 @@ pub async fn serve_stdio(client: Client) -> io::Result<()> {
                 }
             }
         })?;
+    Ok(input)
+}
+pub async fn serve_stdio(client: Client) -> io::Result<()> {
+    let input = stdin_frames()?;
     let (background, results) = mpsc::channel(4);
     let mut server = Server {
         selected_model: methods::selected(&client),

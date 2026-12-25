@@ -14,7 +14,7 @@ use serde_json::json;
 use tokio::sync::Notify;
 
 use crate::{
-    Event, Runtime, Workspace,
+    Event, Runtime, RuntimeState,
     agents::{AgentsDirs, AgentsTracker},
     checkpoint::CheckpointManager,
     config::ConfigPaths,
@@ -88,7 +88,10 @@ fn build_runtime(
     let store = SessionStore::new(dir.join("sessions"), dir.join("archive"));
     let session = Arc::new(match existing {
         Some(id) => store.open(id).unwrap(),
-        None => store.create(dir, "mock::m1"),
+        None => store.create(
+            &store.registry().resolve(dir).unwrap().project.id,
+            "mock::m1",
+        ),
     });
     let session_id = session.id().to_owned();
     let cfg_paths = if let Some(toml) = config_toml {
@@ -102,7 +105,7 @@ fn build_runtime(
     } else {
         ConfigPaths::default()
     };
-    let workspace = Workspace::new(
+    let workspace = RuntimeState::new(
         store,
         dir.to_owned(),
         Arc::clone(&session),

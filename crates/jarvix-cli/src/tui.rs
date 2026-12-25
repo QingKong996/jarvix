@@ -76,7 +76,7 @@ pub(crate) async fn run(client: Client, initial_paths: Vec<PathBuf>) -> io::Resu
     let mut controller = Controller { client };
     let model = controller.client.model();
     let mut chat = Chat::from_history(model.spec, &controller.client.history());
-    chat.set_cwd(controller.client.cwd());
+    controller.bind_project(&mut chat);
     controller.restore_children(&mut chat);
     controller.restore_btw(&mut chat);
     chat.set_model_label(model.label);

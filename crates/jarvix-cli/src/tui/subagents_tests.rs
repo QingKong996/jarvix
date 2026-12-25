@@ -347,8 +347,14 @@ async fn sidebar_restores_only_children_of_active_session() {
         home.path().join("sessions"),
         home.path().join("archive"),
     );
-    let parent = store.create(home.path(), "mock");
-    let other = store.create(home.path(), "mock");
+    let parent = store.create(
+        &store.registry().resolve(home.path()).unwrap().project.id,
+        "mock",
+    );
+    let other = store.create(
+        &store.registry().resolve(home.path()).unwrap().project.id,
+        "mock",
+    );
     parent
         .push(Message::User(UserMessage::text("main prompt")))
         .unwrap();
@@ -357,7 +363,13 @@ async fn sidebar_restores_only_children_of_active_session() {
         (other.id(), "unrelated child"),
     ] {
         store
-            .create_subagent(home.path(), "mock", id, "sa-1", Some("tester".into()))
+            .create_subagent(
+                &parent.meta().project_id,
+                "mock",
+                id,
+                "sa-1",
+                Some("tester".into()),
+            )
             .unwrap()
             .push(Message::User(UserMessage::text(text)))
             .unwrap();
@@ -389,7 +401,7 @@ async fn sidebar_restores_only_children_of_active_session() {
     };
     let (manager, events) = open_subagents(
         Arc::new(ReplyAdapter),
-        home.path().to_owned(),
+        &store.registry().resolve(home.path()).unwrap(),
         Arc::new(open_whiteboard(
             None,
             parent.id(),
@@ -413,7 +425,7 @@ async fn sidebar_restores_only_children_of_active_session() {
     };
     let path = home.path();
     let parent = Arc::new(parent);
-    let workspace = jarvix_runtime::Workspace::new(
+    let workspace = jarvix_runtime::RuntimeState::new(
         store.clone(),
         path.to_owned(),
         parent.clone(),

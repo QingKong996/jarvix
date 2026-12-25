@@ -58,7 +58,9 @@ const schema = {
         ...events.map(({ method, schema }) => ({
             type: 'object', required: ['jsonrpc', 'method', 'params'],
             properties: { jsonrpc: { const: '2.0' }, method: { const: method }, params: {
-                type: 'object', required: ['seq', 'data'], properties: { seq: { type: 'string' }, data: schema },
+                type: 'object', required: ['seq', 'data', 'projectId', 'sessionId'], properties: {
+                    seq: { type: 'string' }, data: schema, projectId: { type: 'string' }, sessionId: { type: 'string' },
+                },
             } },
         })),
         { type: 'object', required: ['jsonrpc', 'id', 'result'], properties: {

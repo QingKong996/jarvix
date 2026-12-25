@@ -144,12 +144,24 @@ pub struct ModelManager {
 }
 
 impl ModelManager {
+    pub(crate) fn for_project(roots: &[PathBuf], home: PathBuf) -> ModelManager {
+        ModelManager::load_roots(
+            roots,
+            ConfigPaths {
+                jarvix_home: Some(home),
+                ..ConfigPaths::default_locations()
+            },
+        )
+    }
     pub fn load(cwd: &Path, paths: ConfigPaths) -> Self {
+        Self::load_roots(&[cwd.to_owned()], paths)
+    }
+    pub(crate) fn load_roots(roots: &[std::path::PathBuf], paths: ConfigPaths) -> Self {
         let models_dev_url = paths
             .models_dev_url
             .clone()
             .unwrap_or_else(|| DEFAULT_MODELS_DEV_URL.to_owned());
-        let config = ConfigStore::load(cwd, paths);
+        let config = ConfigStore::load_roots(roots, paths);
         let (catalog, catalog_stale) =
             load_cached_catalog(config.paths().models_dev_cache_file().as_deref());
         let http = reqwest::Client::builder()

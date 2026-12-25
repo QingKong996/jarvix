@@ -3,13 +3,13 @@ use crate::tui::{
     state::{Chat, KeyAction, turns::TurnClient},
 };
 use jarvix_core::{Core, TurnId, TurnRequest, UserContent, UserMessage};
-use jarvix_runtime::{Runtime, Workspace};
+use jarvix_runtime::{Runtime, RuntimeState};
 use jarvix_transport::{Client, SteerError};
 use std::sync::Arc;
 use termina::event::KeyEvent;
 
 impl Controller {
-    pub(crate) fn from_workspace(core: &Arc<Core>, workspace: Workspace) -> Controller {
+    pub(crate) fn from_workspace(core: &Arc<Core>, workspace: RuntimeState) -> Controller {
         Controller {
             client: Client::connect(Runtime::new(core.clone(), workspace)),
         }
@@ -85,8 +85,11 @@ pub(super) fn test_client(
     };
     use std::sync::Mutex;
     let store = SessionStore::new(path.join("sessions"), path.join("archive"));
-    let session = Arc::new(store.create(path, "mock::m1"));
-    let workspace = Workspace::new(
+    let session = Arc::new(store.create(
+        &store.registry().resolve(path).unwrap().project.id,
+        "mock::m1",
+    ));
+    let workspace = RuntimeState::new(
         store,
         path.to_owned(),
         session.clone(),

@@ -6,7 +6,7 @@ use std::{
 
 use jarvix_core::{Core, ModelAdapter, ModelRequest, ModelStream};
 use jarvix_runtime::{
-    Runtime, Workspace,
+    Runtime, RuntimeState,
     agents::{AgentsDirs, AgentsTracker},
     checkpoint::CheckpointManager,
     config::ConfigPaths,
@@ -29,11 +29,14 @@ impl ModelAdapter for PendingAdapter {
 
 fn client(dir: &Path) -> Client {
     let store = SessionStore::new(dir.join("sessions"), dir.join("archive"));
-    let session = Arc::new(store.create(dir, "mock::m1"));
+    let session = Arc::new(store.create(
+        &store.registry().resolve(dir).unwrap().project.id,
+        "mock::m1",
+    ));
     session
         .push(Message::User(UserMessage::text("first question")))
         .unwrap();
-    let workspace = Workspace::new(
+    let workspace = RuntimeState::new(
         store,
         dir.to_owned(),
         session.clone(),
@@ -111,7 +114,7 @@ async fn child_listing_requires_matching_header_and_rejects_direct_resume() {
     let parent = client.session_id();
     let child = store
         .create_subagent(
-            dir.path(),
+            &store.registry().resolve(dir.path()).unwrap().project.id,
             "mock::m1",
             &parent,
             "sa-1",

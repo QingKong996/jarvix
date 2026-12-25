@@ -70,12 +70,12 @@ fn make_runtime(
     ws: &std::path::Path,
     cp_root: &std::path::Path,
     session: Arc<Session>,
-) -> (jarvix_runtime::Workspace, Arc<Mutex<CheckpointManager>>) {
+) -> (jarvix_runtime::RuntimeState, Arc<Mutex<CheckpointManager>>) {
     let checkpoints = Arc::new(Mutex::new(CheckpointManager::with_roots(
         ws.to_path_buf(),
         cp_root.to_path_buf(),
     )));
-    let runtime = jarvix_runtime::Workspace::new(
+    let runtime = jarvix_runtime::RuntimeState::new(
         store.clone(),
         ws.to_path_buf(),
         session,
@@ -98,6 +98,7 @@ fn sessions_picker_visible_buttons_shortcuts_and_safe_delete_confirmation() {
     chat.open_sessions(
         vec![
             SessionSummary {
+                project_id: String::from("test").try_into().unwrap(),
                 title: None,
                 title_generating: false,
                 parent_session_id: None,
@@ -107,6 +108,7 @@ fn sessions_picker_visible_buttons_shortcuts_and_safe_delete_confirmation() {
                 preview: "first session".into(),
             },
             SessionSummary {
+                project_id: String::from("test").try_into().unwrap(),
                 title: None,
                 title_generating: false,
                 parent_session_id: None,
@@ -435,12 +437,18 @@ async fn runtime_archive_restore_and_delete_manage_active_reset_checkpoints_and_
         store_dir.path().to_path_buf(),
         store_dir.path().join("archive"),
     );
-    let s1 = Arc::new(store.create(ws.path(), "mock::m1"));
+    let s1 = Arc::new(store.create(
+        &store.registry().resolve(ws.path()).unwrap().project.id,
+        "mock::m1",
+    ));
     let s1_id = s1.id().to_owned();
     let s1_history = vec![Message::User(UserMessage::text("session one"))];
     s1.append(&s1_history).unwrap();
 
-    let s2 = store.create(ws.path(), "mock::m1");
+    let s2 = store.create(
+        &store.registry().resolve(ws.path()).unwrap().project.id,
+        "mock::m1",
+    );
     let s2_id = s2.id().to_owned();
     let s2_history = vec![Message::User(UserMessage::text("session two"))];
     s2.append(&s2_history).unwrap();
@@ -457,12 +465,12 @@ async fn runtime_archive_restore_and_delete_manage_active_reset_checkpoints_and_
     fs::write(&board2, "session two notes").unwrap();
     for id in [&s1_id, &s2_id] {
         store
-            .create_subagent(ws.path(), "mock::m1", id, "sa-1", None)
+            .create_subagent(&s1.meta().project_id, "mock::m1", id, "sa-1", None)
             .unwrap();
     }
     let (manager, events) = open_subagents(
         Arc::new(PendingAdapter),
-        ws.path().to_owned(),
+        &store.registry().resolve(ws.path()).unwrap(),
         Arc::clone(&board),
         SubagentModelContext {
             model: "mock::m1".into(),
@@ -657,7 +665,10 @@ fn runtime_tool_finished_syncs_agents_and_save_model_detail_updates_active_only_
     .unwrap();
 
     let store = SessionStore::new(home.path().join("sessions"), home.path().join("archive"));
-    let session = Arc::new(store.create(ws.path(), "mock::m1"));
+    let session = Arc::new(store.create(
+        &store.registry().resolve(ws.path()).unwrap().project.id,
+        "mock::m1",
+    ));
     let mut agents = AgentsTracker::new(ws.path().to_path_buf(), AgentsDirs::default());
     let core = Core::new(PendingAdapter).with_session(Arc::clone(&session));
     session
@@ -675,7 +686,7 @@ fn runtime_tool_finished_syncs_agents_and_save_model_detail_updates_active_only_
         ws.path().to_path_buf(),
         cp_root.path().to_path_buf(),
     )));
-    let mut runtime = jarvix_runtime::Workspace::new(
+    let mut runtime = jarvix_runtime::RuntimeState::new(
         store.clone(),
         ws.path().to_path_buf(),
         session,
@@ -781,7 +792,10 @@ fn runtime_new_and_clear_commands_save_current_and_start_fresh_session() {
     let ws = tempfile::tempdir().unwrap();
     let cp_root = tempfile::tempdir().unwrap();
     let store = SessionStore::new(home.path().join("sessions"), home.path().join("archive"));
-    let session = Arc::new(store.create(ws.path(), "test-model"));
+    let session = Arc::new(store.create(
+        &store.registry().resolve(ws.path()).unwrap().project.id,
+        "test-model",
+    ));
     let first_id = session.id().to_owned();
     let history = vec![
         Message::User(UserMessage {
@@ -808,7 +822,7 @@ fn runtime_new_and_clear_commands_save_current_and_start_fresh_session() {
         ws.path().to_path_buf(),
         cp_root.path().to_path_buf(),
     )));
-    let runtime = jarvix_runtime::Workspace::new(
+    let runtime = jarvix_runtime::RuntimeState::new(
         SessionStore::new(home.path().join("sessions"), home.path().join("archive")),
         ws.path().to_path_buf(),
         session,

@@ -63,25 +63,38 @@ impl From<jarvix_core::SteerTurnError> for SteerError {
     }
 }
 
+#[derive(Clone)]
+pub struct IdentifiedEvent {
+    pub session_id: String,
+    pub project_id: String,
+    pub event: Event,
+}
 pub struct Runtime {
-    pub(crate) core: Arc<Core>,
-    ask_user: Option<Arc<ask_user::AskUser>>,
-    state: Mutex<Workspace>,
-    output: Option<Box<dyn Fn(Event) + Send + Sync>>,
+    pub(crate) identity: std::sync::RwLock<(String, String)>,
+    pub(crate) core: std::sync::RwLock<Arc<Core>>,
+    weak: std::sync::OnceLock<std::sync::Weak<Self>>,
+    pub(crate) ask_user: Option<Arc<ask_user::AskUser>>,
+    state: Mutex<RuntimeState>,
+    output: Option<Box<dyn Fn(IdentifiedEvent) + Send + Sync>>,
 }
 
 impl Runtime {
-    pub fn new(core: Arc<Core>, mut workspace: Workspace) -> Self {
+    pub fn new(core: Arc<Core>, mut workspace: RuntimeState) -> Self {
         workspace.restore_btw(&core);
         Self {
-            core,
+            identity: std::sync::RwLock::new((
+                workspace.session.id().to_owned(),
+                workspace.session.meta().project_id.to_string(),
+            )),
+            core: std::sync::RwLock::new(core),
+            weak: Default::default(),
             ask_user: None,
             state: Mutex::new(workspace),
             output: None,
         }
     }
 
-    pub fn interactive(core: Core, workspace: Workspace) -> Self {
+    pub fn interactive(core: Core, workspace: RuntimeState) -> Self {
         let tool = Arc::new(ask_user::AskUser::default());
         let core = core.with_tools([tool.clone() as Arc<dyn jarvix_core::Tool>]);
         let mut runtime = Self::new(Arc::new(core), workspace);
@@ -89,6 +102,9 @@ impl Runtime {
         runtime
     }
 
+    pub(crate) fn core(&self) -> Arc<Core> {
+        self.core.read().expect("core lock poisoned").clone()
+    }
     pub fn pending_ask_user(&self) -> Option<ask_user::Prompt> {
         self.ask_user.as_ref()?.pending()
     }
@@ -104,20 +120,37 @@ impl Runtime {
             .respond(request_id, answers)
     }
 
-    pub(crate) fn state(&self) -> MutexGuard<'_, Workspace> {
+    pub(crate) fn state(&self) -> MutexGuard<'_, RuntimeState> {
         self.state.lock().expect("workspace lock poisoned")
     }
 
-    pub fn connect(mut self, output: impl Fn(Event) + Send + Sync + 'static) -> Arc<Self> {
+    pub fn connect(self, output: impl Fn(Event) + Send + Sync + 'static) -> Arc<Self> {
+        self.connect_identified(move |item| output(item.event))
+    }
+    pub fn connect_identified(
+        mut self,
+        output: impl Fn(IdentifiedEvent) + Send + Sync + 'static,
+    ) -> Arc<Self> {
         self.output = Some(Box::new(output));
         let runtime = Arc::new(self);
-        let events = runtime.state().take_subagent_events();
+        let _ = runtime.weak.set(Arc::downgrade(&runtime));
+        runtime.watch_subagents(&mut runtime.state());
+        runtime
+    }
+    pub(crate) fn watch_subagents(&self, state: &mut RuntimeState) {
+        let Some(weak) = self.weak.get().cloned() else {
+            return;
+        };
+        let events = state.take_subagent_events();
+        let id = state.session.id().to_owned();
         if let Some(mut rx) = events {
-            let weak = Arc::downgrade(&runtime);
             tokio::spawn(async move {
                 while let Some(event) = rx.recv().await {
                     let Some(runtime) = weak.upgrade() else { break };
                     let mut state = runtime.state();
+                    if state.binding.is_some() && state.session.id() != id {
+                        break;
+                    }
                     runtime.emit(Event::SubagentsChanged);
                     if matches!(event, MainSubagentEvent::Wakeup) || state.active.is_none() {
                         runtime.flush_inbox(&mut state);
@@ -125,12 +158,20 @@ impl Runtime {
                 }
             });
         }
-        runtime
     }
 
     fn emit(&self, event: Event) {
         if let Some(output) = &self.output {
-            output(event)
+            let (session_id, project_id) = self
+                .identity
+                .read()
+                .expect("identity lock poisoned")
+                .clone();
+            output(IdentifiedEvent {
+                session_id,
+                project_id,
+                event,
+            })
         }
     }
 
@@ -142,9 +183,10 @@ impl Runtime {
     ) -> Result<TurnId, String> {
         let mut state = self.state();
         state.ensure_idle()?;
+        self.refresh_binding(&mut state)?;
         let request = state.request(prompt, content);
         request.validate().map_err(|error| error.to_string())?;
-        state.prepare_turn(&self.core, &request.prompt, prefill.as_deref())?;
+        state.prepare_turn(&self.core(), &request.prompt, prefill.as_deref())?;
         if state.needs_title {
             state.session.capture_title_turn();
         }
@@ -152,7 +194,7 @@ impl Runtime {
         if result.is_err() {
             state.session.take_title_turn();
             state.observe_turn_event(
-                &self.core,
+                &self.core(),
                 &TurnEventKind::Exited(TurnExitReason::Cancelled),
             );
         }
@@ -170,13 +212,13 @@ impl Runtime {
 
     fn start(
         self: &Arc<Self>,
-        state: &mut Workspace,
+        state: &mut RuntimeState,
         request: TurnRequest,
         wakeup: Option<String>,
     ) -> Result<TurnId, String> {
         let weak = Arc::downgrade(self);
         let id = self
-            .core
+            .core()
             .take_turn_observed(request, move |event| {
                 let Some(runtime) = weak.upgrade() else {
                     return;
@@ -200,7 +242,7 @@ impl Runtime {
     fn observe(self: &Arc<Self>, event: TurnEvent) {
         match &event.kind {
             TurnEventKind::ToolCallStarted { .. } | TurnEventKind::ToolCallFinished { .. } => {
-                self.state().observe_turn_event(&self.core, &event.kind);
+                self.state().observe_turn_event(&self.core(), &event.kind);
             }
             TurnEventKind::Exited(reason) => {
                 let mut state = self.state();
@@ -208,7 +250,7 @@ impl Runtime {
                     return;
                 }
                 state.active = None;
-                state.observe_turn_event(&self.core, &event.kind);
+                state.observe_turn_event(&self.core(), &event.kind);
                 let title_context = state.session.take_title_turn();
                 let reason = reason.clone();
                 self.emit(Event::Turn(event));
@@ -230,24 +272,30 @@ impl Runtime {
         self.emit(Event::Turn(event));
     }
 
-    fn flush_inbox(self: &Arc<Self>, state: &mut Workspace) {
+    fn flush_inbox(self: &Arc<Self>, state: &mut RuntimeState) {
         if state.compacting {
             return;
         }
         let result = match state.subagents.clone() {
             Some(manager) => self
-                .core
+                .core()
                 .dispatch_inbox(&manager, state.active.is_some(), |body| {
-                    state.sync_instructions(&self.core);
+                    let lock = state.write_lock()?;
+                    state.sync_instructions(&self.core());
                     let request = state.request(body.clone(), Vec::new());
-                    self.start(state, request, Some(body)).map(|_| ())
+                    self.start(state, request, Some(body))?;
+                    state.turn_lock = Some(lock);
+                    Ok(())
                 }),
             None => Ok(MainAgentState::Idle),
         };
         match result {
-            Ok(MainAgentState::Idle) if state.waiting_for_children => {
-                state.waiting_for_children = false;
-                self.emit(Event::Idle(TurnExitReason::Completed));
+            Ok(MainAgentState::Idle) => {
+                state.turn_lock = None;
+                if state.waiting_for_children {
+                    state.waiting_for_children = false;
+                    self.emit(Event::Idle(TurnExitReason::Completed));
+                }
             }
             Err(error) => self.emit(Event::Idle(TurnExitReason::Failed(error))),
             _ => {}
@@ -260,9 +308,11 @@ impl Runtime {
             return Err(SteerError::TurnEnded);
         }
         state
-            .prepare_steer(&self.core, prompt)
+            .prepare_steer(&self.core(), prompt)
             .map_err(SteerError::Rejected)?;
-        self.core.steer_turn(id, message).map_err(SteerError::from)
+        self.core()
+            .steer_turn(id, message)
+            .map_err(SteerError::from)
     }
 
     pub fn active_turn(&self) -> Option<TurnId> {
@@ -271,11 +321,11 @@ impl Runtime {
 
     pub fn execution_snapshot(&self) -> (Option<TurnId>, bool, Vec<Message>) {
         let state = self.state();
-        (state.active, state.compacting, self.core.history())
+        (state.active, state.compacting, self.core().history())
     }
 
     pub fn interrupt(&self, id: TurnId) -> bool {
-        self.core.cancel_turn(id)
+        self.core().cancel_turn(id)
     }
     pub fn interrupt_all(&self) -> bool {
         let mut state = self.state();
@@ -283,7 +333,7 @@ impl Runtime {
         state.shutdown_subagents();
         state.detach_btw();
         drop(state);
-        self.core.cancel_active_turn()
+        self.core().cancel_active_turn()
     }
 
     pub fn btw_snapshot(&self) -> Option<BtwSnapshot> {
@@ -291,7 +341,9 @@ impl Runtime {
     }
 
     pub fn open_btw(&self) -> Result<BtwSnapshot, String> {
-        self.state().open_btw(&self.core)
+        let mut state = self.state();
+        state.writable()?;
+        state.open_btw(&self.core())
     }
 
     pub fn send_btw_message(
@@ -300,6 +352,7 @@ impl Runtime {
         content: Vec<UserContent>,
     ) -> Result<TurnId, String> {
         let mut state = self.state();
+        state.writable()?;
         let (btw_id, btw_core, btw_session, request) = state.prepare_btw_turn(prompt, content)?;
         let weak = Arc::downgrade(self);
         let id = btw_core
@@ -333,7 +386,9 @@ impl Runtime {
     }
 
     pub fn close_btw(&self) -> Result<(), String> {
-        self.state().close_btw()
+        let mut state = self.state();
+        state.writable()?;
+        state.close_btw()
     }
 
     pub fn interrupt_subagents(&self) {
@@ -352,9 +407,12 @@ impl Runtime {
             .unwrap_or_default()
     }
     pub fn send_to_subagent(&self, id: &str, message: UserMessage) -> Result<(), String> {
-        let state = self.state();
+        let mut state = self.state();
+        let lock = state.write_lock()?;
         let manager = state.subagents.as_ref().ok_or("Subagents unavailable")?;
-        manager.send_user_message(id, message)
+        manager.send_user_message(id, message)?;
+        state.turn_lock = Some(lock);
+        Ok(())
     }
 
     pub fn compact(
@@ -363,6 +421,8 @@ impl Runtime {
     ) -> Result<oneshot::Receiver<Result<CompactionOutcome, CompactError>>, String> {
         let mut state = self.state();
         state.ensure_idle()?;
+        self.refresh_binding(&mut state)?;
+        state.writable()?;
         let mut preserved_systems = state.agents.snapshot_messages();
         preserved_systems.extend(state.skills.snapshot_messages());
         let model = state.session.model();
@@ -374,7 +434,7 @@ impl Runtime {
             preserved_systems,
         };
         let rx = self
-            .core
+            .core()
             .spawn_compact(request)
             .map_err(|e| e.to_string())?;
         state.compacting = true;
@@ -393,7 +453,7 @@ impl Runtime {
     }
 }
 
-impl Workspace {
+impl RuntimeState {
     pub(crate) fn ensure_idle(&self) -> Result<(), String> {
         if self.active.is_some() || self.compacting {
             return Err("A turn is running".into());

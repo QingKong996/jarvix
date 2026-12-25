@@ -1,7 +1,7 @@
 use std::{
     collections::HashSet,
     fs,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
@@ -247,7 +247,9 @@ pub(super) fn scan_skills_root(root: &Path) -> Vec<DiscoveredSkill> {
     let mut skills = Vec::new();
     for dir in dirs {
         let skill_file = dir.join(SKILL_FILENAME);
-        if !skill_file.is_file() {
+        if !skill_file.is_file()
+            || !jarvix_core::within_workspace(&clean_path(&skill_file), &clean_path(root))
+        {
             continue;
         }
         let fallback_name = dir
@@ -356,7 +358,9 @@ fn parse_yaml_bool(value: &Yaml) -> Option<bool> {
 
 fn load_openai_allow_implicit(skill_dir: &Path) -> Option<bool> {
     let policy_file = skill_dir.join("agents").join("openai.yaml");
-    if !policy_file.is_file() {
+    if !policy_file.is_file()
+        || !jarvix_core::within_workspace(&clean_path(&policy_file), &clean_path(skill_dir))
+    {
         return None;
     }
     let raw = match fs::read_to_string(&policy_file) {
@@ -434,75 +438,8 @@ fn take_json_string(input: &str) -> Option<(String, &str)> {
     Some((value, &input[stream.byte_offset()..]))
 }
 
-pub(super) fn descendant_components(base: &Path, target: &Path) -> Option<Vec<std::ffi::OsString>> {
-    let base_parts: Vec<_> = base.components().collect();
-    let target_parts: Vec<_> = target.components().collect();
-    if target_parts.len() <= base_parts.len() {
-        return None;
-    }
-    for (left, right) in base_parts.iter().zip(target_parts.iter()) {
-        if !components_equal(left, right) {
-            return None;
-        }
-    }
-    Some(
-        target_parts[base_parts.len()..]
-            .iter()
-            .map(|part| part.as_os_str().to_os_string())
-            .collect(),
-    )
-}
-
-fn components_equal(left: &Component<'_>, right: &Component<'_>) -> bool {
-    #[cfg(windows)]
-    {
-        left.as_os_str()
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&right.as_os_str().to_string_lossy())
-    }
-    #[cfg(not(windows))]
-    {
-        left == right
-    }
-}
-
-pub(super) fn clean_path(path: &Path) -> PathBuf {
-    let mut tail = Vec::new();
-    let mut cursor = path;
-    let resolved_base = loop {
-        if cursor.exists() {
-            let canonical = fs::canonicalize(cursor).unwrap_or_else(|_| cursor.to_path_buf());
-            break strip_verbatim_prefix(&canonical);
-        }
-        if let Some(name) = cursor.file_name() {
-            tail.push(name.to_os_string());
-        }
-        match cursor.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => cursor = parent,
-            _ => break strip_verbatim_prefix(path),
-        }
-    };
-    let mut out = resolved_base;
-    for part in tail.into_iter().rev() {
-        out.push(part);
-    }
-    normalize_lexically(&out)
-}
-
-fn normalize_lexically(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
-}
-
+pub(super) use crate::project::clean_path;
+pub(super) use jarvix_core::descendant_components;
 pub(super) fn path_key(path: &Path) -> String {
     let cleaned = clean_path(path);
     let text = cleaned.to_string_lossy();
@@ -522,16 +459,4 @@ pub(super) fn path_key(path: &Path) -> String {
     }
 }
 
-fn strip_verbatim_prefix(path: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        let text = path.to_string_lossy();
-        if let Some(stripped) = text.strip_prefix(r"\\?\UNC\") {
-            return PathBuf::from(format!(r"\\{stripped}"));
-        }
-        if let Some(stripped) = text.strip_prefix(r"\\?\") {
-            return PathBuf::from(stripped);
-        }
-    }
-    path.to_path_buf()
-}
+use jarvix_core::agents::strip_verbatim_prefix;

@@ -131,6 +131,7 @@ fn session_picker_navigates_both_directions_and_handles_empty_and_escape() {
     chat.open_sessions(
         vec![
             SessionSummary {
+                project_id: String::from("test").try_into().unwrap(),
                 title: None,
                 title_generating: false,
                 parent_session_id: None,
@@ -140,6 +141,7 @@ fn session_picker_navigates_both_directions_and_handles_empty_and_escape() {
                 preview: "refactor transcript".into(),
             },
             SessionSummary {
+                project_id: String::from("test").try_into().unwrap(),
                 title: None,
                 title_generating: false,
                 parent_session_id: None,
@@ -498,6 +500,8 @@ fn rewind_picker_navigates_unified_modes_and_handles_chat_only_and_empty() {
     let now = Utc::now();
     chat.open_rewind(vec![
         RewindEntry {
+            skipped: vec![],
+            included: vec![],
             id: "step-1".into(),
             kind: CheckpointKind::Step,
             label: "apply_patch: app.txt".into(),
@@ -509,6 +513,8 @@ fn rewind_picker_navigates_unified_modes_and_handles_chat_only_and_empty() {
             }),
         },
         RewindEntry {
+            skipped: vec![],
+            included: vec![],
             id: "turn-1".into(),
             kind: CheckpointKind::Turn,
             label: "update app".into(),
@@ -574,6 +580,8 @@ fn rewind_picker_navigates_unified_modes_and_handles_chat_only_and_empty() {
 
     // Reopen and press Down 3x (clamps at index 2) then k -> index 1 (CodeOnly).
     chat.open_rewind(vec![RewindEntry {
+        skipped: vec![],
+        included: vec![],
         id: "step-1".into(),
         kind: CheckpointKind::Step,
         label: "apply_patch: app.txt".into(),
@@ -642,7 +650,10 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
     std::fs::write(ws.path().join("app.txt"), "v1\n").unwrap();
 
     let store = SessionStore::new(home.path().join("sessions"), home.path().join("archive"));
-    let session = Arc::new(store.create(ws.path(), "test-model"));
+    let session = Arc::new(store.create(
+        &store.registry().resolve(ws.path()).unwrap().project.id,
+        "test-model",
+    ));
     let agents = AgentsTracker::new(
         ws.path().to_path_buf(),
         AgentsDirs {
@@ -668,7 +679,7 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
         ws.path().to_path_buf(),
         home.path().join("checkpoints"),
     )));
-    let mut runtime = jarvix_runtime::Workspace::new(
+    let mut runtime = jarvix_runtime::RuntimeState::new(
         store,
         ws.path().to_path_buf(),
         session,
@@ -710,7 +721,7 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
         runtime.session.as_ref(),
         "apply_patch: app.txt",
         step1_msgs.len(),
-        step1_snapshot.as_deref(),
+        step1_snapshot.as_ref(),
     );
     let step1_id = runtime.session.checkpoints()[1].id.clone();
 
@@ -818,7 +829,7 @@ fn runtime_apply_rewind_injects_prompts_for_partial_modes_and_prefills_only_turn
         ws.path().to_path_buf(),
         home.path().join("checkpoints"),
     )));
-    let reopened_rt = jarvix_runtime::Workspace::new(
+    let reopened_rt = jarvix_runtime::RuntimeState::new(
         reopened_store,
         ws.path().to_path_buf(),
         Arc::new(reopened_sess),

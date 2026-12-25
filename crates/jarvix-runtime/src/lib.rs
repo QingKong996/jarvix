@@ -4,6 +4,9 @@ pub mod checkpoint;
 pub mod config;
 mod execution;
 pub mod models;
+pub mod project;
+#[cfg(test)]
+mod project_tests;
 pub mod session_store;
 pub mod shell;
 pub mod skills;
@@ -20,7 +23,7 @@ pub use jarvix_core::{
 };
 pub use jarvix_session::Session;
 pub use subagent::workspace_tools;
-pub use workspace::Workspace;
+pub use workspace::RuntimeState;
 pub use workspace::btw::{BTW_SYSTEM_PROMPT, BtwSnapshot};
 pub use workspace::fork::{ForkPoint, ForkResult};
 pub use workspace::rewind::{RewindEntry, RewindMode, RewindResult};

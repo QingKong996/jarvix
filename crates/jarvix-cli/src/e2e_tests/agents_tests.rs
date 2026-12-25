@@ -82,7 +82,10 @@ async fn e2e_agents_loads_hierarchy_lazy_injects_on_patch_and_updates_on_resume(
         store_dir.path().to_path_buf(),
         store_dir.path().join("archive"),
     );
-    let session = Arc::new(store.create(repo.path(), "deepseek::deepseek-chat"));
+    let session = Arc::new(store.create(
+        &store.registry().resolve(repo.path()).unwrap().project.id,
+        "deepseek::deepseek-chat",
+    ));
     let core = Arc::new(build_repo_core(endpoint.clone()).with_session(Arc::clone(&session)));
     let agents = AgentsTracker::new(repo.path().to_path_buf(), dirs.clone());
     let skills = SkillsTracker::new(repo.path().to_path_buf(), SkillsDirs::default());

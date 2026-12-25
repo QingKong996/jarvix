@@ -52,6 +52,11 @@ pub(super) fn render(frame: &mut Frame, inner: Rect, picker: &RewindPicker) {
             Some(diff) => diff.format_compact(),
             None => "[chat only]".into(),
         };
+        let diff_text = if entry.skipped.is_empty() {
+            diff_text
+        } else {
+            format!("{diff_text} · Skipped {}", entry.skipped.join(", "))
+        };
         let meta_width = marker.len() + tag.len() + 1 + diff_text.len() + time.len() + 6;
         let label_budget = width.saturating_sub(meta_width).max(12);
         let label = truncate_preview(&entry.label, label_budget);

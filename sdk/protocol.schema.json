@@ -18,6 +18,18 @@
     "Initialized": {
       "type": "object",
       "properties": {
+        "projectId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "readOnlyReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "protocolVersion": {
           "type": "integer",
           "format": "uint32",
@@ -43,6 +55,24 @@
     "Snapshot": {
       "type": "object",
       "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "readOnlyReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "roots": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "seq": {
           "type": "string"
         },
@@ -98,6 +128,9 @@
         }
       },
       "required": [
+        "projectId",
+        "cwd",
+        "roots",
         "seq",
         "sessionId",
         "model",
@@ -713,6 +746,9 @@
     "SessionInfo": {
       "type": "object",
       "properties": {
+        "projectId": {
+          "type": "string"
+        },
         "title": {
           "type": [
             "string",
@@ -751,6 +787,7 @@
         }
       },
       "required": [
+        "projectId",
         "titleGenerating",
         "sessionId",
         "preview",
@@ -792,6 +829,12 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "projectId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "messageIndex": {
           "type": [
             "integer",
@@ -821,6 +864,28 @@
     "Checkpoint": {
       "type": "object",
       "properties": {
+        "included": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "skipped": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "diff": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileChanges"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "checkpointId": {
           "type": "string"
         },
@@ -838,10 +903,37 @@
         }
       },
       "required": [
+        "included",
+        "skipped",
         "checkpointId",
         "label",
         "createdAt",
         "modes"
+      ]
+    },
+    "FileChanges": {
+      "type": "object",
+      "properties": {
+        "added": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "modified": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "deleted": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "added",
+        "modified",
+        "deleted"
       ]
     },
     "Mode": {
@@ -1329,6 +1421,193 @@
       "required": [
         "name",
         "enabled"
+      ]
+    },
+    "Project": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "primaryWorkspaceId": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "readOnlyReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspaces": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Workspace"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "primaryWorkspaceId",
+        "createdAt",
+        "updatedAt",
+        "workspaces"
+      ]
+    },
+    "Workspace": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "isPrimary": {
+          "type": "boolean"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "path",
+        "isPrimary",
+        "projectId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProjectId": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "projectId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectId"
+      ]
+    },
+    "RegisterProject": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
+    "Rename": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "workspaceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectId",
+        "name"
+      ]
+    },
+    "WorkspacePath": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectId",
+        "path"
+      ]
+    },
+    "WorkspaceId": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "workspaceId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectId",
+        "workspaceId"
+      ]
+    },
+    "SessionPage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "archived": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "projectId",
+        "limit",
+        "offset",
+        "archived"
       ]
     },
     "Delta": {
@@ -2994,6 +3273,239 @@
       "type": "object",
       "required": [
         "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "project/list"
+        },
+        "params": {
+          "$ref": "#/$defs/Empty"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "project/get"
+        },
+        "params": {
+          "$ref": "#/$defs/ProjectId"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "project/create"
+        },
+        "params": {
+          "$ref": "#/$defs/RegisterProject"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "project/rename"
+        },
+        "params": {
+          "$ref": "#/$defs/Rename"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "project/delete"
+        },
+        "params": {
+          "$ref": "#/$defs/ProjectId"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "workspace/add"
+        },
+        "params": {
+          "$ref": "#/$defs/WorkspacePath"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "workspace/remove"
+        },
+        "params": {
+          "$ref": "#/$defs/WorkspaceId"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "workspace/repoint"
+        },
+        "params": {
+          "$ref": "#/$defs/WorkspacePath"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "project/sessions"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionPage"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
         "method",
         "params"
       ],
@@ -3008,7 +3520,9 @@
           "type": "object",
           "required": [
             "seq",
-            "data"
+            "data",
+            "projectId",
+            "sessionId"
           ],
           "properties": {
             "seq": {
@@ -3016,6 +3530,12 @@
             },
             "data": {
               "$ref": "#/$defs/Turn"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
             }
           }
         }
@@ -3039,7 +3559,9 @@
           "type": "object",
           "required": [
             "seq",
-            "data"
+            "data",
+            "projectId",
+            "sessionId"
           ],
           "properties": {
             "seq": {
@@ -3047,6 +3569,12 @@
             },
             "data": {
               "$ref": "#/$defs/Delta"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
             }
           }
         }
@@ -3070,7 +3598,9 @@
           "type": "object",
           "required": [
             "seq",
-            "data"
+            "data",
+            "projectId",
+            "sessionId"
           ],
           "properties": {
             "seq": {
@@ -3078,6 +3608,12 @@
             },
             "data": {
               "$ref": "#/$defs/Delta"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
             }
           }
         }
@@ -3101,7 +3637,9 @@
           "type": "object",
           "required": [
             "seq",
-            "data"
+            "data",
+            "projectId",
+            "sessionId"
           ],
           "properties": {
             "seq": {
@@ -3109,6 +3647,12 @@
             },
             "data": {
               "$ref": "#/$defs/Delivered"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
             }
           }
         }
@@ -3132,7 +3676,9 @@
           "type": "object",
           "required": [
             "seq",
-            "data"
+            "data",
+            "projectId",
+            "sessionId"
           ],
           "properties": {
             "seq": {
@@ -3140,6 +3686,12 @@
             },
             "data": {
               "$ref": "#/$defs/Wakeup"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
             }
           }
         }
@@ -3163,7 +3715,9 @@
           "type": "object",
           "required": [
             "seq",
-            "data"
+            "data",
+            "projectId",
+            "sessionId"
           ],
           "properties": {
             "seq": {
@@ -3171,6 +3725,12 @@
             },
             "data": {
               "$ref": "#/$defs/Delivered"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
             }
           }
         }
@@ -3194,7 +3754,9 @@
           "type": "object",
           "required": [
             "seq",
-            "data"
+            "data",
+            "projectId",
+            "sessionId"
           ],
           "properties": {
             "seq": {
@@ -3202,6 +3764,12 @@
             },
             "data": {
               "$ref": "#/$defs/Retry"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
             }
           }
         }
@@ -3225,7 +3793,9 @@
           "type": "object",
           "required": [
             "seq",
-            "data"
+            "data",
+            "projectId",
+            "sessionId"
           ],
           "properties": {
             "seq": {
@@ -3233,6 +3803,12 @@
             },
             "data": {
               "$ref": "#/$defs/Step"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
             }
           }
         }
@@ -3256,7 +3832,9 @@
           "type": "object",
           "required": [
             "seq",
-            "data"
+            "data",
+            "projectId",
+            "sessionId"
           ],
           "properties": {
             "seq": {
@@ -3264,6 +3842,12 @@
             },
             "data": {
               "$ref": "#/$defs/Completion"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
             }
           }
         }
@@ -3287,7 +3871,9 @@
           "type": "object",
           "required": [
             "seq",
-            "data"
+            "data",
+            "projectId",
+            "sessionId"
           ],
           "properties": {
             "seq": {
@@ -3295,6 +3881,12 @@
             },
             "data": {
               "$ref": "#/$defs/ToolStart"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
             }
           }
         }
@@ -3318,7 +3910,9 @@
           "type": "object",
           "required": [
             "seq",
-            "data"
+            "data",
+            "projectId",
+            "sessionId"
           ],
           "properties": {
             "seq": {
@@ -3326,6 +3920,12 @@
             },
             "data": {
               "$ref": "#/$defs/ToolOutput"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
             }
           }
         }
@@ -3349,7 +3949,9 @@
           "type": "object",
           "required": [
             "seq",
-            "data"
+            "data",
+            "projectId",
+            "sessionId"
           ],
           "properties": {
             "seq": {
@@ -3357,6 +3959,12 @@
             },
             "data": {
               "$ref": "#/$defs/ToolEnd"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
             }
           }
         }
@@ -3380,7 +3988,9 @@
           "type": "object",
           "required": [
             "seq",
-            "data"
+            "data",
+            "projectId",
+            "sessionId"
           ],
           "properties": {
             "seq": {
@@ -3388,6 +3998,12 @@
             },
             "data": {
               "$ref": "#/$defs/AskUserChanged"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
             }
           }
         }
@@ -3411,7 +4027,9 @@
           "type": "object",
           "required": [
             "seq",
-            "data"
+            "data",
+            "projectId",
+            "sessionId"
           ],
           "properties": {
             "seq": {
@@ -3419,6 +4037,12 @@
             },
             "data": {
               "$ref": "#/$defs/Usage"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
             }
           }
         }
@@ -3442,7 +4066,9 @@
           "type": "object",
           "required": [
             "seq",
-            "data"
+            "data",
+            "projectId",
+            "sessionId"
           ],
           "properties": {
             "seq": {
@@ -3450,6 +4076,12 @@
             },
             "data": {
               "$ref": "#/$defs/SessionId"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
             }
           }
         }
@@ -3473,7 +4105,9 @@
           "type": "object",
           "required": [
             "seq",
-            "data"
+            "data",
+            "projectId",
+            "sessionId"
           ],
           "properties": {
             "seq": {
@@ -3481,6 +4115,12 @@
             },
             "data": {
               "$ref": "#/$defs/SessionTitle"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
             }
           }
         }
@@ -3504,7 +4144,9 @@
           "type": "object",
           "required": [
             "seq",
-            "data"
+            "data",
+            "projectId",
+            "sessionId"
           ],
           "properties": {
             "seq": {
@@ -3512,6 +4154,12 @@
             },
             "data": {
               "$ref": "#/$defs/Empty"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
             }
           }
         }
@@ -3535,7 +4183,9 @@
           "type": "object",
           "required": [
             "seq",
-            "data"
+            "data",
+            "projectId",
+            "sessionId"
           ],
           "properties": {
             "seq": {
@@ -3543,6 +4193,12 @@
             },
             "data": {
               "$ref": "#/$defs/BtwEvent"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
             }
           }
         }
@@ -3566,7 +4222,9 @@
           "type": "object",
           "required": [
             "seq",
-            "data"
+            "data",
+            "projectId",
+            "sessionId"
           ],
           "properties": {
             "seq": {
@@ -3574,6 +4232,12 @@
             },
             "data": {
               "$ref": "#/$defs/ModelState"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
             }
           }
         }
@@ -3597,7 +4261,9 @@
           "type": "object",
           "required": [
             "seq",
-            "data"
+            "data",
+            "projectId",
+            "sessionId"
           ],
           "properties": {
             "seq": {
@@ -3605,6 +4271,12 @@
             },
             "data": {
               "$ref": "#/$defs/Empty"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
             }
           }
         }
@@ -3628,7 +4300,9 @@
           "type": "object",
           "required": [
             "seq",
-            "data"
+            "data",
+            "projectId",
+            "sessionId"
           ],
           "properties": {
             "seq": {
@@ -3636,6 +4310,12 @@
             },
             "data": {
               "$ref": "#/$defs/Compacted"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
             }
           }
         }
@@ -3659,7 +4339,9 @@
           "type": "object",
           "required": [
             "seq",
-            "data"
+            "data",
+            "projectId",
+            "sessionId"
           ],
           "properties": {
             "seq": {
@@ -3667,6 +4349,12 @@
             },
             "data": {
               "$ref": "#/$defs/RpcError"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
             }
           }
         }
@@ -3690,7 +4378,9 @@
           "type": "object",
           "required": [
             "seq",
-            "data"
+            "data",
+            "projectId",
+            "sessionId"
           ],
           "properties": {
             "seq": {
@@ -3698,6 +4388,12 @@
             },
             "data": {
               "$ref": "#/$defs/Exit"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
             }
           }
         }
@@ -3721,7 +4417,9 @@
           "type": "object",
           "required": [
             "seq",
-            "data"
+            "data",
+            "projectId",
+            "sessionId"
           ],
           "properties": {
             "seq": {
@@ -3729,6 +4427,12 @@
             },
             "data": {
               "$ref": "#/$defs/Gap"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
             }
           }
         }
@@ -3920,6 +4624,39 @@
               "type": "integer",
               "format": "uint",
               "minimum": 0
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Project"
+              }
+            },
+            {
+              "$ref": "#/$defs/Project"
+            },
+            {
+              "$ref": "#/$defs/Project"
+            },
+            {
+              "$ref": "#/$defs/Project"
+            },
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/Project"
+            },
+            {
+              "$ref": "#/$defs/Project"
+            },
+            {
+              "$ref": "#/$defs/Project"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/SessionInfo"
+              }
             }
           ]
         }

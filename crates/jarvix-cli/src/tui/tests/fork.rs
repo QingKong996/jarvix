@@ -201,6 +201,7 @@ fn sessions_and_archive_pickers_label_forked_sessions_with_origin() {
     chat.open_sessions(
         vec![
             SessionSummary {
+                project_id: String::from("test").try_into().unwrap(),
                 title: None,
                 title_generating: false,
                 parent_session_id: Some(parent_id.clone()),
@@ -210,6 +211,7 @@ fn sessions_and_archive_pickers_label_forked_sessions_with_origin() {
                 preview: "explore option B".into(),
             },
             SessionSummary {
+                project_id: String::from("test").try_into().unwrap(),
                 title: None,
                 title_generating: false,
                 parent_session_id: Some(parent_id.clone()),
@@ -219,6 +221,7 @@ fn sessions_and_archive_pickers_label_forked_sessions_with_origin() {
                 preview: String::new(),
             },
             SessionSummary {
+                project_id: String::from("test").try_into().unwrap(),
                 title: None,
                 title_generating: false,
                 parent_session_id: None,
