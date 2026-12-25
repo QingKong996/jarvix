@@ -1,7 +1,8 @@
 use std::sync::{Arc, Mutex};
 
 use jarvix_core::{
-    AssistantContent, AssistantMessage, ConversationSession, Message, TextContent, UserMessage,
+    AssistantContent, AssistantMessage, ConversationSession, GoalState, Message, TextContent,
+    UserMessage,
 };
 
 use crate::{
@@ -14,6 +15,7 @@ enum PersistEvent {
     Append { total: usize, added: usize },
     Replace(usize),
     ModelChanged(String, usize),
+    GoalChanged(Option<GoalState>),
     Checkpoint(String, CheckpointKind),
 }
 
@@ -58,6 +60,22 @@ impl SessionPersistence for RecordingPersistence {
         Ok(())
     }
 
+    fn on_goal_changed(
+        &self,
+        _: &SessionMeta,
+        _: &[Message],
+        goal: Option<&GoalState>,
+    ) -> Result<(), String> {
+        if let Some(err) = self.fail_next.lock().unwrap().take() {
+            return Err(err);
+        }
+        self.events
+            .lock()
+            .unwrap()
+            .push(PersistEvent::GoalChanged(goal.cloned()));
+        Ok(())
+    }
+
     fn on_model_changed(&self, model: &str, history_len: usize) -> Result<(), String> {
         if let Some(err) = self.fail_next.lock().unwrap().take() {
             return Err(err);
@@ -87,6 +105,36 @@ impl SessionPersistence for RecordingPersistence {
     fn history_at_checkpoint(&self, _checkpoint_id: &str) -> Result<Option<Vec<Message>>, String> {
         Ok(self.replay_override.lock().unwrap().clone())
     }
+}
+
+#[test]
+fn goal_updates_are_durable_before_publication_and_excluded_from_children() {
+    let persistence = Arc::new(RecordingPersistence::default());
+    let session = Session::new(sample_meta("main"), Some(persistence.clone()));
+    let goal = GoalState::active("verify".into());
+    session.set_goal(Some(goal.clone())).unwrap();
+    *persistence.fail_next.lock().unwrap() = Some("disk full".into());
+    assert_eq!(session.set_goal(None), Err("disk full".into()));
+    assert_eq!(session.goal(), Some(goal.clone()));
+    session.set_goal(None).unwrap();
+    let mut child = sample_meta("child");
+    child.subagent = Some(crate::SubagentSessionMeta {
+        parent_session_id: "main".into(),
+        agent_id: "sa-1".into(),
+        name: None,
+        reasoning_effort: None,
+    });
+    let child =
+        Session::new(child, Some(persistence.clone())).with_restored_goal(Some(goal.clone()));
+    child.set_goal(Some(goal.clone())).unwrap();
+    assert!(child.goal().is_none());
+    assert_eq!(
+        persistence.events(),
+        [
+            PersistEvent::GoalChanged(Some(goal)),
+            PersistEvent::GoalChanged(None)
+        ]
+    );
 }
 
 #[test]

@@ -1,4 +1,20 @@
 use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalStatus {
+    Active,
+    Paused,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalState {
+    pub text: String,
+    pub status: GoalStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubagentSessionMeta {
     pub parent_session_id: String,
@@ -30,6 +46,14 @@ pub trait ConversationSession: Send + Sync {
     fn append(&self, messages: &[Message]);
 
     fn replace(&self, messages: Vec<Message>);
+
+    fn goal(&self) -> Option<GoalState> {
+        None
+    }
+
+    fn set_goal(&self, _goal: Option<GoalState>) -> Result<(), String> {
+        Ok(())
+    }
 
     fn on_step_completed(
         &self,

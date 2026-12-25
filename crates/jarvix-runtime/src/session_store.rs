@@ -15,7 +15,7 @@ use std::{
 };
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use jarvix_core::Message;
+use jarvix_core::{GoalState, Message};
 use jarvix_session::{
     SESSION_VERSION, Session, SessionCheckpoint, SessionMeta, SessionPersistence,
     SubagentSessionMeta,
@@ -98,7 +98,8 @@ pub(super) struct ArchiveRecord {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "role", rename_all = "snake_case")]
-pub(super) enum ModelRecord {
+pub(super) enum SessionUpdate {
+    GoalChanged { goal: Option<GoalState> },
     ModelChanged { model: String, changed_at: String },
 }
 
@@ -110,7 +111,7 @@ pub(super) enum SessionRecord {
     Checkpoint(CheckpointRecord),
     Rewind(RewindRecord),
     Archive(ArchiveRecord),
-    Model(ModelRecord),
+    Update(SessionUpdate),
     Message(Message),
 }
 
@@ -357,12 +358,37 @@ impl SessionPersistence for JsonlPersistence {
         )
     }
 
+    fn on_goal_changed(
+        &self,
+        meta: &SessionMeta,
+        messages: &[Message],
+        goal: Option<&GoalState>,
+    ) -> Result<(), String> {
+        let mut state = self.state.lock().expect("jsonl persistence lock poisoned");
+        state.record(
+            self,
+            messages.len(),
+            SessionUpdate::GoalChanged {
+                goal: goal.cloned(),
+            },
+        )?;
+        if !state.header_written
+            && let Err(error) = self.store.indexed(&self.path, || {
+                state.write_initial(&self.path, meta, messages)
+            })
+        {
+            state.pending_records.pop();
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn on_model_changed(&self, model: &str, history_len: usize) -> Result<(), String> {
         let mut state = self.state.lock().expect("jsonl persistence lock poisoned");
         state.record(
             self,
             history_len,
-            ModelRecord::ModelChanged {
+            SessionUpdate::ModelChanged {
                 model: model.to_owned(),
                 changed_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
             },

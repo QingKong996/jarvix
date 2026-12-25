@@ -611,7 +611,7 @@ impl SubagentManager {
         }
     }
 
-    pub(super) fn has_pending_main_inbox(&self) -> bool {
+    pub(crate) fn has_pending_main_inbox(&self) -> bool {
         !self
             .inner
             .main_inbox
@@ -687,7 +687,7 @@ impl SubagentManagerInner {
         messaged_main: bool,
         messaged_peer: bool,
     ) {
-        let auto_notify = {
+        {
             let mut table = self.table.lock().expect("subagent table lock poisoned");
             let Some(slot) = table.slots.iter_mut().find(|slot| slot.id == id) else {
                 return;
@@ -707,7 +707,7 @@ impl SubagentManagerInner {
             if !has_more_inbox {
                 slot.pending = PendingPrompts::default();
             }
-            if has_more_inbox {
+            let auto_notify = if has_more_inbox {
                 slot.status = SubagentStatus::Running;
                 None
             } else if messaged_main {
@@ -725,11 +725,10 @@ impl SubagentManagerInner {
                 let body =
                     format_subagent_event(&slot.id, slot.name.as_deref(), "completed", summary);
                 slot.route_notice(body)
+            };
+            if let Some(body) = auto_notify {
+                self.push_main_inbox(MainInboxItem { body });
             }
-        };
-
-        if let Some(body) = auto_notify {
-            self.push_main_inbox(MainInboxItem { body });
         }
         self.notify_state_changed();
     }
@@ -752,7 +751,7 @@ impl SubagentManagerInner {
     }
 
     pub(super) fn on_turn_failed(&self, id: &str, reason: String) {
-        let notify = {
+        {
             let mut table = self.table.lock().expect("subagent table lock poisoned");
             let Some(slot) = table.slots.iter_mut().find(|slot| slot.id == id) else {
                 return;
@@ -765,15 +764,14 @@ impl SubagentManagerInner {
             slot.last_worked = slot.turn_started_at.take().map(|start| start.elapsed());
             slot.current_activity = None;
             slot.last_error = Some(reason.clone());
-            slot.route_notice(format_subagent_event(
+            if let Some(body) = slot.route_notice(format_subagent_event(
                 &slot.id,
                 slot.name.as_deref(),
                 "failed",
                 &reason,
-            ))
-        };
-        if let Some(body) = notify {
-            self.push_main_inbox(MainInboxItem { body });
+            )) {
+                self.push_main_inbox(MainInboxItem { body });
+            }
         }
         self.notify_state_changed();
     }

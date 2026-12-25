@@ -164,8 +164,10 @@ impl Server {
             .ok_or_else(|| RpcError::new(ErrorCode::TurnEnded, "Turn is no longer running"))
     }
     fn session_changed(&mut self) {
-        self.notices.push_back(Notice::Session(SessionId {
-            session_id: self.client.session_id(),
+        let snapshot = GoalSnapshot::from(self.client.goal());
+        self.notices.push_back(Notice::Session(SessionSnapshot {
+            session_id: snapshot.session_id,
+            goal: snapshot.goal,
         }));
     }
 
@@ -279,6 +281,7 @@ methods! {
             project_id: Some(self.client.project_id()),
             read_only_reason: self.client.read_only_reason(),
             cwd: self.client.cwd().to_string_lossy().into_owned(),
+            goal: GoalSnapshot::from(self.client.goal()).goal,
             session_id: self.client.session_id(),
         })
     }
@@ -287,14 +290,17 @@ methods! {
         Ok(())
     }
     snapshot "state/snapshot" (self, _input: Empty) -> Snapshot {
-        let (active, compacting, messages) = self.client.runtime.execution_snapshot();
+        let (active, compacting, messages, goal) = self.client.runtime.execution_snapshot();
+        let goal = GoalSnapshot::from(goal);
         Ok(Snapshot {
             seq: self.seq.to_string(),
             project_id: self.client.project_id(),
             cwd: self.client.cwd().display().to_string(),
             read_only_reason: self.client.read_only_reason(),
             roots: self.client.roots().iter().map(|p| p.display().to_string()).collect(),
-            session_id: self.client.session_id(),
+            session_id: goal.session_id,
+            goal: goal.goal,
+            reviewing_turn_id: goal.reviewing_turn_id,
             model: selected(&self.client),
             active_turn_id: active.map(|id| id.to_string()),
             pending_ask_user: self.client.pending_ask_user().map(Into::into),
@@ -309,6 +315,21 @@ methods! {
         let cancelled = self.client.interrupt_all();
         self.check_btw();
         Ok(cancelled)
+    }
+    get_goal "goal/get" (self, _input: Empty) -> GoalSnapshot {
+        Ok(self.client.goal().into())
+    }
+    set_goal "goal/set" (self, input: SetGoal) -> GoalSnapshot {
+        if input.text.trim().is_empty() {
+            return Err(RpcError::invalid_params());
+        }
+        Ok(self.client.set_goal(input.text)?.into())
+    }
+    pause_goal "goal/pause" (self, _input: Empty) -> GoalSnapshot {
+        Ok(self.client.pause_goal()?.into())
+    }
+    clear_goal "goal/clear" (self, _input: Empty) -> GoalSnapshot {
+        Ok(self.client.clear_goal()?.into())
     }
     btw_snapshot "btw/snapshot" (self, _input: Empty) -> Option<BtwSnapshot> {
         Ok(self.client.btw_snapshot().map(Into::into))

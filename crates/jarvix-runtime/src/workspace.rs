@@ -174,12 +174,16 @@ impl RuntimeState {
         let lock = self.write_lock()?;
         self.prepare_steer(core, prompt)?;
         self.turn_lock = Some(lock);
+        self.capture_checkpoint(core, prompt, prefill);
+        Ok(())
+    }
+
+    pub(crate) fn capture_checkpoint(&self, core: &Core, prompt: &str, prefill: Option<&str>) {
         let mut guard = self
             .checkpoints
             .lock()
             .expect("checkpoint manager lock poisoned");
         rewind::capture_turn_checkpoint(&self.session, &mut guard, core, prompt, prefill);
-        Ok(())
     }
 
     pub fn prepare_steer(&mut self, core: &Core, prompt: &str) -> Result<(), String> {

@@ -352,7 +352,13 @@ async fn render_prompt(
         };
         match event {
             Ok(Event::Idle(reason)) => break reason,
-            Ok(Event::SessionTitle { .. } | Event::SubagentsChanged | Event::BtwTurn { .. }) => {}
+            Ok(
+                Event::SessionTitle { .. }
+                | Event::SubagentsChanged
+                | Event::BtwTurn { .. }
+                | Event::GoalChanged(_)
+                | Event::GoalReviewed { .. },
+            ) => {}
             Ok(Event::Wakeup { prompt, .. }) => {
                 let notice = summarize_main_wakeup_notice(&prompt)
                     .unwrap_or_else(|| "· Update from subagent".into());

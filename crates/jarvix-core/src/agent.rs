@@ -107,7 +107,7 @@ fn user_text(user: &UserMessage) -> String {
         .collect()
 }
 
-fn plain_text(message: &AssistantMessage) -> impl Iterator<Item = char> + '_ {
+pub(crate) fn plain_text(message: &AssistantMessage) -> impl Iterator<Item = char> + '_ {
     message
         .content
         .iter()
@@ -157,7 +157,19 @@ impl TitleAgent {
                 supports_images: false,
                 ..Default::default()
             });
-        let (_, mut events) = self.0.start(request)?;
+        let Some(reply) = self.0.run_once(request).await? else {
+            return Ok(None);
+        };
+        Ok(sanitize(&plain_text(&reply).collect::<String>()))
+    }
+}
+
+impl AgentRunner {
+    pub(crate) async fn run_once(
+        &mut self,
+        request: TurnRequest,
+    ) -> Result<Option<AssistantMessage>, String> {
+        let (_, mut events) = self.start(request)?;
         loop {
             match events.recv().await {
                 Ok(TurnEvent {
@@ -169,13 +181,15 @@ impl TitleAgent {
                     TurnExitReason::Failed(error) => return Err(error),
                 },
                 Ok(_) | Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => return Err("Title agent event stream closed".into()),
+                Err(RecvError::Closed) => {
+                    return Err(format!("{} agent event stream closed", self.id));
+                }
             }
         }
-        let Some(Message::Assistant(reply)) = self.0.core.history().pop() else {
+        let Some(Message::Assistant(reply)) = self.core.history().pop() else {
             return Ok(None);
         };
-        Ok(sanitize(&plain_text(&reply).collect::<String>()))
+        Ok(Some(reply))
     }
 }
 

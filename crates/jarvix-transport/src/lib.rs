@@ -4,11 +4,11 @@ pub use directory::Directory;
 use jarvix_runtime::Runtime;
 pub use jarvix_runtime::{
     AssistantContent, BtwSnapshot, CompactError, CompactionConfig, CompactionKind,
-    CompactionOutcome, Conversation, Event, ForkPoint, ForkResult, IdentifiedEvent, ImageContent,
-    Message, ModelOptions, ModelSettings, ProviderProtocol, ReasoningEffort, RewindEntry,
-    RewindMode, RewindResult, SessionStart, SteerError, TURN_CANCELLED_NOTICE, TextContent,
-    TurnEvent, TurnEventKind, TurnExitReason, TurnId, UserContent, UserMessage, ask_user,
-    is_compaction_summary,
+    CompactionOutcome, Conversation, Event, ForkPoint, ForkResult, GoalSnapshot, GoalState,
+    GoalStatus, IdentifiedEvent, ImageContent, Message, ModelOptions, ModelSettings,
+    ProviderProtocol, ReasoningEffort, RewindEntry, RewindMode, RewindResult, SessionStart,
+    SteerError, TURN_CANCELLED_NOTICE, TextContent, TurnEvent, TurnEventKind, TurnExitReason,
+    TurnId, UserContent, UserMessage, ask_user, is_compaction_summary,
 };
 #[cfg(feature = "codegen")]
 pub use rpc::protocol;
@@ -125,6 +125,18 @@ impl Client {
     pub fn subscribe_btw(&self) -> broadcast::Receiver<BtwEvent> {
         self.btw_events.subscribe()
     }
+    pub fn goal(&self) -> GoalSnapshot {
+        self.runtime.goal()
+    }
+    pub fn set_goal(&self, text: String) -> Result<GoalSnapshot, String> {
+        self.runtime.set_goal(text)
+    }
+    pub fn pause_goal(&self) -> Result<GoalSnapshot, String> {
+        self.runtime.pause_goal()
+    }
+    pub fn clear_goal(&self) -> Result<GoalSnapshot, String> {
+        self.runtime.clear_goal()
+    }
     pub fn send_message(
         &self,
         prompt: String,
@@ -151,6 +163,9 @@ impl Client {
         answers: Option<Vec<ask_user::Answer>>,
     ) -> Result<(), String> {
         self.runtime.respond_ask_user(request_id, answers)
+    }
+    pub fn interrupt_goal(&self) {
+        self.runtime.interrupt_goal();
     }
     pub fn interrupt_all(&self) -> bool {
         self.runtime.interrupt_all()

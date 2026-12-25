@@ -109,6 +109,9 @@ pub(super) fn format_subagent_event(
 }
 
 pub fn wakeup_parts(text: &str) -> Option<Vec<(String, Option<&str>)>> {
+    if text.starts_with("<goal_continuation>\n") {
+        return Some(vec![(summarize_main_wakeup_notice(text)?, None)]);
+    }
     let mut rest = text.trim();
     let mut parts = Vec::new();
     while !rest.is_empty() {
@@ -133,6 +136,16 @@ pub fn wakeup_parts(text: &str) -> Option<Vec<(String, Option<&str>)>> {
 
 pub fn summarize_main_wakeup_notice(text: &str) -> Option<String> {
     let trimmed = text.trim();
+    if trimmed.starts_with("<goal_continuation>\n") && trimmed.ends_with("\n</goal_continuation>") {
+        return Some(
+            if trimmed == crate::goal_prompt(None) {
+                "· Goal started"
+            } else {
+                "· Continuing goal"
+            }
+            .into(),
+        );
+    }
     if !trimmed.starts_with(AGENT_MESSAGE_PREFIX) && !trimmed.starts_with(SUBAGENT_EVENT_PREFIX) {
         return None;
     }

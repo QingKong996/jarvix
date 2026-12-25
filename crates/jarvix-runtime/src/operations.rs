@@ -120,6 +120,9 @@ impl Runtime {
         }
         state.ensure_idle()?;
         let loaded = state.store.open(id).map_err(|e| e.to_string())?;
+        if loaded.id() == state.session.id() {
+            return Ok(());
+        }
         if loaded.meta().subagent.is_some() {
             return Err("Resume the parent session".into());
         }
@@ -138,6 +141,7 @@ impl Runtime {
         let active = id == state.session.id();
         if active {
             state.ensure_idle()?;
+            self.before_switch(&mut state)?;
         }
         state.check_target(id)?;
         let (store, _writer) = state.store.writer_for(id).map_err(|e| e.to_string())?;
@@ -212,6 +216,9 @@ impl Runtime {
         let _lease = state.write_lock()?;
         let result = rewind::execute_rewind(&mut state, &self.core(), id, mode);
         state.sync_subagent_agents_prompt();
+        if result.is_ok() {
+            self.pause_for_rewind(&mut state)?;
+        }
         result
     }
     pub fn list_skills(&self) -> Vec<SkillEntry> {

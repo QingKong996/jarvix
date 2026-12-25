@@ -7,7 +7,7 @@ use std::{
 };
 
 use chrono::{SecondsFormat, Utc};
-use jarvix_core::{ConversationSession, Message, TitleContext};
+use jarvix_core::{ConversationSession, GoalState, Message, TitleContext};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracing::warn;
@@ -110,6 +110,15 @@ pub trait SessionPersistence: Send + Sync {
 
     fn on_replace(&self, meta: &SessionMeta, messages: &[Message]) -> Result<(), String>;
 
+    fn on_goal_changed(
+        &self,
+        _meta: &SessionMeta,
+        _messages: &[Message],
+        _goal: Option<&GoalState>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
     fn on_model_changed(&self, model: &str, history_len: usize) -> Result<(), String>;
 
     fn on_checkpoint(
@@ -137,6 +146,7 @@ struct SessionState {
     checkpoints: Vec<SessionCheckpoint>,
     active_turn_seq: Option<u64>,
     title_capture: Option<TitleContext>,
+    goal: Option<GoalState>,
 }
 
 pub struct Session {
@@ -203,8 +213,19 @@ impl Session {
                 checkpoints,
                 active_turn_seq: None,
                 title_capture: None,
+                goal: None,
             }),
         }
+    }
+
+    pub fn with_restored_goal(mut self, goal: Option<GoalState>) -> Self {
+        if self.subagent.is_none() {
+            self.state
+                .get_mut()
+                .expect("session state lock poisoned")
+                .goal = goal;
+        }
+        self
     }
 
     pub fn id(&self) -> &str {
@@ -429,6 +450,29 @@ impl Session {
 }
 
 impl ConversationSession for Session {
+    fn goal(&self) -> Option<GoalState> {
+        self.state
+            .lock()
+            .expect("session state lock poisoned")
+            .goal
+            .clone()
+    }
+
+    fn set_goal(&self, goal: Option<GoalState>) -> Result<(), String> {
+        if self.subagent.is_some() {
+            return Ok(());
+        }
+        let mut state = self.state.lock().expect("session state lock poisoned");
+        if state.goal == goal {
+            return Ok(());
+        }
+        if let Some(persistence) = &self.persistence {
+            persistence.on_goal_changed(&state.meta, &state.messages, goal.as_ref())?;
+        }
+        state.goal = goal;
+        Ok(())
+    }
+
     fn message_count(&self) -> usize {
         self.message_count()
     }

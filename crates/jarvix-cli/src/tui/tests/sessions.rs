@@ -1,3 +1,4 @@
+mod goal;
 mod titles;
 
 use std::{sync::Arc, time::Duration};
@@ -12,14 +13,11 @@ use ratatui::{Terminal, backend::TestBackend};
 use serde_json::json;
 use termina::event::{KeyCode, KeyEvent, Modifiers};
 
-use super::{
-    super::{
-        state::{Activity, Chat, KeyAction},
-        view,
-    },
-    PendingAdapter, row_text,
+use super::{PendingAdapter, row_text};
+use crate::tui::{
+    state::{Activity, Chat, KeyAction, RewindEntry, RewindMode},
+    view,
 };
-use crate::tui::state::{RewindEntry, RewindMode};
 use jarvix_runtime::{
     agents::{AgentsDirs, AgentsTracker},
     checkpoint::{CheckpointKind, CheckpointManager, DiffSummary},
@@ -225,6 +223,7 @@ async fn slash_completion_aligns_filters_accepts_and_ignores_non_commands() {
         ("/compact", "Compact conversation history"),
         ("/exit", "Exit Jarvix"),
         ("/fork", "Fork conversation into a new session"),
+        ("/goal", "View or set a goal"),
         ("/models", "Switch model and reasoning effort"),
         ("/new", "Start a new session"),
         ("/provider", "Configure providers and sync models"),

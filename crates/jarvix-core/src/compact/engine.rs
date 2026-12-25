@@ -617,8 +617,7 @@ pub(crate) async fn generate_summary(
                     cap.min(SUMMARY_MAX_OUTPUT_TOKENS)
                 }),
         ),
-        supports_images: false,
-        prompt_cache_key: None,
+        ..ModelOptions::default()
     };
     let instruction_msg = Message::User(UserMessage::text(instruction));
     if let Some(limit) = max_input_tokens {

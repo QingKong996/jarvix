@@ -2,9 +2,10 @@ use ::genai::{
     self, ModelIden, ServiceTarget,
     adapter::AdapterKind,
     chat::{
-        CacheControl, ChatMessage, ChatOptions, ChatRequest, ChatRole, ChatStreamEvent,
-        ContentPart, MessageContent, MessageOptions, ReasoningEffort as GenaiReasoningEffort,
-        StopReason, StreamEnd, Tool, ToolCall, ToolResponse, Usage,
+        CacheControl, ChatMessage, ChatOptions, ChatRequest, ChatResponseFormat, ChatRole,
+        ChatStreamEvent, ContentPart, JsonSpec, MessageContent, MessageOptions,
+        ReasoningEffort as GenaiReasoningEffort, StopReason, StreamEnd, Tool, ToolCall,
+        ToolResponse, Usage,
     },
 };
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
@@ -109,6 +110,13 @@ impl ModelAdapter for GenaiAdapter {
             }
             if let Some(max_tokens) = request.options.max_output_tokens {
                 options = options.with_max_tokens(max_tokens);
+            }
+            if let Some(format) = request.options.response_format {
+                options = options.with_response_format(ChatResponseFormat::JsonSpec(JsonSpec {
+                    name: format.name,
+                    description: format.description,
+                    schema: format.schema,
+                }));
             }
             if let Some(key) = cache_key
                 && supports_openai_prompt_cache_key(&target)

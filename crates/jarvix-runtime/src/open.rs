@@ -85,6 +85,7 @@ impl Runtime {
             || current.read_only_reason().is_some() == state.writer.is_some()
         {
             state.ensure_idle()?;
+            self.before_switch(state)?;
             let session = match state.store.open(state.session.id()) {
                 Ok(s) => s,
                 Err(crate::session_store::SessionStoreError::NotFound(_))
@@ -106,11 +107,13 @@ impl Runtime {
         session: Session,
     ) -> Result<(), String> {
         if state.binding.is_none() && session.meta().project_id == state.session.meta().project_id {
+            self.before_switch(state)?;
             state.activate(&self.core(), session)?;
             *self.identity.write().expect("identity lock poisoned") = (
                 state.session.id().to_owned(),
                 state.session.meta().project_id.to_string(),
             );
+            self.session_goal_changed(state);
             return Ok(());
         }
         let info = state
@@ -127,6 +130,7 @@ impl Runtime {
             self.ask_user.clone(),
         )
         .map_err(|e| e.to_string())?;
+        self.before_switch(state)?;
         next.next_btw_id = state.next_btw_id;
         next.restore_btw(&core);
         state.shutdown_subagents();
@@ -139,6 +143,7 @@ impl Runtime {
         );
         *state = next;
         self.watch_subagents(state);
+        self.session_goal_changed(state);
         Ok(())
     }
 }

@@ -48,6 +48,9 @@ test('directory operations need no session and runtimes share leases across proc
     await other.client.resumeSession({ sessionId });
     assert.ok((await other.client.snapshot()).readOnlyReason);
     await assert.rejects(other.client.sendMessage({ text: 'blocked', images: [] }));
+    await assert.rejects(other.client.setGoal({ text: 'blocked' }));
+    await assert.rejects(other.client.pauseGoal());
+    await assert.rejects(other.client.clearGoal());
     await other.client.listCheckpoints();
     assert.deepEqual(readFileSync(file), original);
     await other.client.forkSession({ projectId: target.id });
