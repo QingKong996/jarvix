@@ -14,6 +14,7 @@ pub(crate) struct Controller {
 impl Controller {
     pub(crate) fn bind_project(&self, chat: &mut Chat) {
         chat.set_cwd(self.client.cwd());
+        chat.update_goal(self.client.goal());
         chat.view.file_search.roots = Some(self.client.roots());
         if let Some(reason) = self.client.read_only_reason() {
             chat.show_error(format!("Read-only · {reason}"));
@@ -157,10 +158,26 @@ impl Controller {
     }
     fn reset_view(&self, chat: &mut Chat) {
         chat.reset_to_empty_session();
+        self.bind_project(chat);
         self.refresh_model(chat);
         chat.reset_subagents();
         self.restore_btw(chat);
         self.sync_chat_skills(chat);
+    }
+    pub(crate) fn goal(&self, chat: &mut Chat, args: String) {
+        let result = match args.as_str() {
+            "" => Ok(self.client.goal()),
+            "pause" => self.client.pause_goal(),
+            "clear" => self.client.clear_goal(),
+            _ => self.client.set_goal(args),
+        };
+        match result {
+            Ok(snapshot) => {
+                chat.update_goal(snapshot);
+                chat.show_goal();
+            }
+            Err(error) => chat.show_error(error),
+        }
     }
     pub(crate) fn new_session(&self, chat: &mut Chat) {
         match self.client.new_session() {

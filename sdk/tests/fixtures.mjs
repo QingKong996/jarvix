@@ -48,7 +48,7 @@ export async function fixture(t, respond, get, respondTitle) {
         let body = '';
         req.setEncoding('utf8');
         for await (const chunk of req) body += chunk;
-        const { messages, model, tools } = JSON.parse(body);
+        const { messages, model, tools, response_format } = JSON.parse(body);
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
         const send = (delta, finish_reason) => {
             res.write('data: ' + JSON.stringify({ choices: [{ delta, finish_reason }] }) + '\n\n');
@@ -57,7 +57,7 @@ export async function fixture(t, respond, get, respondTitle) {
             if (respondTitle) return respondTitle(messages, send, res, model, tools);
             return finishReply(send, res, 'Session title');
         }
-        respond(messages, send, res, model, tools);
+        respond(messages, send, res, model, tools, response_format);
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');

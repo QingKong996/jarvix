@@ -1,6 +1,7 @@
 mod cache;
 mod edge_cases;
 mod images;
+mod structured_output;
 
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -624,8 +625,7 @@ async fn routes_custom_provider_with_reasoning_effort_max_tokens_and_headers() {
             TurnRequest::new("custom-relay::relay-reasoner", "hello").with_options(ModelOptions {
                 reasoning_effort: Some(ReasoningEffort::High),
                 max_output_tokens: Some(2048),
-                supports_images: false,
-                prompt_cache_key: None,
+                ..ModelOptions::default()
             }),
         )
         .unwrap();

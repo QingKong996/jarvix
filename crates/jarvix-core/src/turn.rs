@@ -194,7 +194,7 @@ struct ScheduledCall<'a> {
 
 pub(crate) struct Turn {
     pub(crate) id: TurnId,
-    cancellation: CancellationToken,
+    pub(crate) cancellation: CancellationToken,
     events: EventSender,
 }
 
@@ -303,6 +303,7 @@ impl Turn {
                 pending
             };
 
+            let system = crate::goal::anchored_system(system.as_deref(), session.goal());
             if let Some(config) = compaction {
                 let work = session.messages();
                 let baseline = state
@@ -370,7 +371,7 @@ impl Turn {
             let request = ModelRequest {
                 model: model.clone(),
                 options: options.clone(),
-                system: system.clone(),
+                system: system.map(|text| text.into_owned()),
                 messages: request_messages,
                 tools: definitions.clone(),
             };

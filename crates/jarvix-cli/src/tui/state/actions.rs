@@ -38,6 +38,7 @@ pub(crate) enum KeyAction {
     },
     Quit,
     InterruptSubagents,
+    InterruptGoal,
     ToggleSubagentsSidebar,
     SendToSubagent(String),
     OpenBtw(Option<PreparedSubmission>),
@@ -51,6 +52,7 @@ pub(crate) enum KeyAction {
     PasteClipboard {
         allow_text_fallback: bool,
     },
+    Goal(String),
     NewSession,
     Compact(Option<String>),
     OpenSessions,

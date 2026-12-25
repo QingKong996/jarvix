@@ -142,6 +142,7 @@ pub async fn serve_directory(directory: Directory) -> io::Result<()> {
                         protocol_version: VERSION,
                         cwd: std::env::current_dir()?.display().to_string(),
                         project_id: None,
+                        goal: None,
                         session_id: String::new(),
                         read_only_reason: None,
                     })

@@ -61,6 +61,30 @@ wire_types! {
         pub protocol_version: u32,
         pub cwd: String,
         pub session_id: String,
+        pub goal: Option<GoalState>,
+    }
+    #[serde(deny_unknown_fields)]
+    struct SetGoal {
+        pub text: String,
+    }
+    #[serde(rename_all = "snake_case")]
+    enum GoalStatus { Active, Paused }
+    struct GoalState {
+        pub text: String,
+        pub status: GoalStatus,
+        pub reason: Option<String>,
+    }
+    #[serde(rename_all = "camelCase")]
+    struct GoalSnapshot {
+        pub session_id: String,
+        pub goal: Option<GoalState>,
+        pub reviewing_turn_id: Option<String>,
+    }
+    #[serde(rename_all = "camelCase")]
+    struct GoalReview {
+        pub session_id: String,
+        pub met: bool,
+        pub reason: String,
     }
     struct RpcError {
         pub code: i32,
@@ -109,6 +133,13 @@ wire_types! {
         #[serde(default)]
         #[cfg_attr(feature="codegen", ts(optional=nullable))]
         pub force: Option<bool>,
+    }
+    #[serde(rename_all = "camelCase")]
+    struct SessionSnapshot {
+        pub session_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature="codegen", ts(optional))]
+        pub goal: Option<GoalState>,
     }
     #[serde(rename_all = "camelCase")]
     struct SessionTitle {
@@ -412,6 +443,8 @@ wire_types! {
         pub roots: Vec<String>,
         pub seq: String,
         pub session_id: String,
+        pub goal: Option<GoalState>,
+        pub reviewing_turn_id: Option<String>,
         pub model: ModelState,
         pub active_turn_id: Option<String>,
         pub pending_ask_user: Option<AskUserPrompt>,

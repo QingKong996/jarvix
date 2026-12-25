@@ -245,6 +245,16 @@ async fn event_loop(
                     Ok(ClientEvent::SessionTitle { session_id, title, generating }) => {
                         chat.update_session_title(&session_id, title, generating);
                     }
+                    Ok(ClientEvent::GoalChanged(snapshot)) => {
+                        if snapshot.session_id == controller.client.session_id() {
+                            chat.update_goal(snapshot);
+                        }
+                    }
+                    Ok(ClientEvent::GoalReviewed { session_id, verdict }) => {
+                        if verdict.met && session_id == controller.client.session_id() {
+                            chat.append_notice("· Goal met".into());
+                        }
+                    }
                     Ok(ClientEvent::SubagentsChanged) => controller.sync_subagents(chat),
                     Ok(ClientEvent::BtwTurn { .. }) => {}
                     Ok(ClientEvent::Wakeup { id, prompt }) => chat.show_wakeup(id, prompt),
@@ -271,6 +281,7 @@ async fn event_loop(
                     }
                     Err(RecvError::Lagged(_)) => {
                         chat.mark_lagged();
+                        chat.update_goal(controller.client.goal());
                         chat.view.set_ask_user(controller.client.pending_ask_user());
                     }
                     Err(RecvError::Closed) => return Err(io::Error::other("core event stream closed")),
@@ -316,6 +327,11 @@ fn execute_key_action(
         KeyAction::Quit => {
             controller.client.interrupt_all();
             return true;
+        }
+        KeyAction::Goal(args) => controller.goal(chat, args),
+        KeyAction::InterruptGoal => {
+            controller.client.interrupt_goal();
+            controller.sync_subagents(chat);
         }
         KeyAction::InterruptSubagents => {
             controller.client.interrupt_subagents();

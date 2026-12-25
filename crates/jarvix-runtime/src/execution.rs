@@ -1,4 +1,6 @@
+mod goal;
 mod title;
+pub use goal::GoalSnapshot;
 
 use crate::{
     subagent::{MAIN_AGENT_ID, MainAgentState, MainSubagentEvent, SubagentListItem},
@@ -18,6 +20,11 @@ pub enum Event {
     Wakeup {
         id: TurnId,
         prompt: String,
+    },
+    GoalChanged(GoalSnapshot),
+    GoalReviewed {
+        session_id: String,
+        verdict: GoalVerdict,
     },
     SubagentsChanged,
     SessionTitle {
@@ -187,10 +194,12 @@ impl Runtime {
         let request = state.request(prompt, content);
         request.validate().map_err(|error| error.to_string())?;
         state.prepare_turn(&self.core(), &request.prompt, prefill.as_deref())?;
-        if state.needs_title {
-            state.session.capture_title_turn();
-        }
-        let result = self.start(&mut state, request, None);
+        let result = self.resume_goal(&state).and_then(|()| {
+            if state.needs_title {
+                state.session.capture_title_turn();
+            }
+            self.start(&mut state, request, None)
+        });
         if result.is_err() {
             state.session.take_title_turn();
             state.observe_turn_event(
@@ -263,6 +272,9 @@ impl Runtime {
                     state.waiting_for_children = true;
                     self.flush_inbox(&mut state);
                 } else {
+                    if reason == TurnExitReason::Cancelled {
+                        self.pause_interrupted_goal(&mut state);
+                    }
                     self.emit(Event::Idle(reason));
                 }
                 return;
@@ -273,7 +285,7 @@ impl Runtime {
     }
 
     fn flush_inbox(self: &Arc<Self>, state: &mut RuntimeState) {
-        if state.compacting {
+        if state.compacting || self.core().reviewing_turn().is_some() {
             return;
         }
         let result = match state.subagents.clone() {
@@ -293,8 +305,7 @@ impl Runtime {
             Ok(MainAgentState::Idle) => {
                 state.turn_lock = None;
                 if state.waiting_for_children {
-                    state.waiting_for_children = false;
-                    self.emit(Event::Idle(TurnExitReason::Completed));
+                    self.review_or_idle(state);
                 }
             }
             Err(error) => self.emit(Event::Idle(TurnExitReason::Failed(error))),
@@ -312,28 +323,38 @@ impl Runtime {
             .map_err(SteerError::Rejected)?;
         self.core()
             .steer_turn(id, message)
-            .map_err(SteerError::from)
+            .map_err(SteerError::from)?;
+        self.resume_goal(&state).map_err(SteerError::Rejected)
     }
 
     pub fn active_turn(&self) -> Option<TurnId> {
-        self.state().active
+        self.state().active.or_else(|| self.core().reviewing_turn())
     }
 
-    pub fn execution_snapshot(&self) -> (Option<TurnId>, bool, Vec<Message>) {
+    pub fn execution_snapshot(&self) -> (Option<TurnId>, bool, Vec<Message>, GoalSnapshot) {
         let state = self.state();
-        (state.active, state.compacting, self.core().history())
+        let goal = self.goal_snapshot(&state);
+        (
+            state.active.or(goal.reviewing_turn),
+            state.compacting,
+            self.core().history(),
+            goal,
+        )
     }
 
     pub fn interrupt(&self, id: TurnId) -> bool {
-        self.core().cancel_turn(id)
+        let mut state = self.state();
+        if state.active != Some(id) && self.core().reviewing_turn() != Some(id) {
+            return false;
+        }
+        self.interrupt_main(&mut state)
     }
     pub fn interrupt_all(&self) -> bool {
         let mut state = self.state();
         self.cancel_titles(&mut state);
         state.shutdown_subagents();
         state.detach_btw();
-        drop(state);
-        self.core().cancel_active_turn()
+        self.interrupt_main(&mut state)
     }
 
     pub fn btw_snapshot(&self) -> Option<BtwSnapshot> {
@@ -423,6 +444,9 @@ impl Runtime {
         state.ensure_idle()?;
         self.refresh_binding(&mut state)?;
         state.writable()?;
+        if self.core().reviewing_turn().is_some() {
+            return Err("Goal review is running".into());
+        }
         let mut preserved_systems = state.agents.snapshot_messages();
         preserved_systems.extend(state.skills.snapshot_messages());
         let model = state.session.model();

@@ -34,7 +34,7 @@ struct SlashCommand {
     summary: &'static str,
 }
 
-const BUILTIN_SLASH_COMMANDS: [SlashCommand; 12] = [
+const BUILTIN_SLASH_COMMANDS: [SlashCommand; 13] = [
     SlashCommand {
         name: "/archive",
         aliases: &[],
@@ -59,6 +59,11 @@ const BUILTIN_SLASH_COMMANDS: [SlashCommand; 12] = [
         name: "/fork",
         aliases: &[],
         summary: "Fork conversation into a new session",
+    },
+    SlashCommand {
+        name: "/goal",
+        aliases: &[],
+        summary: "View or set a goal",
     },
     SlashCommand {
         name: "/models",
@@ -456,6 +461,11 @@ pub(super) fn detect_completion(
 
 pub(super) fn resolve_slash_command(prompt: &str) -> Option<KeyAction> {
     let trimmed = prompt.trim();
+    if let Some(args) = trimmed.strip_prefix("/goal")
+        && (args.is_empty() || args.starts_with(char::is_whitespace))
+    {
+        return Some(KeyAction::Goal(args.trim().to_owned()));
+    }
     if trimmed == "/archive" {
         return Some(KeyAction::OpenArchive);
     }
@@ -516,7 +526,7 @@ pub(super) fn resolve_slash_command(prompt: &str) -> Option<KeyAction> {
 pub(super) fn should_record_slash_action(action: &KeyAction) -> bool {
     matches!(
         action,
-        KeyAction::Compact(Some(_)) | KeyAction::ResumeSession(_)
+        KeyAction::Compact(Some(_)) | KeyAction::ResumeSession(_) | KeyAction::Goal(_)
     )
 }
 

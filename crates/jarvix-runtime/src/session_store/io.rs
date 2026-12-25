@@ -11,7 +11,7 @@ use jarvix_session::{SESSION_VERSION, Session, SessionMeta, TitleSource};
 use tracing::warn;
 
 use super::{
-    JsonlPersistence, ModelRecord, SessionRecord, SessionStore, SessionStoreError, SessionSummary,
+    JsonlPersistence, SessionRecord, SessionStore, SessionStoreError, SessionSummary, SessionUpdate,
 };
 
 pub(super) fn exact_session_path(dir: &Path, id: &str) -> Result<PathBuf, SessionStoreError> {
@@ -181,13 +181,15 @@ pub(super) fn read_session_file(
     let mut messages = Vec::new();
     let mut checkpoints = Vec::new();
     let mut model = meta.model.clone();
+    let mut goal = None;
     while let Some(record) = records.next_record()? {
         match record {
             SessionRecord::Replace(record) => messages = record.messages,
             SessionRecord::Compaction(record) => messages = record.messages,
             SessionRecord::Rewind(record) => messages = record.messages,
             SessionRecord::Checkpoint(record) => checkpoints.push(record.checkpoint),
-            SessionRecord::Model(ModelRecord::ModelChanged {
+            SessionRecord::Update(SessionUpdate::GoalChanged { goal: updated }) => goal = updated,
+            SessionRecord::Update(SessionUpdate::ModelChanged {
                 model: selected, ..
             }) => model = selected,
             SessionRecord::Archive(_) => {}
@@ -195,13 +197,10 @@ pub(super) fn read_session_file(
         }
     }
     let persistence = Arc::new(JsonlPersistence::opened(store, path.to_path_buf()));
-    Ok(Session::restore_with_model(
-        meta,
-        model,
-        messages,
-        checkpoints,
-        Some(persistence),
-    ))
+    Ok(
+        Session::restore_with_model(meta, model, messages, checkpoints, Some(persistence))
+            .with_restored_goal(goal),
+    )
 }
 
 impl SessionStore {
@@ -288,7 +287,7 @@ pub(super) fn replay_history_until_checkpoint(
                     return Ok(Some(messages));
                 }
             }
-            SessionRecord::Model(_) | SessionRecord::Archive(_) => {}
+            SessionRecord::Update(_) | SessionRecord::Archive(_) => {}
             SessionRecord::Message(message) => messages.push(message),
         }
     }
@@ -352,6 +351,9 @@ impl SessionRecords<'_> {
         let mut fallback = None;
         while let Some(record) = self.next_record()? {
             let preview = match record {
+                SessionRecord::Update(SessionUpdate::GoalChanged { goal: Some(goal) }) => {
+                    Some(goal.text.split_whitespace().collect::<Vec<_>>().join(" "))
+                }
                 SessionRecord::Message(message) => first_user_preview(&[message]),
                 SessionRecord::Replace(record) => {
                     fallback = None;
@@ -366,7 +368,7 @@ impl SessionRecords<'_> {
                     continue;
                 }
                 SessionRecord::Checkpoint(_)
-                | SessionRecord::Model(_)
+                | SessionRecord::Update(_)
                 | SessionRecord::Archive(_) => continue,
             };
             if let Some(preview) = preview {

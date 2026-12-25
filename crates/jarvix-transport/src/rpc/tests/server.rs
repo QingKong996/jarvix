@@ -139,6 +139,50 @@ async fn child_listing_requires_matching_header_and_rejects_direct_resume() {
 }
 
 #[tokio::test]
+async fn goal_rpc_validates_text_and_returns_session_scoped_state_and_notifications() {
+    let dir = tempdir().unwrap();
+    let client = client(dir.path());
+    let mut events = client.subscribe();
+    let mut server = Server {
+        selected_model: methods::selected(&client),
+        btw_state: None,
+        client,
+        background: mpsc::channel(4).0,
+        pending: PendingJobs::default(),
+        initialized: true,
+        stopping: false,
+        seq: 0,
+        notices: VecDeque::new(),
+    };
+    assert!(
+        server
+            .dispatch("goal/set", json!({"text":" "}), None)
+            .is_err()
+    );
+    let mut call = |method: &str, params| {
+        server
+            .dispatch(method, params, None)
+            .ok()
+            .flatten()
+            .unwrap()
+    };
+    let active = call("goal/set", json!({"text":"check it"}));
+    assert_eq!(active["goal"]["status"], "active");
+    assert_eq!(call("goal/get", json!({})), active);
+    assert_eq!(call("state/snapshot", json!({}))["goal"], active["goal"]);
+    let frame = Notice::from_event(events.recv().await.unwrap())
+        .unwrap()
+        .frame(1);
+    assert_eq!(frame["method"], "goal/changed");
+    assert_eq!(frame["params"]["data"], active);
+    let paused = call("goal/pause", json!({}));
+    assert_eq!(paused["goal"]["status"], "paused");
+    assert!(paused["goal"]["reason"].is_string());
+    assert!(call("goal/clear", json!({}))["goal"].is_null());
+    assert!(server.client.interrupt_all());
+}
+
+#[tokio::test]
 async fn turn_controls_reject_stale_ids_and_busy_session_changes() {
     let dir = tempdir().unwrap();
     let client = client(dir.path());

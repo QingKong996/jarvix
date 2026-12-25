@@ -2,6 +2,8 @@ mod agent;
 pub use agent::{AgentLifecycle, AgentRunner, TitleAgent, TitleContext};
 pub mod agents;
 mod compact;
+mod goal;
+pub use goal::{GoalDecision, GoalReview, GoalVerdict, goal_prompt};
 mod model;
 mod retry;
 mod session;
@@ -23,9 +25,9 @@ pub use compact::{
     format_compaction_summary, is_compaction_summary, prune_tool_outputs,
 };
 pub use model::{
-    AssistantContent, AssistantMessage, ImageContent, Message, ModelAdapter, ModelError,
-    ModelEvent, ModelOptions, ModelRequest, ModelStream, ReasoningEffort, SystemMessage,
-    TextContent, ThinkingContent, TokenUsage, ToolCallContent, ToolResultContent,
+    AssistantContent, AssistantMessage, ImageContent, JsonSchema, Message, ModelAdapter,
+    ModelError, ModelEvent, ModelOptions, ModelRequest, ModelStream, ReasoningEffort,
+    SystemMessage, TextContent, ThinkingContent, TokenUsage, ToolCallContent, ToolResultContent,
     ToolResultMessage, UserContent, UserMessage,
 };
 pub use retry::{
@@ -34,7 +36,7 @@ pub use retry::{
 };
 mod project;
 pub use project::*;
-pub use session::{ConversationSession, SubagentSessionMeta};
+pub use session::{ConversationSession, GoalState, GoalStatus, SubagentSessionMeta};
 pub use tool::{Tool, ToolContext, ToolDefinition, ToolExecution, ask_user};
 pub use turn::{TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest};
 
@@ -147,6 +149,7 @@ pub(crate) struct CoreState {
     active_turn_supports_images: bool,
     compacting: bool,
     last_turn_id: u64,
+    goal: goal::GoalRun,
 }
 
 impl CoreState {
@@ -206,6 +209,7 @@ impl Default for CoreState {
             active_turn_supports_images: false,
             compacting: false,
             last_turn_id: 0,
+            goal: goal::GoalRun::default(),
         }
     }
 }
@@ -381,6 +385,7 @@ impl Core {
         if state.active_turn.is_some() || state.compacting {
             return Err(ReplaceHistoryError::Busy);
         }
+        state.goal = goal::GoalRun::default();
         state.session = session;
         state.pending_systems.clear();
         state.clear_usage();
@@ -427,7 +432,7 @@ impl Core {
             self.adapter.as_ref(),
             model,
             options,
-            self.system.as_deref(),
+            goal::anchored_system(self.system.as_deref(), session.goal()).as_deref(),
             &messages,
             baseline,
             &[],
@@ -589,6 +594,7 @@ impl Core {
             tool_allowlist: self.tool_allowlist,
         };
 
+        state.goal.end_review();
         state.last_turn_id += 1;
         let id = TurnId(state.last_turn_id);
         let turn = Arc::new(Turn::new(id, events));
@@ -653,6 +659,13 @@ impl Core {
                     let next = std::mem::take(&mut state.pending_systems);
                     if next.is_empty() {
                         state.active_turn = None;
+                        if reason == TurnExitReason::Completed
+                            && session
+                                .goal()
+                                .is_some_and(|goal| goal.status == GoalStatus::Active)
+                        {
+                            state.goal.completed = Some(turn.cancellation.clone());
+                        }
                         turn_guard.disarm();
                         break;
                     }
@@ -709,30 +722,22 @@ impl Core {
     }
 
     pub fn cancel_turn(&self, id: TurnId) -> bool {
-        let state = self.state.lock().expect("core state lock poisoned");
-        let Some(turn) = state.active_turn.as_ref().filter(|turn| turn.id == id) else {
-            return false;
-        };
-        turn.cancel();
-        true
+        let mut state = self.state.lock().expect("core state lock poisoned");
+        state.last_turn_id == id.0 && state.cancel()
     }
 
     pub fn cancel_active_turn(&self) -> bool {
-        let state = self.state.lock().expect("core state lock poisoned");
-        let Some(turn) = state.active_turn.as_ref() else {
-            return false;
-        };
-        turn.cancel();
-        true
+        self.state
+            .lock()
+            .expect("core state lock poisoned")
+            .cancel()
     }
 }
 
 impl Drop for Core {
     fn drop(&mut self) {
-        if let Ok(state) = self.state.lock()
-            && let Some(turn) = &state.active_turn
-        {
-            turn.cancel();
+        if let Ok(mut state) = self.state.lock() {
+            state.cancel();
         }
     }
 }

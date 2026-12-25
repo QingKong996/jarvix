@@ -38,7 +38,9 @@ notifications! {
     ToolCompleted(ToolEnd) => "tool/completed",
     AskUserChanged(AskUserChanged) => "askUser/changed",
     Usage(Usage) => "usage/updated",
-    Session(SessionId) => "session/changed",
+    Session(SessionSnapshot) => "session/changed",
+    Goal(GoalSnapshot) => "goal/changed",
+    Reviewed(GoalReview) => "goal/reviewed",
     Title(SessionTitle) => "session/titleChanged",
     BtwChanged(Empty) => "btw/changed",
     Btw(BtwEvent) => "btw/turn",
@@ -48,6 +50,23 @@ notifications! {
     CompactFailed(RpcError) => "context/failed",
     Idle(Exit) => "state/idle",
     Gap(Gap) => "state/lagged",
+}
+
+impl From<crate::GoalSnapshot> for GoalSnapshot {
+    fn from(snapshot: crate::GoalSnapshot) -> Self {
+        Self {
+            session_id: snapshot.session_id,
+            goal: snapshot.goal.map(|goal| GoalState {
+                text: goal.text,
+                status: match goal.status {
+                    crate::GoalStatus::Active => GoalStatus::Active,
+                    crate::GoalStatus::Paused => GoalStatus::Paused,
+                },
+                reason: goal.reason,
+            }),
+            reviewing_turn_id: snapshot.reviewing_turn.map(|id| id.to_string()),
+        }
+    }
 }
 
 impl From<TurnExitReason> for Exit {
@@ -85,6 +104,17 @@ impl Notice {
 
     pub(super) fn from_event(event: Event) -> Option<Self> {
         let turn = match event {
+            Event::GoalChanged(snapshot) => return Some(Self::Goal(snapshot.into())),
+            Event::GoalReviewed {
+                session_id,
+                verdict,
+            } => {
+                return Some(Self::Reviewed(GoalReview {
+                    session_id,
+                    met: verdict.met,
+                    reason: verdict.reason,
+                }));
+            }
             Event::SessionTitle {
                 session_id,
                 title,

@@ -18,7 +18,12 @@ export const ErrorCode = {
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null;
 export type Empty = Record<symbol, never>;
 export type Initialize = { protocolVersion: number, };
-export type Initialized = { projectId: string | null, readOnlyReason: string | null, protocolVersion: number, cwd: string, sessionId: string, };
+export type Initialized = { projectId: string | null, readOnlyReason: string | null, protocolVersion: number, cwd: string, sessionId: string, goal: GoalState | null, };
+export type SetGoal = { text: string, };
+export type GoalStatus = "active" | "paused";
+export type GoalState = { text: string, status: GoalStatus, reason: string | null, };
+export type GoalSnapshot = { sessionId: string, goal: GoalState | null, reviewingTurnId: string | null, };
+export type GoalReview = { sessionId: string, met: boolean, reason: string, };
 export type RpcError = { code: number, message: string, };
 export type Turn = { turnId: string, };
 export type BtwTurn = { btwId: string, turnId: string, };
@@ -28,6 +33,7 @@ export type Steer = { turnId: string, text: string, images: Array<Image>, };
 export type Compact = { focus?: string | null, };
 export type SessionId = { sessionId: string, };
 export type GenerateSessionTitle = { sessionId: string, force?: boolean | null, };
+export type SessionSnapshot = { sessionId: string, goal?: GoalState, };
 export type SessionTitle = { sessionId: string, title: string | null, titleGenerating: boolean, };
 export type SessionInfo = { projectId: string, title: string | null, titleGenerating: boolean, parentSessionId: string | null, sessionId: string, preview: string, updatedAt: string, createdAt: string | null, archivedAt: string | null, };
 export type Mode = "chatAndCode" | "chatOnly" | "codeOnly";
@@ -63,7 +69,7 @@ export type SkillToggle = { name: string, enabled: boolean, };
 export type ApplySkills = { entries: Array<SkillToggle>, };
 export type Part = { "type": "text", text: string, } | { "type": "image" } & Image | { "type": "thinking", text: string, } | { "type": "toolCall", callId: string, name: string, arguments: JsonValue, };
 export type ChatMessage = { "role": "system", text: string, } | { "role": "user", content: Array<Part>, } | { "role": "assistant", content: Array<Part>, } | { "role": "toolResult", callId: string, name: string, isError: boolean, content: Array<Part>, };
-export type Snapshot = { projectId: string, cwd: string, readOnlyReason: string | null, roots: Array<string>, seq: string, sessionId: string, model: ModelState, activeTurnId: string | null, pendingAskUser: AskUserPrompt | null, compacting: boolean, contextTokens: string, history: Array<ChatMessage>, subagents: Array<Agent>, btw: BtwSnapshot | null, };
+export type Snapshot = { projectId: string, cwd: string, readOnlyReason: string | null, roots: Array<string>, seq: string, sessionId: string, goal: GoalState | null, reviewingTurnId: string | null, model: ModelState, activeTurnId: string | null, pendingAskUser: AskUserPrompt | null, compacting: boolean, contextTokens: string, history: Array<ChatMessage>, subagents: Array<Agent>, btw: BtwSnapshot | null, };
 export type BtwSnapshot = { btwId: string, model: SelectedModel, activeTurnId: string | null, history: Array<ChatMessage>, };
 export type BtwEvent = { btwId: string, event: TurnPayload, };
 export type TurnPayload = { "type": "started" } & Turn | { "type": "askUserChanged" } & AskUserChanged | { "type": "textDelta" } & Delta | { "type": "thinkingDelta" } & Delta | { "type": "steered" } & Delivered | { "type": "wakeupDelivered" } & Delivered | { "type": "retrying" } & Retry | { "type": "stepCompleted" } & Step | { "type": "completed" } & Completion | { "type": "toolStarted" } & ToolStart | { "type": "toolOutput" } & ToolOutput | { "type": "toolCompleted" } & ToolEnd | { "type": "usage" } & Usage | { "type": "compacted" } & Compacted;
@@ -112,7 +118,9 @@ export interface Events {
     "tool/completed": ToolEnd;
     "askUser/changed": AskUserChanged;
     "usage/updated": Usage;
-    "session/changed": SessionId;
+    "session/changed": SessionSnapshot;
+    "goal/changed": GoalSnapshot;
+    "goal/reviewed": GoalReview;
     "session/titleChanged": SessionTitle;
     "btw/changed": Empty;
     "btw/turn": BtwEvent;
@@ -136,6 +144,18 @@ export class Client extends Connection<Events> {
     }
     interruptAll(options?: RequestOptions): Promise<boolean> {
         return this.request("state/interruptAll", {}, options);
+    }
+    getGoal(options?: RequestOptions): Promise<GoalSnapshot> {
+        return this.request("goal/get", {}, options);
+    }
+    setGoal(params: SetGoal, options?: RequestOptions): Promise<GoalSnapshot> {
+        return this.request("goal/set", params, options);
+    }
+    pauseGoal(options?: RequestOptions): Promise<GoalSnapshot> {
+        return this.request("goal/pause", {}, options);
+    }
+    clearGoal(options?: RequestOptions): Promise<GoalSnapshot> {
+        return this.request("goal/clear", {}, options);
     }
     btwSnapshot(options?: RequestOptions): Promise<BtwSnapshot | null> {
         return this.request("btw/snapshot", {}, options);

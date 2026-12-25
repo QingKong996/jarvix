@@ -121,12 +121,20 @@ pub struct TokenUsage {
     pub cached_tokens: Option<u64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JsonSchema {
+    pub name: String,
+    pub description: Option<String>,
+    pub schema: Value,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModelOptions {
     pub reasoning_effort: Option<ReasoningEffort>,
     pub max_output_tokens: Option<u32>,
     pub supports_images: bool,
     pub prompt_cache_key: Option<String>,
+    pub response_format: Option<JsonSchema>,
 }
 
 #[derive(Debug, Clone)]

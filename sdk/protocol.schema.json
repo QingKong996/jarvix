@@ -40,12 +40,50 @@
         },
         "sessionId": {
           "type": "string"
+        },
+        "goal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GoalState"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "protocolVersion",
         "cwd",
         "sessionId"
+      ]
+    },
+    "GoalState": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/GoalStatus"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "text",
+        "status"
+      ]
+    },
+    "GoalStatus": {
+      "type": "string",
+      "enum": [
+        "active",
+        "paused"
       ]
     },
     "Empty": {
@@ -78,6 +116,22 @@
         },
         "sessionId": {
           "type": "string"
+        },
+        "goal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GoalState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reviewingTurnId": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "model": {
           "$ref": "#/$defs/ModelState"
@@ -556,6 +610,45 @@
         "spec",
         "label",
         "supportsImages"
+      ]
+    },
+    "GoalSnapshot": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "goal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GoalState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reviewingTurnId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "sessionId"
+      ]
+    },
+    "SetGoal": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
       ]
     },
     "Prompt": {
@@ -1913,6 +2006,46 @@
         "totalTokens"
       ]
     },
+    "SessionSnapshot": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "goal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GoalState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "sessionId"
+      ]
+    },
+    "GoalReview": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "met": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "met",
+        "reason"
+      ]
+    },
     "SessionTitle": {
       "type": "object",
       "properties": {
@@ -2288,6 +2421,107 @@
         },
         "method": {
           "const": "state/interruptAll"
+        },
+        "params": {
+          "$ref": "#/$defs/Empty"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "goal/get"
+        },
+        "params": {
+          "$ref": "#/$defs/Empty"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "goal/set"
+        },
+        "params": {
+          "$ref": "#/$defs/SetGoal"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "goal/pause"
+        },
+        "params": {
+          "$ref": "#/$defs/Empty"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "const": "goal/clear"
         },
         "params": {
           "$ref": "#/$defs/Empty"
@@ -4126,7 +4360,85 @@
               "type": "string"
             },
             "data": {
-              "$ref": "#/$defs/SessionId"
+              "$ref": "#/$defs/SessionSnapshot"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "method": {
+          "const": "goal/changed"
+        },
+        "params": {
+          "type": "object",
+          "required": [
+            "seq",
+            "data",
+            "projectId",
+            "sessionId"
+          ],
+          "properties": {
+            "seq": {
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/GoalSnapshot"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "method": {
+          "const": "goal/reviewed"
+        },
+        "params": {
+          "type": "object",
+          "required": [
+            "seq",
+            "data",
+            "projectId",
+            "sessionId"
+          ],
+          "properties": {
+            "seq": {
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/GoalReview"
             },
             "projectId": {
               "type": "string"
@@ -4520,6 +4832,18 @@
             },
             {
               "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/GoalSnapshot"
+            },
+            {
+              "$ref": "#/$defs/GoalSnapshot"
+            },
+            {
+              "$ref": "#/$defs/GoalSnapshot"
+            },
+            {
+              "$ref": "#/$defs/GoalSnapshot"
             },
             {
               "anyOf": [

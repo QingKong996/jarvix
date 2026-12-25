@@ -520,6 +520,23 @@ fn render_status(
             Status::NoClipboardImage => "No image in clipboard",
         };
         (Some(Line::styled(message, theme::notice())), false)
+    } else if view.reviewing_turn.is_some() {
+        (
+            Some(Line::styled("· Reviewing goal…", theme::muted())),
+            false,
+        )
+    } else if activity.is_none()
+        && let Some(goal) = &view.goal
+    {
+        let label = match goal.status {
+            jarvix_transport::GoalStatus::Active => "· Goal active".to_owned(),
+            jarvix_transport::GoalStatus::Paused => goal
+                .reason
+                .as_ref()
+                .map(|reason| format!("· Goal paused · {reason}"))
+                .unwrap_or_else(|| "· Goal paused".into()),
+        };
+        (Some(Line::styled(label, theme::muted())), false)
     } else {
         let line = activity.map(|activity| {
             let label: Cow<'static, str> = match activity {

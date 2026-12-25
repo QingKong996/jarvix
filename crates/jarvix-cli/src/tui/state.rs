@@ -98,6 +98,8 @@ pub(crate) struct ViewState {
     pub(super) context_tokens: u64,
     pub(super) context_window: Option<u64>,
     pub(super) context_warn_at: Option<u64>,
+    pub(super) goal: Option<jarvix_transport::GoalState>,
+    pub(super) reviewing_turn: Option<jarvix_transport::TurnId>,
     pub(super) running_subagents: usize,
     pub(super) subagents: SubagentsPanel,
     pub(super) btw: Option<BtwPanel>,
@@ -141,6 +143,8 @@ impl Chat {
                 context_tokens: 0,
                 context_window: None,
                 context_warn_at: None,
+                goal: None,
+                reviewing_turn: None,
                 running_subagents: 0,
                 subagents: SubagentsPanel::default(),
                 btw: None,
@@ -256,7 +260,31 @@ impl Chat {
         self.append_notice(notice);
     }
 
-    fn append_notice(&mut self, notice: String) {
+    pub(crate) fn update_goal(&mut self, snapshot: jarvix_transport::GoalSnapshot) {
+        self.view.goal = snapshot.goal;
+        self.view.reviewing_turn = snapshot.reviewing_turn;
+    }
+
+    pub(crate) fn show_goal(&mut self) {
+        let notice = match &self.view.goal {
+            None => "· No goal".to_owned(),
+            Some(goal) => {
+                let status = match goal.status {
+                    jarvix_transport::GoalStatus::Active => "active",
+                    jarvix_transport::GoalStatus::Paused => "paused",
+                };
+                let reason = goal
+                    .reason
+                    .as_ref()
+                    .map(|r| format!(" ({r})"))
+                    .unwrap_or_default();
+                format!("· Goal {status}{reason} · {}", goal.text)
+            }
+        };
+        self.append_notice(notice);
+    }
+
+    pub(crate) fn append_notice(&mut self, notice: String) {
         let item = ExchangeItem::Notice(notice);
         if let Some(exchange) = self.view.exchanges.last_mut() {
             exchange.items.push(item);
@@ -441,10 +469,19 @@ impl Chat {
             }
             _ => {}
         }
+        if matches!(shortcut, (KeyCode::Char('c' | 'C'), Modifiers::CONTROL))
+            && key.kind == KeyEventKind::Press
+            && view.goal.is_some()
+            && (running || view.running_subagents > 0 || view.reviewing_turn.is_some())
+        {
+            view.queued_commands.clear();
+            return KeyAction::InterruptGoal;
+        }
         let action = match shortcut {
             (KeyCode::Char('c' | 'C'), Modifiers::CONTROL) => Some(Status::Quit),
             (KeyCode::Escape, Modifiers::NONE)
-                if !view.has_overlay() && (running || view.running_subagents > 0) =>
+                if !view.has_overlay()
+                    && (running || view.running_subagents > 0 || view.reviewing_turn.is_some()) =>
             {
                 Some(Status::Stop)
             }
@@ -456,6 +493,9 @@ impl Chat {
             }
             if action == Status::Stop {
                 view.queued_commands.clear();
+                if view.goal.is_some() {
+                    return KeyAction::InterruptGoal;
+                }
                 if running {
                     self.turns
                         .handle_with_context(&TurnInput::Cancel(client), view);
