@@ -244,11 +244,11 @@ fn cli_e2e_tui_models_fetches_gzipped_models_dev_and_syncs_openai_provider_via_s
 
     assert!(
         wait_until(Duration::from_secs(10), || {
-            let text = pty.screen();
+            let text = pty.viewport();
             text.contains("›") || text.contains("JARVIX") || text.contains("Jarvix")
         }),
         "TUI did not render landing screen: {:?}",
-        pty.screen()
+        pty.viewport()
     );
 
     pty.send(b"/provider\r");
@@ -273,42 +273,41 @@ fn cli_e2e_tui_models_fetches_gzipped_models_dev_and_syncs_openai_provider_via_s
     pty.send(b"\x1b[B\r");
     assert!(
         wait_until(Duration::from_secs(5), || {
-            let text = pty.screen();
+            let text = pty.viewport();
             text.contains("Base URL") && text.contains("[Save]") && text.contains("[Models (0)]")
         }),
-        "expected Provider form with Save and Models action rows; screen={:?}",
-        pty.screen()
+        "expected Provider form with Save and Models action rows; viewport={:?}",
+        pty.viewport()
     );
 
-    let before_models = pty.screen().len();
     let form_input = format!("relay\tRelay\t\thttp://{api_addr}/v1\tsk-pty-key\t\t\t\r");
     pty.send(form_input.as_bytes());
     assert!(
         wait_until(Duration::from_secs(5), || {
-            let tail = &pty.screen()[before_models..];
-            tail.contains("+ Add model") && tail.contains("[Fetch /models]")
+            let view = pty.viewport();
+            view.contains("Models · relay")
+                && view.contains("+ Add model")
+                && view.contains("[Fetch /models]")
         }),
-        "expected [Models (0)] to save provider and open relay models with Fetch button; tail={:?}",
-        &pty.screen()[before_models..]
+        "expected [Models (0)] to save provider and open relay models with Fetch button; viewport={:?}",
+        pty.viewport()
     );
 
-    let before_fetch = pty.screen().len();
     pty.send(b"\x1b[B\r");
     let config_file = home.path().join("config.toml");
     assert!(
         wait_until(Duration::from_secs(10), || {
-            let tail = &pty.screen()[before_fetch..];
+            let view = pty.viewport();
             fs::read_to_string(&config_file)
                 .map(|text| text.contains("relay-pro") && text.contains("256000"))
                 .unwrap_or(false)
-                && tail.contains("relay-pro")
-                && tail.contains("256k ctx")
-                && pty.viewport().lines().any(|line| {
+                && view.contains("256k ctx")
+                && view.lines().any(|line| {
                     line.contains("relay-pro") && line.contains("( )") && line.contains("[ ]")
                 })
         }),
-        "expected [Fetch /models] on Models page to sync OpenAI /v1/models over SOCKS5; tail={:?}",
-        &pty.screen()[before_fetch..]
+        "expected [Fetch /models] on Models page to sync OpenAI /v1/models over SOCKS5; viewport={:?}",
+        pty.viewport()
     );
 
     pty.send(b"\x1b[B\r");
@@ -373,14 +372,14 @@ fn cli_e2e_tui_models_fetches_gzipped_models_dev_and_syncs_openai_provider_via_s
             .contains("[utility]")
     }));
 
-    let before_add = pty.screen().len();
     pty.send(b"\x1b[D\x1b[A\x1b[A\r");
     assert!(
         wait_until(Duration::from_secs(5), || {
-            pty.screen()[before_add..].contains("Model ID")
+            let view = pty.viewport();
+            view.contains("Add model · relay") && view.contains("Model ID")
         }),
-        "expected + Add model to open manual Add model form; tail={:?}",
-        &pty.screen()[before_add..]
+        "expected + Add model to open manual Add model form; viewport={:?}",
+        pty.viewport()
     );
 
     pty.send(b"relay-manual\tRelay Manual\t32000\r");
@@ -432,45 +431,43 @@ fn cli_e2e_tui_models_fetches_gzipped_models_dev_and_syncs_openai_provider_via_s
                 .lines()
                 .any(|line| line.contains("deepseek-chat") && line.contains("[x]"))
     }));
-    let before_close = pty.screen().len();
     pty.send(b"\x1b");
     assert!(
         wait_until(Duration::from_secs(5), || {
-            pty.screen()[before_close..].contains("╭")
+            let view = pty.viewport();
+            !view.contains("Providers") && view.contains('╭') && view.contains('›')
         }),
-        "expected Esc to close /provider; tail={:?}",
-        &pty.screen()[before_close..]
+        "expected Esc to close /provider; viewport={:?}",
+        pty.viewport()
     );
     pty.send(b"/models\r");
     assert!(
         wait_until(Duration::from_secs(5), || {
-            let text = pty.screen();
+            let text = pty.viewport();
             text.contains("[relay]") && text.contains("relay-pro") && text.contains("256k ctx")
         }),
-        "expected synced model in /models inline popup; screen={:?}",
-        pty.screen()
+        "expected synced model in /models inline popup; viewport={:?}",
+        pty.viewport()
     );
 
-    let before_effort = pty.screen().len();
     pty.send(b"relay-pro\r");
     assert!(
         wait_until(Duration::from_secs(5), || {
-            let tail = &pty.screen()[before_effort..];
-            tail.contains("effort") && tail.contains("high")
+            let view = pty.viewport();
+            view.contains("effort") && view.contains("high")
         }),
-        "expected Enter on reasoning model to open effort step; tail={:?}",
-        &pty.screen()[before_effort..]
+        "expected Enter on reasoning model to open effort step; viewport={:?}",
+        pty.viewport()
     );
 
     let global = fs::read_to_string(&config_file).unwrap();
-    let before_apply = pty.screen().len();
     pty.send(b"\x1b[B\x1b[B\x1b[B\r");
     assert!(
         wait_until(Duration::from_secs(5), || {
-            pty.screen()[before_apply..].contains("Relay Pro [high]")
+            pty.viewport().contains("Relay Pro [high]")
         }),
-        "expected Relay Pro [high] on composer; tail={:?}",
-        &pty.screen()[before_apply..]
+        "expected Relay Pro [high] on composer; viewport={:?}",
+        pty.viewport()
     );
     assert_eq!(fs::read_to_string(&config_file).unwrap(), global);
 
@@ -572,51 +569,51 @@ fn cli_e2e_tui_model_rename_and_live_chat_turn_via_hot_routed_provider() {
 
     assert!(
         wait_until(Duration::from_secs(10), || {
-            let text = pty.screen();
+            let text = pty.viewport();
             text.contains("›") || text.contains("JARVIX") || text.contains("Jarvix")
         }),
         "TUI did not render landing screen: {:?}",
-        pty.screen()
+        pty.viewport()
     );
 
     pty.send(b"/provider\r");
     let cache_file = home.path().join("cache").join("models-dev.json");
     assert!(
         wait_until(Duration::from_secs(10), || {
-            let text = pty.screen();
+            let text = pty.viewport();
             cache_file.is_file()
                 && text.contains("Configured")
                 && text.contains("(none)")
                 && text.contains("+ Custom provider")
                 && text.contains("openrouter")
         }),
-        "expected empty Configured section with (none) on cold start; screen={:?}",
-        pty.screen()
+        "expected empty Configured section with (none) on cold start; viewport={:?}",
+        pty.viewport()
     );
 
     pty.send(b"\r");
     assert!(
         wait_until(Duration::from_secs(5), || {
-            let text = pty.screen();
+            let text = pty.viewport();
             text.contains("Base URL") && text.contains("[Models (0)]")
         }),
-        "expected New provider form; screen={:?}",
-        pty.screen()
+        "expected New provider form; viewport={:?}",
+        pty.viewport()
     );
 
-    let before_models = pty.screen().len();
     let form_input = format!("live\tLive\t\thttp://{api_addr}/v1\tsk-live-pty\t\t\t\r");
     pty.send(form_input.as_bytes());
     assert!(
         wait_until(Duration::from_secs(5), || {
-            let tail = &pty.screen()[before_models..];
-            tail.contains("+ Add model") && tail.contains("[Fetch /models]")
+            let view = pty.viewport();
+            view.contains("Models · live")
+                && view.contains("+ Add model")
+                && view.contains("[Fetch /models]")
         }),
-        "expected live models view; tail={:?}",
-        &pty.screen()[before_models..]
+        "expected live models view; viewport={:?}",
+        pty.viewport()
     );
 
-    let before_fetch = pty.screen().len();
     pty.send(b"\x1b[B\r");
     let config_file = home.path().join("config.toml");
     assert!(
@@ -624,10 +621,10 @@ fn cli_e2e_tui_model_rename_and_live_chat_turn_via_hot_routed_provider() {
             fs::read_to_string(&config_file)
                 .map(|text| text.contains("live-v1"))
                 .unwrap_or(false)
-                && pty.screen()[before_fetch..].contains("live-v1")
+                && pty.viewport().contains("live-v1")
         }),
-        "expected Fetch /models to sync live-v1; tail={:?}",
-        &pty.screen()[before_fetch..]
+        "expected Fetch /models to sync live-v1; viewport={:?}",
+        pty.viewport()
     );
 
     pty.send(b"\x1b[B\r");
@@ -640,10 +637,10 @@ fn cli_e2e_tui_model_rename_and_live_chat_turn_via_hot_routed_provider() {
         pty.viewport()
     );
 
-    let before_rename = pty.screen().len();
     pty.send(b"\x7f2\tLive Two\r");
     assert!(
         wait_until(Duration::from_secs(5), || {
+            let view = pty.viewport();
             fs::read_to_string(&config_file)
                 .map(|text| {
                     text.contains("live-v2")
@@ -651,81 +648,80 @@ fn cli_e2e_tui_model_rename_and_live_chat_turn_via_hot_routed_provider() {
                         && text.contains("name = \"Live Two\"")
                 })
                 .unwrap_or(false)
-                && pty.screen()[before_rename..].contains("live-v2")
+                && view.contains("Models · live")
+                && view.contains("live-v2")
         }),
-        "expected model rename to replace live-v1 with live-v2; config={:?}",
-        fs::read_to_string(&config_file)
+        "expected model rename to replace live-v1 with live-v2; config={:?}; viewport={:?}",
+        fs::read_to_string(&config_file),
+        pty.viewport()
     );
 
     pty.send(b"\x1b[D\x1b[B");
     assert!(
         wait_until(Duration::from_secs(5), || {
             let view = pty.viewport();
-            view.contains("▸ + Custom provider")
+            view.contains("▸ + Custom provider") && !view.contains("Models · live")
         }),
         "expected custom provider selection; viewport={:?}",
         pty.viewport()
     );
-    let before_reload = pty.screen().len();
     pty.send(b"\x1b[A\x1b[C");
     assert!(
         wait_until(Duration::from_secs(5), || {
             let view = pty.viewport();
-            view.contains("Models · live")
-                && view.contains("▸ live-v2")
-                && pty.screen()[before_reload..].contains("live-v2")
+            view.contains("Models · live") && view.contains("▸ live-v2")
         }),
         "expected the live pane to reload the renamed model; viewport={:?}",
         pty.viewport()
     );
-    let before_close = pty.screen().len();
     pty.send(b"\x1b");
-    assert!(wait_until(Duration::from_secs(5), || {
-        pty.screen()[before_close..].contains("╭")
-    }));
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let view = pty.viewport();
+            !view.contains("Providers") && view.contains('╭') && view.contains('›')
+        }),
+        "expected Esc to close /provider; viewport={:?}",
+        pty.viewport()
+    );
 
-    let before_popup = pty.screen().len();
     pty.send(b"/models\r");
     assert!(
         wait_until(Duration::from_secs(5), || {
-            let tail = &pty.screen()[before_popup..];
-            tail.contains("[live]") && tail.contains("live-v2")
+            let view = pty.viewport();
+            view.contains("[live]") && view.contains("live-v2")
         }),
-        "expected renamed live-v2 in /models; tail={:?}",
-        &pty.screen()[before_popup..]
+        "expected renamed live-v2 in /models; viewport={:?}",
+        pty.viewport()
     );
 
-    let before_effort = pty.screen().len();
     pty.send(b"live-v2\r");
     assert!(
         wait_until(Duration::from_secs(5), || {
-            let tail = &pty.screen()[before_effort..];
-            tail.contains("effort") && tail.contains("low")
+            let view = pty.viewport();
+            view.contains("effort") && view.contains("low")
         }),
-        "expected effort step for live-v2; tail={:?}",
-        &pty.screen()[before_effort..]
+        "expected effort step for live-v2; viewport={:?}",
+        pty.viewport()
     );
 
     let global = fs::read_to_string(&config_file).unwrap();
-    let before_apply = pty.screen().len();
     pty.send(b"\x1b[B\r");
     assert!(
         wait_until(Duration::from_secs(5), || {
-            pty.screen()[before_apply..].contains("Live Two [low]")
+            pty.viewport().contains("Live Two [low]")
         }),
-        "expected Live Two [low] on composer; tail={:?}",
-        &pty.screen()[before_apply..]
+        "expected Live Two [low] on composer; viewport={:?}",
+        pty.viewport()
     );
     assert_eq!(fs::read_to_string(&config_file).unwrap(), global);
 
-    let before_chat = pty.screen().len();
     pty.send(b"hello live\r");
     assert!(
         wait_until(Duration::from_secs(10), || {
-            pty.screen()[before_chat..].contains("Live hot reply")
+            pty.viewport().contains("Live hot reply")
         }),
-        "expected hot-routed live SSE reply in TUI; tail={:?}",
-        &pty.screen()[before_chat..]
+        "expected hot-routed live SSE reply in TUI; viewport={:?}",
+        pty.viewport()
     );
 
     pty.exit();
@@ -759,22 +755,22 @@ fn cli_e2e_tui_models_surfaces_underlying_network_cause_on_failure() {
 
     assert!(
         wait_until(Duration::from_secs(10), || {
-            let text = pty.screen();
+            let text = pty.viewport();
             text.contains("›") || text.contains("JARVIX") || text.contains("Jarvix")
         }),
         "TUI did not render landing screen: {:?}",
-        pty.screen()
+        pty.viewport()
     );
 
     pty.send(b"/models\r");
 
     assert!(
         wait_until(Duration::from_secs(10), || {
-            let text = pty.screen().to_ascii_lowercase();
+            let text = pty.viewport().to_ascii_lowercase();
             text.contains("models.dev request failed:") && text.contains("connect")
         }),
-        "expected root cause chain in /models error banner; screen={:?}",
-        pty.screen()
+        "expected root cause chain in /models error banner; viewport={:?}",
+        pty.viewport()
     );
 
     pty.exit();
