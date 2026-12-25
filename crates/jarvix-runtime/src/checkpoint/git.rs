@@ -20,7 +20,11 @@ const TURN_ORDINAL_FILE: &str = "jarvix-turn-seq";
 pub(super) fn base_git_command(shadow_dir: &Path, work_tree: Option<&Path>) -> Command {
     let null_cfg = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let mut cmd = Command::new("git");
-    cmd.env("GIT_DIR", shadow_dir)
+    cmd.env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+        .env("GIT_DIR", shadow_dir)
         .env("GIT_INDEX_FILE", shadow_dir.join("index"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", null_cfg)
@@ -185,9 +189,7 @@ pub fn is_dangerous_root(root: &Path, home: Option<&Path>) -> bool {
     home.is_some_and(|dir| clean_path(dir) == cleaned)
 }
 
-pub(super) fn clean_path(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-}
+pub(super) use crate::project::clean_path;
 
 pub fn workspace_hash(path: &Path) -> String {
     let normalized = clean_path(path).to_string_lossy().replace('\\', "/");
@@ -208,15 +210,21 @@ pub(super) fn fnv1a_64_hex(key: &str) -> String {
     format!("{hash:016x}")
 }
 
-pub(super) fn next_global_turn_ordinal(shadow_dir: &Path) -> u64 {
+pub(super) fn next_global_turn_ordinal(shadow_dir: &Path) -> io::Result<u64> {
     let marker = shadow_dir.join(TURN_ORDINAL_FILE);
-    let current = fs::read_to_string(&marker)
-        .ok()
-        .and_then(|raw| raw.trim().parse::<u64>().ok())
-        .unwrap_or(0);
-    let next = current.saturating_add(1);
-    let _ = fs::write(&marker, next.to_string());
-    next
+    let current = match fs::read_to_string(&marker) {
+        Ok(raw) => raw.trim().parse::<u64>().map_err(io::Error::other)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+        Err(e) => return Err(e),
+    };
+    let next = current
+        .checked_add(1)
+        .ok_or_else(|| io::Error::other("Checkpoint ordinal overflow"))?;
+    let mut temp = tempfile::NamedTempFile::new_in(shadow_dir)?;
+    write!(&mut temp, "{next}")?;
+    temp.as_file().sync_all()?;
+    temp.persist(marker).map_err(|e| e.error)?;
+    Ok(next)
 }
 
 pub(super) fn read_or_init_baseline_bytes(shadow_dir: &Path) -> u64 {

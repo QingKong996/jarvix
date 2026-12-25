@@ -13,6 +13,7 @@ fn title_updates_animate_only_the_matching_picker_row_and_preserve_navigation() 
     let entries = ["s1", "s2"]
         .into_iter()
         .map(|id| SessionSummary {
+            project_id: String::from("test").try_into().unwrap(),
             title: None,
             title_generating: false,
             id: id.into(),

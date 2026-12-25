@@ -33,7 +33,10 @@ fn runtime(root: &Path, messages: &[Message]) -> Runtime {
     let cwd = root.join("workspace");
     fs::create_dir(&cwd).unwrap();
     let store = SessionStore::new(root.join("sessions"), root.join("archive"));
-    let session = Arc::new(store.create(&cwd, "mock::before"));
+    let session = Arc::new(store.create(
+        &store.registry().resolve(&cwd).unwrap().project.id,
+        "mock::before",
+    ));
     session.append(messages).unwrap();
     let board = Arc::new(open_whiteboard(
         Some(root.join("boards")),
@@ -42,7 +45,7 @@ fn runtime(root: &Path, messages: &[Message]) -> Runtime {
     ));
     let (agents, events) = open_subagents(
         Arc::new(Pending),
-        cwd.clone(),
+        &store.registry().resolve(&cwd).unwrap(),
         board,
         SubagentModelContext {
             models: vec![SubagentModel {
@@ -55,8 +58,8 @@ fn runtime(root: &Path, messages: &[Message]) -> Runtime {
         store.clone(),
         session.id(),
     );
-    let core = Core::new(Pending).with_session(session.clone());
-    let workspace = Workspace::new(
+    let core = jarvix_core::Core::new(Pending).with_session(session.clone());
+    let workspace = RuntimeState::new(
         store,
         cwd.clone(),
         session,
@@ -250,6 +253,8 @@ async fn latest_fork_is_durable_and_independent_of_parent_and_children() {
     rt.switch_session_model("mock::after", None).unwrap();
     parent
         .record_checkpoint(SessionCheckpoint {
+            project_id: String::from("test").try_into().unwrap(),
+            roots: Default::default(),
             id: "cp-1".into(),
             kind: CheckpointKind::Turn,
             turn_seq: 1,
@@ -346,13 +351,13 @@ async fn failed_activation_cleans_up_fork_file() {
     let root = tempfile::tempdir().unwrap();
     let rt = runtime(root.path(), &[user("first"), reply("done")]);
     let turn = rt
-        .core
+        .core()
         .take_turn(TurnRequest::new("mock::before", "active"))
         .unwrap();
     {
         let mut state = rt.state();
-        assert!(execute_fork(&mut state, &rt.core, None).is_err());
+        assert!(execute_fork(&mut state, &rt, None, None).is_err());
     }
     assert_eq!(rt.list_sessions().unwrap().len(), 1);
-    rt.core.cancel_turn(turn);
+    rt.core().cancel_turn(turn);
 }

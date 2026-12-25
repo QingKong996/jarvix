@@ -31,7 +31,13 @@ pub trait ConversationSession: Send + Sync {
 
     fn replace(&self, messages: Vec<Message>);
 
-    fn on_step_completed(&self, _summary: &str, _history_len: usize, _snapshot: Option<&str>) {}
+    fn on_step_completed(
+        &self,
+        _summary: &str,
+        _history_len: usize,
+        _snapshot: Option<&crate::StepSnapshot>,
+    ) {
+    }
 }
 
 #[derive(Default)]

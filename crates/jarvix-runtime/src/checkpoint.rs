@@ -1,5 +1,6 @@
 pub mod gc;
 mod git;
+mod trees;
 
 #[cfg(test)]
 mod tests;
@@ -95,11 +96,19 @@ pub enum CheckpointError {
 
 #[derive(Debug, Clone)]
 pub struct CheckpointManager {
+    pub(crate) project_id: jarvix_core::ProjectId,
+    roots: jarvix_core::WorkspaceRoots,
+    home: Option<PathBuf>,
     project_root: PathBuf,
     shadow_dir: Option<PathBuf>,
+    pub(crate) captured_roots: jarvix_core::WorkspaceRoots,
     last_tree_hash: Option<String>,
     active_step_turn: Option<(String, u64)>,
     step_ordinal: u64,
+}
+
+fn valid_tree_hash(hash: &str) -> bool {
+    matches!(hash.len(), 40 | 64) && hash.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
 impl CheckpointManager {
@@ -120,18 +129,25 @@ impl CheckpointManager {
         let shadow_dir =
             Some(checkpoints_dir.join(format!("{}.git", workspace_hash(&project_root))));
         Self {
-            project_root,
             shadow_dir,
-            last_tree_hash: None,
-            active_step_turn: None,
-            step_ordinal: 0,
+            ..Self::disabled(project_root)
         }
     }
 
     fn disabled(project_root: PathBuf) -> Self {
         Self {
+            project_id: workspace_hash(&project_root)
+                .try_into()
+                .expect("valid hash"),
+            roots: [(
+                String::from("primary").try_into().unwrap(),
+                project_root.clone(),
+            )]
+            .into(),
+            home: None,
             project_root,
             shadow_dir: None,
+            captured_roots: Default::default(),
             last_tree_hash: None,
             active_step_turn: None,
             step_ordinal: 0,
@@ -143,10 +159,14 @@ impl CheckpointManager {
     }
 
     pub fn capture_turn(&mut self, session_id: &str, turn_seq: u64, now_ms: i64) -> Option<String> {
+        self.captured_roots.clear();
         self.active_step_turn = Some((session_id.to_owned(), turn_seq));
         self.step_ordinal = 0;
-        let tree_hash = match self.capture_current_tree() {
-            Ok(hash) => hash,
+        let tree_hash = match self.capture() {
+            Ok(snapshot) => {
+                self.captured_roots = snapshot.roots;
+                snapshot.tree_hash
+            }
             Err(error) => {
                 warn!("checkpoint turn capture skipped: {error}");
                 return None;
@@ -160,6 +180,7 @@ impl CheckpointManager {
             now_ms,
         ) {
             warn!("checkpoint turn pin failed: {error}");
+            return None;
         }
         self.last_tree_hash = Some(tree_hash.clone());
         Some(tree_hash)
@@ -170,9 +191,17 @@ impl CheckpointManager {
         self.step_ordinal = 0;
     }
 
-    pub fn capture_active_step_if_changed(&mut self, now_ms: i64) -> Option<String> {
+    pub fn capture_active_step_if_changed(
+        &mut self,
+        now_ms: i64,
+    ) -> Option<jarvix_core::StepSnapshot> {
         let (session_id, turn_seq) = self.active_step_turn.clone()?;
-        self.capture_step_if_changed(&session_id, turn_seq, now_ms)
+        let tree_hash = self.capture_step_if_changed(&session_id, turn_seq, now_ms)?;
+        Some(jarvix_core::StepSnapshot {
+            tree_hash,
+            project_id: self.project_id.clone(),
+            roots: self.captured_roots.clone(),
+        })
     }
 
     pub fn capture_step_if_changed(
@@ -181,8 +210,11 @@ impl CheckpointManager {
         turn_seq: u64,
         now_ms: i64,
     ) -> Option<String> {
-        let tree_hash = match self.capture_current_tree() {
-            Ok(hash) => hash,
+        let tree_hash = match self.capture() {
+            Ok(snapshot) => {
+                self.captured_roots = snapshot.roots;
+                snapshot.tree_hash
+            }
             Err(error) => {
                 warn!("checkpoint step capture skipped: {error}");
                 return None;
@@ -199,6 +231,7 @@ impl CheckpointManager {
             now_ms,
         ) {
             warn!("checkpoint step pin failed: {error}");
+            return None;
         }
         self.last_tree_hash = Some(tree_hash.clone());
         if let Err(error) = self.prune_stale(Some((session_id, turn_seq))) {
@@ -236,27 +269,15 @@ impl CheckpointManager {
     }
 
     pub fn capture_current_tree(&self) -> Result<String, CheckpointError> {
-        let shadow_dir = self
-            .shadow_dir
-            .as_ref()
-            .ok_or(CheckpointError::Unavailable)?;
-        self.ensure_initialized(shadow_dir)?;
-        self.run_git(shadow_dir, &["add", "-A"], None, GIT_CAPTURE_TIMEOUT)?;
-        let out = self.run_git(shadow_dir, &["write-tree"], None, GIT_CAPTURE_TIMEOUT)?;
-        let hash = String::from_utf8_lossy(&out).trim().to_owned();
-        if hash.is_empty() {
-            return Err(CheckpointError::Git(
-                "write-tree returned empty hash".into(),
-            ));
-        }
-        let _ = read_or_init_baseline_bytes(shadow_dir);
-        Ok(hash)
+        Ok(self.capture()?.tree_hash)
     }
-
     pub fn tree_exists(&self, tree_hash: &str) -> bool {
         let Some(shadow_dir) = &self.shadow_dir else {
             return false;
         };
+        if !valid_tree_hash(tree_hash) {
+            return false;
+        }
         let spec = format!("{tree_hash}^{{tree}}");
         self.run_git(
             shadow_dir,
@@ -290,91 +311,6 @@ impl CheckpointManager {
             .ok()?;
         let (_, _, summary) = parse_diff_tree_z(&raw);
         Some(summary)
-    }
-
-    pub fn restore_tree(
-        &mut self,
-        target_tree: &str,
-        session_id: &str,
-        turn_seq: u64,
-        now_ms: i64,
-    ) -> Result<(Option<String>, DiffSummary), CheckpointError> {
-        self.restore_tree_with(target_tree, session_id, turn_seq, now_ms, || {})
-    }
-
-    pub(crate) fn restore_tree_with(
-        &mut self,
-        target_tree: &str,
-        session_id: &str,
-        turn_seq: u64,
-        now_ms: i64,
-        before_capture: impl FnOnce(),
-    ) -> Result<(Option<String>, DiffSummary), CheckpointError> {
-        let shadow_dir = self
-            .shadow_dir
-            .clone()
-            .ok_or(CheckpointError::Unavailable)?;
-        if !self.tree_exists(target_tree) {
-            return Err(CheckpointError::SnapshotMissing);
-        }
-
-        before_capture();
-        let before_tree = self.capture_current_tree()?;
-        if before_tree == target_tree {
-            self.last_tree_hash = Some(target_tree.to_owned());
-            return Ok((None, DiffSummary::default()));
-        }
-
-        let raw = self.run_git(
-            &shadow_dir,
-            &[
-                "diff-tree",
-                "-r",
-                "-z",
-                "--name-status",
-                "--no-renames",
-                target_tree,
-                &before_tree,
-            ],
-            None,
-            GIT_CAPTURE_TIMEOUT,
-        )?;
-        let (remove_paths, restore_paths, summary) = parse_diff_tree_z(&raw);
-
-        let _ = self.pin_snapshot(
-            session_id,
-            turn_seq,
-            CheckpointKind::Backup,
-            &before_tree,
-            now_ms,
-        );
-
-        for rel in &remove_paths {
-            remove_workspace_file(&self.project_root, rel)?;
-        }
-
-        self.run_git(
-            &shadow_dir,
-            &["read-tree", target_tree],
-            None,
-            GIT_CAPTURE_TIMEOUT,
-        )?;
-        if !restore_paths.is_empty() {
-            let mut stdin_bytes = Vec::new();
-            for rel in &restore_paths {
-                stdin_bytes.extend_from_slice(rel.as_bytes());
-                stdin_bytes.push(0);
-            }
-            self.run_git(
-                &shadow_dir,
-                &["checkout-index", "-f", "--stdin", "-z"],
-                Some(&stdin_bytes),
-                GIT_MAINTENANCE_TIMEOUT,
-            )?;
-        }
-
-        self.last_tree_hash = Some(target_tree.to_owned());
-        Ok((Some(before_tree), summary))
     }
 
     pub fn prune_stale(&self, active_turn: Option<(&str, u64)>) -> Result<usize, CheckpointError> {
@@ -544,7 +480,7 @@ impl CheckpointManager {
             .ok_or(CheckpointError::Unavailable)?;
         let ordinal = match kind {
             CheckpointKind::Step => self.next_step_ordinal(session_id, turn_seq),
-            CheckpointKind::Turn | CheckpointKind::Backup => next_global_turn_ordinal(&shadow_dir),
+            CheckpointKind::Turn | CheckpointKind::Backup => next_global_turn_ordinal(&shadow_dir)?,
         };
         let ref_name = format_checkpoint_ref(session_id, turn_seq, kind, ordinal);
         let commit = self.commit_tree(&shadow_dir, tree_hash, now_ms)?;

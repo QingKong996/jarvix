@@ -165,6 +165,7 @@ pub(super) enum ParsedSkillEvent {
 
 #[derive(Debug, Clone)]
 pub struct SkillsTracker {
+    roots: Vec<PathBuf>,
     cwd: PathBuf,
     dirs: SkillsDirs,
     lazy_dirs: Vec<PathBuf>,
@@ -177,6 +178,7 @@ impl SkillsTracker {
         let cwd = clean_path(&cwd);
         let disabled = load_disabled(&dirs);
         Self {
+            roots: vec![cwd.clone()],
             cwd,
             dirs,
             lazy_dirs: Vec::new(),
@@ -185,6 +187,17 @@ impl SkillsTracker {
         }
     }
 
+    pub fn set_roots(&mut self, roots: Vec<PathBuf>) {
+        self.roots = roots;
+        self.lazy_dirs.clear();
+        let paths: Vec<_> = self.tracked.values().map(|s| s.path.clone()).collect();
+        for path in paths {
+            self.record_lazy_dir_for_skill(&path);
+        }
+    }
+    pub fn roots(&self) -> &[PathBuf] {
+        &self.roots
+    }
     pub fn from_history(cwd: PathBuf, dirs: SkillsDirs, history: &[Message]) -> Self {
         let mut tracker = Self::new(cwd, dirs);
         for message in history {
@@ -463,12 +476,14 @@ impl SkillsTracker {
             parent.to_path_buf()
         };
         let normalized_dir = clean_path(&target_dir);
-        let Some(children) = descendant_components(&self.cwd, &normalized_dir) else {
+        let Some((root, children)) = self.roots.iter().find_map(|root| {
+            descendant_components(root, &normalized_dir).map(|parts| (root, parts))
+        }) else {
             return false;
         };
 
         let mut added = false;
-        let mut cursor = self.cwd.clone();
+        let mut cursor = root.clone();
         for component in children {
             cursor.push(component);
             for skills_dir in [
@@ -497,7 +512,11 @@ impl SkillsTracker {
         let Some(scope_dir) = skills_root.parent().and_then(Path::parent) else {
             return;
         };
-        if descendant_components(&self.cwd, &clean_path(scope_dir)).is_none() {
+        if !self
+            .roots
+            .iter()
+            .any(|r| descendant_components(r, &clean_path(scope_dir)).is_some())
+        {
             return;
         }
         let cleaned = clean_path(skills_root);
@@ -519,6 +538,16 @@ impl SkillsTracker {
         let mut by_name: BTreeMap<String, DiscoveredSkill> = BTreeMap::new();
         let mut seen_paths: HashSet<String> = HashSet::new();
         for root in roots {
+            let global = [
+                self.dirs.agents_home.as_ref(),
+                self.dirs.jarvix_home.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|dir| clean_path(dir).join(SKILLS_SUBDIR) == root);
+            if !global && crate::project::resolve_path(&self.roots, &root).is_err() {
+                continue;
+            }
             for skill in scan_skills_root(&root) {
                 if !seen_paths.insert(skill.path_key.clone()) {
                     continue;
@@ -558,8 +587,10 @@ impl SkillsTracker {
         if let Some(dir) = &self.dirs.jarvix_home {
             raw.push(clean_path(dir).join(SKILLS_SUBDIR));
         }
-        raw.push(self.cwd.join(AGENTS_DIR).join(SKILLS_SUBDIR));
-        raw.push(self.cwd.join(JARVIX_DIR).join(SKILLS_SUBDIR));
+        for root in self.roots.iter().rev() {
+            raw.push(root.join(AGENTS_DIR).join(SKILLS_SUBDIR));
+            raw.push(root.join(JARVIX_DIR).join(SKILLS_SUBDIR));
+        }
 
         let mut deduped = Vec::new();
         let mut seen = HashSet::new();

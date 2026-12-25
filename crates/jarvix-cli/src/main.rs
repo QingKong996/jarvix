@@ -7,8 +7,8 @@ use anstyle::{AnsiColor, Style};
 use apply_patch::APPLY_PATCH_TOOL;
 use clap::{Parser, Subcommand};
 use jarvix_transport::{
-    Client, Event, ImageContent, ReasoningEffort, SessionStart, TurnEventKind, TurnExitReason,
-    apply_patch, shell, subagent, view_image,
+    Client, Directory, Event, ImageContent, ReasoningEffort, SessionStart, TurnEventKind,
+    TurnExitReason, apply_patch, shell, subagent, view_image,
 };
 use serde_json::Value;
 use shell::{EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL};
@@ -65,7 +65,25 @@ fn parse_reasoning_effort(raw: &str) -> Result<ReasoningEffort, String> {
 #[derive(Subcommand)]
 enum Command {
     #[command(about = "Serve JSON-RPC over stdin and stdout")]
-    AppServer,
+    AppServer {
+        #[arg(long, conflicts_with = "project")]
+        directory: bool,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    Project {
+        #[command(subcommand)]
+        action: ProjectCommand,
+    },
+    Fork {
+        session_id: String,
+        #[arg(long)]
+        project: String,
+    },
+    Migrate {
+        #[arg(long)]
+        dry_run: bool,
+    },
     #[command(about = "Resume a previous session")]
     Resume {
         #[arg(
@@ -75,6 +93,100 @@ enum Command {
     },
 }
 
+#[derive(Subcommand)]
+enum ProjectCommand {
+    List,
+    Show {
+        id: String,
+    },
+    Create {
+        path: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    Delete {
+        id: String,
+    },
+    Rename {
+        id: String,
+        name: String,
+        #[arg(long)]
+        workspace: Option<String>,
+    },
+    Add {
+        id: String,
+        path: PathBuf,
+    },
+    Remove {
+        id: String,
+        workspace: String,
+    },
+    Repoint {
+        id: String,
+        path: PathBuf,
+    },
+    Sessions {
+        id: String,
+        #[arg(long)]
+        archived: bool,
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+        #[arg(long, default_value_t = 0)]
+        offset: u32,
+    },
+}
+fn manage(action: ProjectCommand) -> Result<TurnExitReason, Box<dyn Error>> {
+    let directory = Directory::open()?;
+    let registry = directory.registry();
+    let result = match action {
+        ProjectCommand::List => serde_json::to_value(registry.list()?)?,
+        ProjectCommand::Show { id } => serde_json::to_value(registry.get(&id)?)?,
+        ProjectCommand::Create { path, name } => {
+            serde_json::to_value(registry.create(&path, name.as_deref())?)?
+        }
+        ProjectCommand::Rename {
+            id,
+            workspace,
+            name,
+        } => serde_json::to_value(registry.rename(&id, workspace.as_deref(), &name)?)?,
+        ProjectCommand::Add { id, path } => serde_json::to_value(registry.add(&id, &path)?)?,
+        ProjectCommand::Repoint { id, path } => {
+            serde_json::to_value(registry.repoint(&id, &path)?)?
+        }
+        ProjectCommand::Remove { id, workspace } => {
+            serde_json::to_value(registry.remove(&id, &workspace)?)?
+        }
+        ProjectCommand::Delete { id } => {
+            registry.delete(&id)?;
+            return Ok(TurnExitReason::Completed);
+        }
+        ProjectCommand::Sessions {
+            id,
+            archived,
+            limit,
+            offset,
+        } => {
+            let rows = directory.sessions(&id, archived, limit, offset)?;
+            Value::Array(
+                rows.into_iter()
+                    .map(|row| {
+                        let session = row.summary;
+                        serde_json::json!({
+                            "id": session.id,
+                            "project_id": session.project_id,
+                            "title": session.title,
+                            "preview": session.preview,
+                            "updated_at": session.updated_at.to_rfc3339(),
+                            "archived_at": row.archived_at.map(|time| time.to_rfc3339())
+                        })
+                    })
+                    .collect(),
+            )
+        }
+    };
+    serde_json::to_writer_pretty(io::stdout(), &result)?;
+    Ok(TurnExitReason::Completed)
+}
 #[tokio::main]
 async fn main() -> ExitCode {
     let args = Args::parse();
@@ -120,7 +232,7 @@ fn init_logging() {
 
 async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
     let cwd = env::current_dir()?;
-    let app_server = matches!(args.command, Some(Command::AppServer));
+    let app_server = matches!(args.command, Some(Command::AppServer { .. }));
     if app_server && !args.images.is_empty() {
         return Err("--image requires a prompt or interactive session".into());
     }
@@ -130,15 +242,42 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
     let start = match args.command {
         Some(Command::Resume { session_id }) => SessionStart::Resume(session_id),
         None if prompt.is_some() => SessionStart::OneShot,
-        None | Some(Command::AppServer) => SessionStart::New,
+        Some(Command::Project { action }) => return manage(action),
+        Some(Command::Migrate { dry_run }) => {
+            let report = Directory::open()?.migrate(dry_run)?;
+            serde_json::to_writer_pretty(io::stdout(), &report)?;
+            return Ok(TurnExitReason::Completed);
+        }
+        Some(Command::Fork {
+            session_id,
+            project,
+        }) => {
+            let source = Client::open(cwd, SessionStart::Resume(Some(session_id)), None, None)?;
+            let fork = source.fork_to_project(&project, None)?;
+            serde_json::to_writer(
+                io::stdout(),
+                &serde_json::json!({"session_id":fork.session_id,"project_id":project}),
+            )?;
+            return Ok(TurnExitReason::Completed);
+        }
+        Some(Command::AppServer {
+            directory: true, ..
+        }) => {
+            jarvix_transport::serve_directory(Directory::open()?).await?;
+            return Ok(TurnExitReason::Completed);
+        }
+        Some(Command::AppServer {
+            project: Some(id), ..
+        }) => SessionStart::Project(id),
+        None | Some(Command::AppServer { .. }) => SessionStart::New,
     };
-    let client = Client::open(cwd, start, args.model, args.reasoning_effort)?;
+    let client = Client::open(cwd.clone(), start, args.model, args.reasoning_effort)?;
     if app_server {
         jarvix_transport::serve_stdio(client).await?;
         return Ok(TurnExitReason::Completed);
     }
     if let Some(prompt) = prompt {
-        let images = load_cli_images(&client.cwd(), &args.images)?;
+        let images = load_cli_images(&cwd, &args.images)?;
         let stdout = io::stdout();
         let stderr = anstream::stderr();
         let shared = stdout.is_terminal() && stderr.is_terminal();
@@ -158,7 +297,7 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
         .images
         .iter()
         .map(|path| {
-            let path = client.cwd().join(path);
+            let path = jarvix_transport::directory::clean_path(&cwd.join(path));
             if !path.is_file() {
                 return Err(io::Error::other(format!(
                     "cannot reference file `{}`",

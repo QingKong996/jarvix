@@ -32,6 +32,8 @@ pub use retry::{
     DEFAULT_BASE_DELAY, DEFAULT_MAX_DELAY, DEFAULT_MAX_RETRIES, DEFAULT_MAX_RETRY_AFTER,
     RetryPolicy,
 };
+mod project;
+pub use project::*;
 pub use session::{ConversationSession, SubagentSessionMeta};
 pub use tool::{Tool, ToolContext, ToolDefinition, ToolExecution, ask_user};
 pub use turn::{TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest};
@@ -95,7 +97,7 @@ pub enum ReplaceHistoryError {
     Busy,
 }
 
-type StepSnapshotHook = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+type StepSnapshotHook = Arc<dyn Fn() -> Option<StepSnapshot> + Send + Sync>;
 
 #[derive(Clone)]
 struct EventSender {
@@ -338,7 +340,7 @@ impl Core {
 
     pub fn with_step_hook(
         mut self,
-        hook: impl Fn() -> Option<String> + Send + Sync + 'static,
+        hook: impl Fn() -> Option<StepSnapshot> + Send + Sync + 'static,
     ) -> Self {
         self.step_hook = Some(Arc::new(hook));
         self

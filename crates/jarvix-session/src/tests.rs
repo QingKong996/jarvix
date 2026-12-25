@@ -93,7 +93,7 @@ impl SessionPersistence for RecordingPersistence {
 fn session_lineage_round_trips_and_legacy_headers_default_to_none() {
     let mut meta = sample_meta("fork");
     let legacy = serde_json::to_value(&meta).unwrap();
-    assert_eq!(legacy["version"], 1);
+    assert_eq!(legacy["version"], SESSION_VERSION);
     assert!(legacy.get("parent_session_id").is_none());
     let restored: SessionMeta = serde_json::from_value(legacy).unwrap();
     assert_eq!(restored.parent_session_id, None);
@@ -110,7 +110,7 @@ fn sample_meta(id: &str) -> SessionMeta {
     SessionMeta {
         version: SESSION_VERSION,
         id: id.into(),
-        cwd: "/ws".into(),
+        project_id: String::from("test").try_into().unwrap(),
         model: "test-model".into(),
         created_at: "2026-01-01T00:00:00Z".into(),
         parent_session_id: None,
@@ -142,6 +142,8 @@ fn in_memory_session_holds_messages_and_checkpoints_without_persistence() {
 
     session
         .begin_turn_checkpoint(SessionCheckpoint {
+            project_id: String::from("test").try_into().unwrap(),
+            roots: Default::default(),
             id: "cp-1".into(),
             kind: CheckpointKind::Turn,
             turn_seq: 1,
@@ -154,6 +156,8 @@ fn in_memory_session_holds_messages_and_checkpoints_without_persistence() {
         .unwrap();
     session
         .record_checkpoint(SessionCheckpoint {
+            project_id: String::from("test").try_into().unwrap(),
+            roots: Default::default(),
             id: "cp-2".into(),
             kind: CheckpointKind::Step,
             turn_seq: 1,
@@ -202,6 +206,8 @@ fn session_delegates_writes_checkpoints_and_replay_to_persistence() {
     ConversationSession::append(&session, std::slice::from_ref(&m1));
     session
         .begin_turn_checkpoint(SessionCheckpoint {
+            project_id: String::from("test").try_into().unwrap(),
+            roots: Default::default(),
             id: "cp-turn".into(),
             kind: CheckpointKind::Turn,
             turn_seq: 1,
@@ -213,11 +219,29 @@ fn session_delegates_writes_checkpoints_and_replay_to_persistence() {
         })
         .unwrap();
     ConversationSession::append(&session, std::slice::from_ref(&m2));
-    ConversationSession::on_step_completed(&session, "  step   ok ", 2, Some("t2"));
+    ConversationSession::on_step_completed(
+        &session,
+        "  step   ok ",
+        2,
+        Some(&jarvix_core::StepSnapshot {
+            tree_hash: "t2".into(),
+            project_id: session.meta().project_id,
+            roots: Default::default(),
+        }),
+    );
     assert_eq!(session.checkpoints().last().unwrap().label, "step ok");
     assert_eq!(session.take_active_turn_seq(), Some(1));
     assert_eq!(session.take_active_turn_seq(), None);
-    ConversationSession::on_step_completed(&session, "ignored without active turn", 2, Some("t3"));
+    ConversationSession::on_step_completed(
+        &session,
+        "ignored without active turn",
+        2,
+        Some(&jarvix_core::StepSnapshot {
+            tree_hash: "t3".into(),
+            project_id: session.meta().project_id,
+            roots: Default::default(),
+        }),
+    );
     ConversationSession::replace(&session, vec![m1.clone()]);
 
     let events = sink.events();
@@ -294,7 +318,7 @@ fn model_switch_commits_once_and_can_retry_after_persistence_failure() {
 fn titles_are_optional_in_version_one_headers() {
     let mut meta = sample_meta("session");
     let legacy = serde_json::to_value(&meta).unwrap();
-    assert_eq!(legacy["version"], 1);
+    assert_eq!(legacy["version"], SESSION_VERSION);
     assert!(legacy.get("title").is_none() && legacy.get("title_source").is_none());
     assert_eq!(serde_json::from_value::<SessionMeta>(legacy).unwrap(), meta);
     for source in [crate::TitleSource::Auto, crate::TitleSource::Manual] {

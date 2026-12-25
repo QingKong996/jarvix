@@ -5,7 +5,10 @@ use jarvix_session::TitleSource;
 fn title_rewrites_preserve_record_bytes_and_session_order() {
     let dir = tempdir().unwrap();
     let store = SessionStore::new(dir.path().join("sessions"), dir.path().join("archive"));
-    let session = store.create(dir.path(), "mock");
+    let session = store.create(
+        &store.registry().resolve(dir.path()).unwrap().project.id,
+        "mock",
+    );
     session
         .push(Message::User(UserMessage::text("initial preview")))
         .unwrap();
@@ -26,7 +29,7 @@ fn title_rewrites_preserve_record_bytes_and_session_order() {
     assert_eq!(store.open(session.id()).unwrap().model(), "changed");
     let fork = store
         .create_fork(
-            dir.path(),
+            &session.meta().project_id,
             "mock",
             session.messages(),
             session.id().to_owned(),
@@ -40,7 +43,10 @@ fn title_rewrites_preserve_record_bytes_and_session_order() {
 fn title_replacement_serializes_with_appends_and_moves() {
     let dir = tempdir().unwrap();
     let store = SessionStore::new(dir.path().join("sessions"), dir.path().join("archive"));
-    let session = store.create(dir.path(), "mock");
+    let session = store.create(
+        &store.registry().resolve(dir.path()).unwrap().project.id,
+        "mock",
+    );
     session
         .push(Message::User(UserMessage::text("preview")))
         .unwrap();

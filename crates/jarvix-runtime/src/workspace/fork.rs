@@ -2,11 +2,11 @@
 mod tests;
 
 use jarvix_core::{
-    AssistantContent, Core, Message, SystemMessage, TextContent, UserMessage,
-    is_compaction_summary, subagent::wakeup_parts,
+    AssistantContent, Message, SystemMessage, TextContent, UserMessage, is_compaction_summary,
+    subagent::wakeup_parts,
 };
 
-use super::Workspace;
+use super::RuntimeState;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForkPoint {
@@ -124,11 +124,12 @@ pub(crate) fn list_fork_points(history: &[Message]) -> Vec<ForkPoint> {
 }
 
 pub(crate) fn execute_fork(
-    workspace: &mut Workspace,
-    core: &Core,
+    workspace: &mut RuntimeState,
+    runtime: &crate::execution::Runtime,
     message_index: Option<usize>,
+    target: Option<crate::project::ProjectId>,
 ) -> Result<ForkResult, String> {
-    let mut history = core.history();
+    let mut history = runtime.core().history();
     if !has_forkable_history(&history) {
         return Err("Cannot fork an empty session".into());
     }
@@ -143,18 +144,59 @@ pub(crate) fn execute_fork(
             )));
         }
     }
+    let source = workspace.session.meta().project_id;
+    let target_id = target.unwrap_or_else(|| source.clone());
+
+    let registry = workspace.store.registry();
+    let _lease = if source == target_id {
+        workspace.write_lock()?
+    } else {
+        std::sync::Arc::new(
+            registry
+                .project_lock(target_id.as_str())
+                .map_err(|e| e.to_string())?,
+        )
+    };
+    let model = if target_id != source {
+        let target = registry
+            .get(target_id.as_str())
+            .map_err(|e| e.to_string())?;
+        if let Some(reason) = target.read_only_reason() {
+            return Err(reason);
+        }
+        history.retain(|message| match message {
+            Message::System(system) => ![
+                "<agents_instructions",
+                "<skills_update>",
+                "<skills_invoked>",
+            ]
+            .iter()
+            .any(|tag| system.text.contains(tag)),
+            _ => true,
+        });
+        history.push(Message::System(SystemMessage::text(format!(
+            "Project switched from {source} to {target_id}. The primary workspace is {}. \
+             Discard previous project instructions, skills and file assumptions. \
+             Read the new project context before editing.",
+            target.primary().display()
+        ))));
+        crate::models::ModelManager::for_project(&target.live_paths(), registry.home)
+            .default_model(None)
+    } else {
+        workspace.session.model()
+    };
     let parent_session_id = workspace.session.id().to_owned();
     let forked = workspace
         .store
         .create_fork(
-            &workspace.cwd,
-            workspace.session.model(),
+            &target_id,
+            model,
             history.clone(),
             parent_session_id.clone(),
         )
         .map_err(|error| error.to_string())?;
     let forked_id = forked.id().to_owned();
-    if let Err(error) = workspace.activate(core, forked) {
+    if let Err(error) = runtime.activate(workspace, forked) {
         let _ = workspace.store.delete_active(&forked_id);
         return Err(error);
     }

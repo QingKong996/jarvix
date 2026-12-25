@@ -21,7 +21,10 @@ use crate::{
     subagent::{MainSubagentEvent, SubagentManager},
 };
 
-pub struct Workspace {
+pub struct RuntimeState {
+    pub(crate) binding: Option<crate::project::ProjectInfo>,
+    pub(crate) writer: Option<Arc<crate::project::FileLock>>,
+    pub(crate) turn_lock: Option<Arc<crate::project::FileLock>>,
     pub(crate) store: SessionStore,
     pub(crate) cwd: PathBuf,
     pub session: Arc<Session>,
@@ -34,14 +37,14 @@ pub struct Workspace {
     pub(crate) compacting: bool,
     pub(crate) waiting_for_children: bool,
     pub(crate) needs_title: bool,
-    pub(crate) title_runs: std::collections::HashMap<String, tokio::task::JoinHandle<()>>,
+    pub(crate) title_runs: std::collections::HashMap<String, (String, tokio::task::JoinHandle<()>)>,
     pub(crate) btw: Option<btw::ActiveBtw>,
     pub(crate) next_btw_id: u64,
     pub(crate) subagents: Option<SubagentManager>,
     subagent_events: Option<mpsc::UnboundedReceiver<MainSubagentEvent>>,
 }
 
-impl Workspace {
+impl RuntimeState {
     pub fn new(
         store: SessionStore,
         cwd: PathBuf,
@@ -53,6 +56,9 @@ impl Workspace {
     ) -> Self {
         rewind::sync_last_tree_hash(&session, &checkpoints, false);
         Self {
+            binding: None,
+            writer: None,
+            turn_lock: None,
             effort: None,
             active: None,
             compacting: false,
@@ -73,6 +79,34 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn writable(&self) -> Result<(), String> {
+        if let Some(info) = &self.binding {
+            if let Some(reason) = info.read_only_reason() {
+                return Err(reason);
+            }
+            if self.writer.is_none() {
+                return Err("Read-only session. Resume to reload the project".into());
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn write_lock(&self) -> Result<Arc<crate::project::FileLock>, String> {
+        self.writable()?;
+        if let Some(lease) = &self.turn_lock {
+            return Ok(lease.clone());
+        }
+        let registry = self.store.registry();
+        let id = self.session.meta().project_id;
+        let lock = registry
+            .project_lock(id.as_str())
+            .map_err(|e| e.to_string())?;
+        if let Some(info) = &self.binding
+            && registry.get(id.as_str()).map_err(|e| e.to_string())? != *info
+        {
+            return Err("Project changed. Resume to reload workspaces".into());
+        }
+        Ok(Arc::new(lock))
+    }
     pub fn with_subagents(
         mut self,
         subagents: SubagentManager,
@@ -137,7 +171,9 @@ impl Workspace {
         prompt: &str,
         prefill: Option<&str>,
     ) -> Result<(), String> {
+        let lock = self.write_lock()?;
         self.prepare_steer(core, prompt)?;
+        self.turn_lock = Some(lock);
         let mut guard = self
             .checkpoints
             .lock()
@@ -172,6 +208,13 @@ impl Workspace {
                         turn_seq,
                         reason,
                     );
+                }
+                if !self
+                    .subagents
+                    .as_ref()
+                    .is_some_and(SubagentManager::has_running)
+                {
+                    self.turn_lock = None;
                 }
             }
             _ => {}

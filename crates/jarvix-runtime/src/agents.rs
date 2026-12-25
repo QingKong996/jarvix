@@ -3,10 +3,11 @@ mod tests;
 
 use std::{
     env, fs,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
-use jarvix_core::agents::{InstructionSource, strip_verbatim_prefix};
+use crate::project::clean_path;
+use jarvix_core::agents::InstructionSource;
 use serde_json::Value;
 use tracing::warn;
 
@@ -98,41 +99,4 @@ impl InstructionSource for AgentsDirs {
             }
         }
     }
-}
-
-fn clean_path(path: &Path) -> PathBuf {
-    let mut tail = Vec::new();
-    let mut cursor = path;
-    let resolved_base = loop {
-        if cursor.exists() {
-            let canonical = fs::canonicalize(cursor).unwrap_or_else(|_| cursor.to_path_buf());
-            break strip_verbatim_prefix(&canonical);
-        }
-        if let Some(name) = cursor.file_name() {
-            tail.push(name.to_os_string());
-        }
-        match cursor.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => cursor = parent,
-            _ => return normalize_lexically(path),
-        }
-    };
-    let mut out = resolved_base;
-    for part in tail.into_iter().rev() {
-        out.push(part);
-    }
-    normalize_lexically(&out)
-}
-
-fn normalize_lexically(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
 }

@@ -7,7 +7,7 @@ use jarvix_core::{TitleAgent, TitleContext};
 use jarvix_session::{Session, TitleSource};
 use tracing::warn;
 
-use super::{Event, Runtime, Workspace};
+use super::{Event, IdentifiedEvent, Runtime, RuntimeState};
 
 impl Runtime {
     pub fn generating_session_ids(&self) -> Vec<String> {
@@ -18,6 +18,8 @@ impl Runtime {
         tokio::runtime::Handle::try_current().map_err(|error| error.to_string())?;
         let id = id.trim();
         let mut state = self.state();
+        state.writable()?;
+        state.check_target(id)?;
         if state.title_runs.contains_key(id) {
             return Ok(false);
         }
@@ -33,7 +35,7 @@ impl Runtime {
 
     pub(super) fn start_title(
         self: &Arc<Self>,
-        state: &mut Workspace,
+        state: &mut RuntimeState,
         session: &Session,
         context: TitleContext,
         force: bool,
@@ -47,11 +49,13 @@ impl Runtime {
             return false;
         }
         let (model, options) = state.title_model(session);
-        let agent = TitleAgent::new(&self.core);
+        let agent = TitleAgent::new(&self.core());
         let weak = Arc::downgrade(self);
         let store = state.store.clone();
         let target = id.clone();
         let previous = meta.title.clone();
+        let project = meta.project_id.to_string();
+        let target_project = project.clone();
         let task = tokio::spawn(async move {
             let result = match agent.generate_with_options(model, options, context).await {
                 Ok(Some(title)) => {
@@ -82,33 +86,41 @@ impl Runtime {
                     previous
                 }
             };
-            runtime.emit(Event::SessionTitle {
-                session_id: target,
-                title,
-                generating: false,
-            });
+            runtime.emit_title(target_project, target, title, false);
         });
-        state.title_runs.insert(id.clone(), task);
-        self.emit(Event::SessionTitle {
-            session_id: id,
-            title: meta.title,
-            generating: true,
-        });
+        state.title_runs.insert(id.clone(), (project.clone(), task));
+        self.emit_title(project, id, meta.title, true);
         true
     }
 
-    pub(crate) fn cancel_title(&self, state: &mut Workspace, id: &str) {
-        if let Some(task) = state.title_runs.remove(id) {
-            task.abort();
-            self.emit(Event::SessionTitle {
-                session_id: id.to_owned(),
-                title: None,
-                generating: false,
+    fn emit_title(
+        &self,
+        project_id: String,
+        session_id: String,
+        title: Option<String>,
+        generating: bool,
+    ) {
+        if let Some(output) = &self.output {
+            output(IdentifiedEvent {
+                project_id,
+                session_id: session_id.clone(),
+                event: Event::SessionTitle {
+                    session_id,
+                    title,
+                    generating,
+                },
             });
         }
     }
 
-    pub(super) fn cancel_titles(&self, state: &mut Workspace) {
+    pub(crate) fn cancel_title(&self, state: &mut RuntimeState, id: &str) {
+        if let Some((project, task)) = state.title_runs.remove(id) {
+            task.abort();
+            self.emit_title(project, id.to_owned(), None, false);
+        }
+    }
+
+    pub(super) fn cancel_titles(&self, state: &mut RuntimeState) {
         for id in state.title_runs.keys().cloned().collect::<Vec<_>>() {
             self.cancel_title(state, &id);
         }
@@ -118,7 +130,7 @@ impl Runtime {
 impl Drop for Runtime {
     fn drop(&mut self) {
         if let Ok(state) = self.state.get_mut() {
-            for task in state.title_runs.values() {
+            for (_, task) in state.title_runs.values() {
                 task.abort();
             }
         }

@@ -361,7 +361,13 @@ async fn commits_completed_steps_incrementally_and_avoids_duplication_on_exit() 
         cancel_gate: None,
     })
     .with_tool(EchoTool)
-    .with_step_hook(|| Some("snap-1".into()));
+    .with_step_hook(|| {
+        Some(crate::StepSnapshot {
+            tree_hash: "snap-1".into(),
+            project_id: String::from("test").try_into().unwrap(),
+            roots: Default::default(),
+        })
+    });
     let mut events = core.subscribe();
     let id = core
         .take_turn(TurnRequest::new("test-model", "run tools"))

@@ -218,7 +218,7 @@ impl Turn {
         session: &dyn ConversationSession,
         state: &Arc<Mutex<CoreState>>,
         run: TurnRun,
-        step_hook: Option<Arc<dyn Fn() -> Option<String> + Send + Sync>>,
+        step_hook: Option<Arc<dyn Fn() -> Option<crate::StepSnapshot> + Send + Sync>>,
     ) -> TurnOutcome {
         let TurnRun {
             model,
@@ -563,11 +563,11 @@ impl Turn {
                 None => None,
             };
             let summary = step_summaries.join("; ");
-            session.on_step_completed(&summary, history_len, snapshot.as_deref());
+            session.on_step_completed(&summary, history_len, snapshot.as_ref());
             self.emit(TurnEventKind::StepCompleted {
                 summary,
                 history_len,
-                snapshot,
+                snapshot: snapshot.map(|s| s.tree_hash),
             });
         }
     }

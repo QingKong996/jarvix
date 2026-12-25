@@ -147,12 +147,15 @@ struct ViewImageArgs {
 }
 
 pub struct ViewImageTool {
-    cwd: PathBuf,
+    roots: Vec<PathBuf>,
 }
 
 impl ViewImageTool {
     pub fn new(cwd: PathBuf) -> Self {
-        Self { cwd }
+        Self::for_roots(vec![crate::project::clean_path(&cwd)])
+    }
+    pub(crate) fn for_roots(roots: Vec<PathBuf>) -> Self {
+        Self { roots }
     }
 }
 
@@ -207,7 +210,10 @@ impl Tool for ViewImageTool {
             }
 
             let display_path = trimmed.to_owned();
-            let resolved = resolve_path(&self.cwd, Path::new(trimmed));
+            let resolved = match crate::project::resolve_path(&self.roots, Path::new(trimmed)) {
+                Ok(p) => p,
+                Err(e) => return image_error("invalid path", e, &context),
+            };
             let outcome =
                 tokio::task::spawn_blocking(move || load_image(&resolved, ImageLimits::default()))
                     .await;

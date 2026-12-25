@@ -12,6 +12,13 @@ pub(crate) struct Controller {
     pub(crate) client: Client,
 }
 impl Controller {
+    pub(crate) fn bind_project(&self, chat: &mut Chat) {
+        chat.set_cwd(self.client.cwd());
+        chat.view.file_search.roots = Some(self.client.roots());
+        if let Some(reason) = self.client.read_only_reason() {
+            chat.show_error(format!("Read-only · {reason}"));
+        }
+    }
     pub(crate) fn sync_subagents(&self, chat: &mut Chat) {
         chat.sync_subagents(self.client.subagents())
     }
@@ -271,6 +278,7 @@ impl Controller {
 
     fn load_session(&self, chat: &mut Chat, history: &[jarvix_transport::Message]) {
         chat.load_session(self.client.model().spec, history);
+        self.bind_project(chat);
         self.refresh_model(chat);
         chat.set_context_tokens(self.client.context_tokens());
         chat.reset_subagents();
@@ -287,7 +295,10 @@ impl Controller {
     }
 
     pub(crate) fn apply_skills(&mut self, chat: &mut Chat, entries: &[SkillEntry]) {
-        self.client.apply_skills(entries);
+        if let Err(error) = self.client.apply_skills(entries) {
+            chat.show_error(error);
+            return;
+        }
         self.sync_chat_skills(chat);
     }
 

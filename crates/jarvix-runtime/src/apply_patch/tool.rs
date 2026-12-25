@@ -96,12 +96,15 @@ struct ApplyPatchToolArgs {
 }
 
 pub struct ApplyPatchTool {
-    cwd: PathBuf,
+    roots: Vec<PathBuf>,
 }
 
 impl ApplyPatchTool {
     pub fn new(cwd: PathBuf) -> Self {
-        Self { cwd }
+        Self::for_roots(vec![crate::project::clean_path(&cwd)])
+    }
+    pub(crate) fn for_roots(roots: Vec<PathBuf>) -> Self {
+        Self { roots }
     }
 }
 
@@ -153,7 +156,17 @@ impl Tool for ApplyPatchTool {
                 };
             }
 
-            let cwd = self.cwd.clone();
+            for path in patch_target_paths(&args.input) {
+                if let Err(output) = crate::project::resolve_path(&self.roots, &path) {
+                    return ToolExecution {
+                        output,
+                        summary: "invalid patch path".into(),
+                        is_error: true,
+                        images: vec![],
+                    };
+                }
+            }
+            let cwd = self.roots[0].clone();
             let input = args.input;
             let outcome = tokio::task::spawn_blocking(move || {
                 let mut stdout = Vec::new();

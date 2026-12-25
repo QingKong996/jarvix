@@ -18,7 +18,7 @@ export const ErrorCode = {
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null;
 export type Empty = Record<symbol, never>;
 export type Initialize = { protocolVersion: number, };
-export type Initialized = { protocolVersion: number, cwd: string, sessionId: string, };
+export type Initialized = { projectId: string | null, readOnlyReason: string | null, protocolVersion: number, cwd: string, sessionId: string, };
 export type RpcError = { code: number, message: string, };
 export type Turn = { turnId: string, };
 export type BtwTurn = { btwId: string, turnId: string, };
@@ -29,13 +29,13 @@ export type Compact = { focus?: string | null, };
 export type SessionId = { sessionId: string, };
 export type GenerateSessionTitle = { sessionId: string, force?: boolean | null, };
 export type SessionTitle = { sessionId: string, title: string | null, titleGenerating: boolean, };
-export type SessionInfo = { title: string | null, titleGenerating: boolean, parentSessionId: string | null, sessionId: string, preview: string, updatedAt: string, createdAt: string | null, archivedAt: string | null, };
+export type SessionInfo = { projectId: string, title: string | null, titleGenerating: boolean, parentSessionId: string | null, sessionId: string, preview: string, updatedAt: string, createdAt: string | null, archivedAt: string | null, };
 export type Mode = "chatAndCode" | "chatOnly" | "codeOnly";
-export type Fork = { messageIndex?: number | null, };
+export type Fork = { projectId?: string | null, messageIndex?: number | null, };
 export type Forked = { sessionId: string, notice: string, };
 export type ForkPoint = { messageIndex: number | null, turnNumber: number | null, preview: string, isLatest: boolean, };
 export type Rewind = { checkpointId: string, mode: Mode, };
-export type Checkpoint = { checkpointId: string, label: string, createdAt: string, modes: Array<Mode>, };
+export type Checkpoint = { included: Array<string>, skipped: Array<string>, diff: FileChanges | null, checkpointId: string, label: string, createdAt: string, modes: Array<Mode>, };
 export type Rewound = { prefill: string | null, notice: string, };
 export type Effort = "off" | "low" | "medium" | "high" | "xhigh" | "max";
 export type ModelRole = "main" | "utility";
@@ -63,7 +63,7 @@ export type SkillToggle = { name: string, enabled: boolean, };
 export type ApplySkills = { entries: Array<SkillToggle>, };
 export type Part = { "type": "text", text: string, } | { "type": "image" } & Image | { "type": "thinking", text: string, } | { "type": "toolCall", callId: string, name: string, arguments: JsonValue, };
 export type ChatMessage = { "role": "system", text: string, } | { "role": "user", content: Array<Part>, } | { "role": "assistant", content: Array<Part>, } | { "role": "toolResult", callId: string, name: string, isError: boolean, content: Array<Part>, };
-export type Snapshot = { seq: string, sessionId: string, model: ModelState, activeTurnId: string | null, pendingAskUser: AskUserPrompt | null, compacting: boolean, contextTokens: string, history: Array<ChatMessage>, subagents: Array<Agent>, btw: BtwSnapshot | null, };
+export type Snapshot = { projectId: string, cwd: string, readOnlyReason: string | null, roots: Array<string>, seq: string, sessionId: string, model: ModelState, activeTurnId: string | null, pendingAskUser: AskUserPrompt | null, compacting: boolean, contextTokens: string, history: Array<ChatMessage>, subagents: Array<Agent>, btw: BtwSnapshot | null, };
 export type BtwSnapshot = { btwId: string, model: SelectedModel, activeTurnId: string | null, history: Array<ChatMessage>, };
 export type BtwEvent = { btwId: string, event: TurnPayload, };
 export type TurnPayload = { "type": "started" } & Turn | { "type": "askUserChanged" } & AskUserChanged | { "type": "textDelta" } & Delta | { "type": "thinkingDelta" } & Delta | { "type": "steered" } & Delivered | { "type": "wakeupDelivered" } & Delivered | { "type": "retrying" } & Retry | { "type": "stepCompleted" } & Step | { "type": "completed" } & Completion | { "type": "toolStarted" } & ToolStart | { "type": "toolOutput" } & ToolOutput | { "type": "toolCompleted" } & ToolEnd | { "type": "usage" } & Usage | { "type": "compacted" } & Compacted;
@@ -86,6 +86,15 @@ export type Step = { turnId: string, summary: string, historyLen: number, snapsh
 export type Usage = { turnId: string, inputTokens: string, outputTokens: string, totalTokens: string, cachedTokens: string | null, };
 export type Retry = { turnId: string, attempt: number, maxAttempts: number, delayMs: string, reason: string, };
 export type Compacted = { turnId: string | null, kind: string, beforeTokens: string, afterTokens: string, };
+export type FileChanges = { added: number, modified: number, deleted: number, };
+export type Project = { id: string, name: string, primaryWorkspaceId: string, createdAt: string, updatedAt: string, readOnlyReason: string | null, workspaces: Array<Workspace>, };
+export type Workspace = { id: string, name: string, path: string, isPrimary: boolean, projectId: string, createdAt: string, updatedAt: string, };
+export type ProjectId = { projectId: string, };
+export type RegisterProject = { path: string, name?: string | null, };
+export type WorkspacePath = { projectId: string, path: string, };
+export type WorkspaceId = { projectId: string, workspaceId: string, };
+export type Rename = { projectId: string, workspaceId?: string | null, name: string, };
+export type SessionPage = { projectId: string, limit: number, offset: number, archived: boolean, };
 export type Gap = { missed: string, };
 
 export interface Events {
@@ -247,5 +256,32 @@ export class Client extends Connection<Events> {
     }
     refreshCatalog(options?: RequestOptions): Promise<number> {
         return this.request("model/refreshCatalog", {}, options);
+    }
+    listProjects(options?: RequestOptions): Promise<Array<Project>> {
+        return this.request("project/list", {}, options);
+    }
+    getProject(params: ProjectId, options?: RequestOptions): Promise<Project> {
+        return this.request("project/get", params, options);
+    }
+    createProject(params: RegisterProject, options?: RequestOptions): Promise<Project> {
+        return this.request("project/create", params, options);
+    }
+    renameProjectItem(params: Rename, options?: RequestOptions): Promise<Project> {
+        return this.request("project/rename", params, options);
+    }
+    deleteProject(params: ProjectId, options?: RequestOptions): Promise<null> {
+        return this.request("project/delete", params, options);
+    }
+    addWorkspace(params: WorkspacePath, options?: RequestOptions): Promise<Project> {
+        return this.request("workspace/add", params, options);
+    }
+    removeWorkspace(params: WorkspaceId, options?: RequestOptions): Promise<Project> {
+        return this.request("workspace/remove", params, options);
+    }
+    repointPrimary(params: WorkspacePath, options?: RequestOptions): Promise<Project> {
+        return this.request("workspace/repoint", params, options);
+    }
+    projectSessions(params: SessionPage, options?: RequestOptions): Promise<Array<SessionInfo>> {
+        return this.request("project/sessions", params, options);
     }
 }

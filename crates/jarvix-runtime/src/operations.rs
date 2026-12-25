@@ -17,6 +17,23 @@ pub struct ModelSettings {
 }
 
 impl Runtime {
+    pub fn project_id(&self) -> String {
+        self.state().session.meta().project_id.to_string()
+    }
+    pub fn read_only_reason(&self) -> Option<String> {
+        self.state().writable().err()
+    }
+    pub fn roots(&self) -> Vec<PathBuf> {
+        let state = self.state();
+        state
+            .binding
+            .as_ref()
+            .map(|info| info.live_paths())
+            .unwrap_or_else(|| vec![state.cwd.clone()])
+    }
+    pub fn store(&self) -> session_store::SessionStore {
+        self.state().store.clone()
+    }
     pub fn cwd(&self) -> PathBuf {
         self.state().cwd.clone()
     }
@@ -24,7 +41,7 @@ impl Runtime {
         self.state().session.id().to_owned()
     }
     pub fn history(&self) -> Vec<Message> {
-        self.core.history()
+        self.core().history()
     }
     pub fn children(&self) -> Result<Vec<Conversation>, String> {
         let state = self.state();
@@ -43,13 +60,13 @@ impl Runtime {
         let state = self.state();
         let model = state.session.model();
         let options = state.models.model_options(&model, state.effort);
-        self.core.estimated_context_tokens(&model, &options)
+        self.core().estimated_context_tokens(&model, &options)
     }
     pub fn list_sessions(&self) -> Result<Vec<SessionSummary>, String> {
         let state = self.state();
         let mut sessions = state
             .store
-            .list_for_workspace(&state.cwd)
+            .list_project(&state.session.meta().project_id)
             .map_err(|e| e.to_string())?;
         for session in &mut sessions {
             session.title_generating = state.title_runs.contains_key(&session.id);
@@ -60,7 +77,7 @@ impl Runtime {
         let state = self.state();
         let mut sessions = state
             .store
-            .list_archived_for_workspace(&state.cwd)
+            .list_archived_project(&state.session.meta().project_id)
             .map_err(|e| e.to_string())?;
         for session in &mut sessions {
             session.title_generating = state.title_runs.contains_key(&session.id);
@@ -68,31 +85,45 @@ impl Runtime {
         Ok(sessions)
     }
     pub fn list_fork_points(&self) -> Vec<ForkPoint> {
-        fork::list_fork_points(&self.core.history())
+        fork::list_fork_points(&self.core().history())
     }
     pub fn fork_session(&self, message_index: Option<usize>) -> Result<ForkResult, String> {
         let mut state = self.state();
         state.ensure_idle()?;
-        fork::execute_fork(&mut state, &self.core, message_index)
+        state.writable()?;
+        fork::execute_fork(&mut state, self, message_index, None)
+    }
+    pub fn fork_to_project(
+        &self,
+        project: &str,
+        message_index: Option<usize>,
+    ) -> Result<ForkResult, String> {
+        let mut state = self.state();
+        state.ensure_idle()?;
+        let target = project.to_owned().try_into()?;
+        fork::execute_fork(&mut state, self, message_index, Some(target))
     }
     pub fn new_session(&self) -> Result<(), String> {
         let mut state = self.state();
         state.ensure_idle()?;
-        let fresh = state.store.create(&state.cwd, state.session.model());
-        state.activate(&self.core, fresh)
+        state.writable()?;
+        let fresh = state
+            .store
+            .create(&state.session.meta().project_id, state.session.model());
+        self.activate(&mut state, fresh)
     }
     pub fn resume_session(&self, id: &str) -> Result<(), String> {
         let id = id.trim();
         let mut state = self.state();
         if id == state.session.id() {
-            return Ok(());
+            return self.refresh_binding(&mut state);
         }
         state.ensure_idle()?;
         let loaded = state.store.open(id).map_err(|e| e.to_string())?;
         if loaded.meta().subagent.is_some() {
             return Err("Resume the parent session".into());
         }
-        state.activate(&self.core, loaded)
+        self.activate(&mut state, loaded)
     }
     pub fn archive_session(&self, id: &str) -> Result<bool, String> {
         self.remove_active(id, true)
@@ -103,10 +134,18 @@ impl Runtime {
     fn remove_active(&self, id: &str, archive: bool) -> Result<bool, String> {
         let id = id.trim();
         let mut state = self.state();
+        state.writable()?;
         let active = id == state.session.id();
         if active {
             state.ensure_idle()?;
         }
+        state.check_target(id)?;
+        let (store, _writer) = state.store.writer_for(id).map_err(|e| e.to_string())?;
+        let _lease = if !archive && state.turn_lock.is_none() {
+            Some(state.write_lock()?)
+        } else {
+            None
+        };
         if !archive {
             state
                 .store
@@ -115,14 +154,16 @@ impl Runtime {
             state.remove_btw_for_session(id)?;
         }
         if archive {
-            state.store.archive(id).map(|_| ())
+            store.archive(id).map(|_| ())
         } else {
-            state.store.delete_active(id)
+            store.delete_active(id)
         }
         .map_err(|e| e.to_string())?;
         if active {
-            let fresh = state.store.create(&state.cwd, state.session.model());
-            state.activate(&self.core, fresh)?;
+            let fresh = state
+                .store
+                .create(&state.session.meta().project_id, state.session.model());
+            self.activate(&mut state, fresh)?;
         }
         if !archive {
             self.cancel_title(&mut state, id);
@@ -131,41 +172,56 @@ impl Runtime {
         Ok(active)
     }
     pub fn restore_session(&self, id: &str) -> Result<(), String> {
-        self.state().store.restore(id).map_err(|e| e.to_string())
+        let state = self.state();
+        state.writable()?;
+        state.check_target(id.trim())?;
+        state.store.restore(id.trim()).map_err(|e| e.to_string())
     }
     pub fn delete_archived_session(&self, id: &str) -> Result<(), String> {
         let id = id.trim();
         let mut state = self.state();
-        state
-            .store
+        state.writable()?;
+        let _lease = state.write_lock()?;
+        state.check_target(id)?;
+        let (store, _writer) = state.store.writer_for(id).map_err(|e| e.to_string())?;
+        store
             .ensure_archived_exists(id)
             .map_err(|e| e.to_string())?;
         state.remove_btw_for_session(id)?;
-        state.store.delete_archived(id).map_err(|e| e.to_string())?;
+        store.delete_archived(id).map_err(|e| e.to_string())?;
         self.cancel_title(&mut state, id);
         state.cleanup_deleted_session(id);
         Ok(())
     }
     pub fn list_checkpoints(&self) -> Vec<RewindEntry> {
-        let state = self.state();
+        let mut state = self.state();
+        let refresh = self.refresh_binding(&mut state);
         let guard = state
             .checkpoints
             .lock()
             .expect("checkpoint manager lock poisoned");
-        rewind::build_rewind_entries(&state.session, &guard)
+        let lease = refresh
+            .and_then(|()| state.ensure_idle())
+            .and_then(|()| state.write_lock());
+        rewind::build_rewind_entries(&state.session, &guard, lease.is_ok())
     }
     pub fn rewind(&self, id: &str, mode: RewindMode) -> Result<RewindResult, String> {
         let mut state = self.state();
         state.ensure_idle()?;
-        let result = rewind::execute_rewind(&mut state, &self.core, id, mode);
+        self.refresh_binding(&mut state)?;
+        let _lease = state.write_lock()?;
+        let result = rewind::execute_rewind(&mut state, &self.core(), id, mode);
         state.sync_subagent_agents_prompt();
         result
     }
     pub fn list_skills(&self) -> Vec<SkillEntry> {
         self.state().skills.list_entries()
     }
-    pub fn apply_skills(&self, entries: &[SkillEntry]) {
-        self.state().skills.apply_entries(&self.core, entries)
+    pub fn apply_skills(&self, entries: &[SkillEntry]) -> Result<(), String> {
+        let mut state = self.state();
+        state.writable()?;
+        state.skills.apply_entries(&self.core(), entries);
+        Ok(())
     }
     pub fn model(&self) -> ModelSettings {
         let state = self.state();
@@ -229,6 +285,7 @@ impl Runtime {
     }
     pub fn save_provider(&self, draft: ProviderDraft) -> Result<String, String> {
         let mut state = self.state();
+        state.writable()?;
         let id = state.models.save_provider(draft)?;
         state.sync_subagent_model();
         Ok(id)
@@ -240,6 +297,7 @@ impl Runtime {
         allowed: bool,
     ) -> Result<(), String> {
         let mut state = self.state();
+        state.writable()?;
         state.models.set_subagent_model(provider, model, allowed)?;
         state.sync_subagent_model();
         Ok(())
@@ -255,9 +313,10 @@ impl Runtime {
         detail: ModelConfig,
     ) -> Result<bool, String> {
         let mut state = self.state();
+        state.writable()?;
         let provider = provider.trim();
         let spec = format!("{provider}::{}", id.trim());
-        let Workspace {
+        let RuntimeState {
             session, models, ..
         } = &mut *state;
         let current = session.model();
@@ -274,6 +333,7 @@ impl Runtime {
     }
 
     pub async fn refresh_catalog(&self) -> Result<usize, String> {
+        self.state().writable()?;
         let job = self.state().models.prepare_catalog_refresh();
         let catalog = job.run().await?;
         let count = catalog.providers.len();
@@ -284,22 +344,43 @@ impl Runtime {
     }
 
     pub async fn sync_provider(&self, id: &str) -> Result<usize, String> {
-        let job = self.state().models.prepare_provider_sync(id)?;
+        let (project, job) = {
+            let state = self.state();
+            state.writable()?;
+            (
+                state.session.meta().project_id,
+                state.models.prepare_provider_sync(id)?,
+            )
+        };
         let fetched = job.run().await?;
         let mut state = self.state();
+        state.writable()?;
+        if project != state.session.meta().project_id {
+            return Err("Project changed during provider sync".into());
+        }
         let count = state.models.apply_fetched_provider_models(fetched)?;
         state.sync_subagent_model();
         Ok(count)
     }
 }
 
-impl Workspace {
+impl RuntimeState {
+    pub(crate) fn check_target(&self, id: &str) -> Result<(), String> {
+        if self.binding.is_some() && self.session.id() != id {
+            self.store
+                .check_project(id, &self.session.meta().project_id)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     fn select_role(
         &mut self,
         role: ModelRole,
         spec: Option<&str>,
         effort: Option<ReasoningEffort>,
     ) -> Result<(), String> {
+        self.writable()?;
         self.models.select_role_with(role, spec, effort, || {
             if role == ModelRole::Main
                 && let Some(spec) = spec

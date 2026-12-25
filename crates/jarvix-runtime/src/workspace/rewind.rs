@@ -46,6 +46,8 @@ pub struct RewindEntry {
     pub label: String,
     pub created_at: DateTime<Utc>,
     pub diff: Option<DiffSummary>,
+    pub included: Vec<String>,
+    pub skipped: Vec<String>,
 }
 
 impl RewindEntry {
@@ -113,6 +115,8 @@ pub(crate) fn capture_turn_checkpoint(
         turn_seq,
         history_len,
         tree_hash,
+        project_id: checkpoints.project_id.clone(),
+        roots: checkpoints.captured_roots.clone(),
         label: collapse_preview(prompt),
         prompt: prefill.map(str::to_owned),
         created_at: now.to_rfc3339_opts(SecondsFormat::Secs, true),
@@ -125,18 +129,26 @@ pub(crate) fn capture_turn_checkpoint(
 pub(crate) fn build_rewind_entries(
     session: &Session,
     checkpoints: &CheckpointManager,
+    capture: bool,
 ) -> Vec<RewindEntry> {
-    let current_tree = checkpoints.capture_current_tree().ok();
+    let current_tree = capture.then(|| checkpoints.capture().ok()).flatten();
     session
         .checkpoints()
         .into_iter()
         .rev()
         .map(|cp| {
-            let diff = cp.tree_hash.as_deref().and_then(|target| {
-                current_tree
-                    .as_deref()
-                    .and_then(|now_tree| checkpoints.diff_between(target, now_tree))
-            });
+            let mut plan = current_tree
+                .as_ref()
+                .and_then(|current| checkpoints.plan(&cp, current).ok())
+                .unwrap_or_default();
+            if plan.included.is_empty() && plan.skipped.is_empty() {
+                plan.skipped.extend(
+                    cp.roots.values().map(|path| {
+                        format!("{} (snapshot or workspace unavailable)", path.display())
+                    }),
+                );
+            }
+            let diff = (!plan.included.is_empty()).then_some(plan.diff);
             let created_at = DateTime::parse_from_rfc3339(&cp.created_at)
                 .map(|dt| dt.with_timezone(&Utc))
                 .unwrap_or(DateTime::UNIX_EPOCH);
@@ -146,13 +158,15 @@ pub(crate) fn build_rewind_entries(
                 label: cp.label,
                 created_at,
                 diff,
+                included: plan.included,
+                skipped: plan.skipped,
             }
         })
         .collect()
 }
 
 pub(crate) fn execute_rewind(
-    workspace: &mut super::Workspace,
+    workspace: &mut super::RuntimeState,
     core: &Core,
     checkpoint_id: &str,
     mode: RewindMode,
@@ -184,35 +198,43 @@ pub(crate) fn execute_rewind(
             .lock()
             .expect("checkpoint manager lock poisoned");
         let now = Utc::now();
-        match checkpoints.restore_tree_with(
-            tree_hash,
-            session.id(),
-            target.turn_seq,
-            now.timestamp_millis(),
-            || workspace.shutdown_subagents(),
-        ) {
-            Ok((backup_tree, diff)) => {
-                if let Some(backup_hash) = backup_tree {
+        if !checkpoints.tree_exists(tree_hash) || target.project_id != checkpoints.project_id {
+            return Err("Snapshot unavailable".into());
+        }
+        workspace.shutdown_subagents();
+        let turn_seq = session.next_turn_seq();
+        let plan = checkpoints
+            .restore(
+                &target,
+                session.id(),
+                turn_seq,
+                now.timestamp_millis(),
+                |snapshot| {
                     let backup = SessionCheckpoint {
                         id: Uuid::new_v4().to_string(),
                         kind: CheckpointKind::Backup,
-                        turn_seq: session.next_turn_seq(),
+                        turn_seq,
                         history_len: core.history().len(),
-                        tree_hash: Some(backup_hash),
+                        tree_hash: Some(snapshot.tree_hash),
+                        project_id: snapshot.project_id,
+                        roots: snapshot.roots,
                         label: format!("Before rewind to {}", target.label),
                         prompt: None,
                         created_at: now.to_rfc3339_opts(SecondsFormat::Secs, true),
                     };
-                    if let Err(error) = session.record_checkpoint(backup) {
-                        warn!("failed to record backup checkpoint: {error}");
-                    }
-                }
-                code_summary = Some(diff.format_compact());
-            }
-            Err(error) => {
-                return Err(error.to_string());
-            }
+                    session
+                        .ensure_persisted()
+                        .and_then(|()| session.record_checkpoint(backup))
+                        .map_err(std::io::Error::other)?;
+                    Ok(())
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        let mut summary = plan.diff.format_compact();
+        if !plan.skipped.is_empty() {
+            summary.push_str(&format!(" · Skipped {}", plan.skipped.join(", ")));
         }
+        code_summary = Some(summary);
     } else {
         workspace.shutdown_subagents();
     }
@@ -275,8 +297,11 @@ fn refresh_trackers(
     skills: &mut SkillsTracker,
     history: &[Message],
 ) {
+    let roots = agents.roots().to_vec();
     *agents = AgentsTracker::from_history(cwd.to_path_buf(), agents.source().clone(), history);
     *skills = SkillsTracker::from_history(cwd.to_path_buf(), skills.dirs().clone(), history);
+    agents.set_roots(roots.clone());
+    skills.set_roots(roots);
 }
 
 fn code_only_rewind_prompt(label: &str, summary: &str) -> String {

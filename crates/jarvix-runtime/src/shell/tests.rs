@@ -81,7 +81,7 @@ async fn validates_arguments_and_reports_nonzero_exit_to_model() {
     let runtime = ShellRuntime::new(workspace.path());
     assert!(runtime.system_prompt().contains(&format!(
         "Initial working directory: {}",
-        workspace.path().display()
+        crate::project::clean_path(workspace.path()).display()
     )));
     #[cfg(windows)]
     let fail_cmd = "Get-Content marker.txt; exit 7";

@@ -23,6 +23,34 @@ use super::{
     },
 };
 
+impl CheckpointManager {
+    fn restore_tree(
+        &mut self,
+        hash: &str,
+        session: &str,
+        seq: u64,
+        now: i64,
+    ) -> Result<(Option<String>, DiffSummary), CheckpointError> {
+        let cp = jarvix_session::SessionCheckpoint {
+            id: "fixture".into(),
+            project_id: self.project_id.clone(),
+            roots: self.roots.clone(),
+            kind: CheckpointKind::Turn,
+            turn_seq: seq,
+            history_len: 0,
+            tree_hash: Some(hash.into()),
+            label: String::new(),
+            prompt: None,
+            created_at: String::new(),
+        };
+        let mut backup = None;
+        let plan = self.restore(&cp, session, seq, now, |snapshot| {
+            backup = Some(snapshot.tree_hash);
+            Ok(())
+        })?;
+        Ok((backup, plan.diff))
+    }
+}
 fn git_in(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .current_dir(dir)

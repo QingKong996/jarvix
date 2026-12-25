@@ -185,8 +185,11 @@ pub(super) async fn run_prompt_with_io(
     let dir = tempfile::tempdir()?;
     let path = dir.path();
     let store = SessionStore::new(path.join("sessions"), path.join("archive"));
-    let session = Arc::new(store.create(path, &request.model));
-    let workspace = jarvix_runtime::Workspace::new(
+    let session = Arc::new(store.create(
+        &store.registry().resolve(path).unwrap().project.id,
+        &request.model,
+    ));
+    let workspace = jarvix_runtime::RuntimeState::new(
         store,
         path.to_owned(),
         session,
@@ -404,7 +407,7 @@ async fn e2e_tui_runs_real_pty_background_session_and_multi_turn_history() {
 
 #[tokio::test]
 async fn e2e_single_shot_cli_streams_tool_output_to_stdout_and_thinking_to_stderr() {
-    let cwd = env::current_dir().unwrap().display().to_string();
+    let cwd = ".";
     let responses = vec![
         sse_tool_call(
             Some("Checking shell output"),
@@ -462,7 +465,7 @@ async fn e2e_single_shot_cli_streams_tool_output_to_stdout_and_thinking_to_stder
 
 #[tokio::test]
 async fn e2e_single_shot_cli_cancels_in_flight_command_on_interrupt() {
-    let cwd = env::current_dir().unwrap().display().to_string();
+    let cwd = ".";
     #[cfg(windows)]
     let sleep_cmd = "Start-Sleep -Seconds 30";
     #[cfg(not(windows))]
@@ -532,7 +535,15 @@ async fn e2e_single_shot_cli_cancels_in_flight_command_on_interrupt() {
         isolated.path().join("sessions"),
         isolated.path().join("archive"),
     );
-    let session = store.create(isolated.path(), "deepseek::deepseek-chat");
+    let session = store.create(
+        &store
+            .registry()
+            .resolve(isolated.path())
+            .unwrap()
+            .project
+            .id,
+        "deepseek::deepseek-chat",
+    );
     session.append(&core.history()).unwrap();
     let resumed = store.open(session.id()).unwrap().messages();
     assert_eq!(resumed, core.history());
@@ -617,7 +628,15 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
         store_dir.path().join("archive"),
     );
 
-    let session_a = store.create(ws_current.path(), "deepseek::deepseek-chat");
+    let session_a = store.create(
+        &store
+            .registry()
+            .resolve(ws_current.path())
+            .unwrap()
+            .project
+            .id,
+        "deepseek::deepseek-chat",
+    );
     let session_a_id = session_a.id().to_owned();
     session_a
         .append(&[
@@ -630,7 +649,15 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
         ])
         .unwrap();
 
-    let session_other = store.create(ws_other.path(), "deepseek::deepseek-chat");
+    let session_other = store.create(
+        &store
+            .registry()
+            .resolve(ws_other.path())
+            .unwrap()
+            .project
+            .id,
+        "deepseek::deepseek-chat",
+    );
     session_other
         .push(Message::User(UserMessage::text("other workspace prompt")))
         .unwrap();
@@ -641,12 +668,22 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
         sse_text(Some("thinking B"), "B1 reply"),
         sse_text(None, "A2 reply"),
     ]);
-    let session_b = Arc::new(store.create(ws_current.path(), "deepseek::deepseek-chat"));
+    let session_b = Arc::new(
+        store.create(
+            &store
+                .registry()
+                .resolve(ws_current.path())
+                .unwrap()
+                .project
+                .id,
+            "deepseek::deepseek-chat",
+        ),
+    );
     let session_b_id = session_b.id().to_owned();
     let core = build_core(endpoint, ws_current.path()).with_session(Arc::clone(&session_b));
     let mut events = core.subscribe();
     let checkpoints_dir = tempfile::tempdir().unwrap();
-    let runtime = jarvix_runtime::Workspace::new(
+    let runtime = jarvix_runtime::RuntimeState::new(
         store.clone(),
         ws_current.path().to_path_buf(),
         session_b,
@@ -841,49 +878,4 @@ async fn e2e_tui_persists_sessions_switches_via_slash_command_and_resumes_over_h
     );
 }
 
-#[test]
-fn parses_prompt_and_resume_cli_arguments() {
-    let interactive = Args::try_parse_from(["jarvix"]).unwrap();
-    assert!(interactive.command.is_none());
-    assert!(interactive.prompt.is_none());
-    assert!(interactive.model.is_none());
-
-    let single = Args::try_parse_from(["jarvix", "--model", "m", "hello"]).unwrap();
-    assert!(single.command.is_none());
-    assert_eq!(single.model.as_deref(), Some("m"));
-    assert_eq!(single.prompt.as_deref(), Some("hello"));
-
-    let resume_latest = Args::try_parse_from(["jarvix", "resume"]).unwrap();
-    assert!(matches!(
-        resume_latest.command,
-        Some(Command::Resume { session_id: None })
-    ));
-
-    let resume_id = Args::try_parse_from(["jarvix", "--model", "m", "resume", "abc123"]).unwrap();
-    assert_eq!(resume_id.model.as_deref(), Some("m"));
-    assert!(matches!(
-        resume_id.command,
-        Some(Command::Resume {
-            session_id: Some(ref id),
-        }) if id == "abc123"
-    ));
-
-    let resume_after =
-        Args::try_parse_from(["jarvix", "resume", "abc123", "--model", "m2"]).unwrap();
-    assert_eq!(resume_after.model.as_deref(), Some("m2"));
-    assert!(matches!(
-        resume_after.command,
-        Some(Command::Resume {
-            session_id: Some(ref id),
-        }) if id == "abc123"
-    ));
-
-    let literal = Args::try_parse_from(["jarvix", "--", "resume"]).unwrap();
-    assert!(literal.command.is_none());
-    assert_eq!(literal.prompt.as_deref(), Some("resume"));
-
-    assert_eq!(crate::rounded_retry_secs(Duration::from_millis(499)), 1);
-    assert_eq!(crate::rounded_retry_secs(Duration::from_millis(1_499)), 1);
-    assert_eq!(crate::rounded_retry_secs(Duration::from_millis(1_500)), 2);
-    assert_eq!(crate::rounded_retry_secs(Duration::from_millis(2_500)), 3);
-}
+mod arguments_tests;

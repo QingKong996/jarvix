@@ -94,7 +94,10 @@ async fn e2e_tui_skills_discovery_lazy_load_and_batched_toggle_injection() {
         store_dir.path().to_path_buf(),
         store_dir.path().join("archive"),
     );
-    let session = Arc::new(store.create(repo.path(), "deepseek::deepseek-chat"));
+    let session = Arc::new(store.create(
+        &store.registry().resolve(repo.path()).unwrap().project.id,
+        "deepseek::deepseek-chat",
+    ));
     let environment = workspace_tools(repo.path());
     let core = Core::new(GenaiAdapter::from(client))
         .with_system(environment.system_prompt)
@@ -102,7 +105,7 @@ async fn e2e_tui_skills_discovery_lazy_load_and_batched_toggle_injection() {
         .with_session(Arc::clone(&session));
 
     let checkpoints_dir = tempfile::tempdir().unwrap();
-    let runtime = jarvix_runtime::Workspace::new(
+    let runtime = jarvix_runtime::RuntimeState::new(
         store.clone(),
         repo.path().to_path_buf(),
         session,

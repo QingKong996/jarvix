@@ -13,7 +13,7 @@ use jarvix_session::TitleSource;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    Event, ReasoningEffort, Runtime, Workspace,
+    Event, ReasoningEffort, Runtime, RuntimeState,
     agents::{AgentsDirs, AgentsTracker},
     checkpoint::CheckpointManager,
     config::{ConfigPaths, Modality, ModelConfig},
@@ -58,12 +58,15 @@ struct Fixture {
 impl Fixture {
     fn new(root: &Path) -> Self {
         let store = SessionStore::new(root.join("sessions"), root.join("archive"));
-        let session = Arc::new(store.create(root, "mock::selected"));
+        let session = Arc::new(store.create(
+            &store.registry().resolve(root).unwrap().project.id,
+            "mock::selected",
+        ));
         let (tx, requests) = mpsc::unbounded_channel();
         let core = Core::new(Adapter(tx))
             .with_session(session.clone())
             .with_system("workspace AGENTS and skills");
-        let workspace = Workspace::new(
+        let workspace = RuntimeState::new(
             store,
             root.into(),
             session,

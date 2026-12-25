@@ -13,7 +13,7 @@ use thiserror::Error;
 use tracing::warn;
 use uuid::Uuid;
 
-pub const SESSION_VERSION: u32 = 1;
+pub const SESSION_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -58,6 +58,8 @@ pub struct SessionCheckpoint {
     pub history_len: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tree_hash: Option<String>,
+    pub project_id: jarvix_core::ProjectId,
+    pub roots: jarvix_core::WorkspaceRoots,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
@@ -77,7 +79,7 @@ pub enum TitleSource {
 pub struct SessionMeta {
     pub version: u32,
     pub id: String,
-    pub cwd: String,
+    pub project_id: jarvix_core::ProjectId,
     pub model: String,
     pub created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -158,7 +160,7 @@ impl Session {
         let meta = SessionMeta {
             version: SESSION_VERSION,
             id: Uuid::new_v4().to_string(),
-            cwd: String::new(),
+            project_id: Uuid::new_v4().to_string().try_into().expect("valid UUID"),
             model: String::new(),
             parent_session_id: None,
             subagent: None,
@@ -416,12 +418,12 @@ impl Session {
         state: &mut SessionState,
         checkpoint: SessionCheckpoint,
     ) -> Result<(), SessionError> {
-        state.checkpoints.push(checkpoint.clone());
         if let Some(persistence) = &self.persistence {
             persistence
                 .on_checkpoint(&state.meta, &checkpoint)
                 .map_err(SessionError::Persistence)?;
         }
+        state.checkpoints.push(checkpoint);
         Ok(())
     }
 }
@@ -454,8 +456,13 @@ impl ConversationSession for Session {
         }
     }
 
-    fn on_step_completed(&self, summary: &str, history_len: usize, snapshot: Option<&str>) {
-        let Some(tree_hash) = snapshot else {
+    fn on_step_completed(
+        &self,
+        summary: &str,
+        history_len: usize,
+        snapshot: Option<&jarvix_core::StepSnapshot>,
+    ) {
+        let Some(snapshot) = snapshot else {
             return;
         };
         let mut state = self.state.lock().expect("session state lock poisoned");
@@ -467,7 +474,9 @@ impl ConversationSession for Session {
             kind: CheckpointKind::Step,
             turn_seq,
             history_len,
-            tree_hash: Some(tree_hash.to_owned()),
+            tree_hash: Some(snapshot.tree_hash.clone()),
+            project_id: snapshot.project_id.clone(),
+            roots: snapshot.roots.clone(),
             label: collapse_preview(summary),
             prompt: None,
             created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),

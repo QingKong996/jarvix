@@ -239,12 +239,13 @@ async fn main_agent_can_use_whiteboard_without_spawning_subagents() {
         ],
     )]);
 
+    let store = SessionStore::new(dir.path().join("local"), dir.path().join("archive"));
     let (subagents, subagent_rx) = open_subagents(
         Arc::clone(&adapter),
-        dir.path().to_path_buf(),
+        &store.registry().resolve(dir.path()).unwrap(),
         Arc::clone(&wb),
         default_model_context(),
-        SessionStore::new(dir.path().join("local"), dir.path().join("archive")),
+        store,
         "solo-sess",
     );
     let core = Core::new(adapter).with_tools(subagents.main_tools());
@@ -270,7 +271,10 @@ async fn oneshot_cli_waits_for_subagent_and_runs_wakeup_turn() {
         dir.path().join("sessions"),
         dir.path().join("archive"),
     );
-    let parent = Arc::new(store.create(dir.path(), "test::model"));
+    let parent = Arc::new(store.create(
+        &store.registry().resolve(dir.path()).unwrap().project.id,
+        "test::model",
+    ));
     let wb_dir = dir.path().join("wb");
     let wb = Arc::new(open_whiteboard(
         Some(wb_dir.clone()),
@@ -306,7 +310,7 @@ async fn oneshot_cli_waits_for_subagent_and_runs_wakeup_turn() {
 
     let (subagents, subagent_rx) = open_subagents(
         Arc::clone(&adapter),
-        dir.path().to_path_buf(),
+        &store.registry().resolve(dir.path()).unwrap(),
         wb,
         default_model_context(),
         store.clone(),
@@ -369,12 +373,15 @@ async fn spawned_workers_keep_their_model_and_compaction_when_roles_change() {
 
     let dir = tempdir().unwrap();
     let store = SessionStore::new(dir.path().join("local"), dir.path().join("archive"));
-    let parent = Arc::new(store.create(dir.path(), "mock::start"));
+    let parent = Arc::new(store.create(
+        &store.registry().resolve(dir.path()).unwrap().project.id,
+        "mock::start",
+    ));
     let (tx, mut requests) = mpsc::unbounded_channel();
     let adapter = Arc::new(Recorder(tx));
     let (workers, events) = open_subagents(
         adapter.clone(),
-        dir.path().into(),
+        &store.registry().resolve(dir.path()).unwrap(),
         Arc::new(open_whiteboard(
             None,
             parent.id(),
@@ -482,11 +489,14 @@ async fn rewind_stops_workers_only_after_validation_in_every_mode() {
     let home = tempdir().unwrap();
     let dir = tempdir().unwrap();
     let store = SessionStore::new(home.path().join("sessions"), home.path().join("archive"));
-    let parent = Arc::new(store.create(dir.path(), "mock"));
+    let parent = Arc::new(store.create(
+        &store.registry().resolve(dir.path()).unwrap().project.id,
+        "mock",
+    ));
     let adapter = RoutedAdapter::shared(vec![]);
     let (workers, events) = open_subagents(
         adapter.clone(),
-        dir.path().to_owned(),
+        &store.registry().resolve(dir.path()).unwrap(),
         Arc::new(open_whiteboard(
             None,
             parent.id(),
@@ -517,6 +527,14 @@ async fn rewind_stops_workers_only_after_validation_in_every_mode() {
     ] {
         parent
             .record_checkpoint(SessionCheckpoint {
+                project_id: crate::checkpoint::workspace_hash(dir.path())
+                    .try_into()
+                    .unwrap(),
+                roots: [(
+                    String::from("primary").try_into().unwrap(),
+                    crate::project::clean_path(dir.path()),
+                )]
+                .into(),
                 id: id.into(),
                 kind: CheckpointKind::Turn,
                 turn_seq: 1,
@@ -568,13 +586,18 @@ fn worker_workspace(
     subagents: SubagentManager,
     subagent_rx: tokio::sync::mpsc::UnboundedReceiver<MainSubagentEvent>,
     session: Option<Arc<jarvix_session::Session>>,
-) -> crate::Workspace {
+) -> crate::RuntimeState {
     let agents = AgentsTracker::new(dir.to_owned(), AgentsDirs::default());
     let skills = SkillsTracker::new(dir.to_owned(), SkillsDirs::default());
     let store_for_run =
         crate::session_store::SessionStore::new(dir.join("local"), dir.join("archive"));
-    let session = session.unwrap_or_else(|| Arc::new(store_for_run.create(dir, "test::model")));
-    crate::Workspace::new(
+    let session = session.unwrap_or_else(|| {
+        Arc::new(store_for_run.create(
+            &store_for_run.registry().resolve(dir).unwrap().project.id,
+            "test::model",
+        ))
+    });
+    crate::RuntimeState::new(
         store_for_run,
         dir.to_owned(),
         session,
@@ -725,7 +748,7 @@ async fn saved_workers_can_be_resumed_and_new_workers_skip_occupied_ids() {
     let store = SessionStore::new(dir.path().join("sessions"), dir.path().join("archive"));
     let child = store
         .create_subagent_with_effort(
-            dir.path(),
+            &store.registry().resolve(dir.path()).unwrap().project.id,
             "mock::saved",
             "parent",
             "sa-1",
@@ -754,7 +777,7 @@ async fn saved_workers_can_be_resumed_and_new_workers_skip_occupied_ids() {
     ]);
     let (manager, mut events) = open_subagents(
         adapter,
-        dir.path().into(),
+        &store.registry().resolve(dir.path()).unwrap(),
         Arc::new(open_whiteboard(None, "parent", WhiteboardLimits::default())),
         default_model_context(),
         store.clone(),

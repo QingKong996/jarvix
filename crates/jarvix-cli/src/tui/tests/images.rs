@@ -352,13 +352,16 @@ async fn interleaved_submission_renumbering_transcript_styling_selection_and_res
     let ws = tempdir().unwrap();
     let home = tempdir().unwrap();
     let store = SessionStore::new(home.path().join("sessions"), home.path().join("archive"));
-    let session = Arc::new(store.create(ws.path(), "vision-model"));
+    let session = Arc::new(store.create(
+        &store.registry().resolve(ws.path()).unwrap().project.id,
+        "vision-model",
+    ));
     let core = Core::new(RecordingVisionAdapter {
         requests: Arc::clone(&requests),
     })
     .with_session(Arc::clone(&session));
     let mut events = core.subscribe();
-    let mut runtime = jarvix_runtime::Workspace::new(
+    let mut runtime = jarvix_runtime::RuntimeState::new(
         store,
         ws.path().to_path_buf(),
         session,

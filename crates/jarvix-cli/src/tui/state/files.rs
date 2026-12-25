@@ -52,6 +52,7 @@ pub(super) fn mention(path: &str) -> String {
 
 #[derive(Default)]
 pub(crate) struct FileSearch {
+    pub(crate) roots: Option<Vec<PathBuf>>,
     pub(crate) ready: Arc<Notify>,
     worker: RefCell<Option<Worker>>,
 }
@@ -71,7 +72,9 @@ impl FileSearch {
     pub(super) fn search(&self, cwd: &Path, query: &str) -> Option<Vec<String>> {
         let query = query.replace('\\', "/");
         let mut slot = self.worker.borrow_mut();
-        let worker = slot.get_or_insert_with(|| Worker::start(cwd.to_owned(), self.ready.clone()));
+        let worker = slot.get_or_insert_with(|| {
+            Worker::start(cwd.to_owned(), self.roots.clone(), self.ready.clone())
+        });
         if worker.query.as_ref() != Some(&query) {
             worker.query = Some(query.clone());
             worker.results = None;
@@ -89,7 +92,7 @@ impl FileSearch {
 }
 
 impl Worker {
-    fn start(cwd: PathBuf, ready: Arc<Notify>) -> Self {
+    fn start(cwd: PathBuf, roots: Option<Vec<PathBuf>>, ready: Arc<Notify>) -> Self {
         let (requests, incoming) = mpsc::channel::<String>();
         let (outgoing, responses) = mpsc::channel();
         thread::spawn(move || {
@@ -98,10 +101,11 @@ impl Worker {
             while let Ok(first) = incoming.recv() {
                 let mut query = incoming.try_iter().last().unwrap_or(first);
                 if index.is_none() && uses_workspace_index(&query) {
-                    index = workspace_paths(&cwd, &incoming, &mut query);
+                    index = workspace_paths(&cwd, roots.as_deref(), &incoming, &mut query);
                 }
                 let paths = candidates(
                     &cwd,
+                    roots.as_deref(),
                     &query,
                     index.as_deref().unwrap_or_default(),
                     &mut matcher,
@@ -145,11 +149,18 @@ fn uses_workspace_index(query: &str) -> bool {
 
 fn workspace_paths(
     cwd: &Path,
+    roots: Option<&[PathBuf]>,
     incoming: &mpsc::Receiver<String>,
     query: &mut String,
 ) -> Option<Vec<String>> {
     let mut paths = Vec::new();
-    for (i, entry) in workspace_walk(cwd).build().flatten().enumerate() {
+    let mut walk = workspace_walk(cwd);
+    if let Some(roots) = roots {
+        for root in roots.iter().filter(|r| r.as_path() != cwd) {
+            walk.add(root);
+        }
+    }
+    for (i, entry) in walk.build().flatten().enumerate() {
         if i % 256 == 0 {
             match incoming.try_recv() {
                 Err(mpsc::TryRecvError::Disconnected) => return None,
@@ -162,7 +173,11 @@ fn workspace_paths(
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        if entry.depth() < 2 {
+        if entry.depth() < 2 && entry.path().starts_with(cwd)
+            || roots.is_some_and(|r| {
+                jarvix_transport::directory::resolve_path(r, entry.path()).is_err()
+            })
+        {
             continue;
         }
         let directory = entry.file_type().is_some_and(|kind| kind.is_dir())
@@ -206,16 +221,35 @@ fn children(cwd: &Path, directory: &Path, needle: &str) -> Vec<String> {
     paths
 }
 
-fn candidates(cwd: &Path, query: &str, index: &[String], matcher: &mut Matcher) -> Vec<String> {
+fn candidates(
+    cwd: &Path,
+    roots: Option<&[PathBuf]>,
+    query: &str,
+    index: &[String],
+    matcher: &mut Matcher,
+) -> Vec<String> {
     let split = query.rfind('/').map_or(0, |i| i + 1);
     let (prefix, needle) = query.split_at(split);
     let Some(directory) = resolve_path(cwd, Path::new(prefix)) else {
         return Vec::new();
     };
-    if directory.iter().any(is_git) {
+    if directory.iter().any(is_git)
+        || roots.is_some_and(|r| jarvix_transport::directory::resolve_path(r, &directory).is_err())
+    {
         return Vec::new();
     }
-    let local = children(cwd, &directory, needle);
+    let mut local = children(cwd, &directory, needle);
+    if let Some(roots) = roots {
+        if prefix.is_empty() {
+            local.extend(
+                roots
+                    .iter()
+                    .filter(|p| p.as_path() != cwd)
+                    .map(|p| display_path(cwd, p, true)),
+            );
+        }
+        local.retain(|p| jarvix_transport::directory::resolve_path(roots, Path::new(p)).is_ok());
+    }
     let recursive = uses_workspace_index(query);
     let workspace = if recursive { index } else { &[] };
     let pattern = Atom::new(
