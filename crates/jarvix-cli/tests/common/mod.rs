@@ -356,6 +356,10 @@ impl ScreenGrid {
             b'C' => self.col = (self.col + p0.max(1)).min(self.cols - 1),
             b'D' => self.col = self.col.saturating_sub(p0.max(1)),
             b'G' => self.col = p0.saturating_sub(1).min(self.cols - 1),
+            b'X' => {
+                let end = self.col.saturating_add(p0.max(1)).min(self.cols);
+                self.cells[self.row][self.col..end].fill(' ');
+            }
             b'J' => match p0 {
                 2 | 3 => {
                     for line in &mut self.cells {
