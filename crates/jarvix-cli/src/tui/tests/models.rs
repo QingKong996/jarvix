@@ -9,8 +9,8 @@ use termina::event::{KeyCode, KeyEvent, Modifiers};
 use super::{
     super::{
         state::{
-            Chat, Exchange, ExchangeItem, KeyAction, ModelFormState, ProviderModelRow,
-            ProviderModelsState, model_form::ModelFormOutcome,
+            Chat, Exchange, ExchangeItem, KeyAction, ModelFormState, ProviderModelColumn,
+            ProviderModelRow, ProviderModelsState, ProviderPane, model_form::ModelFormOutcome,
         },
         view,
     },
@@ -45,11 +45,11 @@ pub(super) fn sample_snapshot() -> ModelsSnapshot {
                 inherited: false,
                 ..selection.clone()
             },
-            utility: selection.clone(),
-            subagent: selection,
+            utility: selection,
         },
         models: vec![
             ModelChoice {
+                subagent: false,
                 provider_id: "deepseek".into(),
                 provider_name: "DeepSeek".into(),
                 model_id: "deepseek-reasoner".into(),
@@ -67,6 +67,7 @@ pub(super) fn sample_snapshot() -> ModelsSnapshot {
                 }),
             },
             ModelChoice {
+                subagent: false,
                 provider_id: "deepseek".into(),
                 provider_name: "DeepSeek".into(),
                 model_id: "deepseek-chat".into(),
@@ -112,40 +113,177 @@ pub(super) fn sample_snapshot() -> ModelsSnapshot {
     }
 }
 
+fn open_provider(chat: &mut Chat, snapshot: ModelsSnapshot) {
+    let models = snapshot.models.clone();
+    chat.open_provider(snapshot, move |id| {
+        models
+            .iter()
+            .filter(|model| model.provider_id == id)
+            .cloned()
+            .collect()
+    });
+}
+
+fn model_column(chat: &Chat) -> ProviderModelColumn {
+    let picker = chat.view.providers.as_ref().unwrap();
+    assert_eq!(picker.pane, ProviderPane::Models);
+    picker.models.as_ref().unwrap().column
+}
+
 #[test]
-fn model_tabs_preserve_search_edit_and_refresh_and_offer_role_specific_effort_and_reset() {
+fn provider_table_aligns_roles_and_shows_only_focused_pane_at_narrow_widths() {
     let core = Core::new(PendingAdapter);
     let mut snapshot = sample_snapshot();
-    snapshot.roles.subagent.inherited = false;
-    snapshot.roles.subagent.effort = Some(ReasoningEffort::High);
     let mut chat = Chat::new(snapshot.roles.main.spec.clone());
-    chat.open_models(snapshot.clone());
-    let main = render_text(&mut chat, 100, 24);
-    assert!(main.contains("[Main]") && !main.contains("Follow main"));
-    assert!(main.contains("←→ role"));
+    snapshot.roles.utility.inherited = false;
+    snapshot.models[0].subagent = true;
+    snapshot.models[1].model_id = "long".repeat(60);
+    open_provider(&mut chat, snapshot.clone());
+    let screen = render_text(&mut chat, 96, 18);
+    let row = |label: &str| screen.lines().find(|line| line.contains(label)).unwrap();
+    assert!(row("Providers").contains("│ Models · deepseek"), "{screen}");
+    let header = row("Utility");
+    let first = row("deepseek-reasoner");
+    let second = row("longlong");
+    let col = |line: &str, token: &str| line.split_once(token).unwrap().0.chars().count();
+    assert_eq!(col(header, "Utility"), col(first, "(●) low"));
+    assert_eq!(col(header, "Utility"), col(second, "( )"));
+    assert_eq!(col(header, "Subagent"), col(first, "[x]"));
+    assert_eq!(col(header, "Subagent"), col(second, "[ ]"));
+    assert!(second.contains('…'));
+    for label in ["+ Add model", "[Fetch /models]"] {
+        assert!(row(label).trim_end().ends_with(label));
+    }
+    snapshot.roles.utility.effort = None;
+    chat.update_models_snapshot(snapshot);
+    let left = render_text(&mut chat, 60, 18);
+    assert!(left.contains("Providers") && !left.contains("Models ·"));
+    chat.handle_key(KeyCode::Tab.into(), &core);
+    let right = render_text(&mut chat, 60, 18);
+    assert!(right.contains("Models · deepseek") && !right.contains("Configured"));
+    let selected = right
+        .lines()
+        .find(|line| line.contains("deepseek-reasoner"))
+        .unwrap();
+    assert!(
+        selected.split_once("(●)").unwrap().1.trim() == "[x]",
+        "{right}"
+    );
+    chat.handle_key(KeyEvent::new(KeyCode::Tab, Modifiers::SHIFT), &core);
+    assert!(render_text(&mut chat, 60, 18).contains("Configured"));
+}
+
+#[test]
+fn provider_preview_tracks_navigation_search_paste_and_catalog_updates() {
+    let core = Core::new(PendingAdapter);
+    let mut snapshot = sample_snapshot();
+    let mut chat = Chat::new(snapshot.roles.main.spec.clone());
+    snapshot.models.push(ModelChoice {
+        provider_id: "openrouter".into(),
+        model_id: "router-auto".into(),
+        spec: "openrouter::router-auto".into(),
+        ..snapshot.models[1].clone()
+    });
+    open_provider(&mut chat, snapshot.clone());
+    assert!(render_text(&mut chat, 100, 18).contains("deepseek-reasoner"));
+    chat.handle_key(KeyCode::Down.into(), &core);
     chat.handle_key(KeyCode::Right.into(), &core);
-    let utility = render_text(&mut chat, 100, 24);
-    assert!(utility.contains("[Utility]") && utility.contains("▸ ● Follow main"));
-    assert!(utility.contains("Main → deepseek::deepseek-reasoner [low]"));
-    chat.view.paste("reason");
+    let custom = render_text(&mut chat, 100, 18);
+    assert!(custom.contains("▸ + Custom provider"));
+    assert!(
+        custom
+            .lines()
+            .filter_map(|line| line.split_once('│'))
+            .all(|(_, right)| right.trim().is_empty()),
+        "{custom}"
+    );
+    chat.handle_key(KeyCode::Down.into(), &core);
+    assert!(render_text(&mut chat, 100, 18).contains("router-auto"));
     chat.handle_key(KeyCode::Right.into(), &core);
-    let subagent = render_text(&mut chat, 100, 24);
-    assert!(subagent.contains("[Subagent]") && subagent.contains("› reason"));
-    assert!(subagent.contains("deepseek::deepseek-reasoner [high]"));
-    chat.handle_key(KeyCode::Enter.into(), &core);
-    assert!(render_text(&mut chat, 100, 24).contains("▸ ● high"));
-    chat.handle_key(KeyCode::Left.into(), &core);
-    chat.handle_key(KeyCode::Left.into(), &core);
-    assert!(matches!(
-        chat.handle_key(KeyEvent::new(KeyCode::Char('r'), Modifiers::CONTROL), &core),
-        KeyAction::RefreshCatalog
-    ));
-    chat.update_models_snapshot(snapshot.clone());
-    chat.handle_key(KeyEvent::new(KeyCode::Char('e'), Modifiers::CONTROL), &core);
-    assert!(render_text(&mut chat, 100, 24).contains("Context"));
+    chat.view.paste("auto");
+    chat.handle_key(KeyCode::BackTab.into(), &core);
+    chat.handle_key(KeyCode::Up.into(), &core);
+    chat.handle_key(KeyCode::Up.into(), &core);
+    chat.handle_key(KeyCode::Char('o').into(), &core);
+    chat.handle_key(KeyCode::Char('p').into(), &core);
+    let screen = render_text(&mut chat, 100, 18);
+    assert!(
+        screen.contains("router-auto") && !screen.contains("› auto"),
+        "{screen}"
+    );
+    chat.handle_key(KeyCode::Backspace.into(), &core);
+    chat.handle_key(KeyCode::Backspace.into(), &core);
+    assert!(render_text(&mut chat, 100, 18).contains("deepseek-reasoner"));
+    chat.view.paste("unknown");
+    assert!(render_text(&mut chat, 100, 18).contains("No providers"));
     chat.handle_key(KeyCode::Escape.into(), &core);
-    chat.handle_key(KeyCode::Enter.into(), &core);
-    assert!(render_text(&mut chat, 100, 24).contains("▸   default"));
+    chat.view.paste("router");
+    snapshot.providers[1].configured = true;
+    snapshot.providers.reverse();
+    chat.update_models_snapshot(snapshot);
+    assert!(render_text(&mut chat, 100, 18).contains("Models · openrouter"));
+}
+
+#[test]
+fn provider_columns_preserve_selection_and_toggle_allowlist_across_rows() {
+    use ProviderModelColumn::{Model, Subagent, Utility};
+    let core = Core::new(PendingAdapter);
+    let mut snapshot = sample_snapshot();
+    snapshot.models[1].subagent = true;
+    let mut chat = Chat::new(snapshot.roles.main.spec.clone());
+    open_provider(&mut chat, snapshot.clone());
+    for column in [Model, Utility, Subagent, Subagent] {
+        chat.handle_key(KeyCode::Right.into(), &core);
+        assert_eq!(model_column(&chat), column);
+    }
+    assert!(matches!(chat.handle_key(KeyCode::Char(' ').into(), &core),
+        KeyAction::SetSubagentModel { provider_id, model_id, allowed: true }
+        if provider_id == "deepseek" && model_id == "deepseek-reasoner"));
+    chat.update_models_snapshot(snapshot);
+    chat.handle_key(KeyCode::Down.into(), &core);
+    assert_eq!(model_column(&chat), Subagent);
+    assert!(matches!(chat.handle_key(KeyCode::Enter.into(), &core),
+        KeyAction::SetSubagentModel { model_id, allowed: false, .. } if model_id == "deepseek-chat"));
+    chat.handle_key(KeyCode::Up.into(), &core);
+    assert_eq!(model_column(&chat), Subagent);
+    for column in [Utility, Model] {
+        chat.handle_key(KeyCode::Left.into(), &core);
+        assert_eq!(model_column(&chat), column);
+    }
+    chat.handle_key(KeyCode::Left.into(), &core);
+    assert_eq!(
+        chat.view.providers.as_ref().unwrap().pane,
+        ProviderPane::Providers
+    );
+    chat.handle_key(KeyCode::Tab.into(), &core);
+    let fetch = KeyEvent::new(KeyCode::Char('f'), Modifiers::CONTROL);
+    assert!(
+        matches!(chat.handle_key(fetch, &core), KeyAction::SyncProviderModels(id) if id == "deepseek")
+    );
+    chat.handle_key(KeyCode::Up.into(), &core);
+    chat.handle_key(KeyCode::Right.into(), &core);
+    assert_eq!(model_column(&chat), Model);
+    assert!(
+        matches!(chat.handle_key(KeyCode::Enter.into(), &core), KeyAction::SyncProviderModels(id) if id == "deepseek")
+    );
+    chat.handle_key(KeyCode::Left.into(), &core);
+    assert_eq!(
+        chat.view.providers.as_ref().unwrap().pane,
+        ProviderPane::Providers
+    );
+}
+
+#[test]
+fn utility_cell_assigns_changes_effort_and_clears_reasoning_and_plain_models() {
+    let core = Core::new(PendingAdapter);
+    let mut snapshot = sample_snapshot();
+    let mut chat = Chat::new(snapshot.roles.main.spec.clone());
+    open_provider(&mut chat, snapshot.clone());
+    chat.handle_key(KeyCode::Tab.into(), &core);
+    chat.handle_key(KeyCode::Right.into(), &core);
+    chat.handle_key(KeyCode::Char(' ').into(), &core);
+    let screen = render_text(&mut chat, 100, 18);
+    assert!(screen.contains("Utility · deepseek::deepseek-reasoner") && screen.contains("default"));
     chat.handle_key(KeyCode::Up.into(), &core);
     assert!(matches!(
         chat.handle_key(KeyCode::Enter.into(), &core),
@@ -155,13 +293,69 @@ fn model_tabs_preserve_search_edit_and_refresh_and_offer_role_specific_effort_an
             ..
         }
     ));
-    chat.open_models(snapshot);
-    chat.handle_key(KeyCode::Left.into(), &core);
+    snapshot.roles.utility.inherited = false;
+    snapshot.roles.utility.effort = Some(ReasoningEffort::High);
+    chat.update_models_snapshot(snapshot.clone());
+    assert_eq!(model_column(&chat), ProviderModelColumn::Utility);
+    chat.handle_key(KeyCode::Enter.into(), &core);
+    assert!(render_text(&mut chat, 100, 18).contains("Follow main"));
     chat.handle_key(KeyCode::Up.into(), &core);
     assert!(matches!(
         chat.handle_key(KeyCode::Enter.into(), &core),
-        KeyAction::ResetModel(ModelRole::Subagent)
+        KeyAction::SelectModel {
+            role: ModelRole::Utility,
+            reasoning_effort: Some(ReasoningEffort::Low),
+            ..
+        }
     ));
+    chat.handle_key(KeyCode::Enter.into(), &core);
+    chat.handle_key(KeyCode::Down.into(), &core);
+    assert!(matches!(
+        chat.handle_key(KeyCode::Enter.into(), &core),
+        KeyAction::ResetModel(ModelRole::Utility)
+    ));
+    chat.handle_key(KeyCode::Down.into(), &core);
+    assert!(
+        matches!(chat.handle_key(KeyCode::Enter.into(), &core), KeyAction::SelectModel {
+        role: ModelRole::Utility, spec, reasoning_effort: None
+    } if spec == "deepseek::deepseek-chat")
+    );
+    snapshot.roles.utility.spec = snapshot.models[1].spec.clone();
+    snapshot.roles.utility.effort = None;
+    chat.update_models_snapshot(snapshot);
+    assert!(matches!(
+        chat.handle_key(KeyCode::Char(' ').into(), &core),
+        KeyAction::ResetModel(ModelRole::Utility)
+    ));
+}
+
+#[test]
+fn model_filters_and_detail_cancel_restore_the_selected_row_and_column() {
+    let core = Core::new(PendingAdapter);
+    let mut chat = Chat::new("deepseek::deepseek-chat".into());
+    open_provider(&mut chat, sample_snapshot());
+    chat.handle_key(KeyCode::Tab.into(), &core);
+    for ch in "deepseek c".chars() {
+        chat.handle_key(KeyCode::Char(ch).into(), &core);
+    }
+    chat.handle_key(KeyCode::Enter.into(), &core);
+    assert!(render_text(&mut chat, 96, 20).contains("Model · deepseek::deepseek-chat"));
+    chat.handle_key(KeyCode::Up.into(), &core);
+    chat.handle_key(KeyCode::Up.into(), &core);
+    assert!(render_text(&mut chat, 96, 20).contains("▸ Subagent"));
+    chat.handle_key(KeyCode::Char(' ').into(), &core);
+    assert!(matches!(chat.handle_key(KeyCode::Enter.into(), &core),
+        KeyAction::SaveModelDetail { detail, .. } if detail.subagent == Some(true)));
+    chat.handle_key(KeyCode::Escape.into(), &core);
+    assert!(render_text(&mut chat, 96, 20).contains("› deepseek c"));
+    chat.handle_key(KeyCode::Right.into(), &core);
+    chat.handle_key(KeyCode::Char('h').into(), &core);
+    assert_eq!(model_column(&chat), ProviderModelColumn::Utility);
+    assert!(render_text(&mut chat, 96, 20).contains("› deepseek ch"));
+    chat.handle_key(KeyCode::Escape.into(), &core);
+    assert!(render_text(&mut chat, 96, 20).contains("▸ deepseek-chat"));
+    chat.handle_key(KeyCode::Escape.into(), &core);
+    assert!(chat.view.providers.is_none());
 }
 
 #[test]
@@ -203,13 +397,10 @@ fn composer_badge_models_two_step_popup_and_provider_sections_work_together() {
     );
     assert!(popup_step1.contains("enter next"), "screen:\n{popup_step1}");
 
-    chat.handle_key(KeyEvent::new(KeyCode::Char('e'), Modifiers::CONTROL), &core);
-    let detail_screen = render_text(&mut chat, 96, 24);
-    assert!(
-        detail_screen.contains("Context") && detail_screen.contains("131072"),
-        "screen:\n{detail_screen}"
-    );
-    chat.handle_key(KeyCode::Escape.into(), &core);
+    assert!(matches!(
+        chat.handle_key(KeyEvent::new(KeyCode::Char('r'), Modifiers::CONTROL), &core),
+        KeyAction::RefreshCatalog
+    ));
 
     assert!(matches!(
         chat.handle_key(KeyCode::Enter.into(), &core),
@@ -245,7 +436,7 @@ fn composer_badge_models_two_step_popup_and_provider_sections_work_together() {
         } if spec == "deepseek::deepseek-chat"
     ));
 
-    chat.open_provider(sample_snapshot());
+    open_provider(&mut chat, sample_snapshot());
     let provider_screen = render_text(&mut chat, 96, 20);
     let lines: Vec<&str> = provider_screen.lines().collect();
     let pos = |needle: &str| {
@@ -284,12 +475,12 @@ fn composer_badge_models_two_step_popup_and_provider_sections_work_together() {
     for _ in 0..5 {
         chat.handle_key(KeyCode::Tab.into(), &core);
     }
-    let KeyAction::OpenProviderModels {
+    let KeyAction::SaveProvider {
         draft,
-        save_first: true,
+        open_models: true,
     } = chat.handle_key(KeyCode::Enter.into(), &core)
     else {
-        panic!("expected OpenProviderModels on [Models (0)] action row");
+        panic!("expected save and open on [Models (0)] action row");
     };
     assert_eq!(draft.id, "custom");
     assert_eq!(draft.protocol, ProviderProtocol::OpenAiResponses);
@@ -297,7 +488,7 @@ fn composer_badge_models_two_step_popup_and_provider_sections_work_together() {
     chat.handle_key(KeyCode::Up.into(), &core);
     assert!(matches!(
         chat.handle_key(KeyCode::Enter.into(), &core),
-        KeyAction::SaveProvider { ref draft } if draft.id == "custom"
+        KeyAction::SaveProvider { ref draft, open_models: false } if draft.id == "custom"
     ));
 
     chat.handle_key(KeyCode::Escape.into(), &core);
@@ -311,15 +502,9 @@ fn composer_badge_models_two_step_popup_and_provider_sections_work_together() {
     for _ in 0..3 {
         chat.handle_key(KeyCode::Down.into(), &core);
     }
-    assert!(matches!(
-        chat.handle_key(KeyCode::Enter.into(), &core),
-        KeyAction::OpenProviderModels {
-            ref draft,
-            save_first: false,
-        } if draft.id == "deepseek"
-    ));
-    chat.open_provider_models("deepseek".into(), sample_snapshot().models);
-    let provider_models_screen = render_text(&mut chat, 96, 20);
+    chat.handle_key(KeyCode::Enter.into(), &core);
+    assert_eq!(model_column(&chat), ProviderModelColumn::Model);
+    let provider_models_screen = render_text(&mut chat, 180, 20);
     assert!(
         provider_models_screen.contains("Models · deepseek")
             && provider_models_screen.contains("+ Add model")
@@ -354,7 +539,8 @@ fn composer_badge_models_two_step_popup_and_provider_sections_work_together() {
             && edit_model_screen.contains("0.42")
             && edit_model_screen.contains("[x] low")
             && edit_model_screen.contains("[ ] medium")
-            && edit_model_screen.contains("[x] high"),
+            && edit_model_screen.contains("[x] high")
+            && edit_model_screen.contains("  [Save]"),
         "screen:\n{edit_model_screen}"
     );
     chat.view.paste("-v2");
@@ -385,6 +571,8 @@ fn composer_badge_models_two_step_popup_and_provider_sections_work_together() {
     else {
         panic!("expected SaveModelDetail when editing provider model");
     };
+    chat.finish_model_detail_save(&provider_id, &model_id);
+    assert_eq!(model_column(&chat), ProviderModelColumn::Model);
     assert_eq!(provider_id, "deepseek");
     assert_eq!(original_model_id.as_deref(), Some("deepseek-reasoner"));
     assert_eq!(model_id, "deepseek-reasoner-v2");
@@ -412,13 +600,35 @@ fn composer_badge_models_two_step_popup_and_provider_sections_work_together() {
 }
 
 #[test]
+fn model_form_scrolls_to_save_and_submits_with_enter_or_space() {
+    let core = Core::new(PendingAdapter);
+    let mut chat = Chat::new("deepseek::deepseek-chat".into());
+    open_provider(&mut chat, sample_snapshot());
+    for key in [KeyCode::Tab, KeyCode::Enter, KeyCode::Up] {
+        chat.handle_key(key.into(), &core);
+    }
+    let screen = render_text(&mut chat, 96, 9);
+    let rows: Vec<_> = screen.lines().map(str::trim).collect();
+    assert!(
+        rows.windows(3)
+            .any(|r| r[0].starts_with("Subagent") && r[1..] == ["", "▸ [Save]"]),
+        "{screen}"
+    );
+    for key in [KeyCode::Enter, KeyCode::Char(' ')] {
+        let action = chat.handle_key(key.into(), &core);
+        assert!(matches!(action, KeyAction::SaveModelDetail { .. }));
+    }
+}
+
+#[test]
 fn model_form_validates_inputs_auto_enables_reasoning_and_preserves_cache_read() {
     let mut form = ModelFormState::new_for_provider("acme".into());
+    form.handle_key((KeyCode::Tab, Modifiers::SHIFT));
     assert!(matches!(
-        form.handle_key((KeyCode::Enter, Modifiers::NONE)),
+        form.handle_key((KeyCode::Char(' '), Modifiers::NONE)),
         ModelFormOutcome::Error(msg) if msg.contains("model ID")
     ));
-
+    form.handle_key((KeyCode::Tab, Modifiers::NONE));
     form.push_str("acme-pro");
     form.field = 2;
     form.push_str("abc");
@@ -487,25 +697,16 @@ fn model_form_validates_inputs_auto_enables_reasoning_and_preserves_cache_read()
 fn provider_picker_empty_configured_section_filtering_and_live_model_sync() {
     let core = Core::new(PendingAdapter);
     let mut chat = Chat::new("deepseek::deepseek-chat".into());
-    let unconfigured = ModelsSnapshot {
-        roles: sample_snapshot().roles,
-        models: Vec::new(),
-        providers: vec![ProviderListItem {
-            id: "openrouter".into(),
-            name: "OpenRouter".into(),
-            protocol: ProviderProtocol::OpenAi,
-            base_url: Some("https://openrouter.ai/api/v1".into()),
-            api_key: None,
-            api_key_env: Some("OPENROUTER_API_KEY".into()),
-            configured: false,
-            has_credentials: false,
-            model_count: 10,
-        }],
-        catalog_stale: false,
-    };
-
-    chat.open_provider(unconfigured);
+    let mut unconfigured = sample_snapshot();
+    unconfigured.models.clear();
+    unconfigured.providers.remove(0);
+    open_provider(&mut chat, unconfigured);
     let empty_screen = render_text(&mut chat, 84, 18);
+    assert!(empty_screen.contains("Providers") && !empty_screen.contains("Models ·"));
+    assert!(matches!(
+        chat.handle_key(KeyCode::Right.into(), &core),
+        KeyAction::Continue
+    ));
     assert!(
         empty_screen.contains("Configured")
             && empty_screen.contains("(none)")
@@ -542,6 +743,7 @@ fn provider_picker_empty_configured_section_filtering_and_live_model_sync() {
     );
 
     let mut prepended = vec![ModelChoice {
+        subagent: false,
         provider_id: "deepseek".into(),
         provider_name: "DeepSeek".into(),
         model_id: "deepseek-alpha".into(),
@@ -652,10 +854,10 @@ proptest! {
                 chat.open_models(sample_snapshot());
                 chat.handle_key(KeyCode::Enter.into(), &core);
             }
-            3 => chat.open_provider(sample_snapshot()),
+            3 => open_provider(&mut chat, sample_snapshot()),
             _ => {
-                chat.open_provider(sample_snapshot());
-                chat.open_provider_models("deepseek".into(), sample_snapshot().models);
+                open_provider(&mut chat, sample_snapshot());
+                chat.handle_key(KeyCode::Right.into(), &core);
                 chat.handle_key(KeyCode::Enter.into(), &core);
             }
         }

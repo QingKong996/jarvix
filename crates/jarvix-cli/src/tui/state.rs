@@ -44,10 +44,10 @@ pub(super) use self::{
     fork::ForkPicker,
     items::{Exchange, ExchangeItem, ExchangeSection, ToolCard, ToolCardKind, ToolCardStatus},
     model_form::ModelFormState,
-    model_popup::{ModelPopup, ModelPopupStep},
+    model_popup::{EffortPicker, ModelPopup},
     overlays::{CompletionMenu, SkillsPicker},
-    provider_models::{ProviderModelRow, ProviderModelsState},
-    provider_picker::{ProviderFormState, ProviderMode, ProviderPicker},
+    provider_models::{ProviderModelColumn, ProviderModelRow, ProviderModelsState},
+    provider_picker::{ProviderFormState, ProviderMode, ProviderPane, ProviderPicker},
     rewind::{RewindEntry, RewindMode, RewindPicker, RewindStep},
     sessions::{
         ArchiveActionButton, ArchivePicker, DeleteConfirm, SessionActionButton, SessionPicker,
@@ -297,9 +297,13 @@ impl Chat {
         self.view.model_popup = Some(ModelPopup::new(snapshot));
     }
 
-    pub(crate) fn open_provider(&mut self, snapshot: ModelsSnapshot) {
+    pub(crate) fn open_provider(
+        &mut self,
+        snapshot: ModelsSnapshot,
+        load_models: impl Fn(&str) -> Vec<ModelChoice> + Send + Sync + 'static,
+    ) {
         self.view.clear_overlays();
-        self.view.providers = Some(ProviderPicker::new(snapshot));
+        self.view.providers = Some(ProviderPicker::new(snapshot, Box::new(load_models)));
     }
 
     pub(crate) fn update_models_snapshot(&mut self, snapshot: ModelsSnapshot) {
@@ -321,35 +325,15 @@ impl Chat {
         }
     }
 
-    pub(crate) fn select_saved_provider(&mut self, id: &str) {
+    pub(crate) fn select_saved_provider(&mut self, id: &str, open_models: bool) {
         if let Some(picker) = self.view.providers.as_mut() {
-            picker.return_to_browse();
-            picker.select_provider(id);
+            picker.select_saved_provider(id, open_models);
         }
     }
 
-    pub(crate) fn open_provider_models(&mut self, provider_id: String, models: Vec<ModelChoice>) {
+    pub(crate) fn finish_model_detail_save(&mut self, provider_id: &str, model_id: &str) {
         if let Some(picker) = self.view.providers.as_mut() {
-            picker.open_provider_models(provider_id, models);
-        }
-    }
-
-    pub(crate) fn active_provider_models_id(&self) -> Option<&str> {
-        self.view.providers.as_ref()?.active_models_provider()
-    }
-
-    pub(crate) fn update_provider_models(&mut self, provider_id: &str, models: Vec<ModelChoice>) {
-        if let Some(picker) = self.view.providers.as_mut() {
-            picker.update_provider_models(provider_id, models);
-        }
-    }
-
-    pub(crate) fn finish_model_detail_save(&mut self, provider_id: &str, models: Vec<ModelChoice>) {
-        if let Some(popup) = self.view.model_popup.as_mut() {
-            popup.return_to_models();
-        }
-        if let Some(picker) = self.view.providers.as_mut() {
-            picker.finish_model_save(provider_id, models);
+            picker.finish_model_save(provider_id, model_id);
         }
     }
 

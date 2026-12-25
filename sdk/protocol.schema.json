@@ -159,15 +159,11 @@
         },
         "utility": {
           "$ref": "#/$defs/RoleSelection"
-        },
-        "subagent": {
-          "$ref": "#/$defs/RoleSelection"
         }
       },
       "required": [
         "main",
-        "utility",
-        "subagent"
+        "utility"
       ]
     },
     "RoleSelection": {
@@ -959,8 +955,7 @@
       "type": "string",
       "enum": [
         "main",
-        "utility",
-        "subagent"
+        "utility"
       ]
     },
     "SetEffort": {
@@ -1085,6 +1080,9 @@
     "ModelDetail": {
       "type": "object",
       "properties": {
+        "subagent": {
+          "type": "boolean"
+        },
         "modelId": {
           "type": "string"
         },
@@ -1133,6 +1131,7 @@
         }
       },
       "required": [
+        "subagent",
         "modelId",
         "displayName",
         "spec",
@@ -1178,10 +1177,36 @@
         }
       }
     },
+    "SetSubagentModel": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "providerId": {
+          "type": "string"
+        },
+        "modelId": {
+          "type": "string"
+        },
+        "allowed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "providerId",
+        "modelId",
+        "allowed"
+      ]
+    },
     "SaveModelDetail": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "subagent": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "providerId": {
           "type": "string"
         },
@@ -2805,6 +2830,32 @@
           ]
         },
         "method": {
+          "const": "model/setSubagent"
+        },
+        "params": {
+          "$ref": "#/$defs/SetSubagentModel"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
           "const": "model/saveDetail"
         },
         "params": {
@@ -3886,6 +3937,9 @@
               "items": {
                 "$ref": "#/$defs/ModelDetail"
               }
+            },
+            {
+              "type": "null"
             },
             {
               "type": "boolean"

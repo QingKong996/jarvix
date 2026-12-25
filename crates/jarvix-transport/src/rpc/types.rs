@@ -180,7 +180,6 @@ wire_types! {
     enum ModelRole {
         Main,
         Utility,
-        Subagent,
     }
     #[serde(deny_unknown_fields)]
     struct ResetModel {
@@ -219,7 +218,6 @@ wire_types! {
     struct ModelRoles {
         pub main: RoleSelection,
         pub utility: RoleSelection,
-        pub subagent: RoleSelection,
     }
     #[derive(Clone, PartialEq)]
     struct ModelState {
@@ -255,6 +253,7 @@ wire_types! {
     }
     #[serde(rename_all = "camelCase")]
     struct ModelDetail {
+        pub subagent: bool,
         pub model_id: String,
         pub display_name: String,
         pub spec: String,
@@ -270,7 +269,15 @@ wire_types! {
         pub provider_id: String,
     }
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct SetSubagentModel {
+        pub provider_id: String,
+        pub model_id: String,
+        pub allowed: bool,
+    }
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct SaveModelDetail {
+        #[cfg_attr(feature="codegen",ts(optional=nullable))]
+        pub subagent: Option<bool>,
         pub provider_id: String,
         #[cfg_attr(feature="codegen",ts(optional=nullable))]
         pub original_model_id: Option<String>,
@@ -576,7 +583,7 @@ mapping!(
     XHigh,
     Max
 );
-mapping!(ModelRole, crate::models::ModelRole, Main, Utility, Subagent);
+mapping!(ModelRole, crate::models::ModelRole, Main, Utility);
 
 impl From<crate::models::RoleSelection> for RoleSelection {
     fn from(selection: crate::models::RoleSelection) -> Self {
@@ -655,6 +662,7 @@ impl From<crate::models::ModelChoice> for ModelDetail {
     fn from(model: crate::models::ModelChoice) -> Self {
         Self {
             model_id: model.model_id,
+            subagent: model.subagent,
             display_name: model.display_name,
             spec: model.spec,
             context_window: model.context_window.map(|n| n.to_string()),

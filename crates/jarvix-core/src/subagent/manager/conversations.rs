@@ -212,13 +212,21 @@ impl SubagentManager {
             Some(parent) => self.inner.host.load_session(&parent, id)?,
             None => None,
         };
-        if let Some(session) = saved {
+        if let Some(saved) = saved {
+            let session = saved.session;
             let meta = session
                 .subagent()
                 .filter(|m| m.agent_id == id)
                 .ok_or("Invalid subagent session")?;
             let task = message.text_body();
-            self.start_child(message, task, meta.name.clone(), Some(session))?;
+            self.start_child(
+                message,
+                task,
+                meta.name.clone(),
+                &saved.model,
+                meta.reasoning_effort,
+                Some(session),
+            )?;
             Ok(())
         } else {
             self.deliver(id, message)

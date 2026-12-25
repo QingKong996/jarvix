@@ -385,7 +385,7 @@ async fn sidebar_restores_only_children_of_active_session() {
     );
 
     use jarvix_runtime::subagent::{
-        SubagentModelContext, WhiteboardLimits, open_subagents, open_whiteboard,
+        SubagentModel, SubagentModelContext, WhiteboardLimits, open_subagents, open_whiteboard,
     };
     let (manager, events) = open_subagents(
         Arc::new(ReplyAdapter),
@@ -396,9 +396,11 @@ async fn sidebar_restores_only_children_of_active_session() {
             WhiteboardLimits::default(),
         )),
         SubagentModelContext {
-            model: "mock".into(),
-            options: Default::default(),
-            compaction: Default::default(),
+            models: vec![SubagentModel {
+                model: "mock".into(),
+                display_name: "Test".into(),
+                ..Default::default()
+            }],
             agents_prompt: None,
         },
         store.clone(),

@@ -21,6 +21,7 @@ pub(crate) struct ModelFormState {
     pub(crate) cost_input: String,
     pub(crate) cost_output: String,
     pub(crate) cost_cache_read: Option<f64>,
+    pub(crate) subagent: bool,
     pub(crate) reasoning: bool,
     pub(crate) reasoning_efforts: Vec<ReasoningEffort>,
     pub(crate) effort_cursor: usize,
@@ -54,6 +55,7 @@ impl ModelFormState {
             cost_input: String::new(),
             cost_output: String::new(),
             cost_cache_read: None,
+            subagent: false,
             reasoning: false,
             reasoning_efforts: Vec::new(),
             effort_cursor: 0,
@@ -114,6 +116,7 @@ impl ModelFormState {
             cost_input,
             cost_output,
             cost_cache_read,
+            subagent: choice.subagent,
             reasoning: choice.reasoning,
             reasoning_efforts,
             effort_cursor,
@@ -129,7 +132,9 @@ impl ModelFormState {
     }
 
     pub(crate) fn handle_key(&mut self, shortcut: (KeyCode, Modifiers)) -> ModelFormOutcome {
-        const FIELD_COUNT: usize = 9;
+        const SAVE_FIELD: usize = 10;
+        const FIELD_COUNT: usize = SAVE_FIELD + 1;
+        const SUBAGENT_FIELD: usize = 9;
         const MODALITIES_FIELD: usize = 4;
         const REASONING_FIELD: usize = 7;
         const EFFORTS_FIELD: usize = 8;
@@ -174,6 +179,12 @@ impl ModelFormState {
                 self.reasoning = !self.reasoning;
                 ModelFormOutcome::Continue
             }
+            (KeyCode::Left | KeyCode::Right | KeyCode::Char(' '), Modifiers::NONE)
+                if self.field == SUBAGENT_FIELD =>
+            {
+                self.subagent = !self.subagent;
+                ModelFormOutcome::Continue
+            }
             (KeyCode::Left, Modifiers::NONE) if self.field == EFFORTS_FIELD => {
                 let len = ReasoningEffort::ALL.len();
                 self.effort_cursor = if self.effort_cursor == 0 {
@@ -191,21 +202,8 @@ impl ModelFormState {
                 self.toggle_effort();
                 ModelFormOutcome::Continue
             }
-            (KeyCode::Enter, Modifiers::NONE) => {
-                let model_id = self.model_id.trim().to_owned();
-                if model_id.is_empty() {
-                    return ModelFormOutcome::Error("model ID cannot be empty".into());
-                }
-                match self.to_config() {
-                    Ok(detail) => ModelFormOutcome::Submit {
-                        provider_id: self.provider_id.clone(),
-                        original_model_id: self.original_model_id.clone(),
-                        model_id,
-                        detail: Box::new(detail),
-                    },
-                    Err(error) => ModelFormOutcome::Error(error),
-                }
-            }
+            (KeyCode::Enter, Modifiers::NONE) => self.submit(),
+            (KeyCode::Char(' '), Modifiers::NONE) if self.field == SAVE_FIELD => self.submit(),
             (KeyCode::Backspace, Modifiers::NONE) => {
                 self.pop_char();
                 ModelFormOutcome::Continue
@@ -221,6 +219,22 @@ impl ModelFormState {
     pub(crate) fn push_str(&mut self, text: &str) {
         if let Some(buf) = self.active_text_mut() {
             buf.push_str(text);
+        }
+    }
+
+    fn submit(&self) -> ModelFormOutcome {
+        let model_id = self.model_id.trim().to_owned();
+        if model_id.is_empty() {
+            return ModelFormOutcome::Error("model ID cannot be empty".into());
+        }
+        match self.to_config() {
+            Ok(detail) => ModelFormOutcome::Submit {
+                provider_id: self.provider_id.clone(),
+                original_model_id: self.original_model_id.clone(),
+                model_id,
+                detail: Box::new(detail),
+            },
+            Err(error) => ModelFormOutcome::Error(error),
         }
     }
 
@@ -303,6 +317,7 @@ impl ModelFormState {
             name,
             context_window,
             max_output_tokens,
+            subagent: Some(self.subagent),
             reasoning: Some(self.reasoning),
             reasoning_efforts,
             input_modalities,

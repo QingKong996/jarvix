@@ -13,9 +13,9 @@ use super::{
 fn role_tables_round_trip_and_project_overrides_replace_the_whole_binding() {
     let mut config: AppConfig =
         toml_edit::de::from_str("model = 'p::main'\nreasoning_effort = 'high'\n").unwrap();
-    assert!(config.utility.is_none() && config.subagent.is_none());
+    assert!(config.utility.is_none());
     let global = toml_edit::de::from_str(
-        "[utility]\nmodel = 'p::fast'\nreasoning_effort = 'low'\n[subagent]\nmodel = 'p::worker'\n",
+        "[utility]\nmodel = 'p::fast'\nreasoning_effort = 'low'\n[providers.p.models.worker]\nsubagent = true\n",
     )
     .unwrap();
     config.merge_from(global);
@@ -28,7 +28,7 @@ fn role_tables_round_trip_and_project_overrides_replace_the_whole_binding() {
     let utility = config.utility.unwrap();
     assert_eq!(utility.model, "p::local");
     assert_eq!(utility.reasoning_effort, None);
-    assert_eq!(config.subagent.unwrap().model, "p::worker");
+    assert_eq!(config.providers["p"].models["worker"].subagent, Some(true));
     assert_eq!(config.model.as_deref(), Some("p::main"));
     assert_eq!(config.reasoning_effort, Some(ReasoningEffort::High));
 }
@@ -433,6 +433,7 @@ fn arb_cost() -> impl Strategy<Value = ModelCost> {
 fn arb_model_config() -> impl Strategy<Value = ModelConfig> {
     (
         prop::option::of(arb_text()),
+        prop::option::of(any::<bool>()),
         prop::option::of(1u64..=10_000_000u64),
         prop::option::of(1u64..=2_000_000u64),
         prop::option::of(any::<bool>()),
@@ -443,6 +444,7 @@ fn arb_model_config() -> impl Strategy<Value = ModelConfig> {
         .prop_map(
             |(
                 name,
+                subagent,
                 context_window,
                 max_output_tokens,
                 reasoning,
@@ -451,6 +453,7 @@ fn arb_model_config() -> impl Strategy<Value = ModelConfig> {
                 cost,
             )| ModelConfig {
                 name,
+                subagent,
                 context_window,
                 max_output_tokens,
                 reasoning,
@@ -516,6 +519,7 @@ proptest! {
         provider.merge_discovered_model("m".into(), discovered.clone());
         let merged = provider.models.get("m").unwrap();
 
+        prop_assert_eq!(merged.subagent, manual.subagent);
         prop_assert_eq!(&merged.name, &manual.name.or(discovered.name));
         prop_assert_eq!(merged.context_window, manual.context_window.or(discovered.context_window));
         prop_assert_eq!(
@@ -588,8 +592,10 @@ proptest! {
                     prop_assert_eq!(got.headers.get(hkey), Some(hval));
                 }
             }
-            for model_id in over_provider.models.keys() {
-                prop_assert!(got.models.contains_key(model_id));
+            for (model_id, model) in &over_provider.models {
+                let global = base.providers.get(id).and_then(|p| p.models.get(model_id));
+                prop_assert_eq!(got.models[model_id].subagent,
+                    model.subagent.or_else(|| global.and_then(|m| m.subagent)));
             }
         }
     }

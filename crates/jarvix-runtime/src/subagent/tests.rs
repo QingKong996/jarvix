@@ -6,8 +6,8 @@ use std::{
 
 use futures_util::stream;
 use jarvix_core::{
-    AssistantContent, AssistantMessage, CompactionConfig, Core, ModelAdapter, ModelEvent,
-    ModelOptions, ModelRequest, ModelStream, TextContent, ToolCallContent, TurnExitReason,
+    AssistantContent, AssistantMessage, Core, ModelAdapter, ModelEvent, ModelRequest, ModelStream,
+    TextContent, ToolCallContent, TurnExitReason,
 };
 use proptest::prelude::*;
 use serde_json::json;
@@ -107,9 +107,11 @@ fn tool_call_step(call_id: &str, name: &str, arguments: serde_json::Value) -> Sc
 
 fn default_model_context() -> SubagentModelContext {
     SubagentModelContext {
-        model: "test::model".into(),
-        options: ModelOptions::default(),
-        compaction: CompactionConfig::default(),
+        models: vec![SubagentModel {
+            model: "test::model".into(),
+            display_name: "Test".into(),
+            ..Default::default()
+        }],
         agents_prompt: None,
     }
 }
@@ -283,7 +285,7 @@ async fn oneshot_cli_waits_for_subagent_and_runs_wakeup_turn() {
                 tool_call_step(
                     "m1",
                     SPAWN_SUBAGENT_TOOL,
-                    json!({ "task": "compute result", "name": "worker" }),
+                    json!({ "task": "compute result", "name": "worker", "model": "test::model" }),
                 ),
                 reply_step("spawned worker"),
                 reply_step("final summary: 42"),
@@ -350,7 +352,10 @@ async fn oneshot_cli_waits_for_subagent_and_runs_wakeup_turn() {
 
 #[tokio::test]
 async fn spawned_workers_keep_their_model_and_compaction_when_roles_change() {
-    use crate::{ReasoningEffort, config::ModelConfig, models::ModelRole};
+    use crate::{
+        ReasoningEffort,
+        config::{Modality, ModelConfig},
+    };
     use tokio::sync::mpsc;
 
     struct Recorder(mpsc::UnboundedSender<ModelRequest>);
@@ -384,7 +389,18 @@ async fn spawned_workers_keep_their_model_and_compaction_when_roles_change() {
     let runtime = crate::Runtime::new(Arc::new(core), workspace);
     let high = Some(ReasoningEffort::High);
     let low = Some(ReasoningEffort::Low);
-    runtime.switch_model("mock::first", high).unwrap();
+    runtime.switch_session_model("mock::first", high).unwrap();
+    runtime
+        .save_model_detail(
+            "mock",
+            None,
+            "first",
+            ModelConfig {
+                reasoning_efforts: Some(vec![ReasoningEffort::High]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
     runtime
         .save_model_detail(
             "mock",
@@ -392,32 +408,52 @@ async fn spawned_workers_keep_their_model_and_compaction_when_roles_change() {
             "worker",
             ModelConfig {
                 context_window: Some(512),
+                reasoning_efforts: Some(vec![ReasoningEffort::Low]),
+                input_modalities: Some(vec![Modality::Image]),
                 max_output_tokens: Some(64),
                 ..Default::default()
             },
         )
         .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
-        workers.spawn("follow".into(), None).unwrap();
+        workers
+            .spawn("follow".into(), None, "mock::first", high)
+            .unwrap();
         let first = requests.recv().await.unwrap();
         assert_eq!(first.model, "mock::first");
         assert_eq!(first.options.reasoning_effort, high);
-        runtime
-            .switch_model_role(ModelRole::Subagent, "mock::worker", low)
+        runtime.set_subagent_model("mock", "worker", true).unwrap();
+        assert!(
+            workers
+                .spawn("excluded".into(), None, "mock::first", high)
+                .is_err()
+        );
+        let pinned = workers
+            .spawn("pinned".into(), None, "mock::worker", low)
             .unwrap();
-        let pinned = workers.spawn("pinned".into(), None).unwrap();
         runtime.switch_model("mock::second", high).unwrap();
         let pinned_request = requests.recv().await.unwrap();
         assert_eq!(pinned_request.model, "mock::worker");
         assert_eq!(pinned_request.options.reasoning_effort, low);
         assert_eq!(pinned_request.options.max_output_tokens, Some(64));
-        workers.spawn("still pinned".into(), None).unwrap();
+        assert!(pinned_request.options.supports_images);
+        assert!(
+            workers
+                .spawn("excluded".into(), None, "mock::second", None)
+                .is_err()
+        );
+        workers
+            .spawn("still pinned".into(), None, "mock::worker", low)
+            .unwrap();
         assert_eq!(requests.recv().await.unwrap().model, "mock::worker");
-        runtime.reset_model_role(ModelRole::Subagent).unwrap();
-        workers.spawn("follow again".into(), None).unwrap();
+        runtime.set_subagent_model("mock", "second", true).unwrap();
+        runtime.set_subagent_model("mock", "worker", false).unwrap();
+        workers
+            .spawn("new choice".into(), None, "mock::second", None)
+            .unwrap();
         let next = requests.recv().await.unwrap();
         assert_eq!(next.model, "mock::second");
-        assert_eq!(next.options.reasoning_effort, high);
+        assert_eq!(next.options.reasoning_effort, None);
         while workers.has_running() {
             tokio::task::yield_now().await;
         }
@@ -505,7 +541,9 @@ async fn rewind_stops_workers_only_after_validation_in_every_mode() {
         assert_eq!(mode.restores_chat(), chat);
         assert_eq!(mode.restores_code(), code);
     }
-    workers.spawn("work".into(), None).unwrap();
+    workers
+        .spawn("work".into(), None, "test::model", None)
+        .unwrap();
     for (id, mode) in [
         ("unknown", ChatOnly),
         ("chat", CodeOnly),
@@ -517,7 +555,9 @@ async fn rewind_stops_workers_only_after_validation_in_every_mode() {
     runtime.rewind("chat", ChatOnly).unwrap();
     assert!(!workers.has_running());
     for mode in [CodeOnly, ChatAndCode] {
-        workers.spawn("work".into(), None).unwrap();
+        workers
+            .spawn("work".into(), None, "test::model", None)
+            .unwrap();
         runtime.rewind("valid", mode).unwrap();
         assert!(!workers.has_running());
     }
@@ -684,7 +724,14 @@ async fn saved_workers_can_be_resumed_and_new_workers_skip_occupied_ids() {
     let dir = tempdir().unwrap();
     let store = SessionStore::new(dir.path().join("sessions"), dir.path().join("archive"));
     let child = store
-        .create_subagent(dir.path(), "mock", "parent", "sa-1", Some("saved".into()))
+        .create_subagent_with_effort(
+            dir.path(),
+            "mock::saved",
+            "parent",
+            "sa-1",
+            Some("saved".into()),
+            Some(crate::ReasoningEffort::High),
+        )
         .unwrap();
     child
         .push(jarvix_core::Message::User(jarvix_core::UserMessage::text(
@@ -692,7 +739,17 @@ async fn saved_workers_can_be_resumed_and_new_workers_skip_occupied_ids() {
         )))
         .unwrap();
     let adapter = RoutedAdapter::shared(vec![
-        ("sa-1", vec![reply_step("resumed")]),
+        (
+            "sa-1",
+            vec![Box::new(|request| {
+                assert_eq!(request.model, "mock::saved");
+                assert_eq!(
+                    request.options.reasoning_effort,
+                    Some(crate::ReasoningEffort::High)
+                );
+                reply_step("resumed")(request)
+            })],
+        ),
         ("sa-2", vec![reply_step("new")]),
     ]);
     let (manager, mut events) = open_subagents(
@@ -703,7 +760,24 @@ async fn saved_workers_can_be_resumed_and_new_workers_skip_occupied_ids() {
         store.clone(),
         "parent",
     );
-    assert_eq!(manager.spawn("new".into(), None).unwrap().id, "sa-2");
+    assert_eq!(
+        manager
+            .spawn("new".into(), None, "test::model", None)
+            .unwrap()
+            .id,
+        "sa-2"
+    );
+    assert!(
+        manager
+            .send_user_message("sa-1", jarvix_core::UserMessage::text("blocked"))
+            .unwrap_err()
+            .contains("not allowed")
+    );
+    manager.update_models(vec![SubagentModel {
+        model: "mock::saved".into(),
+        reasoning_efforts: vec![crate::ReasoningEffort::High],
+        ..Default::default()
+    }]);
     manager
         .send_user_message("sa-1", jarvix_core::UserMessage::text("continue"))
         .unwrap();

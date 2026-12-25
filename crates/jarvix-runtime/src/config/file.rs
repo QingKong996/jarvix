@@ -61,10 +61,7 @@ fn read(path: &Path) -> Result<ConfigFile, String> {
 fn decode(mut document: DocumentMut, path: &Path) -> Result<AppConfig, String> {
     let providers = document.remove("providers");
     let mut config: AppConfig = de::from_document(document).map_err(|e| e.to_string())?;
-    for role in [&mut config.utility, &mut config.subagent]
-        .into_iter()
-        .flatten()
-    {
+    if let Some(role) = &mut config.utility {
         role.model = role.model.trim().to_owned();
         if role.model.is_empty() {
             return Err("role model cannot be empty".into());
@@ -113,7 +110,7 @@ fn decode_entries<T>(
 
 pub(super) fn update(
     path: &Path,
-    mutate: impl FnOnce(&mut AppConfig),
+    mutate: impl FnOnce(&mut AppConfig) -> Result<(), String>,
 ) -> Result<AppConfig, String> {
     let ConfigFile {
         source,
@@ -121,7 +118,7 @@ pub(super) fn update(
         config: mut original,
     } = read(path)?;
     let mut config = original.clone();
-    mutate(&mut config);
+    mutate(&mut config)?;
     if original == config && source.is_some() {
         return Ok(config);
     }

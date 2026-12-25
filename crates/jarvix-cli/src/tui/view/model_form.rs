@@ -18,8 +18,13 @@ enum ModelFieldView<'a> {
 }
 
 pub(super) fn render_model_form(frame: &mut Frame, area: Rect, form: &ModelFormState) {
-    let lines = build_model_form_lines(form, "");
-    frame.render_widget(Paragraph::new(lines), area);
+    let mut lines = build_model_form_lines(form, "");
+    let save_focused = form.field == lines.len();
+    lines.push(Line::raw(""));
+    lines.push(action_line("[Save]", save_focused));
+    let active_row = form.field + usize::from(save_focused);
+    let start = (active_row + 1).saturating_sub(area.height as usize);
+    frame.render_widget(Paragraph::new(lines).scroll((start as u16, 0)), area);
 }
 
 pub(super) fn build_model_form_lines<'a>(
@@ -43,6 +48,7 @@ pub(super) fn build_model_form_lines<'a>(
         ("Out $/1M", ModelFieldView::Text(form.cost_output.as_str())),
         ("Reasoning", ModelFieldView::Bool(form.reasoning)),
         ("Efforts", ModelFieldView::Efforts),
+        ("Subagent", ModelFieldView::Bool(form.subagent)),
     ];
     rows.into_iter()
         .enumerate()
@@ -156,23 +162,27 @@ pub(super) fn render_form_rows(
         lines.push(Line::raw(""));
         for (offset, label) in actions.iter().enumerate() {
             let active = rows.len() + offset == active_field;
-            lines.push(Line::from(vec![
-                Span::styled(
-                    if active { "▸ " } else { "  " },
-                    if active { theme::brand() } else { theme::dim() },
-                ),
-                Span::styled(
-                    *label,
-                    if active {
-                        theme::brand()
-                    } else {
-                        theme::muted()
-                    },
-                ),
-            ]));
+            lines.push(action_line(label, active));
         }
     }
     frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn action_line(label: &str, active: bool) -> Line<'_> {
+    Line::from(vec![
+        Span::styled(
+            if active { "▸ " } else { "  " },
+            if active { theme::brand() } else { theme::dim() },
+        ),
+        Span::styled(
+            label,
+            if active {
+                theme::brand()
+            } else {
+                theme::muted()
+            },
+        ),
+    ])
 }
 
 fn push_choice_spans<'a>(
