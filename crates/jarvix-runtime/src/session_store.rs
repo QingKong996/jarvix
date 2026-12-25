@@ -383,7 +383,7 @@ impl SessionPersistence for JsonlPersistence {
 pub struct SessionStore {
     dir: PathBuf,
     archive_dir: PathBuf,
-    writer: Option<(String, std::sync::Weak<fs::File>)>,
+    writer: Option<(String, std::sync::Weak<crate::project::FileLock>)>,
 }
 
 pub(crate) fn entry_exists(path: &Path) -> stdio::Result<bool> {
@@ -412,7 +412,7 @@ impl SessionStore {
         }
     }
 
-    pub(crate) fn writer(&self, id: &str) -> stdio::Result<Arc<fs::File>> {
+    pub(crate) fn writer(&self, id: &str) -> stdio::Result<Arc<crate::project::FileLock>> {
         if let Some((owner, lease)) = &self.writer
             && owner == id
             && let Some(file) = lease.upgrade()
@@ -421,7 +421,10 @@ impl SessionStore {
         }
         crate::project::lock_file(&self.registry().home, &format!("session-{id}")).map(Arc::new)
     }
-    pub(crate) fn writer_for(&self, id: &str) -> stdio::Result<(Self, Arc<fs::File>)> {
+    pub(crate) fn writer_for(
+        &self,
+        id: &str,
+    ) -> stdio::Result<(Self, Arc<crate::project::FileLock>)> {
         let lease = self.writer(id)?;
         let mut store = self.clone();
         store.writer = Some((id.to_owned(), Arc::downgrade(&lease)));
@@ -431,7 +434,7 @@ impl SessionStore {
     pub(crate) fn claim(
         &mut self,
         session: Session,
-    ) -> Result<(Session, Arc<fs::File>), SessionStoreError> {
+    ) -> Result<(Session, Arc<crate::project::FileLock>), SessionStoreError> {
         let (store, lease) = self.writer_for(session.id())?;
         *self = store;
         let path = exact_session_path(&self.dir, session.id())?;
@@ -447,7 +450,7 @@ impl SessionStore {
         };
         Ok((current, lease))
     }
-    fn lock_sessions(&self, shared: bool) -> stdio::Result<fs::File> {
+    fn lock_sessions(&self, shared: bool) -> stdio::Result<crate::project::FileLock> {
         let path = self.archive_dir.with_file_name(".session-move.lock");
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
@@ -463,7 +466,7 @@ impl SessionStore {
         } else {
             file.lock()?;
         }
-        Ok(file)
+        Ok(crate::project::FileLock(file))
     }
 
     pub(crate) fn btw_dir(&self) -> PathBuf {

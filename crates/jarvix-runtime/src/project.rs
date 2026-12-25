@@ -104,7 +104,16 @@ pub fn resolve_path(roots: &[PathBuf], path: &Path) -> std::result::Result<PathB
         Err(format!("Outside project workspaces: {}", path.display()))
     }
 }
-pub fn lock_file(home: &Path, name: &str) -> io::Result<File> {
+#[derive(Debug)]
+pub struct FileLock(pub(crate) File);
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+pub fn lock_file(home: &Path, name: &str) -> io::Result<FileLock> {
     if name.is_empty()
         || !name
             .bytes()
@@ -122,7 +131,7 @@ pub fn lock_file(home: &Path, name: &str) -> io::Result<File> {
         .open(dir.join(format!("{name}.lock")))?;
     file.try_lock()
         .map_err(|_| io::Error::other(format!("{name} is busy")))?;
-    Ok(file)
+    Ok(FileLock(file))
 }
 fn name_of(path: &Path) -> String {
     path.file_name()
@@ -339,7 +348,7 @@ impl Registry {
         self.commit(tx)?;
         Ok(info)
     }
-    pub fn project_lock(&self, id: &str) -> io::Result<File> {
+    pub fn project_lock(&self, id: &str) -> io::Result<FileLock> {
         lock_file(&self.home, &format!("project-{id}"))
     }
     pub fn add(&self, id: &str, path: &Path) -> Result<ProjectInfo> {

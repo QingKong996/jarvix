@@ -23,8 +23,8 @@ use crate::{
 
 pub struct RuntimeState {
     pub(crate) binding: Option<crate::project::ProjectInfo>,
-    pub(crate) writer: Option<Arc<std::fs::File>>,
-    pub(crate) turn_lock: Option<Arc<std::fs::File>>,
+    pub(crate) writer: Option<Arc<crate::project::FileLock>>,
+    pub(crate) turn_lock: Option<Arc<crate::project::FileLock>>,
     pub(crate) store: SessionStore,
     pub(crate) cwd: PathBuf,
     pub session: Arc<Session>,
@@ -90,7 +90,7 @@ impl RuntimeState {
         }
         Ok(())
     }
-    pub(crate) fn write_lock(&self) -> Result<Arc<std::fs::File>, String> {
+    pub(crate) fn write_lock(&self) -> Result<Arc<crate::project::FileLock>, String> {
         self.writable()?;
         if let Some(lease) = &self.turn_lock {
             return Ok(lease.clone());
