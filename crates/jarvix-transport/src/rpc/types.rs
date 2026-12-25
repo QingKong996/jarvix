@@ -176,12 +176,27 @@ wire_types! {
         XHigh,
         Max,
     }
+    #[serde(rename_all = "lowercase")]
+    enum ModelRole {
+        Main,
+        Utility,
+        Subagent,
+    }
+    #[serde(deny_unknown_fields)]
+    struct ResetModel {
+        pub role: ModelRole,
+    }
     #[serde(deny_unknown_fields)]
     struct SetEffort {
-        pub effort: Effort,
+        #[cfg_attr(feature="codegen",ts(optional=nullable))]
+        pub role: Option<ModelRole>,
+        #[cfg_attr(feature="codegen",ts(optional=nullable))]
+        pub effort: Option<Effort>,
     }
     #[serde(deny_unknown_fields)]
     struct SwitchModel {
+        #[cfg_attr(feature="codegen",ts(optional=nullable))]
+        pub role: Option<ModelRole>,
         pub spec: String,
         #[cfg_attr(feature="codegen",ts(optional=nullable))]
         pub effort: Option<Effort>,
@@ -193,6 +208,24 @@ wire_types! {
         pub label: String,
         pub effort: Option<Effort>,
         pub supports_images: bool,
+    }
+    #[derive(Clone, PartialEq)]
+    struct RoleSelection {
+        pub spec: String,
+        pub effort: Option<Effort>,
+        pub inherited: bool,
+    }
+    #[derive(Clone, PartialEq)]
+    struct ModelRoles {
+        pub main: RoleSelection,
+        pub utility: RoleSelection,
+        pub subagent: RoleSelection,
+    }
+    #[derive(Clone, PartialEq)]
+    struct ModelState {
+        #[serde(flatten)]
+        pub main: SelectedModel,
+        pub roles: ModelRoles,
     }
     #[serde(rename_all = "camelCase")]
     struct Model {
@@ -361,7 +394,7 @@ wire_types! {
     struct Snapshot {
         pub seq: String,
         pub session_id: String,
-        pub model: SelectedModel,
+        pub model: ModelState,
         pub active_turn_id: Option<String>,
         pub pending_ask_user: Option<AskUserPrompt>,
         pub compacting: bool,
@@ -543,6 +576,18 @@ mapping!(
     XHigh,
     Max
 );
+mapping!(ModelRole, crate::models::ModelRole, Main, Utility, Subagent);
+
+impl From<crate::models::RoleSelection> for RoleSelection {
+    fn from(selection: crate::models::RoleSelection) -> Self {
+        Self {
+            spec: selection.spec,
+            effort: selection.effort.map(Into::into),
+            inherited: selection.inherited,
+        }
+    }
+}
+
 mapping!(Mode, crate::RewindMode, ChatAndCode, ChatOnly, CodeOnly);
 mapping!(
     Modality,

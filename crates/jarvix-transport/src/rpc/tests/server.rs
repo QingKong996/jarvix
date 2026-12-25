@@ -222,13 +222,43 @@ async fn server_sequences_gaps_and_session_changes_and_stops_at_shutdown() {
         .request(&request(2, "model/switch", json!({"spec":"mock::other"})))
         .unwrap();
     assert!(switched.get("result").is_some());
-    assert_eq!(server.selected_model.spec, "mock::other");
+    assert_eq!(server.selected_model.main.spec, "mock::other");
     assert!(matches!(server.notices.pop_front(), Some(Notice::Model(_))));
     server.background_event(Background::CheckModel);
     assert!(server.notices.is_empty());
     server.client.switch_model("mock::m1", None).unwrap();
     server.background_event(Background::CheckModel);
     assert!(matches!(server.notices.pop_front(), Some(Notice::Model(_))));
+    for (method, input, effort, inherited) in [
+        (
+            "model/switch",
+            json!({"role":"utility","spec":"mock::m1","effort":"low"}),
+            json!("low"),
+            false,
+        ),
+        (
+            "model/setEffort",
+            json!({"role":"utility","effort":"high"}),
+            json!("high"),
+            false,
+        ),
+        ("model/reset", json!({"role":"utility"}), Value::Null, true),
+    ] {
+        let result = server.request(&request(4, method, input)).unwrap();
+        assert!(result.get("result").is_some(), "{result}");
+        let notice = server.notices.pop_front().unwrap().frame(1);
+        assert_eq!(notice["method"], "model/changed");
+        let snapshot = server
+            .request(&request(5, "state/snapshot", json!({})))
+            .unwrap();
+        let model = &snapshot["result"]["model"];
+        assert_eq!(notice["params"]["data"], *model);
+        assert_eq!(
+            model["roles"]["utility"],
+            json!({"spec":"mock::m1","effort":effort,"inherited":inherited})
+        );
+        assert_eq!(model["roles"]["subagent"]["inherited"], true);
+    }
     server.received(Err(RecvError::Lagged(7)));
     server.background_event(Background::Notice(Notice::BtwChanged(types::Empty {})));
     let (tx, input) = mpsc::channel(8);

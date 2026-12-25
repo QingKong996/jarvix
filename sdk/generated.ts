@@ -38,9 +38,14 @@ export type Rewind = { checkpointId: string, mode: Mode, };
 export type Checkpoint = { checkpointId: string, label: string, createdAt: string, modes: Array<Mode>, };
 export type Rewound = { prefill: string | null, notice: string, };
 export type Effort = "off" | "low" | "medium" | "high" | "xhigh" | "max";
-export type SetEffort = { effort: Effort, };
-export type SwitchModel = { spec: string, effort?: Effort | null, };
+export type ModelRole = "main" | "utility" | "subagent";
+export type ResetModel = { role: ModelRole, };
+export type SetEffort = { role?: ModelRole | null, effort?: Effort | null, };
+export type SwitchModel = { role?: ModelRole | null, spec: string, effort?: Effort | null, };
 export type SelectedModel = { spec: string, label: string, effort: Effort | null, supportsImages: boolean, };
+export type RoleSelection = { spec: string, effort: Effort | null, inherited: boolean, };
+export type ModelRoles = { main: RoleSelection, utility: RoleSelection, subagent: RoleSelection, };
+export type ModelState = { roles: ModelRoles, spec: string, label: string, effort: Effort | null, supportsImages: boolean, };
 export type Model = { spec: string, displayName: string, providerId: string, contextWindow: string | null, maxOutputTokens: string | null, reasoningEfforts: Array<Effort>, };
 export type Modality = "text" | "image" | "pdf" | "audio" | "video";
 export type ModelCost = { input?: number | null, output?: number | null, cacheRead?: number | null, };
@@ -57,7 +62,7 @@ export type SkillToggle = { name: string, enabled: boolean, };
 export type ApplySkills = { entries: Array<SkillToggle>, };
 export type Part = { "type": "text", text: string, } | { "type": "image" } & Image | { "type": "thinking", text: string, } | { "type": "toolCall", callId: string, name: string, arguments: JsonValue, };
 export type ChatMessage = { "role": "system", text: string, } | { "role": "user", content: Array<Part>, } | { "role": "assistant", content: Array<Part>, } | { "role": "toolResult", callId: string, name: string, isError: boolean, content: Array<Part>, };
-export type Snapshot = { seq: string, sessionId: string, model: SelectedModel, activeTurnId: string | null, pendingAskUser: AskUserPrompt | null, compacting: boolean, contextTokens: string, history: Array<ChatMessage>, subagents: Array<Agent>, btw: BtwSnapshot | null, };
+export type Snapshot = { seq: string, sessionId: string, model: ModelState, activeTurnId: string | null, pendingAskUser: AskUserPrompt | null, compacting: boolean, contextTokens: string, history: Array<ChatMessage>, subagents: Array<Agent>, btw: BtwSnapshot | null, };
 export type BtwSnapshot = { btwId: string, model: SelectedModel, activeTurnId: string | null, history: Array<ChatMessage>, };
 export type BtwEvent = { btwId: string, event: TurnPayload, };
 export type TurnPayload = { "type": "started" } & Turn | { "type": "askUserChanged" } & AskUserChanged | { "type": "textDelta" } & Delta | { "type": "thinkingDelta" } & Delta | { "type": "steered" } & Delivered | { "type": "wakeupDelivered" } & Delivered | { "type": "retrying" } & Retry | { "type": "stepCompleted" } & Step | { "type": "completed" } & Completion | { "type": "toolStarted" } & ToolStart | { "type": "toolOutput" } & ToolOutput | { "type": "toolCompleted" } & ToolEnd | { "type": "usage" } & Usage | { "type": "compacted" } & Compacted;
@@ -101,7 +106,7 @@ export interface Events {
     "session/titleChanged": SessionTitle;
     "btw/changed": Empty;
     "btw/turn": BtwEvent;
-    "model/changed": SelectedModel;
+    "model/changed": ModelState;
     "subagent/changed": Empty;
     "context/compacted": Compacted;
     "context/failed": RpcError;
@@ -202,6 +207,9 @@ export class Client extends Connection<Events> {
     }
     setEffort(params: SetEffort, options?: RequestOptions): Promise<null> {
         return this.request("model/setEffort", params, options);
+    }
+    resetModel(params: ResetModel, options?: RequestOptions): Promise<null> {
+        return this.request("model/reset", params, options);
     }
     listProviders(options?: RequestOptions): Promise<Array<Provider>> {
         return this.request("provider/list", {}, options);

@@ -46,14 +46,14 @@ impl Runtime {
         {
             return false;
         }
-        let model = session.model();
+        let (model, options) = state.title_model(session);
         let agent = TitleAgent::new(&self.core);
         let weak = Arc::downgrade(self);
         let store = state.store.clone();
         let target = id.clone();
         let previous = meta.title.clone();
         let task = tokio::spawn(async move {
-            let result = match agent.generate(model, context).await {
+            let result = match agent.generate_with_options(model, options, context).await {
                 Ok(Some(title)) => {
                     let id = target.clone();
                     tokio::task::spawn_blocking(move || store.write_title(&id, title, force))

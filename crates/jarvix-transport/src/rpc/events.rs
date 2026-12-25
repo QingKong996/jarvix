@@ -42,7 +42,7 @@ notifications! {
     Title(SessionTitle) => "session/titleChanged",
     BtwChanged(Empty) => "btw/changed",
     Btw(BtwEvent) => "btw/turn",
-    Model(SelectedModel) => "model/changed",
+    Model(ModelState) => "model/changed",
     Agents(Empty) => "subagent/changed",
     Compacted(Compacted) => "context/compacted",
     CompactFailed(RpcError) => "context/failed",

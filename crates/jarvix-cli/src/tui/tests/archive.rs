@@ -843,7 +843,12 @@ fn runtime_new_and_clear_commands_save_current_and_start_fresh_session() {
     runtime.resume_session(&mut chat, &first_id);
     assert_eq!(runtime.client.session_id(), first_id);
     assert_eq!(core.history(), history);
-    runtime.select_model(&mut chat, "test-model", None);
+    runtime.select_model(
+        &mut chat,
+        jarvix_transport::models::ModelRole::Main,
+        "test-model",
+        None,
+    );
 
     chat.view.paste("/clear ");
     assert!(chat.pending_submit(KeyCode::Enter.into()).is_none());

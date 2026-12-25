@@ -415,11 +415,17 @@ fn execute_key_action(
                 spawn_sync(async_tx, controller.client.clone(), None);
             }
         }
+        KeyAction::ResetModel(role) => {
+            if let Err(error) = controller.client.reset_model_role(role) {
+                chat.show_error(error);
+            }
+        }
         KeyAction::SelectModel {
+            role,
             spec,
             reasoning_effort,
         } => {
-            controller.select_model(chat, &spec, reasoning_effort);
+            controller.select_model(chat, role, &spec, reasoning_effort);
         }
         KeyAction::SaveProvider { draft } => {
             controller.save_provider(chat, draft);

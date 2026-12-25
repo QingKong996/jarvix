@@ -294,11 +294,7 @@ impl Chat {
 
     pub(crate) fn open_models(&mut self, snapshot: ModelsSnapshot) {
         self.view.clear_overlays();
-        self.view.model_popup = Some(ModelPopup::new(
-            snapshot,
-            self.model.clone(),
-            self.model_options.reasoning_effort,
-        ));
+        self.view.model_popup = Some(ModelPopup::new(snapshot));
     }
 
     pub(crate) fn open_provider(&mut self, snapshot: ModelsSnapshot) {
@@ -308,7 +304,7 @@ impl Chat {
 
     pub(crate) fn update_models_snapshot(&mut self, snapshot: ModelsSnapshot) {
         if let Some(popup) = self.view.model_popup.as_mut() {
-            popup.update_snapshot(snapshot.clone(), self.model.clone());
+            popup.update_snapshot(snapshot.clone());
         }
         if let Some(picker) = self.view.providers.as_mut() {
             picker.update_snapshot(snapshot);

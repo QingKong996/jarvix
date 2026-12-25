@@ -15,7 +15,7 @@ use tracing::warn;
 use crate::{
     agents::AgentsTracker,
     checkpoint::CheckpointManager,
-    models::ModelManager,
+    models::{ModelManager, ModelRole},
     session_store::SessionStore,
     skills::SkillsTracker,
     subagent::{MainSubagentEvent, SubagentManager},
@@ -113,12 +113,26 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn title_model(&self, session: &Session) -> (String, jarvix_core::ModelOptions) {
+        let selection = self
+            .models
+            .resolve_role(ModelRole::Utility, &session.model(), self.effort);
+        let mut options = self.models.model_options(&selection.spec, selection.effort);
+        options.max_output_tokens = self
+            .models
+            .compaction_config(&selection.spec)
+            .max_output_tokens;
+        (selection.spec, options)
+    }
+
     pub(crate) fn sync_subagent_model(&self) {
         if let Some(subagents) = &self.subagents {
-            let model = self.session.model();
-            let options = self.models.model_options(&model, self.effort);
-            let compaction = self.models.compaction_config(&model);
-            subagents.update_model_context(model, options, compaction);
+            let child =
+                self.models
+                    .resolve_role(ModelRole::Subagent, &self.session.model(), self.effort);
+            let options = self.models.model_options(&child.spec, child.effort);
+            let compaction = self.models.compaction_config(&child.spec);
+            subagents.update_model_context(child.spec, options, compaction);
         }
     }
 

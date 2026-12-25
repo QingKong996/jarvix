@@ -134,15 +134,26 @@ impl TitleAgent {
     }
 
     pub async fn generate(
+        self,
+        model: String,
+        context: TitleContext,
+    ) -> Result<Option<String>, String> {
+        self.generate_with_options(model, ModelOptions::default(), context)
+            .await
+    }
+
+    pub async fn generate_with_options(
         mut self,
         model: String,
+        options: ModelOptions,
         context: TitleContext,
     ) -> Result<Option<String>, String> {
         let prompt = format!("User: {}\nAssistant: {}", context.user, context.reply);
         let request = TurnRequest::new(model, prompt)
             .with_max_steps(1)
             .with_options(ModelOptions {
-                max_output_tokens: Some(96),
+                reasoning_effort: options.reasoning_effort,
+                max_output_tokens: Some(options.max_output_tokens.unwrap_or(96).min(96)),
                 supports_images: false,
                 ..Default::default()
             });

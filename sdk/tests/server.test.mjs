@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { ErrorCode, protocolVersion, RpcFailure } from '../generated.ts';
-import { finishReply, fixture, nextEvent, startClient, workspace } from './fixtures.mjs';
+import { finishReply, fixture, followingRoles, nextEvent, startClient, workspace } from './fixtures.mjs';
 
 function startRawServer({ cwd, env, cleanup, executable }, ...args) {
     const child = spawn(executable, ['app-server', ...args], { cwd, env, stdio: ['pipe', 'pipe', 'inherit'] });
@@ -326,6 +326,44 @@ test('skill toggles persist and control prompt injection atomically', { timeout:
     await last.client.shutdown();
 });
 
+test('model roles follow CLI and session selections until pinned, persist, rename and reset', { timeout: 20000 }, async t => {
+    const options = await fixture(t);
+    const { client, exited } = await startClient({ ...options, model: 'mock::initial', reasoningEffort: 'high' });
+    const snapshot = async () => (await client.snapshot()).model;
+    assert.deepEqual((await snapshot()).roles, followingRoles('mock::initial', 'high'));
+    const events = [];
+    client.on('model/changed', event => events.push(event));
+    await assert.rejects(client.resetModel({ role: 'main' }), e => e.code === ErrorCode.InvalidParams);
+    await assert.rejects(client.switchModel({ role: 'unknown', spec: 'mock::test' }), e => e.code === ErrorCode.InvalidParams);
+    await client.switchModel({ role: 'utility', spec: 'mock::initial' });
+    await client.setEffort({ role: 'subagent', effort: 'low' });
+    await client.switchModel({ spec: 'mock::test', effort: 'medium' });
+    const pinned = await snapshot();
+    assert.equal(events.length, 3);
+    assert.deepEqual(events[2], pinned);
+    assert.deepEqual(pinned.roles, {
+        main: { spec: 'mock::test', effort: 'medium', inherited: false },
+        utility: { spec: 'mock::initial', effort: null, inherited: false },
+        subagent: { spec: 'mock::initial', effort: 'low', inherited: false },
+    });
+    await client.saveModelDetail({ providerId: 'mock', originalModelId: 'initial', modelId: 'renamed' });
+    const renamed = await snapshot();
+    assert.deepEqual(events[3], renamed);
+    assert.equal(renamed.roles.utility.spec, 'mock::renamed');
+    assert.equal(renamed.roles.subagent.spec, 'mock::renamed');
+    await client.shutdown();
+    assert.equal(await exited, 0);
+    const second = await startClient(options);
+    assert.deepEqual((await second.client.snapshot()).model, renamed);
+    await second.client.resetModel({ role: 'utility' });
+    await second.client.resetModel({ role: 'subagent' });
+    assert.deepEqual((await second.client.snapshot()).model.roles, followingRoles('mock::test', 'medium'));
+    const change = nextEvent(second.client, 'model/changed');
+    await second.client.setEffort({ effort: null });
+    assert.deepEqual((await change).roles, followingRoles('mock::test'));
+    await second.client.shutdown();
+});
+
 test('provider model details round-trip and only active changes notify', { timeout: 15000 }, async t => {
     const options = await fixture(t);
     const { client } = await startClient({ ...options, model: 'mock::test' });
@@ -352,7 +390,10 @@ test('provider model details round-trip and only active changes notify', { timeo
         contextWindow: detail.contextWindow, maxOutputTokens: detail.maxOutputTokens,
         reasoning: true, reasoningEfforts: detail.reasoningEfforts, inputModalities: detail.inputModalities, cost: detail.cost,
     });
-    assert.deepEqual(changed, [{ spec: 'mock::vision', label: 'Vision', supportsImages: true, effort: null }]);
+    assert.deepEqual(changed, [{
+        spec: 'mock::vision', label: 'Vision', supportsImages: true, effort: null,
+        roles: followingRoles('mock::vision'),
+    }]);
     assert.deepEqual((await client.snapshot()).model, changed[0]);
     await client.shutdown();
 });
@@ -508,7 +549,10 @@ test('provider sync and catalog refresh leave stdio responsive and report failur
         { id: 'first' }, { id: 'second' }, { id: 'test', name: 'Synced title', input_modalities: ['text', 'image'] },
     ] }));
     assert.equal(await syncing, 3);
-    assert.deepEqual(await syncUpdate, { spec: 'mock::test', label: 'Synced title', effort: null, supportsImages: true });
+    assert.deepEqual(await syncUpdate, {
+        spec: 'mock::test', label: 'Synced title', effort: null, supportsImages: true,
+        roles: followingRoles('mock::test'),
+    });
     const models = await client.providerModels(provider);
     assert.ok(['first', 'second'].every(id => models.some(m => m.modelId === id)));
     fail = true;
@@ -718,6 +762,7 @@ test('resume replays model switches across processes and routes the next request
     await client.resumeSession(session);
     const restored = await client.snapshot();
     assert.equal(restored.model.spec, 'mock::test');
+    assert.deepEqual(restored.model.roles, followingRoles('mock::test'));
     assert.deepEqual(assistantTexts(restored.history), ['reply from test']);
     assert.equal(readFileSync(path, 'utf8'), before);
     const finished = nextEvent(client, 'state/idle');

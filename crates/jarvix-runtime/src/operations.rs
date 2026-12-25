@@ -1,6 +1,6 @@
 use crate::{
     config::ModelConfig,
-    models::{ModelChoice, ModelsSnapshot, ProviderDraft},
+    models::{ModelChoice, ModelRole, ModelRoles, ModelsSnapshot, ProviderDraft},
     session_store::{ArchivedSessionSummary, SessionSummary},
     skills::SkillEntry,
     workspace::{fork, rewind},
@@ -9,6 +9,7 @@ use crate::{
 use std::path::PathBuf;
 
 pub struct ModelSettings {
+    pub roles: ModelRoles,
     pub spec: String,
     pub label: String,
     pub options: ModelOptions,
@@ -170,6 +171,7 @@ impl Runtime {
         let state = self.state();
         let spec = state.session.model();
         ModelSettings {
+            roles: state.models.roles(&spec, state.effort),
             label: state.models.model_display_name(&spec),
             options: state.models.model_options(&spec, state.effort),
             compaction: state.models.compaction_config(&spec),
@@ -178,20 +180,34 @@ impl Runtime {
     }
     pub fn list_models(&self) -> ModelsSnapshot {
         let state = self.state();
-        state.models.snapshot(&state.session.model())
+        state
+            .models
+            .snapshot_with_effort(&state.session.model(), state.effort)
     }
     pub fn switch_model(&self, spec: &str, effort: Option<ReasoningEffort>) -> Result<(), String> {
+        self.switch_model_role(ModelRole::Main, spec, effort)
+    }
+    pub fn switch_model_role(
+        &self,
+        role: ModelRole,
+        spec: &str,
+        effort: Option<ReasoningEffort>,
+    ) -> Result<(), String> {
+        self.state().select_role(role, Some(spec.trim()), effort)
+    }
+    pub fn reset_model_role(&self, role: ModelRole) -> Result<(), String> {
+        self.state().select_role(role, None, None)
+    }
+    pub fn set_role_effort(
+        &self,
+        role: ModelRole,
+        effort: Option<ReasoningEffort>,
+    ) -> Result<(), String> {
         let mut state = self.state();
-        let spec = spec.trim();
-        let Workspace {
-            session, models, ..
-        } = &mut *state;
-        models.select_model_with(spec, effort, || {
-            session.switch_model(spec).map_err(|e| e.to_string())
-        })?;
-        state.effort = effort;
-        state.sync_subagent_model();
-        Ok(())
+        let selection = state
+            .models
+            .resolve_role(role, &state.session.model(), state.effort);
+        state.select_role(role, Some(&selection.spec), effort)
     }
     pub fn save_provider(&self, draft: ProviderDraft) -> Result<String, String> {
         self.state().models.save_provider(draft)
@@ -221,9 +237,7 @@ impl Runtime {
             }
             Ok(())
         })?;
-        if active {
-            state.sync_subagent_model();
-        }
+        state.sync_subagent_model();
         Ok(active)
     }
 
@@ -244,5 +258,28 @@ impl Runtime {
         let count = state.models.apply_fetched_provider_models(fetched)?;
         state.sync_subagent_model();
         Ok(count)
+    }
+}
+
+impl Workspace {
+    fn select_role(
+        &mut self,
+        role: ModelRole,
+        spec: Option<&str>,
+        effort: Option<ReasoningEffort>,
+    ) -> Result<(), String> {
+        self.models.select_role_with(role, spec, effort, || {
+            if role == ModelRole::Main
+                && let Some(spec) = spec
+            {
+                self.session.switch_model(spec).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })?;
+        if role == ModelRole::Main {
+            self.effort = effort;
+        }
+        self.sync_subagent_model();
+        Ok(())
     }
 }

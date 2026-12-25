@@ -1,6 +1,10 @@
 use super::state::{Chat, RewindMode, attachments::PreparedSubmission, short_id};
 use jarvix_transport::{Client, CompactError, CompactionOutcome, ReasoningEffort, TurnId};
-use jarvix_transport::{config::ModelConfig, models::ProviderDraft, skills::SkillEntry};
+use jarvix_transport::{
+    config::ModelConfig,
+    models::{ModelRole, ProviderDraft},
+    skills::SkillEntry,
+};
 use tokio::sync::oneshot;
 use tracing::warn;
 
@@ -310,10 +314,11 @@ impl Controller {
     pub(crate) fn select_model(
         &mut self,
         chat: &mut Chat,
+        role: ModelRole,
         spec: &str,
         effort: Option<ReasoningEffort>,
     ) {
-        if let Err(error) = self.client.switch_model(spec, effort) {
+        if let Err(error) = self.client.switch_model_role(role, spec, effort) {
             chat.show_error(error);
             return;
         }

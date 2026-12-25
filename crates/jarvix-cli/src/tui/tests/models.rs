@@ -18,7 +18,7 @@ use super::{
 };
 use jarvix_transport::{
     config::{Modality, ModelCost},
-    models::{ModelChoice, ModelsSnapshot, ProviderListItem},
+    models::{ModelChoice, ModelRole, ModelRoles, ModelsSnapshot, ProviderListItem, RoleSelection},
 };
 
 fn render_text(chat: &mut Chat, width: u16, height: u16) -> String {
@@ -33,8 +33,21 @@ fn render_text(chat: &mut Chat, width: u16, height: u16) -> String {
         .join("\n")
 }
 
-fn sample_snapshot() -> ModelsSnapshot {
+pub(super) fn sample_snapshot() -> ModelsSnapshot {
+    let selection = RoleSelection {
+        spec: "deepseek::deepseek-reasoner".into(),
+        effort: Some(ReasoningEffort::Low),
+        inherited: true,
+    };
     ModelsSnapshot {
+        roles: ModelRoles {
+            main: RoleSelection {
+                inherited: false,
+                ..selection.clone()
+            },
+            utility: selection.clone(),
+            subagent: selection,
+        },
         models: vec![
             ModelChoice {
                 provider_id: "deepseek".into(),
@@ -97,6 +110,58 @@ fn sample_snapshot() -> ModelsSnapshot {
         ],
         catalog_stale: false,
     }
+}
+
+#[test]
+fn model_tabs_preserve_search_edit_and_refresh_and_offer_role_specific_effort_and_reset() {
+    let core = Core::new(PendingAdapter);
+    let mut snapshot = sample_snapshot();
+    snapshot.roles.subagent.inherited = false;
+    snapshot.roles.subagent.effort = Some(ReasoningEffort::High);
+    let mut chat = Chat::new(snapshot.roles.main.spec.clone());
+    chat.open_models(snapshot.clone());
+    let main = render_text(&mut chat, 100, 24);
+    assert!(main.contains("[Main]") && !main.contains("Follow main"));
+    assert!(main.contains("←→ role"));
+    chat.handle_key(KeyCode::Right.into(), &core);
+    let utility = render_text(&mut chat, 100, 24);
+    assert!(utility.contains("[Utility]") && utility.contains("▸ ● Follow main"));
+    assert!(utility.contains("Main → deepseek::deepseek-reasoner [low]"));
+    chat.view.paste("reason");
+    chat.handle_key(KeyCode::Right.into(), &core);
+    let subagent = render_text(&mut chat, 100, 24);
+    assert!(subagent.contains("[Subagent]") && subagent.contains("› reason"));
+    assert!(subagent.contains("deepseek::deepseek-reasoner [high]"));
+    chat.handle_key(KeyCode::Enter.into(), &core);
+    assert!(render_text(&mut chat, 100, 24).contains("▸ ● high"));
+    chat.handle_key(KeyCode::Left.into(), &core);
+    chat.handle_key(KeyCode::Left.into(), &core);
+    assert!(matches!(
+        chat.handle_key(KeyEvent::new(KeyCode::Char('r'), Modifiers::CONTROL), &core),
+        KeyAction::RefreshCatalog
+    ));
+    chat.update_models_snapshot(snapshot.clone());
+    chat.handle_key(KeyEvent::new(KeyCode::Char('e'), Modifiers::CONTROL), &core);
+    assert!(render_text(&mut chat, 100, 24).contains("Context"));
+    chat.handle_key(KeyCode::Escape.into(), &core);
+    chat.handle_key(KeyCode::Enter.into(), &core);
+    assert!(render_text(&mut chat, 100, 24).contains("▸   default"));
+    chat.handle_key(KeyCode::Up.into(), &core);
+    assert!(matches!(
+        chat.handle_key(KeyCode::Enter.into(), &core),
+        KeyAction::SelectModel {
+            role: ModelRole::Utility,
+            reasoning_effort: Some(ReasoningEffort::High),
+            ..
+        }
+    ));
+    chat.open_models(snapshot);
+    chat.handle_key(KeyCode::Left.into(), &core);
+    chat.handle_key(KeyCode::Up.into(), &core);
+    assert!(matches!(
+        chat.handle_key(KeyCode::Enter.into(), &core),
+        KeyAction::ResetModel(ModelRole::Subagent)
+    ));
 }
 
 #[test]
@@ -163,6 +228,7 @@ fn composer_badge_models_two_step_popup_and_provider_sections_work_together() {
     assert!(matches!(
         chat.handle_key(KeyCode::Enter.into(), &core),
         KeyAction::SelectModel {
+            role: ModelRole::Main,
             ref spec,
             reasoning_effort: Some(ReasoningEffort::High),
         } if spec == "deepseek::deepseek-reasoner"
@@ -173,6 +239,7 @@ fn composer_badge_models_two_step_popup_and_provider_sections_work_together() {
     assert!(matches!(
         chat.handle_key(KeyCode::Enter.into(), &core),
         KeyAction::SelectModel {
+            role: ModelRole::Main,
             ref spec,
             reasoning_effort: None,
         } if spec == "deepseek::deepseek-chat"
@@ -421,6 +488,7 @@ fn provider_picker_empty_configured_section_filtering_and_live_model_sync() {
     let core = Core::new(PendingAdapter);
     let mut chat = Chat::new("deepseek::deepseek-chat".into());
     let unconfigured = ModelsSnapshot {
+        roles: sample_snapshot().roles,
         models: Vec::new(),
         providers: vec![ProviderListItem {
             id: "openrouter".into(),

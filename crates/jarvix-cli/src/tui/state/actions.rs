@@ -1,7 +1,11 @@
 use jarvix_transport::{ReasoningEffort, TurnId};
 
 use super::{RewindMode, attachments::PreparedSubmission};
-use jarvix_transport::{config::ModelConfig, models::ProviderDraft, skills::SkillEntry};
+use jarvix_transport::{
+    config::ModelConfig,
+    models::{ModelRole, ProviderDraft},
+    skills::SkillEntry,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Activity {
@@ -70,7 +74,9 @@ pub(crate) enum KeyAction {
     ApplySkills(Vec<SkillEntry>),
     OpenModels,
     OpenProvider,
+    ResetModel(ModelRole),
     SelectModel {
+        role: ModelRole,
         spec: String,
         reasoning_effort: Option<ReasoningEffort>,
     },
