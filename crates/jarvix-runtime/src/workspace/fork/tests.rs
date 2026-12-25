@@ -7,7 +7,9 @@ use crate::{
     models::ModelManager,
     session_store::SessionStore,
     skills::{SkillsDirs, SkillsTracker},
-    subagent::{SubagentModelContext, WhiteboardLimits, open_subagents, open_whiteboard},
+    subagent::{
+        SubagentModel, SubagentModelContext, WhiteboardLimits, open_subagents, open_whiteboard,
+    },
 };
 use jarvix_core::{
     AssistantMessage, ModelAdapter, ModelRequest, ModelStream, ToolCallContent, ToolResultMessage,
@@ -46,9 +48,11 @@ fn runtime(root: &Path, messages: &[Message]) -> Runtime {
         &store.registry().resolve(&cwd).unwrap(),
         board,
         SubagentModelContext {
-            model: session.model(),
-            options: Default::default(),
-            compaction: Default::default(),
+            models: vec![SubagentModel {
+                model: session.model(),
+                display_name: "Test".into(),
+                ..Default::default()
+            }],
             agents_prompt: None,
         },
         store.clone(),
@@ -246,7 +250,7 @@ async fn latest_fork_is_durable_and_independent_of_parent_and_children() {
     let root = tempfile::tempdir().unwrap();
     let rt = runtime(root.path(), &[user("first"), reply("done")]);
     let parent = rt.state().session.clone();
-    parent.switch_model("mock::after").unwrap();
+    rt.switch_session_model("mock::after", None).unwrap();
     parent
         .record_checkpoint(SessionCheckpoint {
             project_id: String::from("test").try_into().unwrap(),
@@ -264,7 +268,9 @@ async fn latest_fork_is_durable_and_independent_of_parent_and_children() {
     assert_eq!(rt.list_checkpoints().len(), 1);
     let workers = rt.state().subagents.clone().unwrap();
     workers.whiteboard().append("main", "parent note").unwrap();
-    workers.spawn("work".into(), None).unwrap();
+    workers
+        .spawn("work".into(), None, "mock::after", None)
+        .unwrap();
     let path = |id: &str| root.path().join("sessions").join(format!("{id}.jsonl"));
     let before = fs::read(path(parent.id())).unwrap();
     let file = rt.cwd().join("example");

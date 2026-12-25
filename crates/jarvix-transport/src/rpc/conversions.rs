@@ -26,7 +26,7 @@ mapping!(
     XHigh,
     Max
 );
-mapping!(ModelRole, crate::models::ModelRole, Main, Utility, Subagent);
+mapping!(ModelRole, crate::models::ModelRole, Main, Utility);
 
 impl From<crate::models::RoleSelection> for RoleSelection {
     fn from(selection: crate::models::RoleSelection) -> Self {
@@ -105,6 +105,7 @@ impl From<crate::models::ModelChoice> for ModelDetail {
     fn from(model: crate::models::ModelChoice) -> Self {
         Self {
             model_id: model.model_id,
+            subagent: model.subagent,
             display_name: model.display_name,
             spec: model.spec,
             context_window: model.context_window.map(|n| n.to_string()),

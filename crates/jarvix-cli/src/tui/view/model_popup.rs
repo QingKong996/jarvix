@@ -8,13 +8,12 @@ use ratatui::{
 
 use super::{
     super::{
-        state::{ModelFormState, ModelPopup, ModelPopupStep},
+        state::{EffortPicker, ModelPopup},
         theme,
     },
-    model_form::build_model_form_lines,
     truncate_preview,
 };
-use jarvix_transport::models::{ModelRole, format_cost, format_modalities, format_token_count};
+use jarvix_transport::models::{format_cost, format_modalities, format_token_count};
 
 const MAX_POPUP_ROWS: u16 = 8;
 
@@ -36,16 +35,13 @@ pub(super) fn render(
     };
     let width = composer_area.width as usize;
 
-    let desired_body = match &popup.step {
-        ModelPopupStep::SelectModel => {
+    let desired_body = match &popup.effort {
+        None => {
             let count = popup.rows().len().max(1) as u16;
             let header = u16::from(!popup.query.is_empty());
             header + count.min(MAX_POPUP_ROWS) + 2
         }
-        ModelPopupStep::SelectEffort { choices, .. } => {
-            1 + (choices.len().max(1) as u16).min(MAX_POPUP_ROWS) + 1
-        }
-        ModelPopupStep::EditDetail(_) => 1 + 9 + 1,
+        Some(picker) => 1 + (picker.choices.len().max(1) as u16).min(MAX_POPUP_ROWS) + 1,
     };
 
     let below_space = bounds.bottom().saturating_sub(composer_area.bottom());
@@ -88,29 +84,11 @@ pub(super) fn render(
     let show_footer = content_budget >= 2;
     let body_budget = content_budget.saturating_sub(usize::from(show_footer));
 
-    match &popup.step {
-        ModelPopupStep::SelectModel => {
+    match &popup.effort {
+        None => {
             push_model_list(&mut lines, popup, indent, width, body_budget);
         }
-        ModelPopupStep::SelectEffort {
-            model,
-            choices,
-            selected,
-        } => {
-            push_effort_list(
-                &mut lines,
-                popup,
-                model,
-                choices,
-                *selected,
-                indent,
-                width,
-                body_budget,
-            );
-        }
-        ModelPopupStep::EditDetail(form) => {
-            push_model_detail_form(&mut lines, form, indent, width, body_budget);
-        }
+        Some(picker) => push_effort_list(&mut lines, picker, indent, width, body_budget),
     }
 
     if show_footer {
@@ -132,29 +110,14 @@ fn push_model_list<'a>(
         return;
     }
     let mut rows_left = budget;
-    let active = popup.active();
+    let active = &popup.active;
     if rows_left >= 2 {
-        let mut tabs = vec![Span::raw(indent), Span::styled("← ", theme::dim())];
-        for (role, label) in [
-            (ModelRole::Main, "Main"),
-            (ModelRole::Utility, "Utility"),
-            (ModelRole::Subagent, "Subagent"),
-        ] {
-            tabs.push(if popup.role == role {
-                Span::styled(format!("[{label}] "), theme::brand())
-            } else {
-                Span::styled(format!("{label} "), theme::muted())
-            });
-        }
-        tabs.push(Span::styled("→  ", theme::dim()));
-        if active.inherited {
-            tabs.push(Span::styled("Main → ", theme::dim()));
-        }
+        let mut header = vec![Span::raw(indent), Span::styled("Main  ", theme::brand())];
         let effort = active.effort.map_or("default", |value| value.as_str());
-        let used = tabs.iter().map(Span::width).sum::<usize>() + effort.len() + 3;
+        let used = header.iter().map(Span::width).sum::<usize>() + effort.len() + 3;
         let spec = truncate_preview(&active.spec, width.saturating_sub(used));
-        tabs.push(Span::styled(format!("{spec} [{effort}]"), theme::muted()));
-        lines.push(Line::from(tabs));
+        header.push(Span::styled(format!("{spec} [{effort}]"), theme::muted()));
+        lines.push(Line::from(header));
         rows_left -= 1;
     }
     if !popup.query.is_empty() && rows_left >= 2 {
@@ -183,25 +146,20 @@ fn push_model_list<'a>(
 
     let provider_col = rows
         .iter()
-        .flatten()
         .map(|item| Span::raw(format!("[{}]", item.provider_id)).width())
         .max()
         .unwrap_or(0)
         .min(width / 4);
     let model_col = rows
         .iter()
-        .flatten()
         .map(|item| Span::raw(item.model_id.as_str()).width())
         .max()
         .unwrap_or(0)
         .min(width / 3);
 
-    for (row_idx, row) in rows.into_iter().enumerate().skip(start).take(visible_rows) {
+    for (row_idx, item) in rows.into_iter().enumerate().skip(start).take(visible_rows) {
         let selected = row_idx == popup.selected_model;
-        let current = match row {
-            Some(item) => !active.inherited && item.spec == active.spec,
-            None => active.inherited,
-        };
+        let current = item.spec == active.spec;
         let label_style = if selected {
             theme::brand()
         } else {
@@ -212,11 +170,6 @@ fn push_model_list<'a>(
             Span::styled(if selected { "▸ " } else { "  " }, label_style),
             Span::styled(if current { "● " } else { "  " }, theme::notice()),
         ];
-        let Some(item) = row else {
-            spans.push(Span::styled("Follow main", label_style));
-            lines.push(Line::from(spans));
-            continue;
-        };
         let provider_tag = format!("[{}]", item.provider_id);
         let p_pad = provider_col
             .saturating_sub(Span::raw(provider_tag.as_str()).width())
@@ -259,13 +212,9 @@ fn push_model_list<'a>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn push_effort_list<'a>(
+pub(super) fn push_effort_list<'a>(
     lines: &mut Vec<Line<'a>>,
-    popup: &'a ModelPopup,
-    model: &'a jarvix_transport::models::ModelChoice,
-    choices: &[Option<jarvix_transport::ReasoningEffort>],
-    selected_idx: usize,
+    picker: &EffortPicker,
     indent: &'static str,
     width: usize,
     budget: usize,
@@ -276,7 +225,7 @@ fn push_effort_list<'a>(
     let mut rows_left = budget;
     if rows_left >= 2 {
         let title = truncate_preview(
-            &format!("{:?} · {}", popup.role, model.spec),
+            &format!("{:?} · {}", picker.role, picker.spec),
             width.saturating_sub(indent.len() + 9),
         );
         lines.push(Line::from(vec![
@@ -289,12 +238,20 @@ fn push_effort_list<'a>(
     }
 
     let visible_rows = rows_left.min(usize::from(MAX_POPUP_ROWS));
-    let start = selected_idx.saturating_add(1).saturating_sub(visible_rows);
-    for (idx, choice) in choices.iter().enumerate().skip(start).take(visible_rows) {
-        let selected = idx == selected_idx;
-        let active = popup.active();
-        let current = !active.inherited && model.spec == active.spec && *choice == active.effort;
-        let label = choice.map_or("default", |effort| effort.as_str());
+    let start = picker
+        .selected
+        .saturating_add(1)
+        .saturating_sub(visible_rows);
+    for (idx, choice) in picker
+        .choices
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(visible_rows)
+    {
+        let selected = idx == picker.selected;
+        let current = picker.current == Some(idx);
+        let label = choice.label();
         lines.push(Line::from(vec![
             Span::raw(indent),
             Span::styled(
@@ -325,33 +282,6 @@ fn push_effort_list<'a>(
     }
 }
 
-fn push_model_detail_form<'a>(
-    lines: &mut Vec<Line<'a>>,
-    form: &'a ModelFormState,
-    indent: &'static str,
-    width: usize,
-    budget: usize,
-) {
-    if budget == 0 {
-        return;
-    }
-    let mut rows_left = budget;
-    if rows_left >= 2 {
-        let title = format!("Model · {}::{}", form.provider_id, form.model_id);
-        lines.push(Line::from(vec![
-            Span::raw(indent),
-            Span::styled(
-                truncate_preview(&title, width.saturating_sub(indent.len())),
-                theme::brand(),
-            ),
-        ]));
-        rows_left -= 1;
-    }
-    let rows = build_model_form_lines(form, indent);
-    let start = form.field.saturating_add(1).saturating_sub(rows_left);
-    lines.extend(rows.into_iter().skip(start).take(rows_left));
-}
-
 fn build_footer<'a>(popup: &'a ModelPopup, indent: &'static str, width: usize) -> Line<'a> {
     let available = width.saturating_sub(indent.len());
     if let Some(notice) = &popup.notice {
@@ -360,12 +290,9 @@ fn build_footer<'a>(popup: &'a ModelPopup, indent: &'static str, width: usize) -
             Span::styled(truncate_preview(notice, available), theme::notice()),
         ]);
     }
-    let hints = match &popup.step {
-        ModelPopupStep::SelectModel => {
-            "←→ role  ↑↓ select  enter next  ctrl+e edit  ctrl+r refresh  esc"
-        }
-        ModelPopupStep::SelectEffort { .. } => "↑↓ select  enter apply  esc back",
-        ModelPopupStep::EditDetail(_) => "↑↓ field  ←→ select  space toggle  enter save  esc back",
+    let hints = match &popup.effort {
+        None => "↑↓ select  enter next  ctrl+r refresh  esc",
+        Some(_) => "↑↓ select  enter apply  esc back",
     };
     Line::from(vec![
         Span::raw(indent),

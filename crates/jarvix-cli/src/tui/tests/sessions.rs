@@ -618,7 +618,7 @@ fn rewind_picker_navigates_unified_modes_and_handles_chat_only_and_empty() {
     chat.view.paste("plain prompt");
     chat.open_sessions(Vec::new(), "none".into());
     assert!(chat.pending_submit(KeyCode::Enter.into()).is_none());
-    chat.open_provider(super::models::sample_snapshot());
+    chat.open_provider(super::models::sample_snapshot(), |_| Vec::new());
     assert!(chat.pending_submit(KeyCode::Enter.into()).is_none());
     chat.open_rewind(Vec::new());
     let stacked = render_text(&mut chat, 80, 14);

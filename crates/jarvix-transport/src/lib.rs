@@ -17,7 +17,9 @@ pub use rpc::serve_stdio;
 use std::{error::Error, path::PathBuf, sync::Arc};
 use tokio::sync::{broadcast, oneshot};
 pub mod config {
-    pub use jarvix_runtime::config::{ConfigPaths, Modality, ModelConfig, ModelCost};
+    pub use jarvix_runtime::config::{
+        ConfigPaths, LAST_SUBAGENT_MODEL, Modality, ModelConfig, ModelCost,
+    };
 }
 pub mod models {
     pub use jarvix_runtime::models::{
@@ -295,6 +297,21 @@ impl Client {
     }
     pub fn save_provider(&self, draft: ProviderDraft) -> Result<String, String> {
         self.runtime.save_provider(draft)
+    }
+    pub fn set_subagent_model(
+        &self,
+        provider: &str,
+        model: &str,
+        allowed: bool,
+    ) -> Result<(), String> {
+        self.runtime.set_subagent_model(provider, model, allowed)
+    }
+    pub fn switch_session_model(
+        &self,
+        spec: &str,
+        effort: Option<ReasoningEffort>,
+    ) -> Result<(), String> {
+        self.runtime.switch_session_model(spec, effort)
     }
     pub fn provider_models(&self, id: &str) -> Vec<ModelChoice> {
         self.runtime.provider_models(id)

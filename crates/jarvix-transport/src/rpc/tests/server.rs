@@ -260,8 +260,22 @@ async fn server_sequences_gaps_and_session_changes_and_stops_at_shutdown() {
             model["roles"]["utility"],
             json!({"spec":"mock::m1","effort":effort,"inherited":inherited})
         );
-        assert_eq!(model["roles"]["subagent"]["inherited"], true);
     }
+    let worker = json!({"providerId":"another","modelId":"worker","subagent":true});
+    let saved = server
+        .request(&request(6, "model/saveDetail", worker.clone()))
+        .unwrap();
+    assert_eq!(saved["result"], false);
+    let mut disabled = worker;
+    disabled["subagent"] = json!(false);
+    let rejected = server
+        .request(&request(7, "model/saveDetail", disabled))
+        .unwrap();
+    assert_eq!(
+        rejected["error"]["message"],
+        crate::config::LAST_SUBAGENT_MODEL
+    );
+    assert!(server.client.provider_models("another")[0].subagent);
     server.received(Err(RecvError::Lagged(7)));
     server.background_event(Background::Notice(Notice::BtwChanged(types::Empty {})));
     let (tx, input) = mpsc::channel(8);

@@ -187,7 +187,6 @@ wire_types! {
     enum ModelRole {
         Main,
         Utility,
-        Subagent,
     }
     #[serde(deny_unknown_fields)]
     struct ResetModel {
@@ -226,7 +225,6 @@ wire_types! {
     struct ModelRoles {
         pub main: RoleSelection,
         pub utility: RoleSelection,
-        pub subagent: RoleSelection,
     }
     #[derive(Clone, PartialEq)]
     struct ModelState {
@@ -262,6 +260,7 @@ wire_types! {
     }
     #[serde(rename_all = "camelCase")]
     struct ModelDetail {
+        pub subagent: bool,
         pub model_id: String,
         pub display_name: String,
         pub spec: String,
@@ -277,7 +276,15 @@ wire_types! {
         pub provider_id: String,
     }
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct SetSubagentModel {
+        pub provider_id: String,
+        pub model_id: String,
+        pub allowed: bool,
+    }
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct SaveModelDetail {
+        #[cfg_attr(feature="codegen",ts(optional=nullable))]
+        pub subagent: Option<bool>,
         pub provider_id: String,
         #[cfg_attr(feature="codegen",ts(optional=nullable))]
         pub original_model_id: Option<String>,

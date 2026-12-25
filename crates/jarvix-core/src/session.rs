@@ -5,6 +5,8 @@ pub struct SubagentSessionMeta {
     pub agent_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<crate::ReasoningEffort>,
 }
 use std::sync::Mutex;
 

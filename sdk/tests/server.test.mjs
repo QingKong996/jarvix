@@ -65,6 +65,7 @@ test('real SDK session, live interrupt, tool delegation and resume', { timeout: 
     const options = await fixture(t, (messages, send, res, model, tools) => {
         const worker = messages.some(m => m.role === 'system' && JSON.stringify(m.content).includes('You are subagent'));
         assert.equal(tools.some(tool => tool.function.name === 'ask_user'), !worker);
+        assert.equal(tools.some(tool => tool.function.name === 'list_agent_models'), !worker);
         if (JSON.stringify(messages.at(-1)).includes('hold-open')) {
             send({ content: 'partial' });
             return;
@@ -73,7 +74,7 @@ test('real SDK session, live interrupt, tool delegation and resume', { timeout: 
             delegated = true;
             send({ tool_calls: [{
                 index: 0, id: 'call_worker', type: 'function',
-                function: { name: 'spawn_subagent', arguments: JSON.stringify({ task: 'Inspect project', name: 'reader' }) },
+                function: { name: 'spawn_subagent', arguments: JSON.stringify({ task: 'Inspect project', name: 'reader', model: 'mock::test' }) },
             }] });
             send({}, 'tool_calls');
         } else {
@@ -336,27 +337,27 @@ test('model roles follow CLI and session selections until pinned, persist, renam
     await assert.rejects(client.resetModel({ role: 'main' }), e => e.code === ErrorCode.InvalidParams);
     await assert.rejects(client.switchModel({ role: 'unknown', spec: 'mock::test' }), e => e.code === ErrorCode.InvalidParams);
     await client.switchModel({ role: 'utility', spec: 'mock::initial' });
-    await client.setEffort({ role: 'subagent', effort: 'low' });
+    await client.setEffort({ role: 'utility', effort: 'low' });
+    await client.setSubagentModel({ providerId: 'mock', modelId: 'initial', allowed: true });
     await client.switchModel({ spec: 'mock::test', effort: 'medium' });
     const pinned = await snapshot();
     assert.equal(events.length, 3);
     assert.deepEqual(events[2], pinned);
     assert.deepEqual(pinned.roles, {
         main: { spec: 'mock::test', effort: 'medium', inherited: false },
-        utility: { spec: 'mock::initial', effort: null, inherited: false },
-        subagent: { spec: 'mock::initial', effort: 'low', inherited: false },
+        utility: { spec: 'mock::initial', effort: 'low', inherited: false },
     });
     await client.saveModelDetail({ providerId: 'mock', originalModelId: 'initial', modelId: 'renamed' });
     const renamed = await snapshot();
     assert.deepEqual(events[3], renamed);
     assert.equal(renamed.roles.utility.spec, 'mock::renamed');
-    assert.equal(renamed.roles.subagent.spec, 'mock::renamed');
+    assert.ok((await client.providerModels({ providerId: 'mock' })).find(m => m.modelId === 'renamed').subagent);
     await client.shutdown();
     assert.equal(await exited, 0);
     const second = await startClient(options);
     assert.deepEqual((await second.client.snapshot()).model, renamed);
     await second.client.resetModel({ role: 'utility' });
-    await second.client.resetModel({ role: 'subagent' });
+    await assert.rejects(second.client.setSubagentModel({ providerId: 'mock', modelId: 'renamed', allowed: false }), /Allowlist another/);
     assert.deepEqual((await second.client.snapshot()).model.roles, followingRoles('mock::test', 'medium'));
     const change = nextEvent(second.client, 'model/changed');
     await second.client.setEffort({ effort: null });
@@ -386,7 +387,7 @@ test('provider model details round-trip and only active changes notify', { timeo
     assert.ok(!models.some(m => m.modelId === 'test'));
     assert.ok(models.some(m => m.modelId === 'other'));
     assert.deepEqual(models.find(m => m.modelId === 'vision'), {
-        modelId: 'vision', displayName: 'Vision', spec: 'mock::vision',
+        modelId: 'vision', displayName: 'Vision', spec: 'mock::vision', subagent: false,
         contextWindow: detail.contextWindow, maxOutputTokens: detail.maxOutputTokens,
         reasoning: true, reasoningEfforts: detail.reasoningEfforts, inputModalities: detail.inputModalities, cost: detail.cost,
     });

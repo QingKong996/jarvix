@@ -240,6 +240,24 @@ impl Runtime {
             .models
             .snapshot_with_effort(&state.session.model(), state.effort)
     }
+    pub fn switch_session_model(
+        &self,
+        spec: &str,
+        effort: Option<ReasoningEffort>,
+    ) -> Result<(), String> {
+        let mut state = self.state();
+        let spec = spec.trim();
+        if spec.is_empty() {
+            return Err("model cannot be empty".into());
+        }
+        state
+            .session
+            .switch_model(spec)
+            .map_err(|error| error.to_string())?;
+        state.effort = effort;
+        state.sync_subagent_model();
+        Ok(())
+    }
     pub fn switch_model(&self, spec: &str, effort: Option<ReasoningEffort>) -> Result<(), String> {
         self.switch_model_role(ModelRole::Main, spec, effort)
     }
@@ -268,7 +286,21 @@ impl Runtime {
     pub fn save_provider(&self, draft: ProviderDraft) -> Result<String, String> {
         let mut state = self.state();
         state.writable()?;
-        state.models.save_provider(draft)
+        let id = state.models.save_provider(draft)?;
+        state.sync_subagent_model();
+        Ok(id)
+    }
+    pub fn set_subagent_model(
+        &self,
+        provider: &str,
+        model: &str,
+        allowed: bool,
+    ) -> Result<(), String> {
+        let mut state = self.state();
+        state.writable()?;
+        state.models.set_subagent_model(provider, model, allowed)?;
+        state.sync_subagent_model();
+        Ok(())
     }
     pub fn provider_models(&self, id: &str) -> Vec<ModelChoice> {
         self.state().models.provider_models(id)

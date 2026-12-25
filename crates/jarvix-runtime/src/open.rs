@@ -2,7 +2,7 @@ use crate::{
     agents::{AgentsDirs, AgentsTracker},
     checkpoint::CheckpointManager,
     execution::Runtime,
-    models::{ModelManager, ModelRole},
+    models::ModelManager,
     project::ProjectInfo,
     session_store::SessionStore,
     skills::{SkillsDirs, SkillsTracker},
@@ -223,13 +223,8 @@ fn bind(
             state.session.id(),
             WhiteboardLimits::default(),
         ));
-        let child = state
-            .models
-            .resolve_role(ModelRole::Subagent, &model, reasoning_effort);
         let model_ctx = SubagentModelContext {
-            options: state.models.model_options(&child.spec, child.effort),
-            compaction: state.models.compaction_config(&child.spec),
-            model: child.spec,
+            models: state.models.subagent_models(&model),
             agents_prompt: state.agents.current_instructions(),
         };
         let (subagents, rx) = open_subagents(

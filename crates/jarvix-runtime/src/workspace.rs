@@ -161,12 +161,7 @@ impl RuntimeState {
 
     pub(crate) fn sync_subagent_model(&self) {
         if let Some(subagents) = &self.subagents {
-            let child =
-                self.models
-                    .resolve_role(ModelRole::Subagent, &self.session.model(), self.effort);
-            let options = self.models.model_options(&child.spec, child.effort);
-            let compaction = self.models.compaction_config(&child.spec);
-            subagents.update_model_context(child.spec, options, compaction);
+            subagents.update_models(self.models.subagent_models(&self.session.model()));
         }
     }
 

@@ -6,7 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{CompactionConfig, Core, ModelAdapter, ModelOptions, Tool, UserMessage};
+use crate::{
+    CompactionConfig, Core, ModelAdapter, ModelOptions, ReasoningEffort, Tool, UserMessage,
+};
 use tokio::{
     runtime::Handle,
     sync::{Notify, mpsc},
@@ -51,14 +53,23 @@ impl SubagentStatus {
 
 #[derive(Debug, Clone)]
 pub struct SubagentModelContext {
+    pub models: Vec<SubagentModel>,
+    pub agents_prompt: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SubagentModel {
     pub model: String,
+    pub display_name: String,
+    pub reasoning_efforts: Vec<ReasoningEffort>,
     pub options: ModelOptions,
     pub compaction: CompactionConfig,
-    pub agents_prompt: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnedSubagent {
+    pub model: String,
+    pub reasoning_effort: Option<ReasoningEffort>,
     pub id: String,
     pub name: Option<String>,
     pub status: SubagentStatus,
@@ -197,20 +208,21 @@ impl SubagentManager {
         main_tools(self.clone())
     }
 
-    pub fn update_model_context(
-        &self,
-        model: String,
-        options: ModelOptions,
-        compaction: CompactionConfig,
-    ) {
-        let mut ctx = self
-            .inner
+    pub fn update_models(&self, models: Vec<SubagentModel>) {
+        self.inner
             .model_context
             .lock()
-            .expect("model context lock poisoned");
-        ctx.model = model;
-        ctx.options = options;
-        ctx.compaction = compaction;
+            .expect("model context lock poisoned")
+            .models = models;
+    }
+
+    pub(super) fn models(&self) -> Vec<SubagentModel> {
+        self.inner
+            .model_context
+            .lock()
+            .expect("model context lock poisoned")
+            .models
+            .clone()
     }
 
     pub fn update_agents_prompt(&self, prompt: Option<String>) {
@@ -222,7 +234,19 @@ impl SubagentManager {
         ctx.agents_prompt = prompt;
     }
 
-    pub fn spawn(&self, task: String, name: Option<String>) -> Result<SpawnedSubagent, String> {
+    pub fn spawn(
+        &self,
+        task: String,
+        name: Option<String>,
+        model: &str,
+        effort: Option<ReasoningEffort>,
+    ) -> Result<SpawnedSubagent, String> {
+        if !model
+            .split_once("::")
+            .is_some_and(|(provider, id)| !provider.trim().is_empty() && !id.trim().is_empty())
+        {
+            return Err("Expected a full provider::model ID from list_agent_models.".into());
+        }
         let task = task.trim().to_owned();
         if task.is_empty() {
             return Err("task must not be empty".into());
@@ -231,7 +255,7 @@ impl SubagentManager {
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty());
         let message = UserMessage::text(format_agent_message(MAIN_AGENT_ID, None, &task));
-        self.start_child(message, task, name, None)
+        self.start_child(message, task, name, model, effort, None)
     }
 
     fn start_child(
@@ -239,20 +263,41 @@ impl SubagentManager {
         message: UserMessage,
         task: String,
         name: Option<String>,
+        model: &str,
+        effort: Option<ReasoningEffort>,
         saved: Option<Arc<dyn ConversationSession>>,
     ) -> Result<SpawnedSubagent, String> {
+        let (mut ctx, agents_prompt) = {
+            let context = self
+                .inner
+                .model_context
+                .lock()
+                .expect("model context lock poisoned");
+            let selected = context
+                .models
+                .iter()
+                .find(|candidate| candidate.model == model)
+                .ok_or_else(|| {
+                    format!(
+                        "Model `{model}` is not allowed for subagents. Check list_agent_models."
+                    )
+                })?;
+            (selected.clone(), context.agents_prompt.clone())
+        };
+        if let Some(effort) = effort {
+            if !ctx.reasoning_efforts.contains(&effort) {
+                return Err(format!(
+                    "Unsupported reasoning_effort `{effort}` for `{model}`. Check list_agent_models."
+                ));
+            }
+        } else if saved.is_none() && !ctx.reasoning_efforts.is_empty() {
+            return Err(format!(
+                "reasoning_effort is required for `{model}`. Check list_agent_models."
+            ));
+        }
+        ctx.options.reasoning_effort = effort;
         let runtime =
             Handle::try_current().map_err(|_| "spawning a subagent requires a Tokio runtime")?;
-
-        let ctx = self
-            .inner
-            .model_context
-            .lock()
-            .expect("model context lock poisoned")
-            .clone();
-        if ctx.model.trim().is_empty() {
-            return Err("active model is not configured".into());
-        }
 
         let mut table = self
             .inner
@@ -292,7 +337,7 @@ impl SubagentManager {
                     match self
                         .inner
                         .host
-                        .create_session(&ctx.model, parent_id, &id, name.clone())
+                        .create_session(&ctx, parent_id, &id, name.clone())
                     {
                         Ok(session) => break (id, Some(session)),
                         Err(CreateSessionError::AlreadyExists) => continue,
@@ -309,7 +354,7 @@ impl SubagentManager {
             &environment.system_prompt,
             &id,
             name.as_deref(),
-            ctx.agents_prompt.as_deref(),
+            agents_prompt.as_deref(),
         );
         let core = Core::new(Arc::clone(&self.inner.adapter))
             .with_system(system)
@@ -354,6 +399,8 @@ impl SubagentManager {
         self.inner.notify_state_changed();
 
         Ok(SpawnedSubagent {
+            model: model.to_owned(),
+            reasoning_effort: effort,
             id,
             name,
             status: SubagentStatus::Running,

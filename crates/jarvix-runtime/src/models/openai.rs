@@ -130,6 +130,7 @@ pub fn parse_openai_models_json(
         by_id.insert(
             id.to_owned(),
             ModelConfig {
+                subagent: None,
                 name,
                 context_window,
                 max_output_tokens,

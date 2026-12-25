@@ -1,11 +1,19 @@
 use jarvix_transport::models::ModelChoice;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProviderModelColumn {
+    Model,
+    Utility,
+    Subagent,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ProviderModelsState {
     pub(crate) provider_id: String,
     pub(crate) models: Vec<ModelChoice>,
     pub(crate) query: String,
     pub(crate) selected: usize,
+    pub(crate) column: ProviderModelColumn,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +31,7 @@ impl ProviderModelsState {
             models,
             query: String::new(),
             selected,
+            column: ProviderModelColumn::Model,
         }
     }
 
@@ -57,34 +66,38 @@ impl ProviderModelsState {
         }
     }
 
+    pub(crate) fn role_focused(&self) -> bool {
+        self.column != ProviderModelColumn::Model && self.highlighted_model().is_some()
+    }
+
+    pub(crate) fn focus_model(&mut self, model_id: &str) {
+        if !self.select_model_id(model_id) && !self.query.is_empty() {
+            self.query.clear();
+            self.select_model_id(model_id);
+        }
+    }
+
     pub(crate) fn update_models(&mut self, models: Vec<ModelChoice>) {
         let prev_id = self.highlighted_model().map(|item| item.model_id.clone());
         self.models = models;
         if let Some(id) = prev_id {
             self.select_model_id(&id);
         } else {
-            let len = self.rows().len();
-            self.selected = if len == 0 {
-                0
-            } else {
-                self.selected.min(len - 1)
-            };
+            self.selected = self.selected.min(self.rows().len().saturating_sub(1));
         }
     }
 
-    pub(crate) fn select_model_id(&mut self, model_id: &str) {
+    pub(crate) fn select_model_id(&mut self, model_id: &str) -> bool {
         let rows = self.rows();
         if let Some(pos) = rows.iter().position(|row| match row {
             ProviderModelRow::Model(idx) => self.models[*idx].model_id == model_id,
             ProviderModelRow::AddModel | ProviderModelRow::FetchModels => false,
         }) {
             self.selected = pos;
+            true
         } else {
-            self.selected = if rows.is_empty() {
-                0
-            } else {
-                self.selected.min(rows.len() - 1)
-            };
+            self.selected = self.selected.min(rows.len().saturating_sub(1));
+            false
         }
     }
 }

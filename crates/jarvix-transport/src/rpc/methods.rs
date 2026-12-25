@@ -26,7 +26,9 @@ impl RpcError {
             .and_then(|code| code.parse::<u16>().ok())
         {
             format!("{operation} failed (HTTP {status})")
-        } else if error == "Provider configuration changed during sync" {
+        } else if error == "Provider configuration changed during sync"
+            || error == config::LAST_SUBAGENT_MODEL
+        {
             error.into()
         } else if error.ends_with("has no base_url configured")
             || error.starts_with("provider base_url is required")
@@ -71,7 +73,6 @@ pub(super) fn selected(client: &Client) -> ModelState {
         roles: ModelRoles {
             main: m.roles.main.into(),
             utility: m.roles.utility.into(),
-            subagent: m.roles.subagent.into(),
         },
     }
 }
@@ -566,12 +567,23 @@ methods! {
         }
         Ok(self.client.provider_models(id).into_iter().map(Into::into).collect())
     }
+    set_subagent_model "model/setSubagent" (self, input: SetSubagentModel) -> () {
+        let provider_id = input.provider_id.trim();
+        if provider_id.is_empty() || provider_id.contains("::") || input.model_id.trim().is_empty() {
+            return Err(RpcError::invalid_params());
+        }
+        self.client.set_subagent_model(provider_id, &input.model_id, input.allowed)
+            .map_err(|error| RpcError::model_operation("Updating subagent model", &error))?;
+        self.check_model();
+        Ok(())
+    }
     save_model_detail "model/saveDetail" (self, input: SaveModelDetail) -> bool {
         let provider_id = input.provider_id.trim();
         if provider_id.is_empty() || provider_id.contains("::") || input.model_id.trim().is_empty() {
             return Err(RpcError::invalid_params());
         }
         let detail = config::ModelConfig {
+            subagent: input.subagent,
             name: input.name,
             context_window: input.context_window.as_deref().map(parse_u64).transpose()?,
             max_output_tokens: input.max_output_tokens.as_deref().map(output_limit).transpose()?,

@@ -14,12 +14,13 @@ pub use wait::wait_label;
 pub use self::{
     manager::{
         LiveStep, LiveStepItem, MainSubagentEvent, SubagentListItem, SubagentManager,
-        SubagentModelContext, SubagentStatus,
+        SubagentModel, SubagentModelContext, SubagentStatus,
     },
     whiteboard::{Whiteboard, WhiteboardBackend, WhiteboardError, WhiteboardLimits},
 };
 
 pub const MAIN_AGENT_ID: &str = "main";
+pub const LIST_AGENT_MODELS_TOOL: &str = "list_agent_models";
 pub const SPAWN_SUBAGENT_TOOL: &str = "spawn_subagent";
 pub const SEND_MESSAGE_TOOL: &str = "send_message";
 pub const KILL_SUBAGENT_TOOL: &str = "kill_subagent";
@@ -36,7 +37,7 @@ pub fn main_agent_system_prompt(base: &str) -> String {
     format!(
         "{base}\n\nCollaboration:\n\
          - Persistent session whiteboard: use `whiteboard_read` (supports optional `start_line`/`end_line`), `whiteboard_append`, and `whiteboard_patch` at any time, even without subagents. If `whiteboard_append` hits the append limit, compact or reorganize entries with `whiteboard_patch`. If `whiteboard_patch` reports a conflict, re-read the whiteboard and retry.\n\
-         - Subagents: use `spawn_subagent` to delegate parallel tasks, `wait_subagent` to wait for subagents to finish or fail, `send_message` to communicate with subagents, `list_subagents` to check their status, and `kill_subagent` to terminate them. Subagents run in the background, can message you (`\"main\"`) and each other, share the same whiteboard, and cannot spawn further subagents.\n\
+         - Subagents: use `list_agent_models` to check allowed models and reasoning efforts, `spawn_subagent` to delegate parallel tasks, `wait_subagent` to wait for subagents to finish or fail, `send_message` to communicate with subagents, `list_subagents` to check their status, and `kill_subagent` to terminate them. Subagents run in the background, can message you (`\"main\"`) and each other, share the same whiteboard, and cannot spawn further subagents.\n\
          - Messages wrapped in `<agent_message source=\"subagent\" id=\"...\">` come from subagents rather than the human user."
     )
 }
@@ -200,20 +201,21 @@ pub struct AgentTools {
     pub tools: Vec<Arc<dyn Tool>>,
 }
 
+pub struct SavedSubagent {
+    pub model: String,
+    pub session: Arc<dyn ConversationSession>,
+}
+
 pub trait SubagentHost: Send + Sync {
     fn tools(&self) -> AgentTools;
     fn create_session(
         &self,
-        model: &str,
+        model: &SubagentModel,
         parent: &str,
         id: &str,
         name: Option<String>,
     ) -> Result<Arc<dyn ConversationSession>, CreateSessionError>;
-    fn load_session(
-        &self,
-        parent: &str,
-        id: &str,
-    ) -> Result<Option<Arc<dyn ConversationSession>>, String>;
+    fn load_session(&self, parent: &str, id: &str) -> Result<Option<SavedSubagent>, String>;
 }
 
 pub enum CreateSessionError {

@@ -28,7 +28,7 @@ export function workspace(t) {
 export function followingRoles(spec, effort = null) {
     const main = { spec, effort, inherited: false };
     const following = { ...main, inherited: true };
-    return { main, utility: following, subagent: following };
+    return { main, utility: following };
 }
 
 export function nextEvent(client, name, matches = () => true) {

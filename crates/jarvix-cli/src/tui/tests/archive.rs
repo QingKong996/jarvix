@@ -28,7 +28,9 @@ use jarvix_runtime::{
     models::{ModelManager, ProviderDraft},
     session_store::{ArchivedSessionSummary, SessionStore, SessionSummary},
     skills::{SkillsDirs, SkillsTracker},
-    subagent::{SubagentModelContext, WhiteboardLimits, open_subagents, open_whiteboard},
+    subagent::{
+        SubagentModel, SubagentModelContext, WhiteboardLimits, open_subagents, open_whiteboard,
+    },
 };
 
 fn render_buffer(chat: &mut Chat, width: u16, height: u16) -> Buffer {
@@ -473,9 +475,11 @@ async fn runtime_archive_restore_and_delete_manage_active_reset_checkpoints_and_
         &store.registry().resolve(ws.path()).unwrap(),
         Arc::clone(&board),
         SubagentModelContext {
-            model: "mock::m1".into(),
-            options: Default::default(),
-            compaction: Default::default(),
+            models: vec![SubagentModel {
+                model: "mock::m1".into(),
+                display_name: "Test".into(),
+                ..Default::default()
+            }],
             agents_prompt: None,
         },
         store.clone(),
@@ -778,6 +782,14 @@ fn runtime_tool_finished_syncs_agents_and_save_model_detail_updates_active_only_
             api_key: "secret".into(),
             api_key_env: String::new(),
         },
+        false,
+    );
+    let screen = render_text(&mut chat, 100, 20);
+    assert!(
+        screen
+            .lines()
+            .any(|line| line.contains("Providers") && line.contains("Models · custom-p")),
+        "{screen}"
     );
     assert!(
         fs::read_to_string(home.path().join("config.toml"))

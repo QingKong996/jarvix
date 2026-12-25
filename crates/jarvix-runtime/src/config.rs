@@ -67,8 +67,6 @@ pub struct AppConfig {
     pub reasoning_effort: Option<ReasoningEffort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub utility: Option<RoleConfig>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subagent: Option<RoleConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub providers: BTreeMap<String, ProviderConfig>,
 }
@@ -176,6 +174,8 @@ impl ModelCost {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ModelConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
@@ -210,7 +210,22 @@ fn is_auto_protocol(protocol: &ProviderProtocol) -> bool {
     *protocol == ProviderProtocol::Auto
 }
 
+pub const LAST_SUBAGENT_MODEL: &str =
+    "Allowlist another model before removing the last Subagent model.";
+
 impl AppConfig {
+    pub(crate) fn subagent_models(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.providers.iter().flat_map(|(provider, config)| {
+            config.models.iter().filter_map(move |(model, detail)| {
+                (detail.subagent == Some(true)).then_some((provider.as_str(), model.as_str()))
+            })
+        })
+    }
+
+    fn loses_last_subagent(&self, updated: &Self) -> bool {
+        self.subagent_models().next().is_some() && updated.subagent_models().next().is_none()
+    }
+
     pub fn merge_from(&mut self, overlay: Self) {
         if overlay.model.is_some() {
             self.model = overlay.model;
@@ -220,9 +235,6 @@ impl AppConfig {
         }
         if overlay.utility.is_some() {
             self.utility = overlay.utility;
-        }
-        if overlay.subagent.is_some() {
-            self.subagent = overlay.subagent;
         }
         for (id, provider) in overlay.providers {
             let has_safe = provider.has_project_safe_fields();
@@ -313,6 +325,9 @@ impl ProviderConfig {
 
 impl ModelConfig {
     pub fn merge_from(&mut self, overlay: Self) {
+        if overlay.subagent.is_some() {
+            self.subagent = overlay.subagent;
+        }
         if overlay.name.is_some() {
             self.name = overlay.name;
         }
@@ -380,11 +395,23 @@ impl ConfigStore {
     }
 
     pub fn update_global(&mut self, mutate: impl FnOnce(&mut AppConfig)) -> Result<(), String> {
-        if let Some(path) = self.paths.global_config_file() {
-            self.global = file::update(&path, mutate)?;
+        self.try_update_global(|config| {
+            mutate(config);
+            Ok(())
+        })
+    }
+
+    fn try_update_global(
+        &mut self,
+        mutate: impl FnOnce(&mut AppConfig) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.global = if let Some(path) = self.paths.global_config_file() {
+            file::update(&path, mutate)?
         } else {
-            mutate(&mut self.global);
-        }
+            let mut config = self.global.clone();
+            mutate(&mut config)?;
+            config
+        };
         self.effective = compose_effective(&self.global, &self.project_files);
         Ok(())
     }
@@ -395,9 +422,21 @@ impl ConfigStore {
         commit: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         let mut previous = None;
-        self.update_global(|config| {
-            previous = Some(config.clone());
+        let project_files = self.project_files.clone();
+        self.try_update_global(|config| {
+            let before = config.clone();
             mutate(config);
+            if before.loses_last_subagent(config) {
+                return Err(LAST_SUBAGENT_MODEL.into());
+            }
+            if !project_files.is_empty() && before.subagent_models().ne(config.subagent_models()) {
+                let effective = compose_effective(&before, &project_files);
+                if effective.loses_last_subagent(&compose_effective(config, &project_files)) {
+                    return Err(LAST_SUBAGENT_MODEL.into());
+                }
+            }
+            previous = Some(before);
+            Ok(())
         })?;
         let Err(error) = commit() else { return Ok(()) };
         let previous = previous.expect("config update applied");

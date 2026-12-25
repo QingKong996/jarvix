@@ -529,6 +529,18 @@ impl SessionStore {
         agent_id: &str,
         name: Option<String>,
     ) -> Result<Session, SessionStoreError> {
+        self.create_subagent_with_effort(project_id, model, parent_id, agent_id, name, None)
+    }
+
+    pub(crate) fn create_subagent_with_effort(
+        &self,
+        project_id: &ProjectId,
+        model: &str,
+        parent_id: &str,
+        agent_id: &str,
+        name: Option<String>,
+        reasoning_effort: Option<jarvix_core::ReasoningEffort>,
+    ) -> Result<Session, SessionStoreError> {
         let id = format!("{parent_id}--{agent_id}");
         let path = exact_session_path(&self.dir, &id)?;
         let meta = SessionMeta {
@@ -544,6 +556,7 @@ impl SessionStore {
                 parent_session_id: parent_id.to_owned(),
                 agent_id: agent_id.to_owned(),
                 name,
+                reasoning_effort,
             }),
         };
         let header = format!("{}\n", serde_json::to_string(&meta)?);
