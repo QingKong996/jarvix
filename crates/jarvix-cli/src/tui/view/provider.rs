@@ -1,22 +1,25 @@
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
+    style::Style,
     text::{Line, Span},
-    widgets::Paragraph,
+    widgets::{Cell, Paragraph, Row, Table},
 };
 
 use super::{
     super::{
         state::{
-            ProviderFormState, ProviderMode, ProviderModelRow, ProviderModelsState, ProviderPicker,
+            ProviderFormState, ProviderMode, ProviderModelColumn, ProviderModelRow,
+            ProviderModelsState, ProviderPane, ProviderPicker,
         },
         theme,
     },
     model_form::{render_form_rows, render_model_form},
+    model_popup::push_effort_list,
     truncate_preview,
 };
 use jarvix_transport::models::{
-    ProviderListItem, format_cost, format_modalities, format_token_count,
+    ModelChoice, ProviderListItem, format_cost, format_modalities, format_token_count,
 };
 
 enum DisplayRow<'a> {
@@ -33,68 +36,42 @@ enum DisplayRow<'a> {
 }
 
 pub(super) fn render(frame: &mut Frame, inner: Rect, picker: &ProviderPicker) {
-    let top_pad = u16::from(inner.height >= 14);
-    let header_height = u16::from(inner.height >= 3);
-    let active_query = match &picker.mode {
-        ProviderMode::Browse if !picker.query.is_empty() => Some(picker.query.as_str()),
-        ProviderMode::ProviderModels(state) if !state.query.is_empty() => {
-            Some(state.query.as_str())
-        }
-        _ => None,
-    };
-    let sub_height = u16::from(inner.height >= 6 && active_query.is_some());
-    let gap_height = u16::from(inner.height >= 6 && sub_height == 0);
-    let footer_height = u16::from(inner.height >= 4);
-    let [_, header, sub, _, body, footer] = Layout::vertical([
-        Constraint::Length(top_pad),
-        Constraint::Length(header_height),
-        Constraint::Length(sub_height),
-        Constraint::Length(gap_height),
+    if let Some(effort) = &picker.effort {
+        let mut lines = Vec::new();
+        push_effort_list(
+            &mut lines,
+            effort,
+            "",
+            inner.width as usize,
+            inner.height.saturating_sub(1) as usize,
+        );
+        lines.push(Line::styled(
+            "↑↓ select  enter apply  esc back",
+            theme::dim(),
+        ));
+        frame.render_widget(Paragraph::new(lines), inner);
+        return;
+    }
+    let [_, content, footer] = Layout::vertical([
+        Constraint::Length(u16::from(inner.height >= 14)),
         Constraint::Min(1),
-        Constraint::Length(footer_height),
+        Constraint::Length(u16::from(inner.height >= 4)),
     ])
     .areas(inner);
 
-    if header_height > 0 {
-        render_header(frame, header, picker);
-    }
-    if let Some(query) = active_query
-        && sub_height > 0
-    {
-        frame.render_widget(
-            Line::from(vec![
-                Span::styled("› ", theme::dim()),
-                Span::styled(query, theme::user_line()),
-            ]),
-            sub,
-        );
-    }
-
     match &picker.mode {
-        ProviderMode::Browse => render_provider_sections(frame, body, picker),
-        ProviderMode::ProviderForm(form) => render_provider_form(frame, body, picker, form),
-        ProviderMode::ProviderModels(state) => render_provider_models(frame, body, state),
-        ProviderMode::ModelForm { form, .. } => render_model_form(frame, body, form),
-    }
-
-    if footer_height > 0 {
-        render_footer(frame, footer, picker);
-    }
-}
-
-fn render_header(frame: &mut Frame, area: Rect, picker: &ProviderPicker) {
-    let title = match &picker.mode {
-        ProviderMode::Browse => "Providers".to_owned(),
+        ProviderMode::Browse => render_split(frame, content, picker),
         ProviderMode::ProviderForm(form) => {
-            if form.id.trim().is_empty() {
+            let title = if form.id.trim().is_empty() {
                 "Provider".to_owned()
             } else {
                 format!("Provider · {}", form.id.trim())
-            }
+            };
+            let body = pane_body(frame, content, &title, "", true);
+            render_provider_form(frame, body, picker, form);
         }
-        ProviderMode::ProviderModels(state) => format!("Models · {}", state.provider_id),
-        ProviderMode::ModelForm { form, .. } => {
-            if form.creating {
+        ProviderMode::ModelForm(form) => {
+            let title = if form.creating {
                 format!("Add model · {}", form.provider_id)
             } else {
                 let label = if form.model_id.trim().is_empty() {
@@ -103,10 +80,72 @@ fn render_header(frame: &mut Frame, area: Rect, picker: &ProviderPicker) {
                     form.model_id.trim()
                 };
                 format!("Model · {}::{label}", form.provider_id)
-            }
+            };
+            let body = pane_body(frame, content, &title, "", true);
+            render_model_form(frame, body, form);
         }
+    }
+    render_footer(frame, footer, picker);
+}
+
+fn pane_body(frame: &mut Frame, area: Rect, title: &str, query: &str, focused: bool) -> Rect {
+    let [header, filter, body] = Layout::vertical([
+        Constraint::Length(u16::from(area.height >= 2)),
+        Constraint::Length(u16::from(area.height >= 5)),
+        Constraint::Min(1),
+    ])
+    .areas(area);
+    let style = if focused {
+        theme::brand()
+    } else {
+        theme::muted()
     };
-    frame.render_widget(Line::styled(title, theme::brand()), area);
+    frame.render_widget(
+        Line::styled(truncate_preview(title, header.width.into()), style),
+        header,
+    );
+    if !query.is_empty() {
+        frame.render_widget(
+            Line::from(vec![
+                Span::styled("› ", theme::dim()),
+                Span::styled(query, theme::user_line()),
+            ]),
+            filter,
+        );
+    }
+    body
+}
+
+fn render_split(frame: &mut Frame, area: Rect, picker: &ProviderPicker) {
+    let providers_focused = picker.pane == ProviderPane::Providers;
+    let (left, right) = if area.width < 72 {
+        if providers_focused {
+            (area, Rect::default())
+        } else {
+            (Rect::default(), area)
+        }
+    } else {
+        let [left, divider, right] = Layout::horizontal([
+            Constraint::Length((area.width / 3).clamp(27, 42)),
+            Constraint::Length(3),
+            Constraint::Min(1),
+        ])
+        .areas(area);
+        let rule = Line::styled(" │", theme::dim());
+        frame.render_widget(Paragraph::new(vec![rule; divider.height as usize]), divider);
+        (left, right)
+    };
+    if !left.is_empty() {
+        let body = pane_body(frame, left, "Providers", &picker.query, providers_focused);
+        render_provider_sections(frame, body, picker);
+    }
+    if !right.is_empty()
+        && let Some(state) = &picker.models
+    {
+        let title = format!("Models · {}", state.provider_id);
+        let body = pane_body(frame, right, &title, &state.query, !providers_focused);
+        render_provider_models(frame, body, state, picker);
+    }
 }
 
 fn render_provider_sections(frame: &mut Frame, area: Rect, picker: &ProviderPicker) {
@@ -179,14 +218,7 @@ fn render_provider_sections(frame: &mut Frame, area: Rect, picker: &ProviderPick
     }
 
     let width = area.width as usize;
-    let id_col = configured
-        .iter()
-        .chain(available.iter())
-        .map(|&idx| Span::raw(picker.providers[idx].id.as_str()).width())
-        .max()
-        .unwrap_or(0)
-        .min(width / 4);
-
+    let focused = picker.pane == ProviderPane::Providers;
     let lines: Vec<Line<'_>> = rows
         .iter()
         .skip(start)
@@ -200,179 +232,47 @@ fn render_provider_sections(frame: &mut Frame, area: Rect, picker: &ProviderPick
             DisplayRow::Custom { selectable_index } => {
                 let selected = *selectable_index == picker.selected;
                 Line::from(vec![
+                    marker(selected, focused),
                     Span::styled(
-                        if selected { "▸ " } else { "  " },
-                        if selected {
-                            theme::brand()
-                        } else {
-                            theme::dim()
-                        },
-                    ),
-                    Span::styled(
-                        "+ Custom provider",
-                        if selected {
-                            theme::brand()
-                        } else {
-                            theme::user_line()
-                        },
+                        truncate_preview("+ Custom provider", width.saturating_sub(2)),
+                        label_style(selected && focused),
                     ),
                 ])
             }
             DisplayRow::Provider {
                 selectable_index,
                 item,
-            } => format_provider_row(item, *selectable_index == picker.selected, id_col, width),
+            } => format_provider_row(item, *selectable_index == picker.selected, focused, width),
         })
         .collect();
-
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-fn render_provider_models(frame: &mut Frame, area: Rect, state: &ProviderModelsState) {
-    let rows = state.rows();
-    if rows.is_empty() {
-        frame.render_widget(Line::styled("No models", theme::muted()), area);
-        return;
-    }
-
-    let visible_rows = area.height as usize;
-    let start = state
-        .selected
-        .saturating_add(1)
-        .saturating_sub(visible_rows);
-    let width = area.width as usize;
-    let id_col = rows
-        .iter()
-        .filter_map(|row| match row {
-            ProviderModelRow::Model(idx) => {
-                Some(Span::raw(state.models[*idx].model_id.as_str()).width())
-            }
-            ProviderModelRow::AddModel | ProviderModelRow::FetchModels => None,
-        })
-        .max()
-        .unwrap_or(0)
-        .min(width / 3);
-
-    let mut lines = Vec::new();
-    for (row_idx, row) in rows.iter().enumerate().skip(start).take(visible_rows) {
-        let selected = row_idx == state.selected;
-        let prefix = if selected { "▸ " } else { "  " };
-        match row {
-            ProviderModelRow::AddModel => {
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        prefix,
-                        if selected {
-                            theme::brand()
-                        } else {
-                            theme::dim()
-                        },
-                    ),
-                    Span::styled(
-                        "+ Add model",
-                        if selected {
-                            theme::brand()
-                        } else {
-                            theme::user_line()
-                        },
-                    ),
-                ]));
-            }
-            ProviderModelRow::FetchModels => {
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        prefix,
-                        if selected {
-                            theme::brand()
-                        } else {
-                            theme::dim()
-                        },
-                    ),
-                    Span::styled(
-                        "[Fetch /models]",
-                        if selected {
-                            theme::brand()
-                        } else {
-                            theme::user_line()
-                        },
-                    ),
-                ]));
-            }
-            ProviderModelRow::Model(idx) => {
-                let item = &state.models[*idx];
-                let mut spans = vec![
-                    Span::styled(
-                        prefix,
-                        if selected {
-                            theme::brand()
-                        } else {
-                            theme::dim()
-                        },
-                    ),
-                    Span::styled(
-                        item.model_id.as_str(),
-                        if selected {
-                            theme::brand()
-                        } else {
-                            theme::muted()
-                        },
-                    ),
-                ];
-                let mut meta = Vec::new();
-                if item.display_name != item.model_id {
-                    meta.push(item.display_name.clone());
-                }
-                if let Some(ctx) = item.context_window {
-                    meta.push(format!("{} ctx", format_token_count(ctx)));
-                }
-                if let Some(out) = item.max_output_tokens {
-                    meta.push(format!("{} out", format_token_count(out)));
-                }
-                if let Some(modalities) = format_modalities(&item.input_modalities) {
-                    meta.push(modalities);
-                }
-                if let Some(cost) = item.cost.as_ref().and_then(format_cost) {
-                    meta.push(cost);
-                }
-                if item.reasoning {
-                    if item.reasoning_efforts.is_empty() {
-                        meta.push("[reasoning]".into());
-                    } else {
-                        let efforts = item
-                            .reasoning_efforts
-                            .iter()
-                            .map(|effort| effort.as_str())
-                            .collect::<Vec<_>>()
-                            .join(",");
-                        meta.push(format!("[reasoning:{efforts}]"));
-                    }
-                }
-                let pad = id_col
-                    .saturating_sub(Span::raw(item.model_id.as_str()).width())
-                    .saturating_add(2);
-                let used: usize = spans.iter().map(Span::width).sum();
-                if !meta.is_empty() && used + pad < width {
-                    let remaining = width - used - pad;
-                    spans.push(Span::raw(" ".repeat(pad)));
-                    spans.push(Span::styled(
-                        truncate_preview(&meta.join("  "), remaining),
-                        theme::dim(),
-                    ));
-                }
-                lines.push(Line::from(spans));
-            }
-        }
-    }
-    frame.render_widget(Paragraph::new(lines), area);
+fn marker(selected: bool, focused: bool) -> Span<'static> {
+    Span::styled(
+        if selected { "▸ " } else { "  " },
+        if selected && focused {
+            theme::brand()
+        } else {
+            theme::dim()
+        },
+    )
 }
 
-fn format_provider_row<'a>(
-    item: &'a ProviderListItem,
+fn label_style(active: bool) -> Style {
+    if active {
+        theme::brand()
+    } else {
+        theme::body()
+    }
+}
+
+fn format_provider_row(
+    item: &ProviderListItem,
     selected: bool,
-    id_col: usize,
+    focused: bool,
     width: usize,
-) -> Line<'a> {
-    let prefix = if selected { "▸ " } else { "  " };
+) -> Line<'_> {
     let tag = if item.configured {
         "[configured]"
     } else if item.has_credentials {
@@ -380,58 +280,180 @@ fn format_provider_row<'a>(
     } else {
         "[catalog]"
     };
-    let mut spans = vec![
-        Span::styled(
-            prefix,
-            if selected {
-                theme::brand()
-            } else {
-                theme::dim()
-            },
-        ),
-        Span::styled(
-            tag,
-            theme::skill_tag(
-                item.configured || item.has_credentials,
-                selected || item.configured,
-            ),
-        ),
-        Span::raw(" ".repeat(12usize.saturating_sub(tag.len()).saturating_add(2))),
-        Span::styled(
-            item.id.as_str(),
-            if selected {
-                theme::brand()
-            } else {
-                theme::muted()
-            },
-        ),
-    ];
-
-    let id_pad = id_col
-        .saturating_sub(Span::raw(item.id.as_str()).width())
-        .saturating_add(2);
-    let used: usize = spans.iter().map(Span::width).sum();
-    let mut detail_parts = vec![item.name.clone()];
-    if let Some(url) = &item.base_url {
-        detail_parts.push(url.clone());
-    }
-    if item.model_count > 0 {
-        detail_parts.push(if item.model_count == 1 {
-            "1 model".into()
-        } else {
-            format!("{} models", item.model_count)
-        });
-    }
-    let detail = detail_parts.join("  ");
-    if used + id_pad < width {
-        let remaining = width - used - id_pad;
-        spans.push(Span::raw(" ".repeat(id_pad)));
+    let mut spans = vec![marker(selected, focused)];
+    let mut remaining = width.saturating_sub(2);
+    if remaining >= tag.len() + 8 {
         spans.push(Span::styled(
-            truncate_preview(&detail, remaining),
-            theme::dim(),
+            tag,
+            theme::skill_tag(item.configured || item.has_credentials, selected && focused),
         ));
+        spans.push(Span::raw(" "));
+        remaining -= tag.len() + 1;
+    }
+    let count = format!(" ({})", item.model_count);
+    let show_count = item.model_count > 0 && remaining >= count.len() + 6;
+    if show_count {
+        remaining -= count.len();
+    }
+    spans.push(Span::styled(
+        truncate_preview(&item.id, remaining),
+        label_style(selected && focused),
+    ));
+    if show_count {
+        spans.push(Span::styled(count, theme::dim()));
     }
     Line::from(spans)
+}
+
+fn render_provider_models(
+    frame: &mut Frame,
+    area: Rect,
+    state: &ProviderModelsState,
+    picker: &ProviderPicker,
+) {
+    let (utility_width, subagent_width, gap) = match area.width {
+        30.. => (10, 8, 2),
+        22.. => (10, 3, 1),
+        _ => (3, 3, 1),
+    };
+    let model_width = area
+        .width
+        .saturating_sub(utility_width + subagent_width + 2 * gap);
+    let widths = [model_width, utility_width, subagent_width].map(Constraint::Length);
+    let header = Row::new([
+        "  Model",
+        if utility_width >= 7 { "Utility" } else { "U" },
+        if subagent_width >= 8 {
+            "Subagent"
+        } else {
+            "Sub"
+        },
+    ])
+    .style(theme::muted());
+    let rows = state.rows();
+    let visible = area.height.saturating_sub(1) as usize;
+    let start = (state.selected + 1).saturating_sub(visible);
+    let focused = picker.pane == ProviderPane::Models;
+    let id_col = rows
+        .iter()
+        .filter_map(|row| match row {
+            ProviderModelRow::Model(index) => {
+                Some(Span::raw(&state.models[*index].model_id).width())
+            }
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
+        .min(model_width as usize / 2);
+    let mut table_rows = Vec::new();
+    if rows.is_empty() {
+        table_rows.push(Row::new(["No models"]).style(theme::muted()));
+    }
+    for (index, row) in rows.iter().enumerate().skip(start).take(visible) {
+        let selected = index == state.selected;
+        let active = selected && focused;
+        let prefix = marker(selected, focused);
+        let ProviderModelRow::Model(model_index) = row else {
+            let label = if *row == ProviderModelRow::AddModel {
+                "+ Add model"
+            } else {
+                "[Fetch /models]"
+            };
+            let action = Span::styled(
+                truncate_preview(label, model_width.saturating_sub(2).into()),
+                label_style(active),
+            );
+            table_rows.push(Row::new([Line::from(vec![prefix, action])]));
+            continue;
+        };
+        let model = &state.models[*model_index];
+        let column = active.then_some(state.column);
+        let mut name = model_label(
+            model,
+            model_width.saturating_sub(2).into(),
+            id_col,
+            column == Some(ProviderModelColumn::Model),
+        );
+        name.spans.insert(0, prefix);
+        let utility = !picker.utility.inherited && model.spec == picker.utility.spec;
+        let radio = match (utility, picker.utility.effort) {
+            (true, Some(effort)) if utility_width >= 10 => format!("(●) {effort}"),
+            (true, _) => "(●)".to_owned(),
+            (false, _) => "( )".to_owned(),
+        };
+        table_rows.push(Row::new([
+            Cell::from(name),
+            Cell::from(radio).style(role_style(
+                column == Some(ProviderModelColumn::Utility),
+                utility,
+            )),
+            Cell::from(if model.subagent { "[x]" } else { "[ ]" }).style(role_style(
+                column == Some(ProviderModelColumn::Subagent),
+                model.subagent,
+            )),
+        ]));
+    }
+    let table = Table::new(table_rows, widths)
+        .column_spacing(gap)
+        .header(header);
+    frame.render_widget(table, area);
+}
+
+fn role_style(focused: bool, enabled: bool) -> Style {
+    if focused {
+        theme::editor_cursor()
+    } else if enabled {
+        theme::notice()
+    } else {
+        theme::dim()
+    }
+}
+
+fn model_label(item: &ModelChoice, width: usize, id_col: usize, focused: bool) -> Line<'static> {
+    let id = Span::styled(
+        truncate_preview(&item.model_id, width),
+        label_style(focused),
+    );
+    let pad = id_col.saturating_sub(id.width()) + 2;
+    let remaining = width.saturating_sub(id.width() + pad);
+    if remaining < 2 {
+        return Line::from(id);
+    }
+    let mut meta = Vec::new();
+    if item.display_name != item.model_id {
+        meta.push(item.display_name.clone());
+    }
+    if let Some(ctx) = item.context_window {
+        meta.push(format!("{} ctx", format_token_count(ctx)));
+    }
+    if let Some(out) = item.max_output_tokens {
+        meta.push(format!("{} out", format_token_count(out)));
+    }
+    if let Some(modalities) = format_modalities(&item.input_modalities) {
+        meta.push(modalities);
+    }
+    if let Some(cost) = item.cost.as_ref().and_then(format_cost) {
+        meta.push(cost);
+    }
+    if item.reasoning {
+        if item.reasoning_efforts.is_empty() {
+            meta.push("[reasoning]".into());
+        } else {
+            let efforts = item
+                .reasoning_efforts
+                .iter()
+                .map(|effort| effort.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
+            meta.push(format!("[reasoning:{efforts}]"));
+        }
+    }
+
+    Line::from(vec![
+        id,
+        Span::raw(" ".repeat(pad)),
+        Span::styled(truncate_preview(&meta.join("  "), remaining), theme::dim()),
+    ])
 }
 
 fn render_provider_form(
@@ -464,10 +486,22 @@ fn render_footer(frame: &mut Frame, area: Rect, picker: &ProviderPicker) {
         return;
     }
     let hints = match &picker.mode {
-        ProviderMode::Browse => "↑↓ select  enter open  ctrl+n add model  ctrl+r refresh  esc",
+        ProviderMode::Browse if picker.pane == ProviderPane::Providers => {
+            "↑↓ select  →/tab models  enter edit  ctrl+n add  ctrl+r refresh  esc"
+        }
+        ProviderMode::Browse
+            if picker
+                .models
+                .as_ref()
+                .is_some_and(|state| state.role_focused()) =>
+        {
+            "↑↓ select  ←→ column  tab providers  space/enter toggle  ctrl+f fetch  esc"
+        }
+        ProviderMode::Browse => {
+            "↑↓ select  ←→ column  tab providers  enter open  ctrl+f fetch  esc"
+        }
         ProviderMode::ProviderForm(_) => "↑↓ field  ←→ protocol  enter confirm  esc back",
-        ProviderMode::ProviderModels(_) => "↑↓ select  enter open  ctrl+f fetch  esc back",
-        ProviderMode::ModelForm { .. } => "↑↓ field  ←→ select  space toggle  enter save  esc back",
+        ProviderMode::ModelForm(_) => "↑↓ field  ←→ select  space toggle  enter save  esc back",
     };
     frame.render_widget(
         Line::styled(truncate_preview(hints, area.width as usize), theme::dim()),

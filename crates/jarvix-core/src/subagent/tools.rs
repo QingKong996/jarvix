@@ -3,14 +3,15 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use crate::{Tool, ToolContext, ToolDefinition, ToolExecution};
+use crate::{ReasoningEffort, Tool, ToolContext, ToolDefinition, ToolExecution};
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    KILL_SUBAGENT_TOOL, LIST_SUBAGENTS_TOOL, MAIN_AGENT_ID, SEND_MESSAGE_TOOL, SPAWN_SUBAGENT_TOOL,
-    WHITEBOARD_APPEND_TOOL, WHITEBOARD_PATCH_TOOL, WHITEBOARD_READ_TOOL,
+    KILL_SUBAGENT_TOOL, LIST_AGENT_MODELS_TOOL, LIST_SUBAGENTS_TOOL, MAIN_AGENT_ID,
+    SEND_MESSAGE_TOOL, SPAWN_SUBAGENT_TOOL, WHITEBOARD_APPEND_TOOL, WHITEBOARD_PATCH_TOOL,
+    WHITEBOARD_READ_TOOL,
     manager::{SubagentManager, SubagentManagerInner, SubagentStatus},
     wait::wait_subagent_tool,
     whiteboard::{Whiteboard, WhiteboardError},
@@ -34,6 +35,7 @@ impl ManagerRef {
 pub(super) fn main_tools(manager: SubagentManager) -> Vec<Arc<dyn Tool>> {
     let whiteboard = manager.whiteboard();
     vec![
+        Arc::new(ListAgentModelsTool(manager.clone())),
         Arc::new(SpawnSubagentTool {
             manager: manager.clone(),
         }),
@@ -88,12 +90,75 @@ pub(super) fn subagent_tools(manager: &SubagentManager, self_id: String) -> Vec<
     ]
 }
 
+struct ListAgentModelsTool(SubagentManager);
+
+impl Tool for ListAgentModelsTool {
+    fn supports_parallel(&self, _: &Value) -> bool {
+        true
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: LIST_AGENT_MODELS_TOOL.into(),
+            description: "List allowed subagent models and supported reasoning efforts.".into(),
+            parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        }
+    }
+
+    fn execute<'a>(
+        &'a self,
+        arguments: Value,
+        context: ToolContext,
+    ) -> BoxFuture<'a, ToolExecution> {
+        Box::pin(async move {
+            if let Err(error) = serde_json::from_value::<EmptyArgs>(arguments) {
+                return tool_error("invalid arguments", error.to_string(), &context);
+            }
+            let models: Vec<_> = self
+                .0
+                .models()
+                .into_iter()
+                .map(|entry| {
+                    json!({
+                        "display_name": entry.display_name,
+                        "model": entry.model,
+                        "reasoning_efforts": entry.reasoning_efforts,
+                    })
+                })
+                .collect();
+            let summary = format!("{} models", models.len());
+            let output = Value::Array(models).to_string();
+            context.emit_output(format!("{output}\n"));
+            ToolExecution {
+                output,
+                summary,
+                is_error: false,
+                images: Vec::new(),
+            }
+        })
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SpawnSubagentArgs {
+    model: String,
+    #[serde(default, deserialize_with = "spawn_effort")]
+    reasoning_effort: Option<ReasoningEffort>,
     task: String,
     #[serde(default)]
     name: Option<String>,
+}
+
+fn spawn_effort<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<ReasoningEffort>, D::Error> {
+    let value = String::deserialize(input)?;
+    ReasoningEffort::ALL
+        .into_iter()
+        .find(|effort| effort.as_str() == value)
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom(format!("Unsupported reasoning_effort `{value}`")))
 }
 
 struct SpawnSubagentTool {
@@ -108,6 +173,15 @@ impl Tool for SpawnSubagentTool {
             parameters: json!({
                 "type": "object",
                 "properties": {
+                    "model": {
+                        "type": "string",
+                        "description": "Allowed provider::model ID from list_agent_models"
+                    },
+                    "reasoning_effort": {
+                        "type": "string",
+                        "enum": ReasoningEffort::ALL,
+                        "description": "Required when the model lists supported efforts. Omit otherwise."
+                    },
                     "task": {
                         "type": "string",
                         "description": "Complete prompt, including task instructions and constraints"
@@ -117,7 +191,7 @@ impl Tool for SpawnSubagentTool {
                         "description": "Optional short role or label (e.g. 'researcher', 'tester')"
                     }
                 },
-                "required": ["task"],
+                "required": ["task", "model"],
                 "additionalProperties": false
             }),
         }
@@ -133,9 +207,16 @@ impl Tool for SpawnSubagentTool {
                 Ok(args) => args,
                 Err(error) => return tool_error("invalid arguments", error.to_string(), &context),
             };
-            match self.manager.spawn(args.task, args.name) {
+            match self
+                .manager
+                .spawn(args.task, args.name, &args.model, args.reasoning_effort)
+            {
                 Ok(spawned) => {
                     let mut output = format!("id: {}\n", spawned.id);
+                    let _ = writeln!(output, "model: {}", spawned.model);
+                    if let Some(effort) = spawned.reasoning_effort {
+                        let _ = writeln!(output, "reasoning_effort: {effort}");
+                    }
                     if let Some(name) = &spawned.name {
                         let _ = writeln!(output, "name: {name}");
                     }
@@ -293,7 +374,7 @@ impl Tool for KillSubagentTool {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ListSubagentsArgs {}
+struct EmptyArgs {}
 
 struct ListSubagentsTool {
     manager: ManagerRef,
@@ -325,7 +406,7 @@ impl Tool for ListSubagentsTool {
         context: ToolContext,
     ) -> BoxFuture<'a, ToolExecution> {
         Box::pin(async move {
-            if let Err(error) = serde_json::from_value::<ListSubagentsArgs>(arguments) {
+            if let Err(error) = serde_json::from_value::<EmptyArgs>(arguments) {
                 return tool_error("invalid arguments", error.to_string(), &context);
             }
             let Some(manager) = self.manager.get() else {

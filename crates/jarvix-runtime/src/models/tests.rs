@@ -317,7 +317,7 @@ fn role_bindings_follow_session_overrides_and_rename_together() {
     let high = Some(ReasoningEffort::High);
     let low = Some(ReasoningEffort::Low);
     let initial = manager.roles("p::main", high);
-    assert!(initial.utility.inherited && initial.subagent.inherited);
+    assert!(initial.utility.inherited);
     assert_eq!(initial.utility.effort, high);
     manager
         .select_role_with(ModelRole::Utility, Some("p::main"), None, || Ok(()))
@@ -326,11 +326,7 @@ fn role_bindings_follow_session_overrides_and_rename_together() {
     assert_eq!(switched.utility.spec, "p::main");
     assert!(!switched.utility.inherited);
     assert_eq!(switched.utility.effort, None);
-    assert_eq!(switched.subagent.spec, "p::resumed");
-    assert_eq!(switched.subagent.effort, low);
-    manager
-        .select_role_with(ModelRole::Subagent, Some("p::main"), high, || Ok(()))
-        .unwrap();
+    manager.set_subagent_model("p", "main", true).unwrap();
     manager
         .save_model_detail("p", Some("main"), "renamed", ModelConfig::default())
         .unwrap();
@@ -338,8 +334,9 @@ fn role_bindings_follow_session_overrides_and_rename_together() {
     for source in [&manager, &reloaded] {
         let roles = source.roles("p::resumed", low);
         assert_eq!(roles.utility.spec, "p::renamed");
-        assert_eq!(roles.subagent.spec, "p::renamed");
-        assert_eq!(roles.subagent.effort, high);
+        let allowed = source.subagent_models("p::resumed");
+        assert_eq!(allowed.len(), 1);
+        assert_eq!(allowed[0].model, "p::renamed");
     }
     manager
         .select_role_with(ModelRole::Utility, None, None, || Ok(()))
@@ -362,11 +359,13 @@ fn manual_role_specs_stay_visible_and_live_edits_take_priority_over_project_conf
     };
     let project = cwd.path().join(".jarvix");
     fs::create_dir(&project).unwrap();
-    let local = "[utility]\nmodel = 'local::fast'\n[subagent]\nmodel = 'acme::manual'\n";
+    let local =
+        "[utility]\nmodel = 'local::fast'\n[providers.acme.models.manual]\nsubagent = true\n";
     fs::write(project.join("config.toml"), local).unwrap();
     let mut manager = ModelManager::load(cwd.path(), paths.clone());
     manager.apply_refreshed_catalog(parse_models_dev_json(SAMPLE_MODELS_DEV).unwrap());
     let snapshot = manager.snapshot("other::main");
+    assert_eq!(manager.provider_models("local")[0].spec, "local::fast");
     for spec in ["other::main", "local::fast", "acme::manual", "acme::acme-1"] {
         assert!(snapshot.models.iter().any(|m| m.spec == spec), "{spec}");
     }
@@ -379,16 +378,15 @@ fn manual_role_specs_stay_visible_and_live_edits_take_priority_over_project_conf
     manager
         .select_role_with(ModelRole::Utility, Some("other::main"), None, || Ok(()))
         .unwrap();
-    manager
-        .select_role_with(ModelRole::Subagent, None, None, || Ok(()))
-        .unwrap();
+    assert_eq!(
+        manager.subagent_models("other::main")[0].model,
+        "acme::manual"
+    );
     manager
         .select_model("other::new", Some(ReasoningEffort::Low))
         .unwrap();
     let roles = manager.snapshot("other::new").roles;
     assert_eq!(roles.utility.spec, "other::main");
-    assert_eq!(roles.subagent.spec, "other::new");
-    assert!(roles.subagent.inherited);
     assert_eq!(
         fs::read_to_string(project.join("config.toml")).unwrap(),
         local
@@ -451,6 +449,7 @@ fn model_display_name_and_rename_updates_active_model_and_config() {
             Some("deepseek-reasoner"),
             "deepseek-r2",
             ModelConfig {
+                subagent: None,
                 name: Some("DS Custom".into()),
                 context_window: Some(256_000),
                 max_output_tokens: Some(32_768),
@@ -631,4 +630,78 @@ fn save_model_detail_rejects_provider_id_with_separator() {
         .save_model_detail("mock::alias", None, "test", ModelConfig::default())
         .unwrap_err();
     assert!(err.contains("::"), "unexpected error: {err}");
+}
+
+#[test]
+fn subagent_allowlist_tracks_main_until_configured_and_protects_the_last_model() {
+    let home = tempdir().unwrap();
+    let cwd = tempdir().unwrap();
+    let paths = ConfigPaths {
+        jarvix_home: Some(home.path().into()),
+        ..Default::default()
+    };
+    let mut manager = ModelManager::load(cwd.path(), paths.clone());
+    let main = "deepseek::deepseek-reasoner";
+    assert_eq!(
+        manager.subagent_models("other::manual")[0].model,
+        "other::manual"
+    );
+    manager.apply_refreshed_catalog(parse_models_dev_json(SAMPLE_MODELS_DEV).unwrap());
+    let fallback = manager.subagent_models(main);
+    assert_eq!(fallback.len(), 1);
+    assert_eq!(fallback[0].model, main);
+    assert!(fallback[0].options.supports_images);
+    assert_eq!(fallback[0].options.max_output_tokens, Some(65536));
+    assert_eq!(fallback[0].compaction.context_window, Some(131072));
+    assert!(
+        fallback[0]
+            .reasoning_efforts
+            .contains(&ReasoningEffort::Max)
+    );
+    manager.set_subagent_model("acme", "acme-1", true).unwrap();
+    let snapshot = manager.snapshot(main);
+    assert!(
+        snapshot
+            .providers
+            .iter()
+            .any(|p| p.id == "acme" && p.configured)
+    );
+    assert!(
+        snapshot
+            .models
+            .iter()
+            .any(|m| m.spec == "acme::acme-1" && m.subagent)
+    );
+    assert!(
+        snapshot
+            .models
+            .iter()
+            .any(|m| m.spec == main && !m.subagent)
+    );
+    let mut stale = ModelManager::load(cwd.path(), paths.clone());
+    manager.set_subagent_model("other", "new", true).unwrap();
+    assert_eq!(manager.subagent_models(main).len(), 2);
+    stale.set_subagent_model("acme", "acme-1", false).unwrap();
+    let path = home.path().join("config.toml");
+    let before = fs::read(&path).unwrap();
+    assert!(
+        manager
+            .set_subagent_model("other", "new", false)
+            .unwrap_err()
+            .contains("Allowlist another")
+    );
+    let disabled = ModelConfig {
+        subagent: Some(false),
+        ..Default::default()
+    };
+    assert!(
+        manager
+            .save_model_detail("other", Some("new"), "changed", disabled)
+            .unwrap_err()
+            .contains("Allowlist another")
+    );
+    assert_eq!(fs::read(path).unwrap(), before);
+    let allowed = ModelManager::load(cwd.path(), paths).subagent_models(main);
+    assert_eq!(allowed.len(), 1);
+    assert_eq!(allowed[0].model, "other::new");
 }

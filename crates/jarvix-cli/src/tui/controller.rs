@@ -304,7 +304,8 @@ impl Controller {
     pub(crate) fn open_provider(&self, chat: &mut Chat) -> bool {
         let snapshot = self.client.list_models();
         let stale = snapshot.catalog_stale;
-        chat.open_provider(snapshot);
+        let client = self.client.clone();
+        chat.open_provider(snapshot, move |id| client.provider_models(id));
         if stale {
             chat.set_models_notice("· Syncing models.dev…");
         }
@@ -318,12 +319,22 @@ impl Controller {
         spec: &str,
         effort: Option<ReasoningEffort>,
     ) {
-        if let Err(error) = self.client.switch_model_role(role, spec, effort) {
-            chat.show_error(error);
+        if role == ModelRole::Utility {
+            let result = self.client.switch_model_role(role, spec, effort);
+            self.apply_provider_selection(chat, result);
             return;
         }
+        match self.client.switch_session_model(spec, effort) {
+            Ok(()) => self.refresh_model(chat),
+            Err(error) => chat.show_error(error),
+        }
+    }
 
-        self.refresh_model(chat);
+    pub(crate) fn apply_provider_selection(&self, chat: &mut Chat, result: Result<(), String>) {
+        match result {
+            Ok(()) => chat.update_models_snapshot(self.client.list_models()),
+            Err(error) => chat.set_models_notice(error),
+        }
     }
     pub(crate) fn start_compact(
         &self,
@@ -356,44 +367,20 @@ impl Controller {
         }
     }
 
-    pub(crate) fn save_provider(&mut self, chat: &mut Chat, draft: ProviderDraft) {
+    pub(crate) fn save_provider(
+        &mut self,
+        chat: &mut Chat,
+        draft: ProviderDraft,
+        open_models: bool,
+    ) {
         match self.client.save_provider(draft) {
             Ok(id) => {
                 chat.update_models_snapshot(self.client.list_models());
-                chat.select_saved_provider(&id);
+                chat.select_saved_provider(&id, open_models);
                 chat.set_models_notice(format!("Saved {id}"));
             }
             Err(error) => chat.set_models_notice(error),
         }
-    }
-
-    pub(crate) fn open_provider_models(
-        &mut self,
-        chat: &mut Chat,
-        draft: ProviderDraft,
-        save_first: bool,
-    ) {
-        let id = if save_first {
-            match self.client.save_provider(draft) {
-                Ok(id) => {
-                    chat.update_models_snapshot(self.client.list_models());
-                    id
-                }
-                Err(error) => {
-                    chat.set_models_notice(error);
-                    return;
-                }
-            }
-        } else {
-            let trimmed = draft.id.trim().to_ascii_lowercase();
-            if trimmed.is_empty() {
-                chat.set_models_notice("provider ID cannot be empty");
-                return;
-            }
-            trimmed
-        };
-        let models = self.client.provider_models(&id);
-        chat.open_provider_models(id, models);
     }
 
     pub(crate) fn save_model_detail(
@@ -413,8 +400,7 @@ impl Controller {
                     self.refresh_model(chat);
                 }
                 chat.update_models_snapshot(self.client.list_models());
-                let models = self.client.provider_models(provider_id);
-                chat.finish_model_detail_save(provider_id, models);
+                chat.finish_model_detail_save(provider_id, model_id);
                 chat.set_models_notice(format!("Saved {model_id}"));
             }
             Err(error) => chat.set_models_notice(error),
@@ -432,9 +418,6 @@ impl Controller {
                 self.refresh_model(chat);
                 chat.update_models_snapshot(self.client.list_models());
                 if let Some(id) = provider {
-                    if chat.active_provider_models_id() == Some(id) {
-                        chat.update_provider_models(id, self.client.provider_models(id));
-                    }
                     chat.set_models_notice(format!("Synced {count} models from {id}"));
                 } else {
                     chat.set_models_notice(format!("Loaded {count} providers"));

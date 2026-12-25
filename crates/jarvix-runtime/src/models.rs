@@ -41,6 +41,7 @@ pub struct ModelChoice {
     pub spec: String,
     pub context_window: Option<u64>,
     pub max_output_tokens: Option<u64>,
+    pub subagent: bool,
     pub reasoning: bool,
     pub reasoning_efforts: Vec<ReasoningEffort>,
     pub input_modalities: Vec<Modality>,
@@ -135,7 +136,6 @@ impl ProviderSyncJob {
 pub struct ModelManager {
     config: ConfigStore,
     utility: Option<RoleConfig>,
-    subagent: Option<RoleConfig>,
     catalog: Arc<ModelsCatalog>,
     catalog_stale: bool,
     router: ProviderRouter,
@@ -158,7 +158,6 @@ impl ModelManager {
             .unwrap_or_default();
         let mut manager = Self {
             utility: config.effective().utility.clone(),
-            subagent: config.effective().subagent.clone(),
             config,
             catalog: Arc::new(catalog),
             catalog_stale,
@@ -301,7 +300,7 @@ impl ModelManager {
     ) -> ModelsSnapshot {
         let effective = self.config.effective();
         let roles = self.roles(active_model, effort);
-        let active: Vec<_> = [&roles.main, &roles.utility, &roles.subagent]
+        let active: Vec<_> = [&roles.main, &roles.utility]
             .into_iter()
             .filter_map(|selection| split_model_spec(&selection.spec))
             .collect();
@@ -398,7 +397,18 @@ impl ModelManager {
             .and_then(|cfg| cfg.name.clone())
             .or_else(|| catalog_entry.map(|entry| entry.name.clone()))
             .unwrap_or_else(|| provider_id.to_owned());
-        self.collect_provider_models(provider_id, &provider_name, configured, catalog_entry, [])
+        let utility = self
+            .utility
+            .as_ref()
+            .and_then(|role| split_model_spec(&role.model))
+            .and_then(|(provider, id)| (provider == provider_id).then_some(id));
+        self.collect_provider_models(
+            provider_id,
+            &provider_name,
+            configured,
+            catalog_entry,
+            utility,
+        )
     }
 
     fn collect_provider_models<'a>(
@@ -439,28 +449,7 @@ impl ModelManager {
             let max_output_tokens = cfg_model
                 .and_then(|model| model.max_output_tokens)
                 .or_else(|| cat_model.and_then(|model| model.max_output_tokens));
-            let reasoning_efforts = cfg_model
-                .and_then(|model| model.reasoning_efforts.clone())
-                .or_else(|| {
-                    cat_model
-                        .filter(|model| !model.reasoning_efforts.is_empty())
-                        .map(|model| model.reasoning_efforts.clone())
-                })
-                .unwrap_or_default();
-            let reasoning = cfg_model
-                .and_then(|model| model.reasoning)
-                .or_else(|| cat_model.map(|model| model.reasoning))
-                .unwrap_or(!reasoning_efforts.is_empty());
-            let reasoning_efforts = if reasoning && reasoning_efforts.is_empty() {
-                vec![
-                    ReasoningEffort::Off,
-                    ReasoningEffort::Low,
-                    ReasoningEffort::Medium,
-                    ReasoningEffort::High,
-                ]
-            } else {
-                reasoning_efforts
-            };
+            let (reasoning, reasoning_efforts) = roles::reasoning(cfg_model, cat_model);
             let input_modalities = cfg_model
                 .and_then(|model| model.input_modalities.clone())
                 .or_else(|| {
@@ -487,6 +476,9 @@ impl ModelManager {
                 spec: format!("{provider_id}::{model_id}"),
                 model_id,
                 display_name,
+                subagent: cfg_model
+                    .and_then(|model| model.subagent)
+                    .unwrap_or_default(),
                 context_window,
                 max_output_tokens,
                 reasoning,
@@ -540,7 +532,7 @@ impl ModelManager {
         provider_id: &str,
         original_model_id: Option<&str>,
         model_id: &str,
-        detail: ModelConfig,
+        mut detail: ModelConfig,
         commit: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         let provider_id = provider_id.trim().to_owned();
@@ -565,18 +557,24 @@ impl ModelManager {
                     if config.model.as_deref().map(str::trim) == Some(old.as_str()) {
                         config.model = Some(new_spec.clone());
                     }
-                    roles::rename_roles(&mut config.utility, &mut config.subagent, old, &new_spec);
+                    roles::rename_utility(&mut config.utility, old, &new_spec);
                 }
                 let provider = config.providers.entry(provider_id).or_default();
-                if let Some(old_id) = &renamed_from {
-                    provider.models.remove(old_id);
+                let previous = renamed_from
+                    .as_ref()
+                    .and_then(|old| provider.models.remove(old));
+                if detail.subagent.is_none() {
+                    detail.subagent = previous
+                        .as_ref()
+                        .or_else(|| provider.models.get(&model_id))
+                        .and_then(|model| model.subagent);
                 }
                 provider.models.insert(model_id, detail);
             },
             commit,
         )?;
         if let Some(old) = old_spec {
-            roles::rename_roles(&mut self.utility, &mut self.subagent, &old, &new_spec);
+            roles::rename_utility(&mut self.utility, &old, &new_spec);
         }
         self.refresh_router();
         Ok(())

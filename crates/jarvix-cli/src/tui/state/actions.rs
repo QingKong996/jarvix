@@ -75,6 +75,11 @@ pub(crate) enum KeyAction {
     OpenModels,
     OpenProvider,
     ResetModel(ModelRole),
+    SetSubagentModel {
+        provider_id: String,
+        model_id: String,
+        allowed: bool,
+    },
     SelectModel {
         role: ModelRole,
         spec: String,
@@ -82,10 +87,7 @@ pub(crate) enum KeyAction {
     },
     SaveProvider {
         draft: ProviderDraft,
-    },
-    OpenProviderModels {
-        draft: ProviderDraft,
-        save_first: bool,
+        open_models: bool,
     },
     SaveModelDetail {
         provider_id: String,

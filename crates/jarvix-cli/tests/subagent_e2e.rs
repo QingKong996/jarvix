@@ -94,7 +94,7 @@ context_window = 64000
             sse_tool_call(
                 "call_worker",
                 "spawn_subagent",
-                json!({"task": "Inspect the project", "name": "reader"}),
+                json!({"task": "Inspect the project", "name": "reader", "model": "mock::test"}),
             )
         } else if messages.iter().any(|m| {
             m["role"] == "system"
@@ -135,6 +135,7 @@ context_window = 64000
     assert!(names.contains(&"apply_patch"));
     assert!(names.contains(&"send_message"));
     assert!(!names.contains(&"spawn_subagent"));
+    assert!(!names.contains(&"list_agent_models"));
     assert!(!names.contains(&"kill_subagent"));
     assert_eq!(summaries, 1);
     let stdout = String::from_utf8(output.stdout).unwrap();

@@ -187,7 +187,6 @@ async fn titles_use_utility_limits_and_follow_the_target_session_after_reset() {
     f.rt.resume_session(&id).unwrap();
     let roles = f.rt.model().roles;
     assert_eq!(roles.utility.spec, "mock::selected");
-    assert_eq!(roles.subagent.spec, "mock::selected");
     assert_eq!(roles.utility.effort, high);
 }
 
@@ -197,9 +196,9 @@ async fn conversation_side_chat_and_both_compaction_paths_use_main() {
     let mut f = Fixture::new(root.path());
     let high = Some(ReasoningEffort::High);
     f.rt.switch_model("mock::main", high).unwrap();
-    for role in [ModelRole::Utility, ModelRole::Subagent] {
-        f.rt.switch_model_role(role, "mock::other", None).unwrap();
-    }
+    f.rt.switch_model_role(ModelRole::Utility, "mock::other", None)
+        .unwrap();
+    f.rt.set_subagent_model("mock", "other", true).unwrap();
     let assert_main = |req: &ModelRequest| {
         assert_eq!(req.model, "mock::main");
         assert_eq!(req.options.reasoning_effort, high);

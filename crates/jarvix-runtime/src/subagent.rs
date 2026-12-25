@@ -74,15 +74,19 @@ impl SubagentHost for LocalSubagentHost {
 
     fn create_session(
         &self,
-        model: &str,
+        model: &SubagentModel,
         parent: &str,
         id: &str,
         name: Option<String>,
     ) -> Result<Arc<dyn ConversationSession>, CreateSessionError> {
-        match self
-            .store
-            .create_subagent(&self.cwd, model, parent, id, name)
-        {
+        match self.store.create_subagent_with_effort(
+            &self.cwd,
+            &model.model,
+            parent,
+            id,
+            name,
+            model.options.reasoning_effort,
+        ) {
             Ok(session) => Ok(Arc::new(session)),
             Err(SessionStoreError::Io(error))
                 if error.kind() == std::io::ErrorKind::AlreadyExists =>
@@ -93,17 +97,16 @@ impl SubagentHost for LocalSubagentHost {
         }
     }
 
-    fn load_session(
-        &self,
-        parent: &str,
-        id: &str,
-    ) -> Result<Option<Arc<dyn ConversationSession>>, String> {
+    fn load_session(&self, parent: &str, id: &str) -> Result<Option<SavedSubagent>, String> {
         Ok(self
             .store
             .children(parent)
             .map_err(|e| e.to_string())?
             .into_iter()
             .find(|session| session.subagent().is_some_and(|child| child.agent_id == id))
-            .map(|session| Arc::new(session) as Arc<dyn ConversationSession>))
+            .map(|session| SavedSubagent {
+                model: session.model(),
+                session: Arc::new(session),
+            }))
     }
 }

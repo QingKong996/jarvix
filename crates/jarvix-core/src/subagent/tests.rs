@@ -1,3 +1,4 @@
+mod models;
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
@@ -5,9 +6,8 @@ use std::{
 };
 
 use crate::{
-    AssistantContent, AssistantMessage, CompactionConfig, Core, ModelAdapter, ModelError,
-    ModelEvent, ModelOptions, ModelRequest, ModelStream, TextContent, ToolCallContent,
-    TurnExitReason, TurnRequest,
+    AssistantContent, AssistantMessage, Core, ModelAdapter, ModelError, ModelEvent, ModelRequest,
+    ModelStream, TextContent, ToolCallContent, TurnExitReason, TurnRequest,
 };
 use futures_util::stream;
 use proptest::prelude::*;
@@ -101,9 +101,11 @@ fn error_step(message: &str) -> ScriptStep {
 
 fn default_model_context() -> SubagentModelContext {
     SubagentModelContext {
-        model: "test::model".into(),
-        options: ModelOptions::default(),
-        compaction: CompactionConfig::default(),
+        models: vec![SubagentModel {
+            model: "test::model".into(),
+            display_name: "Test".into(),
+            ..Default::default()
+        }],
         agents_prompt: None,
     }
 }
@@ -136,7 +138,7 @@ impl SubagentHost for TestHost {
 
     fn create_session(
         &self,
-        _: &str,
+        _: &SubagentModel,
         _: &str,
         _: &str,
         _: Option<String>,
@@ -144,11 +146,7 @@ impl SubagentHost for TestHost {
         unreachable!()
     }
 
-    fn load_session(
-        &self,
-        _: &str,
-        _: &str,
-    ) -> Result<Option<Arc<dyn ConversationSession>>, String> {
+    fn load_session(&self, _: &str, _: &str) -> Result<Option<SavedSubagent>, String> {
         unreachable!()
     }
 }
@@ -212,6 +210,7 @@ async fn subagent_tools_forbid_recursive_spawn_and_kill() {
         .into_iter()
         .map(|tool| tool.definition().name)
         .collect();
+    assert!(main_tool_names.contains(&LIST_AGENT_MODELS_TOOL.to_owned()));
     assert!(main_tool_names.contains(&SPAWN_SUBAGENT_TOOL.to_owned()));
     assert!(main_tool_names.contains(&KILL_SUBAGENT_TOOL.to_owned()));
     assert!(main_tool_names.contains(&SEND_MESSAGE_TOOL.to_owned()));
@@ -221,10 +220,13 @@ async fn subagent_tools_forbid_recursive_spawn_and_kill() {
     assert!(main_tool_names.contains(&WHITEBOARD_APPEND_TOOL.to_owned()));
     assert!(main_tool_names.contains(&WHITEBOARD_PATCH_TOOL.to_owned()));
 
-    manager.spawn("inspect tools".into(), None).unwrap();
+    manager
+        .spawn("inspect tools".into(), None, "test::model", None)
+        .unwrap();
     wait_until(Duration::from_secs(2), || !manager.has_running()).await;
 
     let sub_tools = seen_tools.lock().unwrap().clone();
+    assert!(!sub_tools.contains(&LIST_AGENT_MODELS_TOOL.to_owned()));
     assert!(!sub_tools.contains(&SPAWN_SUBAGENT_TOOL.to_owned()));
     assert!(!sub_tools.contains(&KILL_SUBAGENT_TOOL.to_owned()));
     assert!(sub_tools.contains(&SEND_MESSAGE_TOOL.to_owned()));
@@ -251,7 +253,7 @@ async fn explicit_message_to_main_does_not_emit_duplicate_completion_event() {
     let manager = test_manager(adapter);
 
     let spawned = manager
-        .spawn("do work".into(), Some("worker".into()))
+        .spawn("do work".into(), Some("worker".into()), "test::model", None)
         .unwrap();
     wait_until(Duration::from_secs(2), || !manager.has_running()).await;
 
@@ -334,10 +336,10 @@ async fn peer_message_puts_sender_into_waiting_without_waking_main() {
     let manager = test_manager(adapter);
 
     let sa1 = manager
-        .spawn("ask peer".into(), Some("alpha".into()))
+        .spawn("ask peer".into(), Some("alpha".into()), "test::model", None)
         .unwrap();
     let sa2 = manager
-        .spawn("help peer".into(), Some("beta".into()))
+        .spawn("help peer".into(), Some("beta".into()), "test::model", None)
         .unwrap();
     assert_eq!(sa1.id, "sa-1");
     assert_eq!(sa2.id, "sa-2");
@@ -392,7 +394,9 @@ async fn failed_and_interrupted_subagents_can_be_resumed_by_send_message() {
 
     let manager = test_manager(adapter);
 
-    manager.spawn("flaky task".into(), None).unwrap();
+    manager
+        .spawn("flaky task".into(), None, "test::model", None)
+        .unwrap();
     wait_until(Duration::from_secs(2), || {
         manager
             .list(MAIN_AGENT_ID)
@@ -458,8 +462,12 @@ async fn wait_all_returns_answers_and_errors_without_duplicate_wakeups() {
     let mut events = core.subscribe();
     core.take_turn(TurnRequest::new("test::model", "wait"))
         .unwrap();
-    manager.spawn("first".into(), None).unwrap();
-    manager.spawn("second".into(), None).unwrap();
+    manager
+        .spawn("first".into(), None, "test::model", None)
+        .unwrap();
+    manager
+        .spawn("second".into(), None, "test::model", None)
+        .unwrap();
     wait_until(Duration::from_secs(2), || {
         manager
             .inner
@@ -515,8 +523,12 @@ async fn wait_any_leaves_other_workers_running_and_timeout_preserves_notificatio
         ("sa-1", vec![error_step("failed early")]),
         ("sa-2", vec![Box::new(|_| Box::pin(stream::pending()))]),
     ]));
-    manager.spawn("first".into(), None).unwrap();
-    manager.spawn("second".into(), None).unwrap();
+    manager
+        .spawn("first".into(), None, "test::model", None)
+        .unwrap();
+    manager
+        .spawn("second".into(), None, "test::model", None)
+        .unwrap();
     let outcome = manager
         .wait(None, WaitMode::Any, Duration::from_secs(2))
         .await
@@ -542,8 +554,12 @@ async fn wait_any_leaves_other_workers_running_and_timeout_preserves_notificatio
 async fn dropping_wait_restores_undelivered_results_and_releases_other_workers() {
     use super::wait::WaitMode;
     let manager = test_manager(RoutedAdapter::shared(vec![]));
-    manager.spawn("first".into(), None).unwrap();
-    manager.spawn("second".into(), None).unwrap();
+    manager
+        .spawn("first".into(), None, "test::model", None)
+        .unwrap();
+    manager
+        .spawn("second".into(), None, "test::model", None)
+        .unwrap();
     let mut pending = Box::pin(manager.wait(None, WaitMode::All, Duration::from_secs(1)));
     assert!(futures_util::poll!(&mut pending).is_pending());
     manager.inner.on_turn_failed("sa-1", "early failure".into());
@@ -570,7 +586,9 @@ async fn wait_validates_ids_and_reports_interruption_and_kill() {
             .entries
             .is_empty()
     );
-    manager.spawn("worker".into(), None).unwrap();
+    manager
+        .spawn("worker".into(), None, "test::model", None)
+        .unwrap();
     assert!(
         manager
             .wait(Some(vec!["unknown".into()]), WaitMode::All, timeout)
@@ -599,7 +617,9 @@ async fn wait_wakes_on_completion_before_its_deadline() {
         "sa-1",
         vec![reply_step("done")],
     )]));
-    let spawned = manager.spawn("job".into(), None).unwrap();
+    let spawned = manager
+        .spawn("job".into(), None, "test::model", None)
+        .unwrap();
     let mut pending = Box::pin(manager.wait(
         Some(vec![spawned.id]),
         WaitMode::All,
@@ -731,7 +751,9 @@ async fn resumed_worker_tracks_live_output_until_interrupted_or_switched() {
             Box::new(|_| Box::pin(stream::pending())),
         ],
     )]));
-    manager.spawn("initial".into(), None).unwrap();
+    manager
+        .spawn("initial".into(), None, "test::model", None)
+        .unwrap();
     wait_until(Duration::from_secs(2), || manager.has_pending_main_inbox()).await;
     assert_eq!(manager.running_count(), 0);
     manager.take_main_inbox();
@@ -791,7 +813,11 @@ fn collaboration_labels_distinguish_targets_and_include_workspace_instructions()
         "any · sa-1, sa-2"
     );
     let main = main_agent_system_prompt("workspace rules");
-    assert!(main.contains("workspace rules") && main.contains(SPAWN_SUBAGENT_TOOL));
+    assert!(
+        main.contains("workspace rules")
+            && main.contains(SPAWN_SUBAGENT_TOOL)
+            && main.contains(LIST_AGENT_MODELS_TOOL)
+    );
     let child = subagent_system_prompt("base", "sa-1", None, Some("project rules"));
     assert!(child.contains("project rules"));
 }
@@ -823,7 +849,11 @@ async fn worker_tools_report_partial_ranges_and_running_and_finished_counts() {
     };
     let list = find(LIST_SUBAGENTS_TOOL);
     assert!(list.supports_parallel(&json!({})));
-    manager.spawn("research".into(), None).unwrap();
+    let spawned = find(SPAWN_SUBAGENT_TOOL)
+        .execute(json!({"task":"research","model":"test::model"}), context())
+        .await;
+    assert!(!spawned.is_error && spawned.output.contains("model: test::model"));
+    assert!(!spawned.output.contains("reasoning_effort"));
     let running = list.execute(json!({}), context()).await;
     assert_eq!(running.summary, "1 total · 1 running");
     wait_until(Duration::from_secs(2), || !manager.has_running()).await;
@@ -846,29 +876,4 @@ async fn worker_tools_report_partial_ranges_and_running_and_finished_counts() {
     ] {
         assert_eq!(read.execute(params, context()).await.summary, summary);
     }
-}
-
-#[tokio::test]
-async fn dropping_last_manager_cancels_a_worker_with_a_pending_model_stream() {
-    let started = Arc::new(Notify::new());
-    let ready = started.clone();
-    let adapter = RoutedAdapter::shared(vec![(
-        "sa-1",
-        vec![Box::new(move |request| {
-            assert_eq!(request.model, "updated");
-            assert!(request.system.unwrap().contains("updated rules"));
-            ready.notify_one();
-            Box::pin(stream::pending())
-        })],
-    )]);
-    let weak = Arc::downgrade(&adapter);
-    let manager = test_manager(adapter);
-    manager.update_model_context("updated".into(), Default::default(), Default::default());
-    manager.update_agents_prompt(Some("updated rules".into()));
-    manager.spawn("hold".into(), None).unwrap();
-    tokio::time::timeout(Duration::from_secs(2), started.notified())
-        .await
-        .unwrap();
-    drop(manager);
-    wait_until(Duration::from_secs(2), || weak.upgrade().is_none()).await;
 }

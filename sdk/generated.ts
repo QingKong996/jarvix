@@ -38,20 +38,21 @@ export type Rewind = { checkpointId: string, mode: Mode, };
 export type Checkpoint = { checkpointId: string, label: string, createdAt: string, modes: Array<Mode>, };
 export type Rewound = { prefill: string | null, notice: string, };
 export type Effort = "off" | "low" | "medium" | "high" | "xhigh" | "max";
-export type ModelRole = "main" | "utility" | "subagent";
+export type ModelRole = "main" | "utility";
 export type ResetModel = { role: ModelRole, };
 export type SetEffort = { role?: ModelRole | null, effort?: Effort | null, };
 export type SwitchModel = { role?: ModelRole | null, spec: string, effort?: Effort | null, };
 export type SelectedModel = { spec: string, label: string, effort: Effort | null, supportsImages: boolean, };
 export type RoleSelection = { spec: string, effort: Effort | null, inherited: boolean, };
-export type ModelRoles = { main: RoleSelection, utility: RoleSelection, subagent: RoleSelection, };
+export type ModelRoles = { main: RoleSelection, utility: RoleSelection, };
 export type ModelState = { roles: ModelRoles, spec: string, label: string, effort: Effort | null, supportsImages: boolean, };
 export type Model = { spec: string, displayName: string, providerId: string, contextWindow: string | null, maxOutputTokens: string | null, reasoningEfforts: Array<Effort>, };
 export type Modality = "text" | "image" | "pdf" | "audio" | "video";
 export type ModelCost = { input?: number | null, output?: number | null, cacheRead?: number | null, };
-export type ModelDetail = { modelId: string, displayName: string, spec: string, contextWindow: string | null, maxOutputTokens: string | null, reasoning: boolean, reasoningEfforts: Array<Effort>, inputModalities: Array<Modality>, cost: ModelCost | null, };
+export type ModelDetail = { subagent: boolean, modelId: string, displayName: string, spec: string, contextWindow: string | null, maxOutputTokens: string | null, reasoning: boolean, reasoningEfforts: Array<Effort>, inputModalities: Array<Modality>, cost: ModelCost | null, };
 export type ProviderId = { providerId: string, };
-export type SaveModelDetail = { providerId: string, originalModelId?: string | null, modelId: string, name?: string | null, contextWindow?: string | null, maxOutputTokens?: string | null, reasoning?: boolean | null, reasoningEfforts?: Array<Effort> | null, inputModalities?: Array<Modality> | null, cost?: ModelCost | null, };
+export type SetSubagentModel = { providerId: string, modelId: string, allowed: boolean, };
+export type SaveModelDetail = { subagent?: boolean | null, providerId: string, originalModelId?: string | null, modelId: string, name?: string | null, contextWindow?: string | null, maxOutputTokens?: string | null, reasoning?: boolean | null, reasoningEfforts?: Array<Effort> | null, inputModalities?: Array<Modality> | null, cost?: ModelCost | null, };
 export type Protocol = "auto" | "openai" | "openai_responses" | "anthropic" | "gemini";
 export type Provider = { id: string, name: string, protocol: Protocol, configured: boolean, hasCredentials: boolean, };
 export type SaveProvider = { id: string, name: string, protocol: Protocol, baseUrl: string, apiKey: string, apiKeyEnv: string, };
@@ -219,6 +220,9 @@ export class Client extends Connection<Events> {
     }
     providerModels(params: ProviderId, options?: RequestOptions): Promise<Array<ModelDetail>> {
         return this.request("provider/models", params, options);
+    }
+    setSubagentModel(params: SetSubagentModel, options?: RequestOptions): Promise<null> {
+        return this.request("model/setSubagent", params, options);
     }
     saveModelDetail(params: SaveModelDetail, options?: RequestOptions): Promise<boolean> {
         return this.request("model/saveDetail", params, options);

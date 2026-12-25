@@ -260,6 +260,9 @@ fn cli_e2e_tui_models_fetches_gzipped_models_dev_and_syncs_openai_provider_via_s
             cache_file.is_file()
                 && text.contains("Configured")
                 && text.contains("Available")
+                && text.contains("Models · deepseek")
+                && text.contains("Utility")
+                && text.contains("Subagent")
                 && text.contains("openrouter")
                 && text.contains("+ Custom provider")
         }),
@@ -285,7 +288,7 @@ fn cli_e2e_tui_models_fetches_gzipped_models_dev_and_syncs_openai_provider_via_s
             let tail = &pty.screen()[before_models..];
             tail.contains("+ Add model") && tail.contains("[Fetch /models]")
         }),
-        "expected [Models (0)] to save provider and open Models · relay with Fetch button; tail={:?}",
+        "expected [Models (0)] to save provider and open relay models with Fetch button; tail={:?}",
         &pty.screen()[before_models..]
     );
 
@@ -300,22 +303,24 @@ fn cli_e2e_tui_models_fetches_gzipped_models_dev_and_syncs_openai_provider_via_s
                 .unwrap_or(false)
                 && tail.contains("relay-pro")
                 && tail.contains("256k ctx")
-                && tail.contains("[text,image]")
-                && tail.contains("$2/$8")
+                && pty.viewport().lines().any(|line| {
+                    line.contains("relay-pro") && line.contains("( )") && line.contains("[ ]")
+                })
         }),
         "expected [Fetch /models] on Models page to sync OpenAI /v1/models over SOCKS5; tail={:?}",
         &pty.screen()[before_fetch..]
     );
 
-    let before_edit = pty.screen().len();
     pty.send(b"\x1b[B\r");
     assert!(
         wait_until(Duration::from_secs(5), || {
-            let tail = &pty.screen()[before_edit..];
-            tail.contains("::relay-pro") && tail.contains("[x] low") && tail.contains("[ ] medium")
+            let view = pty.viewport();
+            view.contains("Model · relay::relay-pro")
+                && view.contains("[x] low")
+                && view.contains("[ ] medium")
         }),
-        "expected Enter on relay-pro to open model detail editor with efforts selector; tail={:?}",
-        &pty.screen()[before_edit..]
+        "expected Enter on relay-pro to open model detail editor with efforts selector; viewport={:?}",
+        pty.viewport()
     );
 
     pty.send(b"\tRelay Pro\t\t\x7f\x7f\x7f\x7f\x7f8192\t\x1b[C\x1b[C \t\t\t\t\x1b[C \r");
@@ -336,8 +341,40 @@ fn cli_e2e_tui_models_fetches_gzipped_models_dev_and_syncs_openai_provider_via_s
         fs::read_to_string(&config_file)
     );
 
-    let before_add = pty.screen().len();
+    pty.send(b"\x1b[C\x1b[C ");
+    assert!(wait_until(Duration::from_secs(5), || {
+        pty.viewport()
+            .lines()
+            .any(|line| line.contains("relay-pro") && line.contains("[x]"))
+            && fs::read_to_string(&config_file)
+                .unwrap()
+                .contains("subagent = true")
+    }));
+    pty.send(b"\r");
+    assert!(wait_until(Duration::from_secs(5), || {
+        pty.viewport().contains("Allowlist another")
+    }));
+    pty.send(b"\x1b[D\r\x1b[B\r");
+    assert!(wait_until(Duration::from_secs(5), || {
+        let config = fs::read_to_string(&config_file).unwrap();
+        config.contains("[utility]")
+            && config.contains("model = \"relay::relay-pro\"")
+            && config.contains("reasoning_effort = \"low\"")
+            && pty.viewport().contains("(●) low")
+    }));
+    pty.send(b" ");
+    assert!(wait_until(Duration::from_secs(5), || {
+        pty.viewport().contains("Follow main")
+    }));
     pty.send(b"\x1b[A\x1b[A\r");
+    assert!(wait_until(Duration::from_secs(5), || {
+        !fs::read_to_string(&config_file)
+            .unwrap()
+            .contains("[utility]")
+    }));
+
+    let before_add = pty.screen().len();
+    pty.send(b"\x1b[D\x1b[A\x1b[A\r");
     assert!(
         wait_until(Duration::from_secs(5), || {
             pty.screen()[before_add..].contains("Model ID")
@@ -361,31 +398,47 @@ fn cli_e2e_tui_models_fetches_gzipped_models_dev_and_syncs_openai_provider_via_s
         fs::read_to_string(&config_file)
     );
 
-    let before_back_form = pty.screen().len();
-    pty.send(b"\x1b");
-    assert!(
-        wait_until(Duration::from_secs(5), || {
-            pty.screen()[before_back_form..].contains("Base URL")
-        }),
-        "expected first Esc to return to Provider · relay; tail={:?}",
-        &pty.screen()[before_back_form..]
-    );
-    let before_back_browse = pty.screen().len();
-    pty.send(b"\x1b");
-    assert!(
-        wait_until(Duration::from_secs(5), || {
-            pty.screen()[before_back_browse..].contains("Configured")
-        }),
-        "expected second Esc to return to Providers list; tail={:?}",
-        &pty.screen()[before_back_browse..]
-    );
+    pty.send(b"\t\x1b[A");
+    assert!(wait_until(Duration::from_secs(5), || {
+        let view = pty.viewport();
+        view.contains("Models · deepseek") && view.contains("deepseek-chat")
+    }));
+    pty.send(b"\t\x1b[C ");
+    assert!(wait_until(Duration::from_secs(5), || {
+        pty.viewport().contains("(●)")
+            && fs::read_to_string(&config_file)
+                .unwrap()
+                .contains("deepseek::deepseek-chat")
+    }));
+    pty.send(b"\r\x1b[C ");
+    assert!(wait_until(Duration::from_secs(5), || {
+        let config = fs::read_to_string(&config_file).unwrap();
+        !config.contains("[utility]") && config.matches("subagent = true").count() == 2
+    }));
+    pty.send(b"\t\x1b[B\t\x1b[B\x1b[C\x1b[C\r");
+    assert!(wait_until(Duration::from_secs(5), || {
+        let config = fs::read_to_string(&config_file).unwrap();
+        config.matches("subagent = true").count() == 1
+            && pty
+                .viewport()
+                .lines()
+                .any(|line| line.contains("relay-pro") && line.contains("[ ]"))
+    }));
+    pty.send(b"\t\x1b[A\t\x1b[C\x1b[C ");
+    assert!(wait_until(Duration::from_secs(5), || {
+        let view = pty.viewport();
+        view.contains("Allowlist another")
+            && view
+                .lines()
+                .any(|line| line.contains("deepseek-chat") && line.contains("[x]"))
+    }));
     let before_close = pty.screen().len();
     pty.send(b"\x1b");
     assert!(
         wait_until(Duration::from_secs(5), || {
             pty.screen()[before_close..].contains("╭")
         }),
-        "expected third Esc to close /provider; tail={:?}",
+        "expected Esc to close /provider; tail={:?}",
         &pty.screen()[before_close..]
     );
     pty.send(b"/models\r");
@@ -409,22 +462,17 @@ fn cli_e2e_tui_models_fetches_gzipped_models_dev_and_syncs_openai_provider_via_s
         &pty.screen()[before_effort..]
     );
 
+    let global = fs::read_to_string(&config_file).unwrap();
     let before_apply = pty.screen().len();
     pty.send(b"\x1b[B\x1b[B\x1b[B\r");
     assert!(
         wait_until(Duration::from_secs(5), || {
-            fs::read_to_string(&config_file)
-                .map(|text| {
-                    text.contains("model = \"relay::relay-pro\"")
-                        && text.contains("reasoning_effort = \"high\"")
-                })
-                .unwrap_or(false)
-                && pty.screen()[before_apply..].contains("Relay Pro [high]")
+            pty.screen()[before_apply..].contains("Relay Pro [high]")
         }),
-        "expected Enter to persist selected model + high effort and update composer badge; config={:?}; tail={:?}",
-        fs::read_to_string(&config_file),
+        "expected Relay Pro [high] on composer; tail={:?}",
         &pty.screen()[before_apply..]
     );
+    assert_eq!(fs::read_to_string(&config_file).unwrap(), global);
 
     pty.exit();
     api_server.join().unwrap();
@@ -564,7 +612,7 @@ fn cli_e2e_tui_model_rename_and_live_chat_turn_via_hot_routed_provider() {
             let tail = &pty.screen()[before_models..];
             tail.contains("+ Add model") && tail.contains("[Fetch /models]")
         }),
-        "expected Models · live view; tail={:?}",
+        "expected live models view; tail={:?}",
         &pty.screen()[before_models..]
     );
 
@@ -582,15 +630,14 @@ fn cli_e2e_tui_model_rename_and_live_chat_turn_via_hot_routed_provider() {
         &pty.screen()[before_fetch..]
     );
 
-    let before_edit = pty.screen().len();
     pty.send(b"\x1b[B\r");
     assert!(
         wait_until(Duration::from_secs(5), || {
-            let tail = &pty.screen()[before_edit..];
-            tail.contains("::live-v1") && tail.contains("Model ID")
+            let view = pty.viewport();
+            view.contains("Model · live::live-v1") && view.contains("Model ID")
         }),
-        "expected model editor for live-v1; tail={:?}",
-        &pty.screen()[before_edit..]
+        "expected model editor for live-v1; viewport={:?}",
+        pty.viewport()
     );
 
     let before_rename = pty.screen().len();
@@ -610,16 +657,27 @@ fn cli_e2e_tui_model_rename_and_live_chat_turn_via_hot_routed_provider() {
         fs::read_to_string(&config_file)
     );
 
-    let before_back_form = pty.screen().len();
-    pty.send(b"\x1b");
-    assert!(wait_until(Duration::from_secs(5), || {
-        pty.screen()[before_back_form..].contains("Base URL")
-    }));
-    let before_back_browse = pty.screen().len();
-    pty.send(b"\x1b");
-    assert!(wait_until(Duration::from_secs(5), || {
-        pty.screen()[before_back_browse..].contains("Configured")
-    }));
+    pty.send(b"\x1b[D\x1b[B");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let view = pty.viewport();
+            view.contains("▸ + Custom provider")
+        }),
+        "expected custom provider selection; viewport={:?}",
+        pty.viewport()
+    );
+    let before_reload = pty.screen().len();
+    pty.send(b"\x1b[A\x1b[C");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let view = pty.viewport();
+            view.contains("Models · live")
+                && view.contains("▸ live-v2")
+                && pty.screen()[before_reload..].contains("live-v2")
+        }),
+        "expected the live pane to reload the renamed model; viewport={:?}",
+        pty.viewport()
+    );
     let before_close = pty.screen().len();
     pty.send(b"\x1b");
     assert!(wait_until(Duration::from_secs(5), || {
@@ -648,21 +706,17 @@ fn cli_e2e_tui_model_rename_and_live_chat_turn_via_hot_routed_provider() {
         &pty.screen()[before_effort..]
     );
 
+    let global = fs::read_to_string(&config_file).unwrap();
     let before_apply = pty.screen().len();
     pty.send(b"\x1b[B\r");
     assert!(
         wait_until(Duration::from_secs(5), || {
-            fs::read_to_string(&config_file)
-                .map(|text| {
-                    text.contains("model = \"live::live-v2\"")
-                        && text.contains("reasoning_effort = \"low\"")
-                })
-                .unwrap_or(false)
-                && pty.screen()[before_apply..].contains("Live Two [low]")
+            pty.screen()[before_apply..].contains("Live Two [low]")
         }),
         "expected Live Two [low] on composer; tail={:?}",
         &pty.screen()[before_apply..]
     );
+    assert_eq!(fs::read_to_string(&config_file).unwrap(), global);
 
     let before_chat = pty.screen().len();
     pty.send(b"hello live\r");

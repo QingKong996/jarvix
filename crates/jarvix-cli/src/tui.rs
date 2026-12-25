@@ -416,9 +416,17 @@ fn execute_key_action(
             }
         }
         KeyAction::ResetModel(role) => {
-            if let Err(error) = controller.client.reset_model_role(role) {
-                chat.show_error(error);
-            }
+            controller.apply_provider_selection(chat, controller.client.reset_model_role(role));
+        }
+        KeyAction::SetSubagentModel {
+            provider_id,
+            model_id,
+            allowed,
+        } => {
+            let result = controller
+                .client
+                .set_subagent_model(&provider_id, &model_id, allowed);
+            controller.apply_provider_selection(chat, result);
         }
         KeyAction::SelectModel {
             role,
@@ -427,11 +435,8 @@ fn execute_key_action(
         } => {
             controller.select_model(chat, role, &spec, reasoning_effort);
         }
-        KeyAction::SaveProvider { draft } => {
-            controller.save_provider(chat, draft);
-        }
-        KeyAction::OpenProviderModels { draft, save_first } => {
-            controller.open_provider_models(chat, draft, save_first);
+        KeyAction::SaveProvider { draft, open_models } => {
+            controller.save_provider(chat, draft, open_models);
         }
         KeyAction::SaveModelDetail {
             provider_id,

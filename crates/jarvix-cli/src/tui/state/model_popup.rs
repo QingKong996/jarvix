@@ -1,28 +1,93 @@
 use jarvix_transport::ReasoningEffort;
 use termina::event::{KeyCode, Modifiers};
 
-use super::{
-    KeyAction,
-    model_form::{ModelFormOutcome, ModelFormState},
-};
-use jarvix_transport::models::{ModelChoice, ModelRole, ModelRoles, ModelsSnapshot, RoleSelection};
+use super::KeyAction;
+use jarvix_transport::models::{ModelChoice, ModelRole, ModelsSnapshot, RoleSelection};
 
-#[derive(Debug, Clone)]
-pub(crate) enum ModelPopupStep {
-    SelectModel,
-    SelectEffort {
-        model: ModelChoice,
-        choices: Vec<Option<ReasoningEffort>>,
-        selected: usize,
-    },
-    EditDetail(ModelFormState),
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EffortChoice {
+    Effort(Option<ReasoningEffort>),
+    FollowMain,
+}
+
+impl EffortChoice {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Effort(Some(effort)) => effort.as_str(),
+            Self::Effort(None) => "default",
+            Self::FollowMain => "Follow main",
+        }
+    }
+}
+
+pub(crate) struct EffortPicker {
+    pub(crate) role: ModelRole,
+    pub(crate) spec: String,
+    pub(crate) choices: Vec<EffortChoice>,
+    pub(crate) selected: usize,
+    pub(crate) current: Option<usize>,
+}
+
+impl EffortPicker {
+    pub(crate) fn new(role: ModelRole, model: &ModelChoice, active: &RoleSelection) -> Self {
+        let mut choices: Vec<_> = std::iter::once(None)
+            .chain(model.reasoning_efforts.iter().copied().map(Some))
+            .map(EffortChoice::Effort)
+            .collect();
+        let explicit = !active.inherited && model.spec == active.spec;
+        if role == ModelRole::Utility && explicit {
+            if model.reasoning_efforts.is_empty() {
+                choices.clear();
+            }
+            choices.push(EffortChoice::FollowMain);
+        }
+        let current = choices
+            .iter()
+            .position(|choice| explicit && *choice == EffortChoice::Effort(active.effort));
+        Self {
+            role,
+            spec: model.spec.clone(),
+            choices,
+            selected: current.unwrap_or(0),
+            current,
+        }
+    }
+
+    pub(crate) fn apply(&self) -> KeyAction {
+        match self.choices[self.selected] {
+            EffortChoice::FollowMain => KeyAction::ResetModel(ModelRole::Utility),
+            EffortChoice::Effort(reasoning_effort) => KeyAction::SelectModel {
+                role: self.role,
+                spec: self.spec.clone(),
+                reasoning_effort,
+            },
+        }
+    }
+
+    pub(crate) fn handle_key(&mut self, shortcut: (KeyCode, Modifiers)) -> (bool, KeyAction) {
+        match shortcut {
+            (KeyCode::Escape | KeyCode::Backspace | KeyCode::Left, Modifiers::NONE) => {
+                return (true, KeyAction::Continue);
+            }
+            (KeyCode::Up, Modifiers::NONE)
+            | (KeyCode::BackTab, _)
+            | (KeyCode::Tab, Modifiers::SHIFT) => {
+                self.selected = (self.selected + self.choices.len() - 1) % self.choices.len();
+            }
+            (KeyCode::Down | KeyCode::Tab, Modifiers::NONE) => {
+                self.selected = (self.selected + 1) % self.choices.len();
+            }
+            (KeyCode::Enter, Modifiers::NONE) => return (true, self.apply()),
+            _ => {}
+        }
+        (false, KeyAction::Continue)
+    }
 }
 
 pub(crate) struct ModelPopup {
     pub(crate) models: Vec<ModelChoice>,
-    pub(crate) role: ModelRole,
-    roles: ModelRoles,
-    pub(crate) step: ModelPopupStep,
+    pub(crate) active: RoleSelection,
+    pub(crate) effort: Option<EffortPicker>,
     pub(crate) query: String,
     pub(crate) selected_model: usize,
     pub(crate) notice: Option<String>,
@@ -37,52 +102,40 @@ impl ModelPopup {
             .unwrap_or(0);
         Self {
             models: snapshot.models,
-            role: ModelRole::Main,
-            roles: snapshot.roles,
-            step: ModelPopupStep::SelectModel,
+            active: snapshot.roles.main,
+            effort: None,
             query: String::new(),
             selected_model,
             notice: None,
         }
     }
 
-    pub(crate) fn active(&self) -> &RoleSelection {
-        self.roles.get(self.role)
-    }
-
     pub(crate) fn update_snapshot(&mut self, snapshot: ModelsSnapshot) {
         let prev_spec = self.highlighted_model().map(|item| item.spec.clone());
         self.models = snapshot.models;
-        self.roles = snapshot.roles;
+        self.active = snapshot.roles.main;
         let rows = self.rows();
         self.selected_model = rows
             .iter()
-            .position(|row| row.map(|model| &model.spec) == prev_spec.as_ref())
+            .position(|row| Some(&row.spec) == prev_spec.as_ref())
             .unwrap_or_else(|| self.selected_model.min(rows.len().saturating_sub(1)));
     }
 
-    pub(crate) fn return_to_models(&mut self) {
-        self.step = ModelPopupStep::SelectModel;
-    }
-
-    pub(crate) fn rows(&self) -> Vec<Option<&ModelChoice>> {
+    pub(crate) fn rows(&self) -> Vec<&ModelChoice> {
         let q = self.query.trim().to_ascii_lowercase();
-        let follow = self.role != ModelRole::Main && "follow main".contains(&q);
-        let models = self.models.iter().filter(|item| {
-            q.is_empty()
-                || item.spec.to_ascii_lowercase().contains(&q)
-                || item.provider_name.to_ascii_lowercase().contains(&q)
-                || item.display_name.to_ascii_lowercase().contains(&q)
-        });
-        follow
-            .then_some(None)
-            .into_iter()
-            .chain(models.map(Some))
+        self.models
+            .iter()
+            .filter(|item| {
+                q.is_empty()
+                    || item.spec.to_ascii_lowercase().contains(&q)
+                    || item.provider_name.to_ascii_lowercase().contains(&q)
+                    || item.display_name.to_ascii_lowercase().contains(&q)
+            })
             .collect()
     }
 
     fn highlighted_model(&self) -> Option<&ModelChoice> {
-        self.rows().get(self.selected_model).copied().flatten()
+        self.rows().get(self.selected_model).copied()
     }
 
     pub(crate) fn paste(&mut self, text: &str) {
@@ -90,44 +143,22 @@ impl ModelPopup {
             .chars()
             .filter(|ch| !matches!(ch, '\r' | '\n'))
             .collect();
-        match &mut self.step {
-            ModelPopupStep::SelectModel => {
-                self.query.push_str(&clean);
-                self.selected_model = 0;
-            }
-            ModelPopupStep::SelectEffort { .. } => {}
-            ModelPopupStep::EditDetail(form) => form.push_str(&clean),
+        if self.effort.is_none() {
+            self.query.push_str(&clean);
+            self.selected_model = 0;
         }
     }
 
     pub(crate) fn handle_key(&mut self, shortcut: (KeyCode, Modifiers)) -> (bool, KeyAction) {
         self.notice = None;
-        match &self.step {
-            ModelPopupStep::SelectModel => self.handle_select_model(shortcut),
-            ModelPopupStep::SelectEffort { .. } => self.handle_select_effort(shortcut),
-            ModelPopupStep::EditDetail(_) => self.handle_edit_detail(shortcut),
-        }
-    }
-
-    fn handle_select_model(&mut self, shortcut: (KeyCode, Modifiers)) -> (bool, KeyAction) {
-        match shortcut {
-            (key @ (KeyCode::Left | KeyCode::Right), Modifiers::NONE) => {
-                self.role = match (self.role, key == KeyCode::Right) {
-                    (ModelRole::Main, true) | (ModelRole::Subagent, false) => ModelRole::Utility,
-                    (ModelRole::Utility, true) | (ModelRole::Main, false) => ModelRole::Subagent,
-                    _ => ModelRole::Main,
-                };
-                let active = self.active();
-                self.selected_model = self
-                    .rows()
-                    .iter()
-                    .position(|row| match row {
-                        Some(model) => !active.inherited && model.spec == active.spec,
-                        None => active.inherited,
-                    })
-                    .unwrap_or(0);
-                (false, KeyAction::Continue)
+        if let Some(effort) = &mut self.effort {
+            let (done, action) = effort.handle_key(shortcut);
+            if done {
+                self.effort = None;
             }
+            return (matches!(action, KeyAction::SelectModel { .. }), action);
+        }
+        match shortcut {
             (KeyCode::Escape, Modifiers::NONE) => {
                 if !self.query.is_empty() {
                     self.query.clear();
@@ -157,42 +188,14 @@ impl ModelPopup {
                 (false, KeyAction::Continue)
             }
             (KeyCode::Enter, Modifiers::NONE) => {
-                let model = match self.rows().get(self.selected_model) {
-                    Some(Some(model)) => (*model).clone(),
-                    Some(None) => return (true, KeyAction::ResetModel(self.role)),
-                    None => return (false, KeyAction::Continue),
-                };
-                let choices = effort_choices_for(&model);
-                if choices.len() > 1 {
-                    let active = self.active();
-                    let selected = if !active.inherited && model.spec == active.spec {
-                        choices
-                            .iter()
-                            .position(|choice| *choice == active.effort)
-                            .unwrap_or(0)
-                    } else {
-                        0
-                    };
-                    self.step = ModelPopupStep::SelectEffort {
-                        model,
-                        choices,
-                        selected,
-                    };
+                let Some(model) = self.highlighted_model() else {
                     return (false, KeyAction::Continue);
+                };
+                let picker = EffortPicker::new(ModelRole::Main, model, &self.active);
+                if picker.choices.len() == 1 {
+                    return (true, picker.apply());
                 }
-                (
-                    true,
-                    KeyAction::SelectModel {
-                        role: self.role,
-                        spec: model.spec,
-                        reasoning_effort: None,
-                    },
-                )
-            }
-            (KeyCode::Char('e' | 'E'), Modifiers::CONTROL) => {
-                if let Some(model) = self.highlighted_model().cloned() {
-                    self.step = ModelPopupStep::EditDetail(ModelFormState::from_choice(&model));
-                }
+                self.effort = Some(picker);
                 (false, KeyAction::Continue)
             }
             (KeyCode::Char('r' | 'R'), Modifiers::CONTROL) => (false, KeyAction::RefreshCatalog),
@@ -209,104 +212,4 @@ impl ModelPopup {
             _ => (false, KeyAction::Continue),
         }
     }
-
-    fn handle_select_effort(&mut self, shortcut: (KeyCode, Modifiers)) -> (bool, KeyAction) {
-        let ModelPopupStep::SelectEffort {
-            model,
-            choices,
-            selected,
-        } = &mut self.step
-        else {
-            return (false, KeyAction::Continue);
-        };
-        match shortcut {
-            (KeyCode::Escape, Modifiers::NONE)
-            | (KeyCode::Backspace, Modifiers::NONE)
-            | (KeyCode::Left, Modifiers::NONE) => {
-                self.step = ModelPopupStep::SelectModel;
-                (false, KeyAction::Continue)
-            }
-            (KeyCode::Up, Modifiers::NONE)
-            | (KeyCode::BackTab, _)
-            | (KeyCode::Tab, Modifiers::SHIFT) => {
-                if !choices.is_empty() {
-                    *selected = if *selected == 0 {
-                        choices.len() - 1
-                    } else {
-                        *selected - 1
-                    };
-                }
-                (false, KeyAction::Continue)
-            }
-            (KeyCode::Down, Modifiers::NONE) | (KeyCode::Tab, Modifiers::NONE) => {
-                if !choices.is_empty() {
-                    *selected = (*selected + 1) % choices.len();
-                }
-                (false, KeyAction::Continue)
-            }
-            (KeyCode::Enter, Modifiers::NONE) => {
-                let spec = model.spec.clone();
-                let reasoning_effort = choices.get(*selected).copied().flatten();
-                (
-                    true,
-                    KeyAction::SelectModel {
-                        role: self.role,
-                        spec,
-                        reasoning_effort,
-                    },
-                )
-            }
-            _ => (false, KeyAction::Continue),
-        }
-    }
-
-    fn handle_edit_detail(&mut self, shortcut: (KeyCode, Modifiers)) -> (bool, KeyAction) {
-        let ModelPopupStep::EditDetail(form) = &mut self.step else {
-            return (false, KeyAction::Continue);
-        };
-        match form.handle_key(shortcut) {
-            ModelFormOutcome::Continue => (false, KeyAction::Continue),
-            ModelFormOutcome::Cancel => {
-                self.step = ModelPopupStep::SelectModel;
-                (false, KeyAction::Continue)
-            }
-            ModelFormOutcome::Error(error) => {
-                self.notice = Some(error);
-                (false, KeyAction::Continue)
-            }
-            ModelFormOutcome::Submit {
-                provider_id,
-                original_model_id,
-                model_id,
-                detail,
-            } => (
-                false,
-                KeyAction::SaveModelDetail {
-                    provider_id,
-                    original_model_id,
-                    model_id,
-                    detail,
-                },
-            ),
-        }
-    }
-}
-
-fn effort_choices_for(model: &ModelChoice) -> Vec<Option<ReasoningEffort>> {
-    let mut out = vec![None];
-    if !model.reasoning_efforts.is_empty() {
-        out.extend(model.reasoning_efforts.iter().copied().map(Some));
-    } else if model.reasoning {
-        out.extend(
-            [
-                ReasoningEffort::Off,
-                ReasoningEffort::Low,
-                ReasoningEffort::Medium,
-                ReasoningEffort::High,
-            ]
-            .into_iter()
-            .map(Some),
-        );
-    }
-    out
 }

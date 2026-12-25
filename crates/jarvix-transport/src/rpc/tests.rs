@@ -96,6 +96,7 @@ fn model_limits_and_costs_must_be_representable() {
         spec: "mock::test".into(),
         context_window: None,
         max_output_tokens: None,
+        subagent: true,
         reasoning: false,
         reasoning_efforts: vec![],
         input_modalities: vec![],
@@ -105,6 +106,7 @@ fn model_limits_and_costs_must_be_representable() {
             cache_read: Some(f64::INFINITY),
         }),
     });
+    assert!(model.subagent);
     let cost = model.cost.unwrap();
     assert!(cost.input.is_none());
     assert!(cost.cache_read.is_none());
@@ -172,6 +174,7 @@ fn model_and_skill_requests_reject_extra_fields_and_wrong_types() {
     for (field, value) in [
         ("contextWindow", json!(42)),
         ("maxOutputTokens", json!(false)),
+        ("subagent", json!("yes")),
         ("reasoningEfforts", json!(["bad"])),
         ("inputModalities", json!(["bad"])),
         ("cost", json!({"cache_read":0.4})),

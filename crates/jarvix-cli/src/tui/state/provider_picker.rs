@@ -2,21 +2,25 @@ use jarvix_transport::ProviderProtocol;
 use termina::event::{KeyCode, Modifiers};
 
 use super::{
-    KeyAction,
+    EffortPicker, KeyAction,
     model_form::{ModelFormOutcome, ModelFormState},
-    provider_models::{ProviderModelRow, ProviderModelsState},
+    provider_models::{ProviderModelColumn, ProviderModelRow, ProviderModelsState},
 };
-use jarvix_transport::models::{ModelChoice, ModelsSnapshot, ProviderDraft, ProviderListItem};
+use jarvix_transport::models::{
+    ModelChoice, ModelRole, ModelsSnapshot, ProviderDraft, ProviderListItem, RoleSelection,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProviderPane {
+    Providers,
+    Models,
+}
 
 #[derive(Debug, Clone)]
 pub(crate) enum ProviderMode {
     Browse,
     ProviderForm(ProviderFormState),
-    ProviderModels(ProviderModelsState),
-    ModelForm {
-        form: ModelFormState,
-        return_to_models: bool,
-    },
+    ModelForm(ModelFormState),
 }
 
 #[derive(Debug, Clone)]
@@ -37,7 +41,14 @@ pub(crate) enum ProviderTarget {
     Provider(usize),
 }
 
+type ModelLoader = Box<dyn Fn(&str) -> Vec<ModelChoice> + Send + Sync>;
+
 pub(crate) struct ProviderPicker {
+    load_models: ModelLoader,
+    pub(crate) pane: ProviderPane,
+    pub(crate) models: Option<ProviderModelsState>,
+    pub(crate) utility: RoleSelection,
+    pub(crate) effort: Option<EffortPicker>,
     pub(crate) providers: Vec<ProviderListItem>,
     pub(crate) mode: ProviderMode,
     pub(crate) query: String,
@@ -46,92 +57,104 @@ pub(crate) struct ProviderPicker {
 }
 
 impl ProviderPicker {
-    pub(crate) fn new(snapshot: ModelsSnapshot) -> Self {
-        Self {
+    pub(crate) fn new(snapshot: ModelsSnapshot, load_models: ModelLoader) -> Self {
+        let mut picker = Self {
+            load_models,
+            pane: ProviderPane::Providers,
+            models: None,
+            utility: snapshot.roles.utility,
+            effort: None,
             providers: snapshot.providers,
             mode: ProviderMode::Browse,
             query: String::new(),
             selected: 0,
             notice: None,
-        }
+        };
+        picker.sync_models(false);
+        picker
     }
 
     pub(crate) fn update_snapshot(&mut self, snapshot: ModelsSnapshot) {
         let prev_id = self.highlighted_provider().map(|item| item.id.clone());
+        self.utility = snapshot.roles.utility;
         self.providers = snapshot.providers;
         if let Some(id) = prev_id {
             self.select_provider(&id);
         } else {
             self.clamp_selection();
         }
+        self.sync_models(true);
     }
 
-    pub(crate) fn select_provider(&mut self, id: &str) {
-        let targets = self.selectable_targets();
-        if let Some(pos) = targets.iter().position(|target| match target {
-            ProviderTarget::Provider(idx) => self.providers[*idx].id == id,
-            ProviderTarget::Custom => false,
-        }) {
+    fn sync_models(&mut self, refresh: bool) {
+        let Some(provider) = self.highlighted_provider() else {
+            self.models = None;
+            self.effort = None;
+            self.pane = ProviderPane::Providers;
+            return;
+        };
+        let id = provider.id.clone();
+        if let Some(state) = &mut self.models
+            && state.provider_id == id
+        {
+            if refresh {
+                state.update_models((self.load_models)(&id));
+                if self
+                    .effort
+                    .as_ref()
+                    .is_some_and(|picker| !state.models.iter().any(|m| m.spec == picker.spec))
+                {
+                    self.effort = None;
+                }
+            }
+            return;
+        }
+        self.effort = None;
+        let models = (self.load_models)(&id);
+        self.models = Some(ProviderModelsState::new(id, models));
+    }
+
+    fn select_provider(&mut self, id: &str) {
+        if let Some(pos) = self
+            .selectable_targets()
+            .iter()
+            .position(|target| match target {
+                ProviderTarget::Provider(idx) => self.providers[*idx].id == id,
+                ProviderTarget::Custom => false,
+            })
+        {
             self.selected = pos;
         } else {
             self.clamp_selection();
         }
     }
 
-    pub(crate) fn return_to_browse(&mut self) {
+    fn focus_models(&mut self) {
+        if let Some(state) = &mut self.models {
+            state.column = ProviderModelColumn::Model;
+            self.pane = ProviderPane::Models;
+        }
+    }
+
+    pub(crate) fn select_saved_provider(&mut self, id: &str, open_models: bool) {
         self.mode = ProviderMode::Browse;
-        self.clamp_selection();
-    }
-
-    pub(crate) fn open_provider_models(&mut self, provider_id: String, models: Vec<ModelChoice>) {
-        self.select_provider(&provider_id);
-        self.mode = ProviderMode::ProviderModels(ProviderModelsState::new(provider_id, models));
-    }
-
-    pub(crate) fn active_models_provider(&self) -> Option<&str> {
-        match &self.mode {
-            ProviderMode::ProviderModels(state) => Some(state.provider_id.as_str()),
-            ProviderMode::ModelForm {
-                form,
-                return_to_models: true,
-            } => Some(form.provider_id.as_str()),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn update_provider_models(&mut self, provider_id: &str, models: Vec<ModelChoice>) {
-        if let ProviderMode::ProviderModels(state) = &mut self.mode
-            && state.provider_id == provider_id
+        if self
+            .highlighted_provider()
+            .is_none_or(|provider| provider.id != id)
         {
-            state.update_models(models);
+            self.query.clear();
+            self.select_provider(id);
+            self.sync_models(false);
+        }
+        if open_models {
+            self.focus_models();
         }
     }
 
-    pub(crate) fn finish_model_save(&mut self, provider_id: &str, models: Vec<ModelChoice>) {
-        let return_to_models = matches!(
-            self.mode,
-            ProviderMode::ModelForm {
-                return_to_models: true,
-                ..
-            }
-        );
-        if return_to_models {
-            let saved_id = match &self.mode {
-                ProviderMode::ModelForm { form, .. } => Some(form.model_id.trim().to_owned()),
-                _ => None,
-            };
-            let mut state = ProviderModelsState {
-                provider_id: provider_id.to_owned(),
-                models,
-                query: String::new(),
-                selected: 0,
-            };
-            if let Some(id) = saved_id {
-                state.select_model_id(&id);
-            }
-            self.mode = ProviderMode::ProviderModels(state);
-        } else {
-            self.return_to_browse();
+    pub(crate) fn finish_model_save(&mut self, provider_id: &str, model_id: &str) {
+        self.select_saved_provider(provider_id, false);
+        if let Some(state) = &mut self.models {
+            state.focus_model(model_id);
         }
     }
 
@@ -196,90 +219,99 @@ impl ProviderPicker {
     }
 
     pub(crate) fn paste(&mut self, text: &str) {
+        if self.effort.is_some() {
+            return;
+        }
         let clean: String = text
             .chars()
             .filter(|ch| !matches!(ch, '\r' | '\n'))
             .collect();
         match &mut self.mode {
-            ProviderMode::Browse => {
+            ProviderMode::Browse if self.pane == ProviderPane::Providers => {
                 self.query.push_str(&clean);
                 self.selected = 0;
+                self.sync_models(false);
+            }
+            ProviderMode::Browse => {
+                if let Some(state) = &mut self.models {
+                    state.query.push_str(&clean);
+                    state.selected = 0;
+                }
             }
             ProviderMode::ProviderForm(form) => form.push_str(&clean),
-            ProviderMode::ProviderModels(state) => {
-                state.query.push_str(&clean);
-                state.selected = 0;
-            }
-            ProviderMode::ModelForm { form, .. } => form.push_str(&clean),
+            ProviderMode::ModelForm(form) => form.push_str(&clean),
         }
     }
 
     pub(crate) fn handle_key(&mut self, shortcut: (KeyCode, Modifiers)) -> (bool, KeyAction) {
         self.notice = None;
-        match &self.mode {
-            ProviderMode::Browse => self.handle_browse_key(shortcut),
+        if let Some(effort) = &mut self.effort {
+            let (done, action) = effort.handle_key(shortcut);
+            if done {
+                self.effort = None;
+            }
+            return (false, action);
+        }
+        match self.mode {
+            ProviderMode::Browse if self.pane == ProviderPane::Providers => {
+                self.handle_browse_key(shortcut)
+            }
+            ProviderMode::Browse => self.handle_provider_models_key(shortcut),
             ProviderMode::ProviderForm(_) => self.handle_provider_form_key(shortcut),
-            ProviderMode::ProviderModels(_) => self.handle_provider_models_key(shortcut),
-            ProviderMode::ModelForm { .. } => self.handle_model_form_key(shortcut),
+            ProviderMode::ModelForm(_) => self.handle_model_form_key(shortcut),
         }
     }
 
     fn handle_browse_key(&mut self, shortcut: (KeyCode, Modifiers)) -> (bool, KeyAction) {
         match shortcut {
+            (KeyCode::Escape, Modifiers::NONE) if self.query.is_empty() => {
+                return (true, KeyAction::Continue);
+            }
             (KeyCode::Escape, Modifiers::NONE) => {
-                if !self.query.is_empty() {
-                    self.query.clear();
-                    self.selected = 0;
-                    return (false, KeyAction::Continue);
-                }
-                (true, KeyAction::Continue)
+                self.query.clear();
+                self.selected = 0;
             }
-            (KeyCode::Up, Modifiers::NONE) => {
-                self.selected = self.selected.saturating_sub(1);
-                (false, KeyAction::Continue)
-            }
+            (KeyCode::Up, Modifiers::NONE) => self.selected = self.selected.saturating_sub(1),
             (KeyCode::Down, Modifiers::NONE) => {
-                let len = self.selectable_targets().len();
-                if self.selected + 1 < len {
-                    self.selected += 1;
-                }
-                (false, KeyAction::Continue)
+                self.selected += 1;
+                self.clamp_selection();
             }
+            (KeyCode::Right | KeyCode::Tab, Modifiers::NONE)
+            | (KeyCode::Tab, Modifiers::SHIFT)
+            | (KeyCode::BackTab, _) => self.focus_models(),
             (KeyCode::Enter, Modifiers::NONE) => {
-                let Some(target) = self.highlighted_target() else {
-                    return (false, KeyAction::Continue);
-                };
-                let form = match target {
-                    ProviderTarget::Custom => ProviderFormState::blank(),
-                    ProviderTarget::Provider(idx) => {
-                        ProviderFormState::from_item(&self.providers[idx])
-                    }
-                };
-                self.mode = ProviderMode::ProviderForm(form);
-                (false, KeyAction::Continue)
+                if let Some(target) = self.highlighted_target() {
+                    let form = match target {
+                        ProviderTarget::Custom => ProviderFormState::blank(),
+                        ProviderTarget::Provider(idx) => {
+                            ProviderFormState::from_item(&self.providers[idx])
+                        }
+                    };
+                    self.mode = ProviderMode::ProviderForm(form);
+                }
             }
             (KeyCode::Char('n' | 'N'), Modifiers::CONTROL) => {
                 if let Some(provider) = self.highlighted_provider() {
-                    self.mode = ProviderMode::ModelForm {
-                        form: ModelFormState::new_for_provider(provider.id.clone()),
-                        return_to_models: false,
-                    };
+                    self.mode = ProviderMode::ModelForm(ModelFormState::new_for_provider(
+                        provider.id.clone(),
+                    ));
                 }
-                (false, KeyAction::Continue)
             }
-            (KeyCode::Char('r' | 'R'), Modifiers::CONTROL) => (false, KeyAction::RefreshCatalog),
+            (KeyCode::Char('r' | 'R'), Modifiers::CONTROL) => {
+                return (false, KeyAction::RefreshCatalog);
+            }
             (KeyCode::Backspace, Modifiers::NONE) => {
                 self.query.pop();
                 self.selected = 0;
-                (false, KeyAction::Continue)
             }
             (KeyCode::Char(ch), Modifiers::NONE | Modifiers::SHIFT) => {
                 self.query.push(ch);
                 self.selected = 0;
-                (false, KeyAction::Continue)
             }
-            _ => (false, KeyAction::Continue),
+            _ => return (false, KeyAction::Continue),
         }
+        self.sync_models(false);
+        (false, KeyAction::Continue)
     }
 
     fn handle_provider_form_key(&mut self, shortcut: (KeyCode, Modifiers)) -> (bool, KeyAction) {
@@ -318,21 +350,21 @@ impl ProviderPicker {
                 form.dirty = true;
                 (false, KeyAction::Continue)
             }
-            (KeyCode::Enter, Modifiers::NONE) => match form.field {
-                7 => (
-                    false,
-                    KeyAction::OpenProviderModels {
-                        draft: form.to_draft(),
-                        save_first: form.dirty,
-                    },
-                ),
-                _ => (
+            (KeyCode::Enter, Modifiers::NONE) => {
+                let open_models = form.field == 7;
+                if open_models && !form.dirty {
+                    let id = form.id.clone();
+                    self.select_saved_provider(&id, true);
+                    return (false, KeyAction::Continue);
+                }
+                (
                     false,
                     KeyAction::SaveProvider {
                         draft: form.to_draft(),
+                        open_models,
                     },
-                ),
-            },
+                )
+            }
             (KeyCode::Backspace, Modifiers::NONE) => {
                 form.pop_char();
                 (false, KeyAction::Continue)
@@ -346,111 +378,122 @@ impl ProviderPicker {
     }
 
     fn handle_provider_models_key(&mut self, shortcut: (KeyCode, Modifiers)) -> (bool, KeyAction) {
-        let ProviderMode::ProviderModels(state) = &mut self.mode else {
+        let Some(state) = &mut self.models else {
+            self.pane = ProviderPane::Providers;
             return (false, KeyAction::Continue);
         };
         match shortcut {
+            (KeyCode::Escape, Modifiers::NONE) if state.query.is_empty() => {
+                return (true, KeyAction::Continue);
+            }
             (KeyCode::Escape, Modifiers::NONE) => {
-                if !state.query.is_empty() {
-                    state.query.clear();
-                    state.selected = 0;
-                    return (false, KeyAction::Continue);
+                let selected = state
+                    .highlighted_model()
+                    .map(|model| model.model_id.clone());
+                state.query.clear();
+                state.selected = if state.models.is_empty() { 0 } else { 2 };
+                if let Some(id) = selected {
+                    state.select_model_id(&id);
                 }
-                let provider_id = state.provider_id.clone();
-                let mut form = self
-                    .providers
-                    .iter()
-                    .find(|item| item.id == provider_id)
-                    .map(ProviderFormState::from_item)
-                    .unwrap_or_else(|| ProviderFormState::with_id(provider_id));
-                form.field = 7;
-                self.mode = ProviderMode::ProviderForm(form);
-                (false, KeyAction::Continue)
             }
-            (KeyCode::Up, Modifiers::NONE) => {
-                state.selected = state.selected.saturating_sub(1);
-                (false, KeyAction::Continue)
-            }
+            (KeyCode::Up, Modifiers::NONE) => state.selected = state.selected.saturating_sub(1),
             (KeyCode::Down, Modifiers::NONE) => {
-                let len = state.rows().len();
-                if state.selected + 1 < len {
+                if state.selected + 1 < state.rows().len() {
                     state.selected += 1;
                 }
-                (false, KeyAction::Continue)
             }
-            (KeyCode::Enter, Modifiers::NONE) => {
-                let Some(row) = state.highlighted_row() else {
-                    return (false, KeyAction::Continue);
-                };
-                let provider_id = state.provider_id.clone();
-                match row {
-                    ProviderModelRow::AddModel => {
-                        self.mode = ProviderMode::ModelForm {
-                            form: ModelFormState::new_for_provider(provider_id),
-                            return_to_models: true,
-                        };
-                        (false, KeyAction::Continue)
-                    }
-                    ProviderModelRow::FetchModels => {
-                        (false, KeyAction::SyncProviderModels(provider_id))
-                    }
-                    ProviderModelRow::Model(idx) => {
-                        let form = ModelFormState::from_choice(&state.models[idx]);
-                        self.mode = ProviderMode::ModelForm {
-                            form,
-                            return_to_models: true,
-                        };
-                        (false, KeyAction::Continue)
-                    }
+            (KeyCode::Tab, Modifiers::NONE | Modifiers::SHIFT) | (KeyCode::BackTab, _) => {
+                self.pane = ProviderPane::Providers;
+            }
+            (KeyCode::Left, Modifiers::NONE) => {
+                if !state.role_focused() {
+                    self.pane = ProviderPane::Providers;
+                } else if state.column == ProviderModelColumn::Subagent {
+                    state.column = ProviderModelColumn::Utility;
+                } else {
+                    state.column = ProviderModelColumn::Model;
                 }
             }
-            (KeyCode::Char('f' | 'F'), Modifiers::CONTROL) => (
-                false,
-                KeyAction::SyncProviderModels(state.provider_id.clone()),
-            ),
+            (KeyCode::Right, Modifiers::NONE) => {
+                if state.highlighted_model().is_some() {
+                    state.column = match state.column {
+                        ProviderModelColumn::Model => ProviderModelColumn::Utility,
+                        _ => ProviderModelColumn::Subagent,
+                    };
+                }
+            }
+            (KeyCode::Enter, Modifiers::NONE) => return (false, self.activate_row()),
+            (KeyCode::Char(' '), Modifiers::NONE | Modifiers::SHIFT) if state.role_focused() => {
+                return (false, self.activate_row());
+            }
+            (KeyCode::Char('f' | 'F'), Modifiers::CONTROL) => {
+                return (
+                    false,
+                    KeyAction::SyncProviderModels(state.provider_id.clone()),
+                );
+            }
             (KeyCode::Backspace, Modifiers::NONE) => {
                 state.query.pop();
                 state.selected = 0;
-                (false, KeyAction::Continue)
             }
             (KeyCode::Char(ch), Modifiers::NONE | Modifiers::SHIFT) => {
                 state.query.push(ch);
                 state.selected = 0;
-                (false, KeyAction::Continue)
             }
-            _ => (false, KeyAction::Continue),
+            _ => {}
         }
+        (false, KeyAction::Continue)
+    }
+
+    fn activate_row(&mut self) -> KeyAction {
+        let Some(state) = &self.models else {
+            return KeyAction::Continue;
+        };
+        let Some(row) = state.highlighted_row() else {
+            return KeyAction::Continue;
+        };
+        match row {
+            ProviderModelRow::AddModel => {
+                self.mode = ProviderMode::ModelForm(ModelFormState::new_for_provider(
+                    state.provider_id.clone(),
+                ));
+            }
+            ProviderModelRow::FetchModels => {
+                return KeyAction::SyncProviderModels(state.provider_id.clone());
+            }
+            ProviderModelRow::Model(index) => {
+                let model = &state.models[index];
+                match state.column {
+                    ProviderModelColumn::Model => {
+                        self.mode = ProviderMode::ModelForm(ModelFormState::from_choice(model))
+                    }
+                    ProviderModelColumn::Utility => {
+                        let picker = EffortPicker::new(ModelRole::Utility, model, &self.utility);
+                        if picker.choices.len() == 1 {
+                            return picker.apply();
+                        }
+                        self.effort = Some(picker);
+                    }
+                    ProviderModelColumn::Subagent => {
+                        return KeyAction::SetSubagentModel {
+                            provider_id: state.provider_id.clone(),
+                            model_id: model.model_id.clone(),
+                            allowed: !model.subagent,
+                        };
+                    }
+                }
+            }
+        }
+        KeyAction::Continue
     }
 
     fn handle_model_form_key(&mut self, shortcut: (KeyCode, Modifiers)) -> (bool, KeyAction) {
-        let ProviderMode::ModelForm {
-            form,
-            return_to_models,
-        } = &mut self.mode
-        else {
+        let ProviderMode::ModelForm(form) = &mut self.mode else {
             return (false, KeyAction::Continue);
         };
-        let provider_id = form.provider_id.clone();
-        let go_models = *return_to_models;
         match form.handle_key(shortcut) {
             ModelFormOutcome::Continue => (false, KeyAction::Continue),
             ModelFormOutcome::Cancel => {
-                if go_models {
-                    return (
-                        false,
-                        KeyAction::OpenProviderModels {
-                            draft: ProviderDraft {
-                                id: provider_id,
-                                name: String::new(),
-                                protocol: ProviderProtocol::Auto,
-                                base_url: String::new(),
-                                api_key: String::new(),
-                                api_key_env: String::new(),
-                            },
-                            save_first: false,
-                        },
-                    );
-                }
                 self.mode = ProviderMode::Browse;
                 (false, KeyAction::Continue)
             }
@@ -496,14 +539,6 @@ impl ProviderFormState {
             api_key: String::new(),
             api_key_env: String::new(),
             dirty: true,
-        }
-    }
-
-    fn with_id(id: String) -> Self {
-        Self {
-            id,
-            dirty: false,
-            ..Self::blank()
         }
     }
 
