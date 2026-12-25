@@ -14,7 +14,7 @@ use super::{
     model_form::build_model_form_lines,
     truncate_preview,
 };
-use jarvix_transport::models::{format_cost, format_modalities, format_token_count};
+use jarvix_transport::models::{ModelRole, format_cost, format_modalities, format_token_count};
 
 const MAX_POPUP_ROWS: u16 = 8;
 
@@ -38,9 +38,9 @@ pub(super) fn render(
 
     let desired_body = match &popup.step {
         ModelPopupStep::SelectModel => {
-            let count = popup.filtered_indices().len().max(1) as u16;
+            let count = popup.rows().len().max(1) as u16;
             let header = u16::from(!popup.query.is_empty());
-            header + count.min(MAX_POPUP_ROWS) + 1
+            header + count.min(MAX_POPUP_ROWS) + 2
         }
         ModelPopupStep::SelectEffort { choices, .. } => {
             1 + (choices.len().max(1) as u16).min(MAX_POPUP_ROWS) + 1
@@ -132,6 +132,31 @@ fn push_model_list<'a>(
         return;
     }
     let mut rows_left = budget;
+    let active = popup.active();
+    if rows_left >= 2 {
+        let mut tabs = vec![Span::raw(indent), Span::styled("← ", theme::dim())];
+        for (role, label) in [
+            (ModelRole::Main, "Main"),
+            (ModelRole::Utility, "Utility"),
+            (ModelRole::Subagent, "Subagent"),
+        ] {
+            tabs.push(if popup.role == role {
+                Span::styled(format!("[{label}] "), theme::brand())
+            } else {
+                Span::styled(format!("{label} "), theme::muted())
+            });
+        }
+        tabs.push(Span::styled("→  ", theme::dim()));
+        if active.inherited {
+            tabs.push(Span::styled("Main → ", theme::dim()));
+        }
+        let effort = active.effort.map_or("default", |value| value.as_str());
+        let used = tabs.iter().map(Span::width).sum::<usize>() + effort.len() + 3;
+        let spec = truncate_preview(&active.spec, width.saturating_sub(used));
+        tabs.push(Span::styled(format!("{spec} [{effort}]"), theme::muted()));
+        lines.push(Line::from(tabs));
+        rows_left -= 1;
+    }
     if !popup.query.is_empty() && rows_left >= 2 {
         lines.push(Line::from(vec![
             Span::raw(indent),
@@ -141,8 +166,8 @@ fn push_model_list<'a>(
         rows_left -= 1;
     }
 
-    let indices = popup.filtered_indices();
-    if indices.is_empty() {
+    let rows = popup.rows();
+    if rows.is_empty() {
         lines.push(Line::from(vec![
             Span::raw(indent),
             Span::styled("No models", theme::muted()),
@@ -156,60 +181,51 @@ fn push_model_list<'a>(
         .saturating_add(1)
         .saturating_sub(visible_rows);
 
-    let provider_col = indices
+    let provider_col = rows
         .iter()
-        .map(|&idx| Span::raw(format!("[{}]", popup.models[idx].provider_id)).width())
+        .flatten()
+        .map(|item| Span::raw(format!("[{}]", item.provider_id)).width())
         .max()
         .unwrap_or(0)
         .min(width / 4);
-    let model_col = indices
+    let model_col = rows
         .iter()
-        .map(|&idx| Span::raw(popup.models[idx].model_id.as_str()).width())
+        .flatten()
+        .map(|item| Span::raw(item.model_id.as_str()).width())
         .max()
         .unwrap_or(0)
         .min(width / 3);
 
-    for (row_idx, &idx) in indices.iter().enumerate().skip(start).take(visible_rows) {
-        let item = &popup.models[idx];
+    for (row_idx, row) in rows.into_iter().enumerate().skip(start).take(visible_rows) {
         let selected = row_idx == popup.selected_model;
-        let active = item.spec == popup.active_model;
-        let prefix = if selected { "▸ " } else { "  " };
-        let marker = if active { "● " } else { "  " };
+        let current = match row {
+            Some(item) => !active.inherited && item.spec == active.spec,
+            None => active.inherited,
+        };
+        let label_style = if selected {
+            theme::brand()
+        } else {
+            theme::muted()
+        };
+        let mut spans = vec![
+            Span::raw(indent),
+            Span::styled(if selected { "▸ " } else { "  " }, label_style),
+            Span::styled(if current { "● " } else { "  " }, theme::notice()),
+        ];
+        let Some(item) = row else {
+            spans.push(Span::styled("Follow main", label_style));
+            lines.push(Line::from(spans));
+            continue;
+        };
         let provider_tag = format!("[{}]", item.provider_id);
         let p_pad = provider_col
             .saturating_sub(Span::raw(provider_tag.as_str()).width())
             .saturating_add(2);
-
-        let mut spans = vec![
-            Span::raw(indent),
-            Span::styled(
-                prefix,
-                if selected {
-                    theme::brand()
-                } else {
-                    theme::dim()
-                },
-            ),
-            Span::styled(
-                marker,
-                if active {
-                    theme::notice()
-                } else {
-                    theme::dim()
-                },
-            ),
+        spans.extend([
             Span::styled(provider_tag, theme::skill_tag(true, selected)),
             Span::raw(" ".repeat(p_pad)),
-            Span::styled(
-                item.model_id.as_str(),
-                if selected {
-                    theme::brand()
-                } else {
-                    theme::muted()
-                },
-            ),
-        ];
-
+            Span::styled(item.model_id.as_str(), label_style),
+        ]);
         let used: usize = spans.iter().map(Span::width).sum();
         let mut meta_parts = Vec::new();
         if let Some(ctx) = item.context_window {
@@ -259,7 +275,10 @@ fn push_effort_list<'a>(
     }
     let mut rows_left = budget;
     if rows_left >= 2 {
-        let title = truncate_preview(&model.spec, width.saturating_sub(indent.len() + 9));
+        let title = truncate_preview(
+            &format!("{:?} · {}", popup.role, model.spec),
+            width.saturating_sub(indent.len() + 9),
+        );
         lines.push(Line::from(vec![
             Span::raw(indent),
             Span::styled(title, theme::brand()),
@@ -273,7 +292,8 @@ fn push_effort_list<'a>(
     let start = selected_idx.saturating_add(1).saturating_sub(visible_rows);
     for (idx, choice) in choices.iter().enumerate().skip(start).take(visible_rows) {
         let selected = idx == selected_idx;
-        let current = model.spec == popup.active_model && *choice == popup.active_effort;
+        let active = popup.active();
+        let current = !active.inherited && model.spec == active.spec && *choice == active.effort;
         let label = choice.map_or("default", |effort| effort.as_str());
         lines.push(Line::from(vec![
             Span::raw(indent),
@@ -341,7 +361,9 @@ fn build_footer<'a>(popup: &'a ModelPopup, indent: &'static str, width: usize) -
         ]);
     }
     let hints = match &popup.step {
-        ModelPopupStep::SelectModel => "↑↓ select  enter next  ctrl+e edit  ctrl+r refresh  esc",
+        ModelPopupStep::SelectModel => {
+            "←→ role  ↑↓ select  enter next  ctrl+e edit  ctrl+r refresh  esc"
+        }
         ModelPopupStep::SelectEffort { .. } => "↑↓ select  enter apply  esc back",
         ModelPopupStep::EditDetail(_) => "↑↓ field  ←→ select  space toggle  enter save  esc back",
     };

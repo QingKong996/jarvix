@@ -65,8 +65,19 @@ pub struct AppConfig {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utility: Option<RoleConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<RoleConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub providers: BTreeMap<String, ProviderConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleConfig {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -206,6 +217,12 @@ impl AppConfig {
         }
         if overlay.reasoning_effort.is_some() {
             self.reasoning_effort = overlay.reasoning_effort;
+        }
+        if overlay.utility.is_some() {
+            self.utility = overlay.utility;
+        }
+        if overlay.subagent.is_some() {
+            self.subagent = overlay.subagent;
         }
         for (id, provider) in overlay.providers {
             let has_safe = provider.has_project_safe_fields();

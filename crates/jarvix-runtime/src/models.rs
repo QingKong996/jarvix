@@ -1,6 +1,9 @@
 pub mod catalog;
 mod format;
 pub mod openai;
+mod roles;
+
+pub use roles::{ModelRole, ModelRoles, RoleSelection};
 
 #[cfg(test)]
 mod tests;
@@ -23,7 +26,9 @@ use self::{
     },
     openai::fetch_openai_models,
 };
-use crate::config::{ConfigPaths, ConfigStore, Modality, ModelConfig, ModelCost, ProviderConfig};
+use crate::config::{
+    ConfigPaths, ConfigStore, Modality, ModelConfig, ModelCost, ProviderConfig, RoleConfig,
+};
 
 pub const FALLBACK_DEFAULT_MODEL: &str = "deepseek::deepseek-flash";
 
@@ -67,6 +72,7 @@ pub struct ProviderDraft {
 
 #[derive(Debug, Clone)]
 pub struct ModelsSnapshot {
+    pub roles: ModelRoles,
     pub models: Vec<ModelChoice>,
     pub providers: Vec<ProviderListItem>,
     pub catalog_stale: bool,
@@ -128,6 +134,8 @@ impl ProviderSyncJob {
 
 pub struct ModelManager {
     config: ConfigStore,
+    utility: Option<RoleConfig>,
+    subagent: Option<RoleConfig>,
     catalog: Arc<ModelsCatalog>,
     catalog_stale: bool,
     router: ProviderRouter,
@@ -149,6 +157,8 @@ impl ModelManager {
             .build()
             .unwrap_or_default();
         let mut manager = Self {
+            utility: config.effective().utility.clone(),
+            subagent: config.effective().subagent.clone(),
             config,
             catalog: Arc::new(catalog),
             catalog_stale,
@@ -281,10 +291,22 @@ impl ModelManager {
     }
 
     pub fn snapshot(&self, active_model: &str) -> ModelsSnapshot {
-        let effective = self.config.effective();
-        let active_provider = split_model_spec(active_model).map(|(provider, _)| provider);
+        self.snapshot_with_effort(active_model, self.default_reasoning_effort(None))
+    }
 
+    pub(crate) fn snapshot_with_effort(
+        &self,
+        active_model: &str,
+        effort: Option<ReasoningEffort>,
+    ) -> ModelsSnapshot {
+        let effective = self.config.effective();
+        let roles = self.roles(active_model, effort);
+        let active: Vec<_> = [&roles.main, &roles.utility, &roles.subagent]
+            .into_iter()
+            .filter_map(|selection| split_model_spec(&selection.spec))
+            .collect();
         let mut provider_ids = BTreeSet::new();
+        provider_ids.extend(active.iter().map(|(id, _)| (*id).to_owned()));
         for id in effective.providers.keys() {
             provider_ids.insert(id.clone());
         }
@@ -321,24 +343,26 @@ impl ModelManager {
                 .and_then(|cfg| cfg.api_key_env.clone())
                 .or_else(|| catalog_entry.and_then(|entry| entry.env.first().cloned()));
 
-            let include_models =
-                is_configured || has_credentials || active_provider == Some(id.as_str());
-            let provider_models = self.collect_provider_models(
-                &id,
-                &provider_name,
-                configured,
-                catalog_entry,
-                include_models,
-            );
+            let active_models = active
+                .iter()
+                .filter_map(|&(provider, model)| (provider == id).then_some(model));
+            let include_models = is_configured
+                || has_credentials
+                || active.iter().any(|&(provider, _)| provider == id);
             let model_count = if include_models {
-                provider_models.len()
+                let provider_models = self.collect_provider_models(
+                    &id,
+                    &provider_name,
+                    configured,
+                    catalog_entry,
+                    active_models,
+                );
+                let count = provider_models.len();
+                models.extend(provider_models);
+                count
             } else {
                 catalog_entry.map_or(0, |entry| entry.models.len())
             };
-            if include_models {
-                models.extend(provider_models);
-            }
-
             let item = ProviderListItem {
                 id,
                 name: provider_name,
@@ -357,29 +381,9 @@ impl ModelManager {
             }
         }
 
-        if let Some((provider_id, model_id)) = split_model_spec(active_model)
-            && !models.iter().any(|item| item.spec == active_model)
-        {
-            models.insert(
-                0,
-                ModelChoice {
-                    provider_id: provider_id.to_owned(),
-                    provider_name: provider_id.to_owned(),
-                    model_id: model_id.to_owned(),
-                    display_name: model_id.to_owned(),
-                    spec: active_model.to_owned(),
-                    context_window: None,
-                    max_output_tokens: None,
-                    reasoning: false,
-                    reasoning_efforts: Vec::new(),
-                    input_modalities: Vec::new(),
-                    cost: None,
-                },
-            );
-        }
-
         configured_providers.extend(catalog_providers);
         ModelsSnapshot {
+            roles,
             models,
             providers: configured_providers,
             catalog_stale: self.catalog_stale,
@@ -394,21 +398,18 @@ impl ModelManager {
             .and_then(|cfg| cfg.name.clone())
             .or_else(|| catalog_entry.map(|entry| entry.name.clone()))
             .unwrap_or_else(|| provider_id.to_owned());
-        self.collect_provider_models(provider_id, &provider_name, configured, catalog_entry, true)
+        self.collect_provider_models(provider_id, &provider_name, configured, catalog_entry, [])
     }
 
-    fn collect_provider_models(
+    fn collect_provider_models<'a>(
         &self,
         provider_id: &str,
         provider_name: &str,
         configured: Option<&ProviderConfig>,
         catalog_entry: Option<&CatalogProvider>,
-        include: bool,
+        active: impl IntoIterator<Item = &'a str>,
     ) -> Vec<ModelChoice> {
-        if !include {
-            return Vec::new();
-        }
-        let mut model_ids = BTreeSet::new();
+        let mut model_ids: BTreeSet<_> = active.into_iter().map(str::to_owned).collect();
         if let Some(cfg) = configured {
             for id in cfg.models.keys() {
                 model_ids.insert(id.clone());
@@ -497,35 +498,6 @@ impl ModelManager {
         choices
     }
 
-    pub fn select_model(
-        &mut self,
-        spec: &str,
-        effort: Option<ReasoningEffort>,
-    ) -> Result<(), String> {
-        self.select_model_with(spec, effort, || Ok(()))
-    }
-
-    pub(crate) fn select_model_with(
-        &mut self,
-        spec: &str,
-        effort: Option<ReasoningEffort>,
-        commit: impl FnOnce() -> Result<(), String>,
-    ) -> Result<(), String> {
-        let trimmed = spec.trim();
-        if trimmed.is_empty() {
-            return Err("model cannot be empty".into());
-        }
-        self.config.update_global_then(
-            |config| {
-                config.model = Some(trimmed.to_owned());
-                config.reasoning_effort = effort;
-            },
-            commit,
-        )?;
-        self.refresh_router();
-        Ok(())
-    }
-
     pub fn save_provider(&mut self, draft: ProviderDraft) -> Result<String, String> {
         let id = draft.id.trim().to_ascii_lowercase();
         if id.is_empty()
@@ -583,13 +555,17 @@ impl ModelManager {
             .map(str::trim)
             .filter(|old| !old.is_empty() && *old != model_id)
             .map(ToOwned::to_owned);
+        let new_spec = format!("{provider_id}::{model_id}");
+        let old_spec = renamed_from
+            .as_ref()
+            .map(|old| format!("{provider_id}::{old}"));
         self.config.update_global_then(
             |config| {
-                if let Some(old_id) = &renamed_from {
-                    let old_spec = format!("{provider_id}::{old_id}");
-                    if config.model.as_deref() == Some(old_spec.as_str()) {
-                        config.model = Some(format!("{provider_id}::{model_id}"));
+                if let Some(old) = &old_spec {
+                    if config.model.as_deref().map(str::trim) == Some(old.as_str()) {
+                        config.model = Some(new_spec.clone());
                     }
+                    roles::rename_roles(&mut config.utility, &mut config.subagent, old, &new_spec);
                 }
                 let provider = config.providers.entry(provider_id).or_default();
                 if let Some(old_id) = &renamed_from {
@@ -599,6 +575,9 @@ impl ModelManager {
             },
             commit,
         )?;
+        if let Some(old) = old_spec {
+            roles::rename_roles(&mut self.utility, &mut self.subagent, &old, &new_spec);
+        }
         self.refresh_router();
         Ok(())
     }

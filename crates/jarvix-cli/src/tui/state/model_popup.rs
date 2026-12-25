@@ -5,7 +5,7 @@ use super::{
     KeyAction,
     model_form::{ModelFormOutcome, ModelFormState},
 };
-use jarvix_transport::models::{ModelChoice, ModelsSnapshot};
+use jarvix_transport::models::{ModelChoice, ModelRole, ModelRoles, ModelsSnapshot, RoleSelection};
 
 #[derive(Debug, Clone)]
 pub(crate) enum ModelPopupStep {
@@ -20,8 +20,8 @@ pub(crate) enum ModelPopupStep {
 
 pub(crate) struct ModelPopup {
     pub(crate) models: Vec<ModelChoice>,
-    pub(crate) active_model: String,
-    pub(crate) active_effort: Option<ReasoningEffort>,
+    pub(crate) role: ModelRole,
+    roles: ModelRoles,
     pub(crate) step: ModelPopupStep,
     pub(crate) query: String,
     pub(crate) selected_model: usize,
@@ -29,20 +29,16 @@ pub(crate) struct ModelPopup {
 }
 
 impl ModelPopup {
-    pub(crate) fn new(
-        snapshot: ModelsSnapshot,
-        active_model: String,
-        active_effort: Option<ReasoningEffort>,
-    ) -> Self {
+    pub(crate) fn new(snapshot: ModelsSnapshot) -> Self {
         let selected_model = snapshot
             .models
             .iter()
-            .position(|item| item.spec == active_model)
+            .position(|item| item.spec == snapshot.roles.main.spec)
             .unwrap_or(0);
         Self {
             models: snapshot.models,
-            active_model,
-            active_effort,
+            role: ModelRole::Main,
+            roles: snapshot.roles,
             step: ModelPopupStep::SelectModel,
             query: String::new(),
             selected_model,
@@ -50,47 +46,43 @@ impl ModelPopup {
         }
     }
 
-    pub(crate) fn update_snapshot(&mut self, snapshot: ModelsSnapshot, active_model: String) {
+    pub(crate) fn active(&self) -> &RoleSelection {
+        self.roles.get(self.role)
+    }
+
+    pub(crate) fn update_snapshot(&mut self, snapshot: ModelsSnapshot) {
         let prev_spec = self.highlighted_model().map(|item| item.spec.clone());
         self.models = snapshot.models;
-        self.active_model = active_model;
-        let filtered = self.filtered_indices();
-        if filtered.is_empty() {
-            self.selected_model = 0;
-        } else if let Some(spec) = prev_spec
-            && let Some(pos) = filtered
-                .iter()
-                .position(|&idx| self.models[idx].spec == spec)
-        {
-            self.selected_model = pos;
-        } else {
-            self.selected_model = self.selected_model.min(filtered.len() - 1);
-        }
+        self.roles = snapshot.roles;
+        let rows = self.rows();
+        self.selected_model = rows
+            .iter()
+            .position(|row| row.map(|model| &model.spec) == prev_spec.as_ref())
+            .unwrap_or_else(|| self.selected_model.min(rows.len().saturating_sub(1)));
     }
 
     pub(crate) fn return_to_models(&mut self) {
         self.step = ModelPopupStep::SelectModel;
     }
 
-    pub(crate) fn filtered_indices(&self) -> Vec<usize> {
+    pub(crate) fn rows(&self) -> Vec<Option<&ModelChoice>> {
         let q = self.query.trim().to_ascii_lowercase();
-        self.models
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| {
-                q.is_empty()
-                    || item.spec.to_ascii_lowercase().contains(&q)
-                    || item.provider_name.to_ascii_lowercase().contains(&q)
-                    || item.display_name.to_ascii_lowercase().contains(&q)
-            })
-            .map(|(index, _)| index)
+        let follow = self.role != ModelRole::Main && "follow main".contains(&q);
+        let models = self.models.iter().filter(|item| {
+            q.is_empty()
+                || item.spec.to_ascii_lowercase().contains(&q)
+                || item.provider_name.to_ascii_lowercase().contains(&q)
+                || item.display_name.to_ascii_lowercase().contains(&q)
+        });
+        follow
+            .then_some(None)
+            .into_iter()
+            .chain(models.map(Some))
             .collect()
     }
 
-    pub(crate) fn highlighted_model(&self) -> Option<&ModelChoice> {
-        let indices = self.filtered_indices();
-        let idx = *indices.get(self.selected_model)?;
-        self.models.get(idx)
+    fn highlighted_model(&self) -> Option<&ModelChoice> {
+        self.rows().get(self.selected_model).copied().flatten()
     }
 
     pub(crate) fn paste(&mut self, text: &str) {
@@ -119,6 +111,23 @@ impl ModelPopup {
 
     fn handle_select_model(&mut self, shortcut: (KeyCode, Modifiers)) -> (bool, KeyAction) {
         match shortcut {
+            (key @ (KeyCode::Left | KeyCode::Right), Modifiers::NONE) => {
+                self.role = match (self.role, key == KeyCode::Right) {
+                    (ModelRole::Main, true) | (ModelRole::Subagent, false) => ModelRole::Utility,
+                    (ModelRole::Utility, true) | (ModelRole::Main, false) => ModelRole::Subagent,
+                    _ => ModelRole::Main,
+                };
+                let active = self.active();
+                self.selected_model = self
+                    .rows()
+                    .iter()
+                    .position(|row| match row {
+                        Some(model) => !active.inherited && model.spec == active.spec,
+                        None => active.inherited,
+                    })
+                    .unwrap_or(0);
+                (false, KeyAction::Continue)
+            }
             (KeyCode::Escape, Modifiers::NONE) => {
                 if !self.query.is_empty() {
                     self.query.clear();
@@ -130,7 +139,7 @@ impl ModelPopup {
             (KeyCode::Up, Modifiers::NONE)
             | (KeyCode::BackTab, _)
             | (KeyCode::Tab, Modifiers::SHIFT) => {
-                let len = self.filtered_indices().len();
+                let len = self.rows().len();
                 if len > 0 {
                     self.selected_model = if self.selected_model == 0 {
                         len - 1
@@ -141,22 +150,25 @@ impl ModelPopup {
                 (false, KeyAction::Continue)
             }
             (KeyCode::Down, Modifiers::NONE) | (KeyCode::Tab, Modifiers::NONE) => {
-                let len = self.filtered_indices().len();
+                let len = self.rows().len();
                 if len > 0 {
                     self.selected_model = (self.selected_model + 1) % len;
                 }
                 (false, KeyAction::Continue)
             }
             (KeyCode::Enter, Modifiers::NONE) => {
-                let Some(model) = self.highlighted_model().cloned() else {
-                    return (false, KeyAction::Continue);
+                let model = match self.rows().get(self.selected_model) {
+                    Some(Some(model)) => (*model).clone(),
+                    Some(None) => return (true, KeyAction::ResetModel(self.role)),
+                    None => return (false, KeyAction::Continue),
                 };
                 let choices = effort_choices_for(&model);
                 if choices.len() > 1 {
-                    let selected = if model.spec == self.active_model {
+                    let active = self.active();
+                    let selected = if !active.inherited && model.spec == active.spec {
                         choices
                             .iter()
-                            .position(|choice| *choice == self.active_effort)
+                            .position(|choice| *choice == active.effort)
                             .unwrap_or(0)
                     } else {
                         0
@@ -171,6 +183,7 @@ impl ModelPopup {
                 (
                     true,
                     KeyAction::SelectModel {
+                        role: self.role,
                         spec: model.spec,
                         reasoning_effort: None,
                     },
@@ -237,6 +250,7 @@ impl ModelPopup {
                 (
                     true,
                     KeyAction::SelectModel {
+                        role: self.role,
                         spec,
                         reasoning_effort,
                     },

@@ -3,7 +3,7 @@ use crate::{
     checkpoint::CheckpointManager,
     config::ConfigPaths,
     execution::Runtime,
-    models::ModelManager,
+    models::{ModelManager, ModelRole},
     session_store::SessionStore,
     skills::{SkillsDirs, SkillsTracker},
     subagent::{
@@ -79,10 +79,11 @@ impl Runtime {
             session.id(),
             WhiteboardLimits::default(),
         ));
+        let child = models.resolve_role(ModelRole::Subagent, &model, reasoning_effort);
         let model_ctx = SubagentModelContext {
-            model: model.clone(),
-            options: models.model_options(&model, reasoning_effort),
-            compaction: models.compaction_config(&model),
+            options: models.model_options(&child.spec, child.effort),
+            compaction: models.compaction_config(&child.spec),
+            model: child.spec,
             agents_prompt: agents.current_instructions(),
         };
         let (subagents, subagent_rx) = open_subagents(

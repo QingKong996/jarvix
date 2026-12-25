@@ -16,7 +16,7 @@ use tokio::{
     sync::{broadcast::error::RecvError, mpsc},
     task::{Id, JoinSet},
 };
-use types::{ErrorCode, Gap, RpcError, SelectedModel};
+use types::{ErrorCode, Gap, ModelState, RpcError, SelectedModel};
 
 const VERSION: u32 = 1;
 const MAX_FRAME: usize = 32 * 1024 * 1024;
@@ -82,7 +82,7 @@ struct Server {
     stopping: bool,
     seq: u64,
     notices: VecDeque<Notice>,
-    selected_model: SelectedModel,
+    selected_model: ModelState,
     btw_state: Option<(u64, SelectedModel)>,
     background: mpsc::Sender<Background>,
     pending: PendingJobs,

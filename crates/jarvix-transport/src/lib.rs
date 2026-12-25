@@ -18,8 +18,9 @@ pub mod config {
 }
 pub mod models {
     pub use jarvix_runtime::models::{
-        ModelChoice, ModelsSnapshot, ProviderDraft, ProviderListItem, format_cost,
-        format_modalities, format_token_count, format_usd, split_model_spec,
+        ModelChoice, ModelRole, ModelRoles, ModelsSnapshot, ProviderDraft, ProviderListItem,
+        RoleSelection, format_cost, format_modalities, format_token_count, format_usd,
+        split_model_spec,
     };
 }
 pub mod session_store {
@@ -55,7 +56,7 @@ pub mod checkpoint {
     pub use jarvix_runtime::checkpoint::{CheckpointKind, DiffSummary};
 }
 use config::ModelConfig;
-use models::{ModelChoice, ModelsSnapshot, ProviderDraft};
+use models::{ModelChoice, ModelRole, ModelsSnapshot, ProviderDraft};
 use session_store::{ArchivedSessionSummary, SessionSummary};
 use skills::SkillEntry;
 use subagent::SubagentListItem;
@@ -239,6 +240,24 @@ impl Client {
     }
     pub fn switch_model(&self, spec: &str, effort: Option<ReasoningEffort>) -> Result<(), String> {
         self.runtime.switch_model(spec, effort)
+    }
+    pub fn switch_model_role(
+        &self,
+        role: ModelRole,
+        spec: &str,
+        effort: Option<ReasoningEffort>,
+    ) -> Result<(), String> {
+        self.runtime.switch_model_role(role, spec, effort)
+    }
+    pub fn reset_model_role(&self, role: ModelRole) -> Result<(), String> {
+        self.runtime.reset_model_role(role)
+    }
+    pub fn set_role_effort(
+        &self,
+        role: ModelRole,
+        effort: Option<ReasoningEffort>,
+    ) -> Result<(), String> {
+        self.runtime.set_role_effort(role, effort)
     }
     pub fn save_provider(&self, draft: ProviderDraft) -> Result<String, String> {
         self.runtime.save_provider(draft)

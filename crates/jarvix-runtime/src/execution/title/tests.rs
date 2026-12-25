@@ -13,11 +13,11 @@ use jarvix_session::TitleSource;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    Event, Runtime, Workspace,
+    Event, ReasoningEffort, Runtime, Workspace,
     agents::{AgentsDirs, AgentsTracker},
     checkpoint::CheckpointManager,
-    config::ConfigPaths,
-    models::ModelManager,
+    config::{ConfigPaths, Modality, ModelConfig},
+    models::{ModelManager, ModelRole},
     session_store::SessionStore,
     skills::{SkillsDirs, SkillsTracker},
 };
@@ -142,6 +142,107 @@ fn assert_private_context(req: ModelRequest, prompt: &str) {
         user.text_body(),
         format!("User: {prompt}\nAssistant: plain reply")
     );
+}
+
+#[tokio::test]
+async fn titles_use_utility_limits_and_follow_the_target_session_after_reset() {
+    let root = tempfile::tempdir().unwrap();
+    let mut f = Fixture::new(root.path());
+    let id = f.rt.session_id();
+    f.rt.save_model_detail(
+        "mock",
+        None,
+        "fast",
+        ModelConfig {
+            max_output_tokens: Some(48),
+            input_modalities: Some(vec![Modality::Image]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let low = Some(ReasoningEffort::Low);
+    let high = Some(ReasoningEffort::High);
+    f.rt.switch_model_role(ModelRole::Utility, "mock::fast", low)
+        .unwrap();
+    f.complete("first").await;
+    let (title, tx) = f.request().await;
+    assert_eq!(title.model, "mock::fast");
+    assert_eq!(title.options.reasoning_effort, low);
+    assert_eq!(title.options.max_output_tokens, Some(48));
+    assert!(!title.options.supports_images);
+    tx.send(answer("First")).unwrap();
+    f.finished(&id).await;
+    f.rt.new_session().unwrap();
+    f.rt.switch_model("mock::other", high).unwrap();
+    for (model, effort, cap) in [("mock::fast", low, 48), ("mock::selected", high, 96)] {
+        assert!(f.rt.generate_session_title(&id, true).unwrap());
+        let (title, tx) = f.request().await;
+        assert_eq!(title.model, model);
+        assert_eq!(title.options.reasoning_effort, effort);
+        assert_eq!(title.options.max_output_tokens, Some(cap));
+        tx.send(answer("Changed")).unwrap();
+        f.finished(&id).await;
+        f.rt.reset_model_role(ModelRole::Utility).unwrap();
+    }
+    f.rt.resume_session(&id).unwrap();
+    let roles = f.rt.model().roles;
+    assert_eq!(roles.utility.spec, "mock::selected");
+    assert_eq!(roles.subagent.spec, "mock::selected");
+    assert_eq!(roles.utility.effort, high);
+}
+
+#[tokio::test]
+async fn conversation_side_chat_and_both_compaction_paths_use_main() {
+    let root = tempfile::tempdir().unwrap();
+    let mut f = Fixture::new(root.path());
+    let high = Some(ReasoningEffort::High);
+    f.rt.switch_model("mock::main", high).unwrap();
+    for role in [ModelRole::Utility, ModelRole::Subagent] {
+        f.rt.switch_model_role(role, "mock::other", None).unwrap();
+    }
+    let assert_main = |req: &ModelRequest| {
+        assert_eq!(req.model, "mock::main");
+        assert_eq!(req.options.reasoning_effort, high);
+    };
+    f.rt.send_prompt("first".into(), vec![]).unwrap();
+    let (request, tx) = f.request().await;
+    assert_main(&request);
+    tx.send(answer("reply")).unwrap();
+    assert_eq!(f.idle().await, TurnExitReason::Completed);
+    f.request().await.1.send(answer("Title")).unwrap();
+    let id = f.rt.session_id();
+    f.finished(&id).await;
+    f.rt.open_btw().unwrap();
+    f.rt.send_btw_message("side".into(), vec![]).unwrap();
+    let (side, tx) = f.request().await;
+    assert_main(&side);
+    tx.send(answer("side reply")).unwrap();
+    let compact = f.rt.compact(None).unwrap();
+    let (summary, tx) = f.request().await;
+    assert_eq!(summary.model, "mock::main");
+    assert_eq!(summary.options.reasoning_effort, None);
+    tx.send(answer("summary")).unwrap();
+    compact.await.unwrap().unwrap();
+    f.rt.save_model_detail(
+        "mock",
+        None,
+        "main",
+        ModelConfig {
+            context_window: Some(256),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    f.rt.send_prompt("more ".repeat(512), vec![]).unwrap();
+    let (summary, tx) = f.request().await;
+    assert_eq!(summary.model, "mock::main");
+    assert_eq!(summary.options.reasoning_effort, None);
+    assert!(summary.system.unwrap().contains("compacting"));
+    tx.send(answer("auto summary")).unwrap();
+    let (next, tx) = f.request().await;
+    assert_main(&next);
+    tx.send(answer("done")).unwrap();
+    assert_eq!(f.idle().await, TurnExitReason::Completed);
 }
 
 #[tokio::test]

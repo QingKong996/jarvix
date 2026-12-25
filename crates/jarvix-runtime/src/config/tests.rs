@@ -10,6 +10,30 @@ use super::{
 };
 
 #[test]
+fn role_tables_round_trip_and_project_overrides_replace_the_whole_binding() {
+    let mut config: AppConfig =
+        toml_edit::de::from_str("model = 'p::main'\nreasoning_effort = 'high'\n").unwrap();
+    assert!(config.utility.is_none() && config.subagent.is_none());
+    let global = toml_edit::de::from_str(
+        "[utility]\nmodel = 'p::fast'\nreasoning_effort = 'low'\n[subagent]\nmodel = 'p::worker'\n",
+    )
+    .unwrap();
+    config.merge_from(global);
+    let serialized = toml_edit::ser::to_string(&config).unwrap();
+    assert_eq!(
+        toml_edit::de::from_str::<AppConfig>(&serialized).unwrap(),
+        config
+    );
+    config.merge_from(toml_edit::de::from_str("[utility]\nmodel = 'p::local'\n").unwrap());
+    let utility = config.utility.unwrap();
+    assert_eq!(utility.model, "p::local");
+    assert_eq!(utility.reasoning_effort, None);
+    assert_eq!(config.subagent.unwrap().model, "p::worker");
+    assert_eq!(config.model.as_deref(), Some("p::main"));
+    assert_eq!(config.reasoning_effort, Some(ReasoningEffort::High));
+}
+
+#[test]
 fn invalid_global_config_blocks_writes_until_repaired() {
     let home = tempdir().unwrap();
     let path = home.path().join("config.toml");
@@ -470,6 +494,7 @@ fn arb_app_config() -> impl Strategy<Value = AppConfig> {
             model,
             reasoning_effort,
             providers,
+            ..AppConfig::default()
         })
 }
 

@@ -349,6 +349,96 @@ async fn oneshot_cli_waits_for_subagent_and_runs_wakeup_turn() {
 }
 
 #[tokio::test]
+async fn spawned_workers_keep_their_model_and_compaction_when_roles_change() {
+    use crate::{ReasoningEffort, config::ModelConfig, models::ModelRole};
+    use tokio::sync::mpsc;
+
+    struct Recorder(mpsc::UnboundedSender<ModelRequest>);
+
+    impl ModelAdapter for Recorder {
+        fn stream(&self, request: ModelRequest) -> ModelStream<'_> {
+            self.0.send(request.clone()).unwrap();
+            reply_step(&"response ".repeat(512))(request)
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let store = SessionStore::new(dir.path().join("local"), dir.path().join("archive"));
+    let parent = Arc::new(store.create(dir.path(), "mock::start"));
+    let (tx, mut requests) = mpsc::unbounded_channel();
+    let adapter = Arc::new(Recorder(tx));
+    let (workers, events) = open_subagents(
+        adapter.clone(),
+        dir.path().into(),
+        Arc::new(open_whiteboard(
+            None,
+            parent.id(),
+            WhiteboardLimits::default(),
+        )),
+        default_model_context(),
+        store,
+        parent.id(),
+    );
+    let core = Core::new(adapter).with_session(parent.clone());
+    let workspace = worker_workspace(dir.path(), workers.clone(), events, Some(parent));
+    let runtime = crate::Runtime::new(Arc::new(core), workspace);
+    let high = Some(ReasoningEffort::High);
+    let low = Some(ReasoningEffort::Low);
+    runtime.switch_model("mock::first", high).unwrap();
+    runtime
+        .save_model_detail(
+            "mock",
+            None,
+            "worker",
+            ModelConfig {
+                context_window: Some(512),
+                max_output_tokens: Some(64),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        workers.spawn("follow".into(), None).unwrap();
+        let first = requests.recv().await.unwrap();
+        assert_eq!(first.model, "mock::first");
+        assert_eq!(first.options.reasoning_effort, high);
+        runtime
+            .switch_model_role(ModelRole::Subagent, "mock::worker", low)
+            .unwrap();
+        let pinned = workers.spawn("pinned".into(), None).unwrap();
+        runtime.switch_model("mock::second", high).unwrap();
+        let pinned_request = requests.recv().await.unwrap();
+        assert_eq!(pinned_request.model, "mock::worker");
+        assert_eq!(pinned_request.options.reasoning_effort, low);
+        assert_eq!(pinned_request.options.max_output_tokens, Some(64));
+        workers.spawn("still pinned".into(), None).unwrap();
+        assert_eq!(requests.recv().await.unwrap().model, "mock::worker");
+        runtime.reset_model_role(ModelRole::Subagent).unwrap();
+        workers.spawn("follow again".into(), None).unwrap();
+        let next = requests.recv().await.unwrap();
+        assert_eq!(next.model, "mock::second");
+        assert_eq!(next.options.reasoning_effort, high);
+        while workers.has_running() {
+            tokio::task::yield_now().await;
+        }
+        workers
+            .send_message(MAIN_AGENT_ID, &pinned.id, "continue".into())
+            .unwrap();
+        let summary = requests.recv().await.unwrap();
+        assert!(summary.system.unwrap().contains("compacting"));
+        assert_eq!(summary.model, "mock::worker");
+        assert_eq!(summary.options.reasoning_effort, None);
+        assert_eq!(summary.options.max_output_tokens, Some(64));
+        let reply = requests.recv().await.unwrap();
+        assert_eq!(reply.model, "mock::worker");
+        assert_eq!(reply.options.reasoning_effort, low);
+    })
+    .await
+    .unwrap();
+    workers.kill_all();
+}
+
+#[tokio::test]
 async fn rewind_stops_workers_only_after_validation_in_every_mode() {
     use crate::RewindMode::{ChatAndCode, ChatOnly, CodeOnly};
     use jarvix_session::{CheckpointKind, SessionCheckpoint};

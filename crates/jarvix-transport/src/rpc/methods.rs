@@ -59,13 +59,20 @@ impl From<String> for RpcError {
     }
 }
 
-pub(super) fn selected(client: &Client) -> SelectedModel {
+pub(super) fn selected(client: &Client) -> ModelState {
     let m = client.model();
-    SelectedModel {
-        spec: m.spec,
-        label: m.label,
-        effort: m.options.reasoning_effort.map(Into::into),
-        supports_images: m.options.supports_images,
+    ModelState {
+        main: SelectedModel {
+            spec: m.spec,
+            label: m.label,
+            effort: m.options.reasoning_effort.map(Into::into),
+            supports_images: m.options.supports_images,
+        },
+        roles: ModelRoles {
+            main: m.roles.main.into(),
+            utility: m.roles.utility.into(),
+            subagent: m.roles.subagent.into(),
+        },
     }
 }
 
@@ -172,7 +179,7 @@ impl Server {
         Ok(result)
     }
 
-    fn publish_model(&mut self, model: SelectedModel) {
+    fn publish_model(&mut self, model: ModelState) {
         self.selected_model = model.clone();
         self.notices.push_back(Notice::Model(model));
     }
@@ -192,12 +199,6 @@ impl Server {
             self.publish_model(current);
         }
         self.check_btw();
-    }
-
-    fn select(&mut self, spec: &str, effort: Option<Effort>) -> Result<(), RpcError> {
-        self.client.switch_model(spec, effort.map(Into::into))?;
-        self.publish_model(selected(&self.client));
-        Ok(())
     }
 }
 
@@ -493,10 +494,24 @@ methods! {
             .collect())
     }
     switch_model "model/switch" (self, input: SwitchModel) -> () {
-        self.select(&input.spec, input.effort)
+        let role = input.role.unwrap_or(ModelRole::Main).into();
+        self.client.switch_model_role(role, &input.spec, input.effort.map(Into::into))?;
+        self.publish_model(selected(&self.client));
+        Ok(())
     }
     set_effort "model/setEffort" (self, input: SetEffort) -> () {
-        self.select(&self.client.model().spec, Some(input.effort))
+        let role = input.role.unwrap_or(ModelRole::Main).into();
+        self.client.set_role_effort(role, input.effort.map(Into::into))?;
+        self.publish_model(selected(&self.client));
+        Ok(())
+    }
+    reset_model "model/reset" (self, input: ResetModel) -> () {
+        if matches!(input.role, ModelRole::Main) {
+            return Err(RpcError::invalid_params());
+        }
+        self.client.reset_model_role(input.role.into())?;
+        self.publish_model(selected(&self.client));
+        Ok(())
     }
     list_providers "provider/list" (self, _input: Empty) -> Vec<Provider> {
         Ok(self

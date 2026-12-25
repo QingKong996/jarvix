@@ -61,6 +61,15 @@ fn read(path: &Path) -> Result<ConfigFile, String> {
 fn decode(mut document: DocumentMut, path: &Path) -> Result<AppConfig, String> {
     let providers = document.remove("providers");
     let mut config: AppConfig = de::from_document(document).map_err(|e| e.to_string())?;
+    for role in [&mut config.utility, &mut config.subagent]
+        .into_iter()
+        .flatten()
+    {
+        role.model = role.model.trim().to_owned();
+        if role.model.is_empty() {
+            return Err("role model cannot be empty".into());
+        }
+    }
     config.providers = decode_entries(providers, path, "providers", |mut table, label| {
         let models = table.remove("models");
         let mut provider: ProviderConfig =

@@ -12,7 +12,7 @@ use proptest::prelude::*;
 use tempfile::tempdir;
 
 use super::{
-    FetchedProviderModels, ModelManager, ProviderDraft,
+    FetchedProviderModels, ModelManager, ModelRole, ProviderDraft,
     catalog::{load_cached_catalog, parse_models_dev_json, write_cache},
     format_cost, format_modalities, format_token_count, format_usd,
     openai::{candidate_models_urls, parse_openai_models_json},
@@ -303,6 +303,98 @@ async fn caches_models_dev_fetches_openai_models_and_updates_router() {
     assert_eq!(route.api_key.as_deref(), Some("sk-live"));
 
     handle.join().unwrap();
+}
+
+#[test]
+fn role_bindings_follow_session_overrides_and_rename_together() {
+    let home = tempdir().unwrap();
+    let cwd = tempdir().unwrap();
+    let paths = ConfigPaths {
+        jarvix_home: Some(home.path().into()),
+        ..Default::default()
+    };
+    let mut manager = ModelManager::load(cwd.path(), paths.clone());
+    let high = Some(ReasoningEffort::High);
+    let low = Some(ReasoningEffort::Low);
+    let initial = manager.roles("p::main", high);
+    assert!(initial.utility.inherited && initial.subagent.inherited);
+    assert_eq!(initial.utility.effort, high);
+    manager
+        .select_role_with(ModelRole::Utility, Some("p::main"), None, || Ok(()))
+        .unwrap();
+    let switched = manager.roles("p::resumed", low);
+    assert_eq!(switched.utility.spec, "p::main");
+    assert!(!switched.utility.inherited);
+    assert_eq!(switched.utility.effort, None);
+    assert_eq!(switched.subagent.spec, "p::resumed");
+    assert_eq!(switched.subagent.effort, low);
+    manager
+        .select_role_with(ModelRole::Subagent, Some("p::main"), high, || Ok(()))
+        .unwrap();
+    manager
+        .save_model_detail("p", Some("main"), "renamed", ModelConfig::default())
+        .unwrap();
+    let reloaded = ModelManager::load(cwd.path(), paths.clone());
+    for source in [&manager, &reloaded] {
+        let roles = source.roles("p::resumed", low);
+        assert_eq!(roles.utility.spec, "p::renamed");
+        assert_eq!(roles.subagent.spec, "p::renamed");
+        assert_eq!(roles.subagent.effort, high);
+    }
+    manager
+        .select_role_with(ModelRole::Utility, None, None, || Ok(()))
+        .unwrap();
+    assert!(
+        ModelManager::load(cwd.path(), paths)
+            .roles("p::resumed", low)
+            .utility
+            .inherited
+    );
+}
+
+#[test]
+fn manual_role_specs_stay_visible_and_live_edits_take_priority_over_project_config() {
+    let home = tempdir().unwrap();
+    let cwd = tempdir().unwrap();
+    let paths = ConfigPaths {
+        jarvix_home: Some(home.path().into()),
+        ..Default::default()
+    };
+    let project = cwd.path().join(".jarvix");
+    fs::create_dir(&project).unwrap();
+    let local = "[utility]\nmodel = 'local::fast'\n[subagent]\nmodel = 'acme::manual'\n";
+    fs::write(project.join("config.toml"), local).unwrap();
+    let mut manager = ModelManager::load(cwd.path(), paths.clone());
+    manager.apply_refreshed_catalog(parse_models_dev_json(SAMPLE_MODELS_DEV).unwrap());
+    let snapshot = manager.snapshot("other::main");
+    for spec in ["other::main", "local::fast", "acme::manual", "acme::acme-1"] {
+        assert!(snapshot.models.iter().any(|m| m.spec == spec), "{spec}");
+    }
+    assert!(
+        snapshot
+            .providers
+            .iter()
+            .any(|p| p.id == "local" && p.model_count == 1)
+    );
+    manager
+        .select_role_with(ModelRole::Utility, Some("other::main"), None, || Ok(()))
+        .unwrap();
+    manager
+        .select_role_with(ModelRole::Subagent, None, None, || Ok(()))
+        .unwrap();
+    manager
+        .select_model("other::new", Some(ReasoningEffort::Low))
+        .unwrap();
+    let roles = manager.snapshot("other::new").roles;
+    assert_eq!(roles.utility.spec, "other::main");
+    assert_eq!(roles.subagent.spec, "other::new");
+    assert!(roles.subagent.inherited);
+    assert_eq!(
+        fs::read_to_string(project.join("config.toml")).unwrap(),
+        local
+    );
+    let global = ModelManager::load(home.path(), paths).snapshot("other::new");
+    assert_eq!(global.roles, roles);
 }
 
 #[test]
