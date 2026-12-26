@@ -1,0 +1,474 @@
+mod composer;
+mod conversation;
+mod drawer;
+mod format;
+#[cfg(test)]
+mod format_tests;
+mod icons;
+mod markdown;
+mod modal;
+mod model_picker;
+mod motion;
+mod right_panel;
+#[cfg(test)]
+mod right_panel_tests;
+mod settings_model_form;
+mod settings_page;
+mod settings_provider_form;
+mod settings_providers;
+mod settings_tabs;
+mod sidebar;
+mod subagent_tab;
+mod subagents;
+#[cfg(test)]
+mod subagents_tests;
+mod theme;
+mod transcript;
+
+use self::theme::*;
+use icons::*;
+
+use crate::state::Overlay;
+use crate::{
+    hub::{Action, Command, LibraryAction, ProjectAction, SettingsAction, Store},
+    state::*,
+};
+use nsh_core::{
+    desktop::{QuitMode, TitleBarControls, TitleBarOptions, TitleBarStyle, WindowAttributes},
+    element::{FONT_MONO, FONT_SANS, Root, Tokens, desktop},
+    file_dialog::{FileFilter, OpenDialog},
+    prelude::*,
+};
+use nsh_ui::{
+    AlertVariant, ButtonShape, ButtonVariant, IconName, Size, alert, alert_action, alert_title,
+    button,
+    labels::Label as UiLabel,
+    theme::{
+        provide_theme_scope_with,
+        semantic::{BACKGROUND, CARD, FOREGROUND, SIDEBAR_BORDER},
+        theme,
+    },
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
+
+static STORE: OnceLock<Store> = OnceLock::new();
+type Snapshot = Signal<Arc<State>>;
+type ExpandedThinking = Signal<BTreeSet<(String, usize)>>;
+type ExpandedTools = Signal<BTreeSet<(String, String)>>;
+type PendingDelete = Signal<Option<DeleteConfirm>>;
+type ProjectSet = Signal<BTreeSet<String>>;
+type OptimisticFocus = Signal<Option<String>>;
+type OptimisticFilter = Signal<Option<(String, Filter)>>;
+type RightWorkbench = Signal<BTreeMap<String, right_panel::SessionTabs>>;
+
+const TITLE_BAR_HEIGHT: f32 = 44.;
+const NARROW_WIDTH: f32 = 1100.0;
+
+#[derive(Clone, PartialEq, Eq)]
+enum DeleteConfirm {
+    Session {
+        project: String,
+        session: String,
+        title: String,
+        archived: bool,
+    },
+    Project {
+        id: String,
+        name: String,
+    },
+}
+
+pub(super) fn root(store: Store) -> Root {
+    assert!(STORE.set(store).is_ok());
+    let mut tokens = Tokens::default();
+    tokens.set_font(FONT_SANS, UI_FONT);
+    tokens.set_font(FONT_MONO, MONO_FONT);
+    Root::of::<Shell>().tokens(tokens)
+}
+
+fn dispatch(action: Action) {
+    STORE.get().expect("desktop store").dispatch(action);
+}
+
+fn error_banner(state: Snapshot) -> AnyElement {
+    dynamic(move || {
+        let st = state.get();
+        let dismiss_label = st.strings().dismiss;
+        st.error.clone().map(|error| {
+            view().px(px(24.)).pt(px(8.)).child(
+                alert()
+                    .variant(AlertVariant::Destructive)
+                    .icon(Some(IconName::OctagonX))
+                    .child(alert_title().child(text(error)))
+                    .child(
+                        alert_action().child(
+                            button()
+                                .variant(ButtonVariant::Ghost)
+                                .size(Size::Xs)
+                                .on_press(move |_: &_| dispatch(Action::DismissError))
+                                .child(text(dismiss_label)),
+                        ),
+                    ),
+            )
+        })
+    })
+    .into_element()
+}
+
+fn scroll_to_bottom_button(
+    pinned: Signal<bool>,
+    scroll_ref: ElementRef,
+    state: Snapshot,
+) -> AnyElement {
+    dynamic(move || {
+        if pinned.get() {
+            return None;
+        }
+        let t = theme();
+        let label_text = state.get().strings().scroll_to_bottom;
+        Some(
+            motion::enter_fade(
+                view()
+                    .absolute()
+                    .bottom(px(12.))
+                    .right(px(20.))
+                    .rounded(px(9999.))
+                    .bg(move || t.color(CARD))
+                    .child(
+                        button()
+                            .variant(ButtonVariant::Outline)
+                            .shape(ButtonShape::Round)
+                            .size(Size::Sm)
+                            .icon_only(true)
+                            .icon(Some(IconName::ChevronDown))
+                            .accessibility_label(label_text)
+                            .on_press(move |_: &_| {
+                                pinned.set(true);
+                                scroll_ref.scroll_to_end(true);
+                            }),
+                    ),
+                120.0,
+            )
+            .into_element(),
+        )
+    })
+    .into_element()
+}
+
+fn active_filter(session: &Session, optimistic: OptimisticFilter) -> Filter {
+    optimistic
+        .get()
+        .filter(|(id, _)| id == &session.id)
+        .map(|(_, filter)| filter)
+        .unwrap_or_else(|| session.filter.clone())
+}
+
+fn has_blocking_modal(state: Snapshot, pending_delete: PendingDelete) -> bool {
+    if pending_delete.get_untracked().is_some() {
+        return true;
+    }
+    state.with_untracked(|s| {
+        if let Some(active) = s.active()
+            && (active.drawer.as_ref().is_some_and(|d| d.confirm_close) || active.ask().is_some())
+        {
+            return true;
+        }
+        matches!(
+            s.overlay,
+            Some(
+                Overlay::Project(_)
+                    | Overlay::Fork { .. }
+                    | Overlay::Rewind { .. }
+                    | Overlay::Compact(_)
+            )
+        )
+    })
+}
+
+fn pick_folder(title: &'static str, on_pick: impl FnOnce(PathBuf) + 'static) {
+    drop(spawn(async move {
+        if let Ok(Some(paths)) = pick_paths(OpenDialog::folders().title(title)).await
+            && let Some(path) = paths.into_iter().next()
+        {
+            on_pick(path);
+        }
+    }));
+}
+
+fn pick_images(filter_name: &'static str, on_pick: impl FnOnce(Vec<PathBuf>) + 'static) {
+    drop(spawn(async move {
+        let dialog = OpenDialog::files().multiple(true).filter(FileFilter::new(
+            filter_name,
+            ["png", "jpg", "jpeg", "webp", "gif"],
+        ));
+        if let Ok(Some(paths)) = pick_paths(dialog).await
+            && !paths.is_empty()
+        {
+            on_pick(paths);
+        }
+    }));
+}
+
+fn open_folder(path: PathBuf) {
+    drop(spawn(async move {
+        let _ = open_path(path).await;
+    }));
+}
+
+fn translate_ui_label_zh(label: UiLabel) -> Option<SharedString> {
+    let translated = match label {
+        UiLabel::Loading => "加载中",
+        UiLabel::Close => "关闭",
+        UiLabel::Back => "返回",
+        UiLabel::NoItems => "未找到匹配项",
+        UiLabel::Clear => "清除",
+        UiLabel::Remove => "移除",
+        UiLabel::Cancel => "取消",
+        UiLabel::Apply => "应用",
+        UiLabel::Done => "完成",
+        UiLabel::Search => "搜索",
+        UiLabel::ShowPassword => "显示密码",
+        UiLabel::MoreTabs => "更多",
+        _ => return None,
+    };
+    Some(SharedString::from(translated))
+}
+
+struct Shell;
+
+impl Component for Shell {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view(_: (), _: Scope<NoEvent>) -> impl IntoElement {
+        desktop::set_quit_mode(QuitMode::LastWindowClosed);
+        let mut incoming = STORE.get().expect("desktop store").state.clone();
+        let state = signal_with(incoming.borrow_and_update().clone(), SignalEquals::Never);
+        let theme_pref = computed(move || state.with(|s| s.theme_preference));
+        provide_context(theme_pref);
+        let _ = provide_theme_scope_with(GITHUB_THEME.clone(), move || {
+            theme_appearance(theme_pref.get())
+        });
+        set_color_scheme(nsh_appearance(theme_pref.get_untracked()));
+        let locale = computed(move || state.with(|s| s.locale));
+        nsh_ui::labels::set_translator(move |label| match locale.get() {
+            Locale::En => None,
+            Locale::ZhCn => translate_ui_label_zh(label),
+        });
+        let thinking = signal(BTreeSet::<(String, usize)>::new());
+        let expanded_tools = signal(BTreeSet::<(String, String)>::new());
+        let pending_delete = signal(None::<DeleteConfirm>);
+        let sidebar_open = signal(true);
+        let workbench: RightWorkbench = signal(BTreeMap::new());
+        let toggled_projects = signal(BTreeSet::<String>::new());
+        let expanded_lists = signal(BTreeSet::<String>::new());
+        let optimistic_focus = signal(None::<String>);
+        let optimistic_filter = signal(None::<(String, Filter)>);
+        drop(spawn(async move {
+            while incoming.changed().await.is_ok() {
+                let next = incoming.borrow_and_update().clone();
+                if next.quitting {
+                    desktop::quit();
+                    break;
+                }
+                state.with_untracked(|previous| {
+                    workbench.update(|tabs| right_panel::sync_sessions(tabs, previous, &next));
+                });
+                optimistic_focus.set(None);
+                optimistic_filter.set(None);
+                state.set(next);
+            }
+        }));
+        let mut title_bar = TitleBarOptions::default();
+        title_bar.style = TitleBarStyle::Hidden;
+        title_bar.height = Some(px(TITLE_BAR_HEIGHT));
+        title_bar.controls = TitleBarControls::System;
+        let mut attrs = WindowAttributes::default();
+        attrs.min_size = Some(Some(size(px(920.), px(560.))));
+        attrs.title_bar = Some(title_bar);
+        desktop::window()
+            .id("main")
+            .title(move || {
+                state.with(|s| {
+                    s.locale
+                        .window_title(s.active().and_then(|a| a.title.as_deref()))
+                })
+            })
+            .default_size(size(px(1240.), px(800.)))
+            .restore_bounds(true)
+            .attributes(attrs)
+            .on_open_change(|change| {
+                if !change.open {
+                    dispatch(Action::Quit);
+                }
+            })
+            .content(move || {
+                provide_context(theme_pref);
+                let t = provide_theme_scope_with(GITHUB_THEME.clone(), move || {
+                    theme_appearance(theme_pref.get())
+                });
+                effect(move || {
+                    set_color_scheme(nsh_appearance(theme_pref.get()));
+                });
+                let window_w = signal(1240.0f32);
+                let in_settings = computed(move || {
+                    state.with(|s| matches!(s.overlay, Some(Overlay::Settings { .. })))
+                });
+                on_key("mod+b", move |_| {
+                    if !in_settings.get_untracked() && !has_blocking_modal(state, pending_delete) {
+                        sidebar_open.update(|open| *open = !*open);
+                    }
+                });
+                on_key("mod+,", move |_| {
+                    if has_blocking_modal(state, pending_delete) {
+                        return;
+                    }
+                    if in_settings.get_untracked() {
+                        dispatch(Action::Overlay(None));
+                    } else {
+                        dispatch(Action::OpenSettings(SettingsTab::General));
+                    }
+                });
+                on_key("mod+n", move |_| {
+                    if in_settings.get_untracked() || has_blocking_modal(state, pending_delete) {
+                        return;
+                    }
+                    let target = state.with_untracked(|s| {
+                        let active_writable = s.active().and_then(|a| {
+                            s.projects
+                                .iter()
+                                .find(|p| {
+                                    p.info.project.id.as_str() == a.project
+                                        && p.read_only_reason.is_none()
+                                })
+                                .map(|p| p.info.project.id.to_string())
+                        });
+                        active_writable.or_else(|| {
+                            s.projects
+                                .iter()
+                                .find(|p| p.read_only_reason.is_none())
+                                .map(|p| p.info.project.id.to_string())
+                        })
+                    });
+                    if let Some(pid) = target {
+                        dispatch(Action::New(pid));
+                    }
+                });
+                view()
+                    .size_full()
+                    .flex_row()
+                    .bg(move || t.color(BACKGROUND))
+                    .text_color(move || t.color(FOREGROUND))
+                    .on_layout(move |frame: &Bounds<Points>| {
+                        let w = frame.size.width.0;
+                        if w > 0.0 && (window_w.get_untracked() - w).abs() > 1.0 {
+                            window_w.set(w);
+                        }
+                    })
+                    .child(dynamic(move || {
+                        if in_settings.get() {
+                            settings_page::pane(state, pending_delete)
+                        } else {
+                            let shell_ref = element_ref();
+                            let right_open = computed(move || {
+                                state.with(|s| {
+                                    s.active()
+                                        .is_some_and(|a| right_panel::is_open(workbench, &a.id))
+                                })
+                            });
+                            let last_panes =
+                                stored((sidebar_open.get_untracked(), right_open.get_untracked()));
+                            effect(move || {
+                                let w = window_w.get();
+                                let left = sidebar_open.get();
+                                let right = right_open.get();
+                                let (prev_left, _prev_right) = last_panes.replace((left, right));
+                                if w < NARROW_WIDTH && left && right {
+                                    if left && !prev_left {
+                                        if let Some(sid) = state
+                                            .with_untracked(|s| s.active().map(|a| a.id.clone()))
+                                        {
+                                            right_panel::collapse_sidebar(workbench, &sid);
+                                        }
+                                    } else {
+                                        sidebar_open.set(false);
+                                    }
+                                }
+                            });
+                            let last_layout =
+                                stored((sidebar_open.get_untracked(), right_open.get_untracked()));
+                            effect(move || {
+                                let next_layout = (sidebar_open.get(), right_open.get());
+                                if last_layout.replace(next_layout) != next_layout {
+                                    motion::animate_region(shell_ref, 200.0);
+                                }
+                            });
+                            let sidebar_slot = motion::all_transition(
+                                view()
+                                    .h_full()
+                                    .flex_row()
+                                    .flex_shrink_0()
+                                    .overflow_hidden()
+                                    .accessibility_elements_hidden(move || !sidebar_open.get())
+                                    .style_with(move |s| {
+                                        if sidebar_open.get() {
+                                            s.w(px(sidebar::SIDEBAR_WIDTH + 1.0)).opacity(1.0)
+                                        } else {
+                                            s.w(px(0.0))
+                                                .opacity(0.0)
+                                                .pointer_events(PointerEvents::None)
+                                        }
+                                    })
+                                    .child(sidebar::pane(
+                                        state,
+                                        pending_delete,
+                                        sidebar_open,
+                                        toggled_projects,
+                                        expanded_lists,
+                                        optimistic_focus,
+                                    ))
+                                    .child(
+                                        view()
+                                            .w(px(1.))
+                                            .h_full()
+                                            .flex_shrink_0()
+                                            .bg(move || t.color(SIDEBAR_BORDER)),
+                                    ),
+                                200.0,
+                            );
+
+                            motion::enter_fade(
+                                view()
+                                    .element_ref(&shell_ref)
+                                    .size_full()
+                                    .flex_row()
+                                    .child(sidebar_slot)
+                                    .child(conversation::pane(
+                                        state,
+                                        thinking,
+                                        expanded_tools,
+                                        optimistic_filter,
+                                        sidebar_open,
+                                        workbench,
+                                    ))
+                                    .child(right_panel::pane(
+                                        state,
+                                        thinking,
+                                        expanded_tools,
+                                        optimistic_filter,
+                                        workbench,
+                                        window_w,
+                                    )),
+                                150.0,
+                            )
+                            .into_element()
+                        }
+                    }))
+                    .child(modal::host(state, pending_delete))
+            })
+    }
+}

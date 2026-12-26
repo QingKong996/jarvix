@@ -39,7 +39,7 @@ impl Runtime {
         Self::open_store(SessionStore::default_location()?, cwd, start, model, effort)
     }
 
-    pub(crate) fn open_store(
+    pub fn open_store(
         store: SessionStore,
         cwd: PathBuf,
         start: SessionStart,
@@ -69,6 +69,41 @@ impl Runtime {
         let mut runtime = Self::new(core, state);
         runtime.ask_user = ask;
         Ok(runtime)
+    }
+
+    pub fn open_settings(store: SessionStore) -> Result<Self, Box<dyn Error>> {
+        let home = store.registry().home;
+        let models = ModelManager::for_project(&[], home.clone());
+        let project_id = crate::project::ProjectId::try_from("settings".to_owned())?;
+        let session = Arc::new(Session::new(
+            store.create(&project_id, models.default_model(None)).meta(),
+            None,
+        ));
+        let mut agents = AgentsTracker::from_history(
+            home.clone(),
+            AgentsDirs {
+                jarvix_home: Some(home.clone()),
+                ..AgentsDirs::default_locations()
+            },
+            &[],
+        );
+        agents.set_roots(Vec::new());
+        let mut skills = SkillsTracker::from_history(
+            home.clone(),
+            SkillsDirs {
+                jarvix_home: Some(home.clone()),
+                ..SkillsDirs::default_locations()
+            },
+            &[],
+        );
+        skills.set_roots(Vec::new());
+        let checkpoints = Arc::new(Mutex::new(CheckpointManager::for_workspace(&home)));
+        let adapter: Arc<dyn ModelAdapter> = Arc::new(GenaiAdapter::with_router(models.router())?);
+        let core = Core::new(adapter).with_session(session.clone());
+        let mut state =
+            RuntimeState::new(store, home, session, agents, skills, models, checkpoints);
+        state.effort = state.models.default_reasoning_effort(None);
+        Ok(Self::new(Arc::new(core), state))
     }
 
     pub(crate) fn refresh_binding(&self, state: &mut RuntimeState) -> Result<(), String> {
@@ -131,6 +166,10 @@ impl Runtime {
         )
         .map_err(|e| e.to_string())?;
         self.before_switch(state)?;
+        if next.session.id() == state.session.id() {
+            next.effort = state.effort;
+            next.sync_subagent_model();
+        }
         next.next_btw_id = state.next_btw_id;
         next.restore_btw(&core);
         state.shutdown_subagents();

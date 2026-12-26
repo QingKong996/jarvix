@@ -1,0 +1,189 @@
+use super::*;
+use ignore::WalkBuilder;
+use jarvix_transport::{ImageContent, view_image::encode_rgba_image};
+use nucleo_matcher::{
+    Config, Matcher,
+    pattern::{CaseMatching, Normalization, Pattern},
+};
+use std::{
+    fs::{self, File},
+    io::{BufRead, BufReader, Write},
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+pub(super) enum Paste {
+    Text(String),
+    Image(ImageContent),
+}
+
+pub(super) trait Clipboard {
+    fn read(&mut self) -> Result<Paste>;
+}
+
+pub(super) struct DesktopClipboard;
+
+impl Clipboard for DesktopClipboard {
+    fn read(&mut self) -> Result<Paste> {
+        let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+        if let Ok(image) = clipboard.get_image() {
+            return encode_rgba_image(
+                image.width as u32,
+                image.height as u32,
+                image.bytes.into_owned(),
+            )
+            .map(|image| Paste::Image(image.content));
+        }
+        clipboard
+            .get_text()
+            .map(Paste::Text)
+            .map_err(|e| e.to_string())
+    }
+}
+
+pub(super) fn copy_text(text: &str) -> Result {
+    let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+    clipboard
+        .set_text(text.to_owned())
+        .map_err(|e| e.to_string())
+}
+
+pub(super) fn last_prompt(path: Option<&Path>) -> Option<String> {
+    let file = File::open(path?).ok()?;
+    BufReader::new(file)
+        .lines()
+        .map_while(std::result::Result::ok)
+        .filter_map(|line| {
+            let record = serde_json::from_str::<serde_json::Value>(&line).ok()?;
+            let text = record["text"].as_str()?;
+            (text.len() <= 8192).then(|| text.to_owned())
+        })
+        .last()
+}
+
+fn append(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let record = serde_json::json!({"text":text,"ts":ts});
+    let mut file = File::options().create(true).append(true).open(path)?;
+    file.write_all(format!("{record}\n").as_bytes())
+}
+
+pub(super) fn files(roots: &[PathBuf], query: &str, cancelled: impl Fn() -> bool) -> Vec<String> {
+    let mut paths = vec![];
+    for root in roots {
+        let walk = WalkBuilder::new(root)
+            .hidden(false)
+            .require_git(false)
+            .filter_entry(|e| e.file_name() != ".git")
+            .build();
+        for entry in walk
+            .flatten()
+            .filter(|e| e.depth() > 0 && !e.path_is_symlink())
+        {
+            if cancelled() {
+                return Vec::new();
+            }
+            let path = entry.path();
+            let relative = path.strip_prefix(&roots[0]).unwrap_or(path);
+            let mut value = relative.to_string_lossy().replace('\\', "/");
+            if entry.file_type().is_some_and(|kind| kind.is_dir()) {
+                value.push('/');
+            }
+            paths.push(value);
+        }
+    }
+    let pattern = Pattern::parse(
+        &query.replace('\\', "/"),
+        CaseMatching::Smart,
+        Normalization::Smart,
+    );
+    let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
+    pattern
+        .match_list(paths, &mut matcher)
+        .into_iter()
+        .take(60)
+        .map(|(path, _)| {
+            if path.contains(char::is_whitespace) {
+                format!("@\"{path}\"")
+            } else {
+                format!("@{path}")
+            }
+        })
+        .collect()
+}
+
+impl Hub {
+    pub(super) fn remember(&mut self, text: &str) {
+        if text.trim().is_empty() || text.len() > 8192 {
+            return;
+        }
+        if self.last_prompt.as_deref() == Some(text) {
+            return;
+        }
+        if let Some(path) = &self.history
+            && let Err(e) = append(path, text)
+        {
+            tracing::warn!("Cannot save prompt history: {e}");
+            return;
+        }
+        self.last_prompt = Some(text.to_owned());
+    }
+    pub(super) fn edit(&mut self, id: &str, pane: Pane, text: String, cursor: usize) -> Result {
+        let key = (id.to_owned(), pane);
+        self.searches.remove(&key);
+        let s = self.session(id)?;
+        let skills = s.skills.clone();
+        let composer = &mut s.chat_mut(pane)?.composer;
+        composer.edit(text, cursor, pane, &skills);
+        if let Some(menu) = &composer.completion
+            && menu.prefix == '@'
+        {
+            let query = menu.query.clone();
+            let roots = s.roots.clone();
+            let tx = self.outgoing.clone();
+            let id = id.to_owned();
+            let (mut cancelled, interest) = tokio::sync::oneshot::channel();
+            self.searches.insert(key, interest);
+            self.jobs.spawn(async move {
+                tokio::select! {
+                    _ = cancelled.closed() => return,
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(90)) => {}
+                }
+                let result = tokio::task::spawn_blocking(move || {
+                    let items = files(&roots, &query, || cancelled.is_closed());
+                    if !cancelled.is_closed() {
+                        let _ = tx.send(Update::Files {
+                            id,
+                            pane,
+                            query,
+                            items,
+                        });
+                    }
+                })
+                .await;
+                if let Err(error) = result {
+                    tracing::warn!("File completion failed: {error}");
+                }
+            });
+        }
+        Ok(())
+    }
+    pub(super) fn paste(&mut self, id: &str, pane: Pane, clipboard: &mut dyn Clipboard) -> Result {
+        let composer = &mut self.session(id)?.chat_mut(pane)?.composer;
+        match clipboard.read()? {
+            Paste::Text(text) => {
+                let value = format!("{}{text}", composer.text);
+                let cursor = value.len();
+                self.edit(id, pane, value, cursor)?;
+            }
+            Paste::Image(image) => Arc::make_mut(&mut composer.attachments).push(image),
+        }
+        Ok(())
+    }
+}

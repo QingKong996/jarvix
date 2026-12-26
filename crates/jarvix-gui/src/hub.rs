@@ -1,0 +1,441 @@
+mod action;
+mod chat;
+mod input;
+mod library;
+mod prefs;
+mod settings;
+
+pub use action::*;
+
+use crate::state::*;
+use jarvix_transport::{
+    Client, Directory, Event, IdentifiedEvent, TurnExitReason, TurnId, config::ConfigPaths,
+};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use tokio::{
+    sync::{broadcast, mpsc, watch},
+    task::JoinHandle,
+};
+
+#[cfg(test)]
+mod tests;
+
+type Result<T = ()> = std::result::Result<T, String>;
+
+#[derive(Clone)]
+pub struct Store {
+    actions: mpsc::UnboundedSender<Action>,
+    pub state: watch::Receiver<Arc<State>>,
+}
+
+impl Store {
+    pub fn dispatch(&self, action: Action) {
+        if self.actions.send(action).is_err() {
+            tracing::warn!("GUI hub has stopped");
+        }
+    }
+}
+
+enum Update {
+    Event(IdentifiedEvent),
+    Sent(String, Result<TurnId>, Composer, std::ops::Range<usize>),
+    Recover(String),
+    Compacted(String, Result<String>),
+    Synced(String, Result<usize>),
+    Files {
+        id: String,
+        pane: Pane,
+        query: String,
+        items: Vec<String>,
+    },
+}
+
+struct Live {
+    client: Client,
+    launches: mpsc::UnboundedSender<chat::Launch>,
+    cancel_start: bool,
+    forward: JoinHandle<()>,
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.forward.abort();
+        self.client.interrupt_all();
+    }
+}
+
+pub struct Hub {
+    directory: Directory,
+    history: Option<PathBuf>,
+    last_prompt: Option<String>,
+    prefs: Option<PathBuf>,
+    system_locale: Locale,
+    clients: HashMap<String, Live>,
+    settings_client: Option<Client>,
+    outgoing: mpsc::UnboundedSender<Update>,
+    incoming: mpsc::UnboundedReceiver<Update>,
+    snapshots: Option<watch::Sender<Arc<State>>>,
+    state: State,
+    jobs: tokio::task::JoinSet<()>,
+    searches: HashMap<(String, Pane), tokio::sync::oneshot::Receiver<()>>,
+}
+
+impl Hub {
+    pub fn open() -> Result<Self> {
+        let mut hub = Self::new(
+            Directory::open().map_err(|e| e.to_string())?,
+            ConfigPaths::default_locations().history_file(),
+        )?;
+        if let Err(error) = hub.open_ready() {
+            tracing::warn!("Could not auto-open session on startup: {error}");
+        }
+        Ok(hub)
+    }
+    fn new(directory: Directory, history: Option<PathBuf>) -> Result<Self> {
+        let (outgoing, incoming) = mpsc::unbounded_channel();
+        let prefs_file = prefs::prefs_path(history.as_deref());
+        let saved_prefs = prefs::read_prefs(prefs_file.as_deref());
+        let system_locale = prefs::detect_system_locale();
+        let locale = Locale::resolve(saved_prefs.locale, system_locale);
+        let mut hub = Self {
+            state: State {
+                locale_preference: saved_prefs.locale,
+                locale,
+                theme_preference: saved_prefs.theme,
+                ..Default::default()
+            },
+            directory,
+            last_prompt: input::last_prompt(history.as_deref()),
+            history,
+            prefs: prefs_file,
+            system_locale,
+            clients: HashMap::new(),
+            settings_client: None,
+            outgoing,
+            incoming,
+            snapshots: None,
+            jobs: Default::default(),
+            searches: Default::default(),
+        };
+        hub.refresh(false)?;
+        Ok(hub)
+    }
+    pub fn start(self) -> (Store, JoinHandle<()>) {
+        let (actions, rx) = mpsc::unbounded_channel();
+        let (tx, state) = watch::channel(Arc::new(self.state.clone()));
+        let handle = tokio::runtime::Handle::current();
+        let job = tokio::task::spawn_blocking(move || handle.block_on(self.run(rx, tx)));
+        (Store { actions, state }, job)
+    }
+    fn publish(&self) {
+        if let Some(snapshots) = &self.snapshots {
+            snapshots.send_replace(Arc::new(self.state.clone()));
+        }
+    }
+    async fn run(
+        mut self,
+        mut actions: mpsc::UnboundedReceiver<Action>,
+        snapshots: watch::Sender<Arc<State>>,
+    ) {
+        self.snapshots = Some(snapshots);
+        loop {
+            let result = tokio::select! {
+                action = actions.recv() => match action {
+                    Some(action) => self.dispatch(action),
+                    None => break,
+                },
+                update = self.incoming.recv() => match update {
+                    Some(update) => self.update(update),
+                    None => break,
+                },
+                Some(result) = self.jobs.join_next(), if !self.jobs.is_empty() => {
+                    if let Err(e) = result && !e.is_cancelled() {
+                        self.state.error = Some(e.to_string());
+                        self.publish();
+                    }
+                    continue;
+                }
+            };
+            if let Err(error) = result {
+                self.state.error = Some(error);
+            }
+            for _ in 0..64 {
+                let Ok(update) = self.incoming.try_recv() else {
+                    break;
+                };
+                if let Err(error) = self.update(update) {
+                    self.state.error = Some(error);
+                }
+            }
+            self.publish();
+            if self.state.quitting {
+                break;
+            }
+        }
+        self.searches.clear();
+        self.jobs.abort_all();
+        let shutdown = async {
+            let mut starting = self
+                .state
+                .sessions
+                .values()
+                .filter(|session| session.starting)
+                .count();
+            while starting > 0 {
+                if let Some(Update::Sent(id, result, _, _)) = self.incoming.recv().await {
+                    if let Ok(turn) = result {
+                        self.clients[&id].client.interrupt(turn);
+                    }
+                    starting -= 1;
+                }
+            }
+            for live in self.clients.values() {
+                live.client.interrupt_all();
+            }
+
+            while self
+                .clients
+                .values()
+                .any(|live| live.client.active_turn().is_some())
+            {
+                if self.incoming.recv().await.is_none() {
+                    break;
+                }
+            }
+        };
+        if tokio::time::timeout(std::time::Duration::from_secs(3), shutdown)
+            .await
+            .is_err()
+        {
+            tracing::warn!("Timed out waiting for active sessions to shut down");
+        }
+    }
+
+    fn subscribe(&mut self, client: Client) {
+        let id = client.session_id();
+        let tx = self.outgoing.clone();
+        let mut rx = client.subscribe_identified();
+        let (launches, mut requests) = mpsc::unbounded_channel::<chat::Launch>();
+        let source = id.clone();
+        let forward = tokio::spawn(async move {
+            loop {
+                let update = tokio::select! {
+                    Some(launch) = requests.recv() => {
+                        let draft = launch.draft.clone();
+                        let result = tokio::task::spawn_blocking(move || {
+                            launch.client.send_prompt(launch.draft.text, launch.draft.attachments.as_ref().clone())
+                        }).await.map_err(|error| error.to_string()).and_then(|result| result);
+                        Update::Sent(source.clone(), result, draft, launch.optimistic)
+                    }
+                    event = rx.recv() => match event {
+                        Ok(item) => Update::Event(item),
+                        Err(broadcast::error::RecvError::Lagged(count)) => {
+                            tracing::warn!(count, session = source, "Recovering missed session events");
+                            rx = rx.resubscribe();
+                            Update::Recover(source.clone())
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                };
+                if tx.send(update).is_err() {
+                    break;
+                }
+            }
+        });
+        self.clients.insert(
+            id,
+            Live {
+                client,
+                forward,
+                launches,
+                cancel_start: false,
+            },
+        );
+    }
+    fn client(&self, id: &str) -> Result<Client> {
+        self.clients
+            .get(id)
+            .map(|live| live.client.clone())
+            .ok_or_else(|| "Session closed".into())
+    }
+    fn session(&mut self, id: &str) -> Result<&mut Session> {
+        self.state
+            .sessions
+            .get_mut(id)
+            .ok_or_else(|| "Session closed".into())
+    }
+    fn update(&mut self, update: Update) -> Result {
+        match update {
+            Update::Sent(id, result, draft, optimistic) => {
+                let live = self.clients.get_mut(&id).ok_or("Session closed")?;
+                let cancel = std::mem::take(&mut live.cancel_start);
+                let session = self.state.sessions.get_mut(&id).ok_or("Session closed")?;
+                let turn = match result {
+                    Ok(turn) => turn,
+                    Err(error) => {
+                        session.rollback(draft, optimistic);
+                        return Err(error);
+                    }
+                };
+                session.starting = false;
+                session.main.turn = Some(turn);
+                if cancel {
+                    live.client.interrupt(turn);
+                }
+                self.remember(&draft.text);
+            }
+            Update::Event(item) => {
+                let id = item.session_id.clone();
+                if self
+                    .state
+                    .sessions
+                    .get(&id)
+                    .is_none_or(|session| session.project != item.project_id)
+                {
+                    return Ok(());
+                }
+                let agents = matches!(item.event, Event::SubagentsChanged);
+                let idle = matches!(item.event, Event::Idle(_));
+                let drawer_finished = matches!(&item.event, Event::BtwTurn { event, btw_id }
+                    if matches!(event.kind, jarvix_transport::TurnEventKind::Exited(_))
+                        && self.state.sessions[&id].drawer.as_ref().is_some_and(|d| d.id == *btw_id));
+                if matches!(
+                    item.event,
+                    Event::Idle(TurnExitReason::Cancelled | TurnExitReason::Failed(_))
+                ) {
+                    self.session(&id)?.queued.clear();
+                }
+                self.state.route(item);
+                if agents || idle || drawer_finished {
+                    let client = self.client(&id)?;
+                    let session = self.session(&id)?;
+                    if agents || idle {
+                        library::update_agents(session, &client);
+                    }
+                    if idle || drawer_finished {
+                        session.main.tokens = client.context_tokens();
+                        library::rebind(session, &client)?;
+                    }
+                    self.run_queue(&id)?;
+                }
+            }
+            Update::Recover(id) => {
+                if let Ok(client) = self.client(&id) {
+                    let s = self.session(&id)?;
+                    s.main.transcript = Transcript::history(&client.history());
+                    s.main.ask = client.pending_ask_user();
+                    s.main.turn = client.active_turn();
+                    s.waiting = false;
+                    s.main.tokens = client.context_tokens();
+                    s.main.retry = None;
+                    if let (Some(drawer), Some(snapshot)) = (&mut s.drawer, client.btw_snapshot()) {
+                        drawer.chat.transcript = Transcript::history(&snapshot.messages);
+                        drawer.chat.turn = snapshot.active_turn;
+                        drawer.chat.retry = None;
+                    }
+                    library::update_agents(s, &client);
+                    self.run_queue(&id)?;
+                }
+            }
+            Update::Compacted(id, result) => {
+                let client = self.client(&id)?;
+                let s = self.session(&id)?;
+                s.compacting = false;
+                match result {
+                    Ok(notice) => {
+                        s.main.transcript = Transcript::history(&client.history());
+                        s.main.transcript.notice(notice);
+                        s.main.tokens = client.context_tokens();
+                        library::rebind(s, &client)?;
+                    }
+                    Err(e) => {
+                        s.queued.clear();
+                        return Err(e);
+                    }
+                }
+                self.run_queue(&id)?;
+            }
+            Update::Synced(id, result) => {
+                if let Some(s) = self.state.sessions.get_mut(&id) {
+                    s.syncing = false;
+                }
+                self.state.settings.syncing = false;
+                let count = result?;
+                tracing::info!(count, "Updated model catalog");
+                self.reload_others(&id)?;
+            }
+            Update::Files {
+                id,
+                pane,
+                query,
+                items,
+            } => {
+                if let Some(s) = self.state.sessions.get_mut(&id)
+                    && let Ok(chat) = s.chat_mut(pane)
+                    && let Some(menu) = &mut chat.composer.completion
+                    && menu.prefix == '@'
+                    && menu.query == query
+                {
+                    menu.items = items;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn save_prefs(&self) {
+        self.publish();
+        let prefs = prefs::GuiPrefs {
+            locale: self.state.locale_preference,
+            theme: self.state.theme_preference,
+        };
+        if let Some(path) = &self.prefs
+            && let Err(error) = prefs::write_prefs(path, &prefs)
+        {
+            tracing::warn!(path = %path.display(), "Cannot save GUI preferences: {error}");
+        }
+    }
+
+    fn dispatch(&mut self, action: Action) -> Result {
+        match action {
+            Action::More(project) => self.more(&project, false)?,
+            Action::MoreArchived(project) => self.more(&project, true)?,
+            Action::Project(action) => self.project(action)?,
+            Action::Open(id) => {
+                self.resume(&id)?;
+                if let Some(active) = self.state.focused.clone() {
+                    self.run_queue(&active)?;
+                }
+            }
+            Action::New(project) => self.create(&project)?,
+            Action::Library {
+                project,
+                session,
+                operation,
+            } => self.library(&project, &session, operation)?,
+            Action::Session(id, command) => self.command(&id, command)?,
+            Action::OpenSettings(tab) => self.open_settings(tab)?,
+            Action::GlobalSettings(action) => self.global_settings(action)?,
+            Action::CopyText(text) => input::copy_text(&text)?,
+            Action::Overlay(overlay) => {
+                self.state.overlay = overlay;
+                if self.state.overlay.is_none()
+                    && let Some(active) = self.state.focused.clone()
+                {
+                    self.run_queue(&active)?;
+                }
+            }
+            Action::SetLocale(pref) => {
+                self.state.locale_preference = pref;
+                self.state.locale = Locale::resolve(pref, self.system_locale);
+                self.save_prefs();
+            }
+            Action::SetTheme(pref) => {
+                self.state.theme_preference = pref;
+                self.save_prefs();
+            }
+            Action::DismissError => self.state.error = None,
+            Action::Quit => self.state.quitting = true,
+        }
+        Ok(())
+    }
+}

@@ -40,6 +40,17 @@ const cratePolicy = {
         allowedInternal: new Set(['jarvix-transport']),
         forbiddenExternal: new Set(['genai', 'portable-pty', 'reqwest']),
     },
+    'jarvix-gui': {
+        allowedInternal: new Set(['jarvix-transport']),
+        forbiddenExternal: new Set(['genai', 'portable-pty', 'reqwest']),
+    },
+};
+
+const guiDomainPolicy = {
+    main: new Set(['hub', 'state', 'view']),
+    view: new Set(['hub', 'state']),
+    hub: new Set(['state']),
+    state: new Set(),
 };
 
 const cliDomainPolicy = {
@@ -444,7 +455,10 @@ function checkModuleLayers(files, violations, crate, policy) {
         }
 
         const stripped = stripRustCommentsAndLiterals(readFileSync(filePath, 'utf8'));
-        if (crate === 'jarvix-cli') {
+        if (crate === 'jarvix-gui' && ['hub', 'state'].includes(fromDomain) && /\bnsh_\w+\b/.test(stripped)) {
+            violations.push(`[module-layer] ${rel} must be independent of NSH`);
+        }
+        if (crate === 'jarvix-cli' || crate === 'jarvix-gui') {
             const forbidden = /\b(?:jarvix_core|jarvix_adapter|jarvix_session|jarvix_runtime|Core|Runtime|Workspace|TurnRequest|SubagentManager|ModelManager)\b/;
             const reference = forbidden.exec(stripped);
             if (reference) {
@@ -527,6 +541,7 @@ try {
     checkPureCrates(files, violations);
     checkCrateLayers(violations);
     checkModuleLayers(files, violations, 'jarvix-cli', cliDomainPolicy);
+    checkModuleLayers(files, violations, 'jarvix-gui', guiDomainPolicy);
     checkModuleLayers(files, violations, 'jarvix-runtime', runtimeDomainPolicy);
 
     if (violations.length > 0) {

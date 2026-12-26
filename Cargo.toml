@@ -1,12 +1,12 @@
 [workspace]
-members = ["crates/jarvix-core", "crates/jarvix-adapter", "crates/jarvix-session", "crates/jarvix-runtime", "crates/jarvix-transport", "crates/jarvix-cli"]
+members = ["crates/jarvix-core", "crates/jarvix-adapter", "crates/jarvix-session", "crates/jarvix-runtime", "crates/jarvix-transport", "crates/jarvix-cli", "crates/jarvix-gui"]
 default-members = ["crates/jarvix-cli"]
 resolver = "3"
 
 [workspace.package]
 version = "0.1.1"
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.97"
 license = "MIT"
 publish = false
 

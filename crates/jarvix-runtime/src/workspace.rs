@@ -24,7 +24,6 @@ use crate::{
 pub struct RuntimeState {
     pub(crate) binding: Option<crate::project::ProjectInfo>,
     pub(crate) writer: Option<Arc<crate::project::FileLock>>,
-    pub(crate) turn_lock: Option<Arc<crate::project::FileLock>>,
     pub(crate) store: SessionStore,
     pub(crate) cwd: PathBuf,
     pub session: Arc<Session>,
@@ -58,7 +57,6 @@ impl RuntimeState {
         Self {
             binding: None,
             writer: None,
-            turn_lock: None,
             effort: None,
             active: None,
             compacting: false,
@@ -92,13 +90,10 @@ impl RuntimeState {
     }
     pub(crate) fn write_lock(&self) -> Result<Arc<crate::project::FileLock>, String> {
         self.writable()?;
-        if let Some(lease) = &self.turn_lock {
-            return Ok(lease.clone());
-        }
         let registry = self.store.registry();
         let id = self.session.meta().project_id;
         let lock = registry
-            .project_lock(id.as_str())
+            .shared_project_lock(id.as_str())
             .map_err(|e| e.to_string())?;
         if let Some(info) = &self.binding
             && registry.get(id.as_str()).map_err(|e| e.to_string())? != *info
@@ -171,9 +166,8 @@ impl RuntimeState {
         prompt: &str,
         prefill: Option<&str>,
     ) -> Result<(), String> {
-        let lock = self.write_lock()?;
+        let _lease = self.write_lock()?;
         self.prepare_steer(core, prompt)?;
-        self.turn_lock = Some(lock);
         self.capture_checkpoint(core, prompt, prefill);
         Ok(())
     }
@@ -212,13 +206,6 @@ impl RuntimeState {
                         turn_seq,
                         reason,
                     );
-                }
-                if !self
-                    .subagents
-                    .as_ref()
-                    .is_some_and(SubagentManager::has_running)
-                {
-                    self.turn_lock = None;
                 }
             }
             _ => {}

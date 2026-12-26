@@ -1,0 +1,242 @@
+use super::Composer;
+use jarvix_transport::{
+    AssistantContent, Message, TurnEvent, TurnEventKind, TurnExitReason, TurnId, UserMessage,
+    apply_patch::{APPLY_PATCH_TOOL, preview_patch_diff},
+    ask_user, is_compaction_summary,
+    subagent::wakeup_parts,
+};
+use serde_json::Value;
+use std::sync::Arc;
+
+#[derive(Clone, Default)]
+pub struct Chat {
+    pub turn: Option<TurnId>,
+    pub transcript: Transcript,
+    pub composer: Composer,
+    pub ask: Option<ask_user::Prompt>,
+    pub retry: Option<String>,
+    pub tokens: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Transcript(pub Arc<Vec<Arc<Block>>>);
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Block {
+    User(String),
+    Thinking(String),
+    Markdown(String),
+    Tool(ToolCard),
+    Notice(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolCard {
+    pub id: String,
+    pub name: String,
+    pub arguments: Value,
+    pub diff: Option<String>,
+    pub output: String,
+    pub result: Option<String>,
+    pub error: bool,
+}
+
+impl Transcript {
+    pub(crate) fn history(messages: &[Message]) -> Self {
+        let mut log = Self::default();
+        for message in messages {
+            match message {
+                Message::System(system) if is_compaction_summary(&system.text) => {
+                    log.notice("Conversation compacted")
+                }
+                Message::System(_) => {}
+                Message::User(user) => log.message(user),
+                Message::Assistant(assistant) => {
+                    for part in &assistant.content {
+                        match part {
+                            AssistantContent::Thinking(t) => {
+                                if let Some(text) = &t.text {
+                                    log.push(Block::Thinking(text.clone()));
+                                }
+                            }
+                            AssistantContent::Text(t) => log.push(Block::Markdown(t.text.clone())),
+                            AssistantContent::ToolCall(t) => {
+                                log.start(t.call_id.clone(), t.name.clone(), t.arguments.clone())
+                            }
+                        }
+                    }
+                }
+                Message::ToolResult(r) => log.finish(&r.call_id, r.text_body(), r.is_error),
+            }
+        }
+        log
+    }
+    fn push(&mut self, block: Block) {
+        Arc::make_mut(&mut self.0).push(Arc::new(block));
+    }
+    pub(crate) fn notice(&mut self, text: impl Into<String>) {
+        let block = Block::Notice(text.into());
+        if self.0.last().map(Arc::as_ref) != Some(&block) {
+            self.push(block);
+        }
+    }
+    pub(crate) fn message(&mut self, user: &UserMessage) {
+        self.user(user.inline_text(|n| format!("[Image {n}]")));
+    }
+    pub(crate) fn user(&mut self, text: String) {
+        if let Some(items) = wakeup_parts(&text) {
+            for (notice, body) in items {
+                self.notice(notice);
+                if let Some(body) = body {
+                    self.push(Block::User(body.to_owned()));
+                }
+            }
+        } else {
+            self.push(Block::User(text));
+        }
+    }
+    fn delta(&mut self, thinking: bool, delta: String) {
+        if let Some(last) = Arc::make_mut(&mut self.0).last_mut() {
+            match (thinking, Arc::make_mut(last)) {
+                (true, Block::Thinking(t)) | (false, Block::Markdown(t)) => {
+                    t.push_str(&delta);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.push(if thinking {
+            Block::Thinking(delta)
+        } else {
+            Block::Markdown(delta)
+        });
+    }
+    fn start(&mut self, id: String, name: String, arguments: Value) {
+        let diff = (name == APPLY_PATCH_TOOL)
+            .then(|| {
+                arguments
+                    .get("input")
+                    .and_then(Value::as_str)
+                    .map(preview_patch_diff)
+            })
+            .flatten()
+            .filter(|d| !d.is_empty());
+        self.push(Block::Tool(ToolCard {
+            id,
+            name,
+            arguments,
+            diff,
+            output: String::new(),
+            result: None,
+            error: false,
+        }));
+    }
+    pub(crate) fn card(&mut self, id: &str) -> Option<&mut ToolCard> {
+        let block = Arc::make_mut(&mut self.0)
+            .iter_mut()
+            .rev()
+            .find(|b| matches!(b.as_ref(), Block::Tool(t) if t.id == id))?;
+        match Arc::make_mut(block) {
+            Block::Tool(t) => Some(t),
+            _ => None,
+        }
+    }
+    pub(crate) fn live(
+        messages: &[Message],
+        committed: usize,
+        step: &jarvix_transport::subagent::LiveStep,
+    ) -> Self {
+        use jarvix_transport::subagent::LiveStepItem::*;
+        let mut log = Self::history(messages);
+        if committed == step.committed_len {
+            for item in &step.items {
+                match item {
+                    Thinking(t) => log.push(Block::Thinking(t.clone())),
+                    Reply(t) => log.push(Block::Markdown(t.clone())),
+                    ToolCall {
+                        call_id,
+                        name,
+                        arguments,
+                        output,
+                        finished,
+                    } => {
+                        log.start(call_id.clone(), name.clone(), arguments.clone());
+                        if let Some(tool) = log.card(call_id) {
+                            tool.output.clone_from(output);
+                        }
+                        if let Some((summary, error)) = finished {
+                            log.finish(call_id, summary.clone(), *error);
+                        }
+                    }
+                }
+            }
+        }
+        log
+    }
+    fn finish(&mut self, id: &str, summary: String, error: bool) {
+        if let Some(tool) = self.card(id) {
+            tool.result = Some(summary);
+            tool.error = error;
+        }
+    }
+}
+
+impl Chat {
+    pub(crate) fn apply(&mut self, event: TurnEvent) -> bool {
+        use TurnEventKind::*;
+        if self.turn.is_some_and(|id| id != event.turn_id) && !matches!(event.kind, Started) {
+            return false;
+        }
+        let log = &mut self.transcript;
+        self.retry = None;
+        match event.kind {
+            Started => self.turn = Some(event.turn_id),
+            ThinkingDelta(delta) => log.delta(true, delta),
+            TextDelta(delta) => log.delta(false, delta),
+            AskUserChanged(prompt) => self.ask = prompt,
+            ToolCallStarted {
+                call_id,
+                name,
+                arguments,
+            } => log.start(call_id, name, arguments),
+            ToolCallOutput { call_id, delta } => {
+                if let Some(card) = log.card(&call_id) {
+                    card.output.push_str(&delta);
+                }
+            }
+            ToolCallFinished {
+                call_id,
+                summary,
+                is_error,
+            } => log.finish(&call_id, summary, is_error),
+            UserSteered(user) | WakeupDelivered(user) => log.message(&user),
+            Retrying {
+                attempt,
+                max_attempts,
+                reason,
+                delay,
+            } => {
+                self.retry = Some(format!(
+                    "Retry {attempt}/{max_attempts} in {:.1}s · {reason}",
+                    delay.as_secs_f32()
+                ));
+            }
+            Compacted(outcome) => log.notice(format!(
+                "Compacted · {} → {} tokens",
+                outcome.before_tokens, outcome.after_tokens
+            )),
+            Usage(usage) => self.tokens = usage.total_tokens,
+            Exited(reason) => {
+                self.turn = None;
+                self.ask = None;
+                match reason {
+                    TurnExitReason::Cancelled => log.notice("Interrupted"),
+                    TurnExitReason::Failed(reason) => log.notice(reason),
+                    TurnExitReason::Completed => {}
+                }
+            }
+            StepCompleted { .. } => {}
+        }
+        true
+    }
+}

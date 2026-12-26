@@ -115,7 +115,6 @@ impl Runtime {
     pub fn pending_ask_user(&self) -> Option<ask_user::Prompt> {
         self.ask_user.as_ref()?.pending()
     }
-
     pub fn respond_ask_user(
         &self,
         request_id: u64,
@@ -292,18 +291,16 @@ impl Runtime {
             Some(manager) => self
                 .core()
                 .dispatch_inbox(&manager, state.active.is_some(), |body| {
-                    let lock = state.write_lock()?;
+                    let _lease = state.write_lock()?;
                     state.sync_instructions(&self.core());
                     let request = state.request(body.clone(), Vec::new());
                     self.start(state, request, Some(body))?;
-                    state.turn_lock = Some(lock);
                     Ok(())
                 }),
             None => Ok(MainAgentState::Idle),
         };
         match result {
             Ok(MainAgentState::Idle) => {
-                state.turn_lock = None;
                 if state.waiting_for_children {
                     self.review_or_idle(state);
                 }
@@ -428,12 +425,10 @@ impl Runtime {
             .unwrap_or_default()
     }
     pub fn send_to_subagent(&self, id: &str, message: UserMessage) -> Result<(), String> {
-        let mut state = self.state();
-        let lock = state.write_lock()?;
+        let state = self.state();
+        let _lease = state.write_lock()?;
         let manager = state.subagents.as_ref().ok_or("Subagents unavailable")?;
-        manager.send_user_message(id, message)?;
-        state.turn_lock = Some(lock);
-        Ok(())
+        manager.send_user_message(id, message)
     }
 
     pub fn compact(

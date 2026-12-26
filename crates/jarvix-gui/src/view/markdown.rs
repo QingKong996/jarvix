@@ -1,0 +1,293 @@
+mod parser;
+#[cfg(test)]
+mod tests;
+use super::{MONO_FONT, dispatch};
+use crate::{hub::Action, state::Locale};
+use nsh_core::prelude::*;
+use nsh_ui::{
+    ButtonVariant, IconName, Size, button, icon, separator, table, table_body, table_cell,
+    table_head, table_header, table_row,
+    theme::{
+        semantic::{
+            BORDER, BORDER_WIDTH, CARD, FOREGROUND, MUTED, MUTED_FOREGROUND, RADIUS_MD, SUCCESS,
+        },
+        theme,
+    },
+};
+use parser::*;
+use std::time::Duration;
+
+pub(super) fn render_markdown(src: &str, locale: Locale) -> AnyElement {
+    let blocks = parse_blocks(src);
+    if blocks.is_empty() {
+        return text(src.to_owned())
+            .text_size(px(15.))
+            .line_height(px(24.))
+            .selectable(true)
+            .into_element();
+    }
+    render_blocks(&blocks, false, locale)
+}
+
+fn render_blocks(blocks: &[MdBlock], muted: bool, locale: Locale) -> AnyElement {
+    let t = theme();
+    let str_tbl = locale.strings();
+    let mut col = view().flex_col().gap(px(8.)).w_full();
+    for block in blocks {
+        col = col.child(match block {
+            MdBlock::Heading { level, text: body } => {
+                let (size, lh) = match level {
+                    1 => (20., 29.),
+                    2 => (18., 27.),
+                    3 => (16., 25.),
+                    _ => (15., 24.),
+                };
+                render_inline_text(body, px(size), px(lh), true, muted)
+            }
+            MdBlock::Paragraph(body) => render_inline_text(body, px(15.), px(24.), false, muted),
+            MdBlock::Rule => separator().into_element(),
+            MdBlock::CodeBlock { lang, code } => {
+                let copied = signal(false);
+                let copy_gen = signal(0u64);
+                let code_for_copy = code.clone();
+                let header_left: AnyElement = match lang {
+                    Some(lang) => text(lang.clone())
+                        .font_family(MONO_FONT)
+                        .text_size(px(12.))
+                        .text_color(move || t.color(MUTED_FOREGROUND))
+                        .selectable(false)
+                        .into_element(),
+                    None => view().into_element(),
+                };
+                let copy_btn = button()
+                    .variant(ButtonVariant::Ghost)
+                    .size(Size::Xs)
+                    .accessibility_label(move || {
+                        Some(SharedString::from(if copied.get() {
+                            str_tbl.copied
+                        } else {
+                            str_tbl.copy
+                        }))
+                    })
+                    .on_press(move |_: &_| {
+                        dispatch(Action::CopyText(code_for_copy.clone()));
+                        copied.set(true);
+                        let next = copy_gen.get_untracked().wrapping_add(1);
+                        copy_gen.set(next);
+                        drop(set_timeout(Duration::from_millis(1500), move || {
+                            if copy_gen.try_get() == Some(next) {
+                                copied.try_set(false);
+                            }
+                        }));
+                    })
+                    .child(dynamic(move || {
+                        if copied.get() {
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.))
+                                .child(
+                                    icon()
+                                        .name(IconName::Check)
+                                        .size(Some(Size::Xs))
+                                        .text_color(move || t.color(SUCCESS)),
+                                )
+                                .child(
+                                    text(str_tbl.copied)
+                                        .text_size(px(12.))
+                                        .text_color(move || t.color(SUCCESS)),
+                                )
+                                .into_element()
+                        } else {
+                            icon()
+                                .name(IconName::Copy)
+                                .size(Some(Size::Xs))
+                                .text_color(move || t.color(MUTED_FOREGROUND))
+                                .into_element()
+                        }
+                    }));
+
+                view()
+                    .flex_col()
+                    .w_full()
+                    .rounded(move || t.length(RADIUS_MD))
+                    .border(move || t.length(BORDER_WIDTH))
+                    .border_color(move || t.color(BORDER))
+                    .bg(move || t.color(MUTED))
+                    .overflow_hidden()
+                    .child(
+                        view()
+                            .px(px(12.))
+                            .py(px(4.))
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .border_b(move || t.length(BORDER_WIDTH))
+                            .border_b_color(move || t.color(BORDER))
+                            .selectable(false)
+                            .child(header_left)
+                            .child(copy_btn),
+                    )
+                    .child(
+                        view().px(px(12.)).py(px(10.)).child(
+                            text(code.clone())
+                                .font_family(MONO_FONT)
+                                .text_size(px(13.))
+                                .line_height(px(19.))
+                                .text_color(move || t.color(FOREGROUND))
+                                .selectable(true),
+                        ),
+                    )
+                    .into_element()
+            }
+            MdBlock::Table { headers, rows } => render_table(headers, rows, muted),
+            MdBlock::Quote(inner) => view()
+                .flex_col()
+                .pl(px(12.))
+                .border_l(px(2.))
+                .border_l_color(move || t.color(BORDER))
+                .child(render_blocks(inner, true, locale))
+                .into_element(),
+            MdBlock::List { ordered, items } => {
+                let mut list = view().flex_col().gap(px(4.)).pl(px(4.));
+                for (idx, item) in items.iter().enumerate() {
+                    let marker = if *ordered {
+                        format!("{}.", idx + 1)
+                    } else {
+                        "•".into()
+                    };
+                    list = list.child(
+                        view()
+                            .flex_row()
+                            .items_start()
+                            .gap(px(8.))
+                            .child(
+                                text(marker)
+                                    .text_size(px(14.))
+                                    .line_height(px(24.))
+                                    .text_color(move || t.color(MUTED_FOREGROUND))
+                                    .selectable(false),
+                            )
+                            .child(view().flex_1().min_w(px(0.)).child(render_inline_text(
+                                item,
+                                px(15.),
+                                px(24.),
+                                false,
+                                muted,
+                            ))),
+                    );
+                }
+                list.into_element()
+            }
+        });
+    }
+    col.into_element()
+}
+
+fn render_table(headers: &[String], rows: &[Vec<String>], muted: bool) -> AnyElement {
+    let t = theme();
+    let min_width = (headers.len() as f32) * 110.0;
+    let wrap_class = Some(SharedString::from("whitespace-normal"));
+
+    let mut head_row = table_row();
+    for cell in headers {
+        head_row = head_row.child(
+            table_head()
+                .label_class(wrap_class.clone())
+                .child(render_inline_text(cell, px(13.), px(20.), false, muted)),
+        );
+    }
+
+    let mut body = table_body();
+    for row in rows {
+        let mut tr = table_row();
+        for cell in row {
+            tr = tr.child(
+                table_cell()
+                    .label_class(wrap_class.clone())
+                    .child(render_inline_text(cell, px(13.), px(20.), false, muted)),
+            );
+        }
+        body = body.child(tr);
+    }
+
+    view()
+        .w_full()
+        .rounded(move || t.length(RADIUS_MD))
+        .border(move || t.length(BORDER_WIDTH))
+        .border_color(move || t.color(BORDER))
+        .bg(move || t.color(CARD))
+        .overflow_hidden()
+        .child(
+            scroll().w_full().horizontal().scrollbar(true).child(
+                view().w_full().min_w(px(min_width)).child(
+                    table()
+                        .size(Size::Sm)
+                        .child(table_header().bg(move || t.color(MUTED)).child(head_row))
+                        .child(body),
+                ),
+            ),
+        )
+        .into_element()
+}
+
+fn render_inline_text(src: &str, size: Points, lh: Points, bold: bool, muted: bool) -> AnyElement {
+    let t = theme();
+    let spans = parse_inlines(src);
+    let mut root = text("")
+        .text_size(size)
+        .line_height(lh)
+        .text_color(move || {
+            if muted {
+                t.color(MUTED_FOREGROUND)
+            } else {
+                t.color(FOREGROUND)
+            }
+        })
+        .selectable(true);
+    if bold {
+        root = root.font_weight(FontWeight(600));
+    }
+    for span in spans {
+        root = match span {
+            MdSpan::Text(s) => root.child(s),
+            MdSpan::Code(s) => root.child(
+                text(s)
+                    .font_family(MONO_FONT)
+                    .text_size(px(f32::from(size) - 1.0))
+                    .px(px(5.))
+                    .py(px(2.))
+                    .rounded(px(6.))
+                    .bg(move || t.color(MUTED))
+                    .text_color(move || {
+                        if muted {
+                            t.color(MUTED_FOREGROUND)
+                        } else {
+                            t.color(FOREGROUND)
+                        }
+                    }),
+            ),
+            MdSpan::Bold(s) => root.child(text(s).font_weight(FontWeight(600))),
+            MdSpan::Italic(s) => root.child(text(s).italic()),
+            MdSpan::Strike(s) => root.child(text(s).line_through()),
+            MdSpan::Link { label, url } => {
+                if is_safe_web_url(&url) {
+                    let href = url.trim().to_owned();
+                    root.child(
+                        text(label)
+                            .underline()
+                            .cursor_pointer()
+                            .role(AccessibilityRole::Link)
+                            .on_press(move || {
+                                drop(open_url(href.clone()));
+                            }),
+                    )
+                } else {
+                    root.child(text(label))
+                }
+            }
+        };
+    }
+    root.into_element()
+}

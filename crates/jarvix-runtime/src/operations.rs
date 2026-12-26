@@ -29,7 +29,7 @@ impl Runtime {
             .binding
             .as_ref()
             .map(|info| info.live_paths())
-            .unwrap_or_else(|| vec![state.cwd.clone()])
+            .unwrap_or_else(|| state.agents.roots().to_vec())
     }
     pub fn store(&self) -> session_store::SessionStore {
         self.state().store.clone()
@@ -145,7 +145,7 @@ impl Runtime {
         }
         state.check_target(id)?;
         let (store, _writer) = state.store.writer_for(id).map_err(|e| e.to_string())?;
-        let _lease = if !archive && state.turn_lock.is_none() {
+        let _lease = if !archive {
             Some(state.write_lock()?)
         } else {
             None
@@ -247,12 +247,29 @@ impl Runtime {
             .models
             .snapshot_with_effort(&state.session.model(), state.effort)
     }
+    pub fn reload_models(&self) -> Result<(), String> {
+        let mut state = self.state();
+        let roots = if let Some(info) = &state.binding {
+            state
+                .store
+                .registry()
+                .get(info.project.id.as_str())
+                .map_err(|e| e.to_string())?
+                .live_paths()
+        } else {
+            state.agents.roots().to_vec()
+        };
+        state.models.reload(&roots);
+        state.sync_subagent_model();
+        Ok(())
+    }
     pub fn switch_session_model(
         &self,
         spec: &str,
         effort: Option<ReasoningEffort>,
     ) -> Result<(), String> {
         let mut state = self.state();
+        state.writable()?;
         let spec = spec.trim();
         if spec.is_empty() {
             return Err("model cannot be empty".into());

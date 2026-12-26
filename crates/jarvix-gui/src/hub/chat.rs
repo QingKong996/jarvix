@@ -1,0 +1,295 @@
+use super::*;
+use jarvix_transport::{UserMessage, view_image::load_image_from_path};
+
+pub(super) struct Launch {
+    pub(super) client: Client,
+    pub(super) draft: Composer,
+    pub(super) optimistic: std::ops::Range<usize>,
+}
+
+impl Hub {
+    fn launch(&mut self, id: &str, draft: Composer) -> Result {
+        let session = self.session(id)?;
+        if session.starting || session.main.turn.is_some() || session.compacting {
+            return Err("A turn is running".into());
+        }
+        let log = &mut session.main.transcript;
+        let start = log.0.len();
+        log.message(&draft.message());
+        let optimistic = start..log.0.len();
+        session.main.composer = Composer::default();
+        session.starting = true;
+        let live = &self.clients[id];
+        if let Err(error) = live.launches.send(Launch {
+            client: live.client.clone(),
+            draft,
+            optimistic,
+        }) {
+            let launch = error.0;
+            self.session(id)?.rollback(launch.draft, launch.optimistic);
+            return Err("Session closed".into());
+        }
+        self.publish();
+        Ok(())
+    }
+
+    pub(super) fn command(&mut self, id: &str, command: Command) -> Result {
+        use Command::*;
+        let client = self.client(id)?;
+        let session = self.session(id)?;
+        match command {
+            Edit { pane, text, cursor } => self.edit(id, pane, text, cursor)?,
+            Accept(pane, index) => session.chat_mut(pane)?.composer.accept(index),
+            DismissCompletion(pane) => session.chat_mut(pane)?.composer.dismiss_completion(),
+            Paste(pane) => self.paste(id, pane, &mut input::DesktopClipboard)?,
+            Attach(pane, path) => {
+                let image = load_image_from_path(&client.cwd(), &path)?;
+                Arc::make_mut(&mut session.chat_mut(pane)?.composer.attachments)
+                    .push(image.content);
+            }
+            RemoveImage(pane, index) => {
+                let images = Arc::make_mut(&mut session.chat_mut(pane)?.composer.attachments);
+                if index < images.len() {
+                    images.remove(index);
+                }
+            }
+            Submit(pane) => self.submit(id, pane)?,
+            Steer(user) => {
+                let turn = session.main.turn.ok_or("Turn ended")?;
+                client
+                    .steer(turn, &user.text_body(), user)
+                    .map_err(|e| e.to_string())?;
+            }
+            Interrupt => {
+                session.queued.clear();
+                if session.starting {
+                    self.clients
+                        .get_mut(id)
+                        .ok_or("Session closed")?
+                        .cancel_start = true;
+                } else if let Some(turn) = session.main.turn {
+                    client.interrupt(turn);
+                } else {
+                    client.interrupt_subagents();
+                }
+            }
+            Respond { request, answers } => {
+                client.respond_ask_user(request, answers)?;
+                session.main.ask = client.pending_ask_user();
+            }
+            Filter(filter) => session.filter = filter,
+            EditAgentDraft(agent, text) => {
+                let drafts = Arc::make_mut(&mut session.agent_drafts);
+                if text.is_empty() {
+                    drafts.remove(&agent);
+                } else {
+                    drafts.insert(agent, text);
+                }
+            }
+            SubmitAgentDraft(agent) => {
+                if let Some(text) = session.agent_drafts.get(&agent)
+                    && !text.trim().is_empty()
+                {
+                    client.send_to_subagent(&agent, UserMessage::text(text.clone()))?;
+                    Arc::make_mut(&mut session.agent_drafts).remove(&agent);
+                }
+            }
+            SendToSubagent(agent, message) => client.send_to_subagent(&agent, message)?,
+            InterruptSubagents => client.interrupt_subagents(),
+            Slash(action) => {
+                let session = self.session(id)?;
+                if session.running() && action.needs_idle() {
+                    session.queued.push_back(action);
+                } else {
+                    self.slash(id, action)?;
+                }
+            }
+            Fork { index, project } => self.fork(id, project, index)?,
+            Rewind(checkpoint, mode) => {
+                let result = client.rewind(&checkpoint, mode)?;
+                if let Some(messages) = result.history {
+                    session.main.transcript = Transcript::history(&messages);
+                }
+                if let Some(prefill) = result.prefill {
+                    session.main.composer = Composer {
+                        text: prefill,
+                        ..Default::default()
+                    };
+                }
+                session.main.tokens = client.context_tokens();
+                session.main.transcript.notice(result.notice);
+                session.filter = Default::default();
+                library::update_agents(session, &client);
+                self.state.overlay = None;
+            }
+            Title => {
+                client.generate_session_title(id, true)?;
+            }
+            OpenBtw => {
+                if session.drawer.is_none() {
+                    session.drawer = Some(client.open_btw()?.into());
+                }
+                if let Some(drawer) = &mut session.drawer {
+                    session.btw_open_seq = session.btw_open_seq.wrapping_add(1);
+                    drawer.confirm_close = false;
+                }
+                self.publish();
+            }
+            SendBtw(user) => {
+                let optimistic_len = {
+                    let chat = session.chat_mut(Pane::Btw)?;
+                    let len = chat.transcript.0.len();
+                    chat.transcript.message(&user);
+                    len
+                };
+                self.publish();
+                let result = client.send_btw_message(user.text_body(), user.content);
+                let chat = self.session(id)?.chat_mut(Pane::Btw)?;
+                match result {
+                    Ok(turn) => chat.turn = Some(turn),
+                    Err(error) => {
+                        Arc::make_mut(&mut chat.transcript.0).truncate(optimistic_len);
+                        return Err(error);
+                    }
+                }
+            }
+            InterruptBtw => {
+                if let Some(drawer) = &session.drawer
+                    && let Some(turn) = drawer.chat.turn
+                {
+                    client.interrupt_btw(drawer.id, turn);
+                }
+            }
+            ConfirmCloseBtw(value) => {
+                if let Some(drawer) = &mut session.drawer {
+                    drawer.confirm_close = value;
+                }
+            }
+            CloseBtw => {
+                client.close_btw()?;
+                session.drawer = None;
+                self.searches.remove(&(id.to_owned(), Pane::Btw));
+            }
+            SwitchModel(spec, effort) => self.switch_model(id, &client, &spec, effort)?,
+        }
+        Ok(())
+    }
+    fn submit(&mut self, id: &str, pane: Pane) -> Result {
+        let session = self.session(id)?;
+        let draft = session.chat_mut(pane)?.composer.clone();
+        if draft.text.trim().is_empty() && draft.attachments.is_empty() {
+            return Ok(());
+        }
+        let slash = (pane == Pane::Main)
+            .then(|| Slash::parse(&draft.text))
+            .flatten();
+        let mut record = true;
+        let action = if pane == Pane::Btw {
+            Command::SendBtw(draft.message())
+        } else if let Some(Slash::Btw(question)) = slash {
+            if question.is_some() || !draft.attachments.is_empty() {
+                self.command(id, Command::OpenBtw)?;
+                Command::SendBtw(UserMessage::with_images(
+                    question.unwrap_or_default(),
+                    draft.attachments.as_ref().clone(),
+                ))
+            } else {
+                record = false;
+                Command::OpenBtw
+            }
+        } else if let Some(slash) = slash {
+            if !draft.attachments.is_empty() {
+                return Err("This command does not accept images".into());
+            }
+            record = matches!(slash, Slash::Compact(Some(_)) | Slash::Sessions(Some(_)));
+            Command::Slash(slash)
+        } else if let Some(target) = session.recipient() {
+            Command::SendToSubagent(target.into(), draft.message())
+        } else if session.main.turn.is_some() {
+            Command::Steer(draft.message())
+        } else {
+            return self.launch(id, draft);
+        };
+        let prev_composer = std::mem::take(&mut self.session(id)?.chat_mut(pane)?.composer);
+        if let Err(error) = self.command(id, action) {
+            if let Ok(s) = self.session(id)
+                && let Ok(chat) = s.chat_mut(pane)
+                && chat.composer.text.is_empty()
+                && chat.composer.attachments.is_empty()
+            {
+                chat.composer = prev_composer;
+            }
+            return Err(error);
+        }
+        if record {
+            self.remember(&draft.text);
+        }
+        Ok(())
+    }
+    pub(super) fn run_queue(&mut self, id: &str) -> Result {
+        while let Some(session) = self.state.sessions.get_mut(id) {
+            if session.running()
+                || self.state.focused.as_deref() != Some(id)
+                || self.state.overlay.is_some()
+            {
+                break;
+            }
+            let Some(command) = session.queued.pop_front() else {
+                break;
+            };
+            self.slash(id, command)?;
+        }
+        Ok(())
+    }
+    fn slash(&mut self, id: &str, action: Slash) -> Result {
+        let client = self.client(id)?;
+        match action {
+            Slash::Archive => self.refresh(true)?,
+            Slash::Sessions(None) => self.refresh(false)?,
+            Slash::Sessions(Some(target)) => self.resume(&target)?,
+            Slash::New => self.create(&client.project_id())?,
+            Slash::Exit => self.state.quitting = true,
+            Slash::Subagents => {
+                let s = self.session(id)?;
+                s.cluster_toggle = !s.cluster_toggle;
+            }
+            Slash::Settings(tab) => self.open_settings(tab)?,
+            Slash::Fork => {
+                self.state.overlay = Some(Overlay::Fork {
+                    session: id.into(),
+                    points: client.list_fork_points(),
+                })
+            }
+            Slash::Rewind => {
+                self.state.overlay = Some(Overlay::Rewind {
+                    session: id.into(),
+                    entries: client.list_checkpoints(),
+                })
+            }
+            Slash::Compact(focus) => {
+                let rx = client.compact(focus)?;
+                self.session(id)?.compacting = true;
+                let tx = self.outgoing.clone();
+                let id = id.to_owned();
+                self.jobs.spawn(async move {
+                    let result = match rx.await {
+                        Ok(Ok(outcome)) => Ok(format!(
+                            "Compacted · {} → {} tokens",
+                            outcome.before_tokens, outcome.after_tokens
+                        )),
+                        Ok(Err(error)) => Err(error.to_string()),
+                        Err(error) => Err(error.to_string()),
+                    };
+                    let _ = tx.send(Update::Compacted(id, result));
+                });
+            }
+            Slash::Btw(question) => {
+                self.command(id, Command::OpenBtw)?;
+                if let Some(question) = question {
+                    self.command(id, Command::SendBtw(UserMessage::text(question)))?;
+                }
+            }
+        }
+        Ok(())
+    }
+}

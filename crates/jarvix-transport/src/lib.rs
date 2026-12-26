@@ -1,5 +1,7 @@
 pub mod directory;
 mod rpc;
+#[cfg(test)]
+mod tests;
 pub use directory::Directory;
 use jarvix_runtime::Runtime;
 pub use jarvix_runtime::{
@@ -157,6 +159,9 @@ impl Client {
     pub fn pending_ask_user(&self) -> Option<ask_user::Prompt> {
         self.runtime.pending_ask_user()
     }
+    pub fn active_turn(&self) -> Option<TurnId> {
+        self.runtime.active_turn()
+    }
     pub fn respond_ask_user(
         &self,
         request_id: u64,
@@ -288,6 +293,9 @@ impl Client {
     }
     pub fn list_models(&self) -> ModelsSnapshot {
         self.runtime.list_models()
+    }
+    pub fn reload_models(&self) -> Result<(), String> {
+        self.runtime.reload_models()
     }
     pub fn switch_model(&self, spec: &str, effort: Option<ReasoningEffort>) -> Result<(), String> {
         self.runtime.switch_model(spec, effort)

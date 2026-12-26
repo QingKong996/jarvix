@@ -114,6 +114,13 @@ impl Drop for FileLock {
 }
 
 pub fn lock_file(home: &Path, name: &str) -> io::Result<FileLock> {
+    let file = open_lock(home, name)?;
+    file.try_lock()
+        .map_err(|_| io::Error::other(format!("{name} is busy")))?;
+    Ok(FileLock(file))
+}
+
+fn open_lock(home: &Path, name: &str) -> io::Result<File> {
     if name.is_empty()
         || !name
             .bytes()
@@ -123,15 +130,12 @@ pub fn lock_file(home: &Path, name: &str) -> io::Result<FileLock> {
     }
     let dir = home.join("locks");
     fs::create_dir_all(&dir)?;
-    let file = File::options()
+    File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(dir.join(format!("{name}.lock")))?;
-    file.try_lock()
-        .map_err(|_| io::Error::other(format!("{name} is busy")))?;
-    Ok(FileLock(file))
+        .open(dir.join(format!("{name}.lock")))
 }
 fn name_of(path: &Path) -> String {
     path.file_name()
@@ -350,6 +354,12 @@ impl Registry {
     }
     pub fn project_lock(&self, id: &str) -> io::Result<FileLock> {
         lock_file(&self.home, &format!("project-{id}"))
+    }
+    pub(crate) fn shared_project_lock(&self, id: &str) -> io::Result<FileLock> {
+        let file = open_lock(&self.home, &format!("project-{id}"))?;
+        file.try_lock_shared()
+            .map_err(|_| io::Error::other(format!("project-{id} is busy")))?;
+        Ok(FileLock(file))
     }
     pub fn add(&self, id: &str, path: &Path) -> Result<ProjectInfo> {
         let path = directory(path)?;

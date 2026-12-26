@@ -131,7 +131,8 @@ pub(crate) fn build_rewind_entries(
     checkpoints: &CheckpointManager,
     capture: bool,
 ) -> Vec<RewindEntry> {
-    let current_tree = capture.then(|| checkpoints.capture().ok()).flatten();
+    let lock = capture.then(|| checkpoints.lock_shadow().ok()).flatten();
+    let current_tree = lock.as_ref().and_then(|_| checkpoints.capture().ok());
     session
         .checkpoints()
         .into_iter()
