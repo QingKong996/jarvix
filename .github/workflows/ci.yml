@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      RUSTUP_TOOLCHAIN: 1.94.0
+      RUSTUP_TOOLCHAIN: 1.97.0
 
     steps:
       - name: Checkout
@@ -37,9 +37,13 @@ jobs:
           version=$(node scripts/version.mjs --base "$PR_BASE_SHA" --title="$PR_TITLE")
           printf 'Next version: `%s`\n' "$version" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Install fast linker
+      - name: Install native desktop dependencies
         run: |
           sudo apt-get update -qq
+          sudo apt-get install -y -qq libgtk-4-dev clang pkg-config
+
+      - name: Install fast linker
+        run: |
           if sudo apt-get install -y -qq mold && printf 'int main(){return 0;}\n' | cc -fuse-ld=mold -x c - -o /tmp/ld-check 2>/dev/null; then
             rm -f /tmp/ld-check
             echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"

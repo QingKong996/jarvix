@@ -1,0 +1,503 @@
+use super::{drawer, format::*, motion, subagent_tab, subagents, *};
+use nsh_ui::{
+    IconName, TabsListOverflow, TabsVariant, dropdown_menu, dropdown_menu_item,
+    dropdown_menu_separator, spinner, tabs, tabs_close, tabs_list, tabs_trigger,
+    theme::{
+        semantic::{INFO, SIDEBAR, SIDEBAR_BORDER, SIDEBAR_FOREGROUND},
+        theme,
+    },
+};
+use std::collections::BTreeMap;
+
+pub(super) const PANEL_WIDTH: f32 = 444.0;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum RightTab {
+    Cluster,
+    Btw,
+    Subagent(String),
+}
+
+impl RightTab {
+    pub(super) fn key(&self) -> String {
+        match self {
+            Self::Cluster => "cluster".into(),
+            Self::Btw => "btw".into(),
+            Self::Subagent(id) => format!("agent:{id}"),
+        }
+    }
+
+    pub(super) fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "cluster" => Some(Self::Cluster),
+            "btw" => Some(Self::Btw),
+            other => other
+                .strip_prefix("agent:")
+                .filter(|id| !id.is_empty())
+                .map(|id| Self::Subagent(id.to_owned())),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct SessionTabs {
+    pub open: bool,
+    pub tabs: Vec<RightTab>,
+    pub active: Option<RightTab>,
+}
+
+impl SessionTabs {
+    pub(super) fn open_tab(&mut self, tab: RightTab) {
+        if !self.tabs.contains(&tab) {
+            self.tabs.push(tab.clone());
+        }
+        self.active = Some(tab);
+        self.open = true;
+    }
+
+    pub(super) fn select_tab(&mut self, tab: &RightTab) {
+        if self.tabs.contains(tab) {
+            self.active = Some(tab.clone());
+            self.open = true;
+        }
+    }
+
+    pub(super) fn close_tab(&mut self, tab: &RightTab) {
+        let Some(pos) = self.tabs.iter().position(|t| t == tab) else {
+            return;
+        };
+        self.tabs.remove(pos);
+        if self.tabs.is_empty() {
+            self.active = None;
+            self.open = false;
+        } else if self.active.as_ref() == Some(tab) {
+            let next = pos.min(self.tabs.len() - 1);
+            self.active = Some(self.tabs[next].clone());
+        }
+    }
+
+    pub(super) fn toggle_sidebar(&mut self) {
+        if self.open {
+            self.open = false;
+            return;
+        }
+        if self.tabs.is_empty() {
+            self.tabs.push(RightTab::Cluster);
+            self.active = Some(RightTab::Cluster);
+        } else if !self
+            .active
+            .as_ref()
+            .is_some_and(|active| self.tabs.contains(active))
+        {
+            self.active = self.tabs.first().cloned();
+        }
+        self.open = true;
+    }
+
+    pub(super) fn prune_missing_subagents(&mut self, agents: &BTreeMap<String, Agent>) {
+        let missing: Vec<RightTab> = self
+            .tabs
+            .iter()
+            .filter(|tab| matches!(tab, RightTab::Subagent(id) if !agents.contains_key(id)))
+            .cloned()
+            .collect();
+        for tab in missing {
+            self.close_tab(&tab);
+        }
+    }
+}
+
+pub(super) fn is_open(workbench: RightWorkbench, session_id: &str) -> bool {
+    workbench.with(|map| map.get(session_id).is_some_and(|s| s.open))
+}
+
+pub(super) fn has_tab(workbench: RightWorkbench, session_id: &str, tab: &RightTab) -> bool {
+    workbench.with(|map| map.get(session_id).is_some_and(|s| s.tabs.contains(tab)))
+}
+
+pub(super) fn open_tab(workbench: RightWorkbench, session_id: &str, tab: RightTab) {
+    workbench.update(|map| {
+        map.entry(session_id.to_owned()).or_default().open_tab(tab);
+    });
+}
+
+fn select_tab(workbench: RightWorkbench, session_id: &str, tab: &RightTab) {
+    workbench.update(|map| {
+        if let Some(entry) = map.get_mut(session_id) {
+            entry.select_tab(tab);
+        }
+    });
+}
+
+fn close_tab(workbench: RightWorkbench, session_id: &str, tab: &RightTab) {
+    workbench.update(|map| {
+        if let Some(entry) = map.get_mut(session_id) {
+            entry.close_tab(tab);
+        }
+    });
+}
+
+pub(super) fn toggle_sidebar(workbench: RightWorkbench, session_id: &str) {
+    workbench.update(|map| {
+        map.entry(session_id.to_owned())
+            .or_default()
+            .toggle_sidebar();
+    });
+}
+
+pub(super) fn collapse_sidebar(workbench: RightWorkbench, session_id: &str) {
+    workbench.update(|map| {
+        if let Some(entry) = map.get_mut(session_id) {
+            entry.open = false;
+        }
+    });
+}
+
+pub(super) fn sync_sessions(
+    workbench: &mut BTreeMap<String, SessionTabs>,
+    previous: &State,
+    next: &State,
+) {
+    workbench.retain(|id, _| next.sessions.contains_key(id));
+    for (id, session) in &next.sessions {
+        let before = previous.sessions.get(id);
+        if session.drawer.is_some() && before.map_or(0, |s| s.btw_open_seq) != session.btw_open_seq
+        {
+            workbench
+                .entry(id.clone())
+                .or_default()
+                .open_tab(RightTab::Btw);
+        } else if session.drawer.is_none()
+            && let Some(tabs) = workbench.get_mut(id)
+            && (before.is_some_and(|s| s.drawer.is_some()) || next.error.is_some())
+        {
+            tabs.close_tab(&RightTab::Btw);
+        }
+        if let Some(tabs) = workbench.get_mut(id)
+            && before.is_none_or(|s| !Arc::ptr_eq(&s.agents, &session.agents))
+        {
+            tabs.prune_missing_subagents(&session.agents);
+        }
+        if before.is_some_and(|s| s.cluster_toggle != session.cluster_toggle) {
+            let tabs = workbench.entry(id.clone()).or_default();
+            if tabs.open && tabs.active == Some(RightTab::Cluster) {
+                tabs.open = false;
+            } else {
+                tabs.open_tab(RightTab::Cluster);
+            }
+        }
+    }
+}
+
+pub(super) fn pane(
+    state: Snapshot,
+    thinking: ExpandedThinking,
+    expanded_tools: ExpandedTools,
+    optimistic_filter: OptimisticFilter,
+    workbench: RightWorkbench,
+    window_w: Signal<f32>,
+) -> AnyElement {
+    let win = desktop::current_window();
+    let panel_w = computed(move || {
+        let w = window_w.get();
+        if w < NARROW_WIDTH {
+            PANEL_WIDTH.min((w - 380.0).max(320.0))
+        } else {
+            PANEL_WIDTH
+        }
+    });
+    let active_panel = computed(move || {
+        state.with(|st| {
+            let sid = st.active()?.id.clone();
+            let entry = workbench.with(|map| map.get(&sid).cloned())?;
+            if !entry.open {
+                return None;
+            }
+            let active_tab = entry.active.or_else(|| entry.tabs.first().cloned())?;
+            Some((sid, active_tab))
+        })
+    });
+
+    dynamic(move || {
+        let t = theme();
+        let win = win.clone();
+        let (sid, active_tab) = active_panel.get()?;
+        let header_sid = sid.clone();
+        let win_header = win.clone();
+
+        let content: AnyElement = match active_tab {
+            RightTab::Cluster => {
+                subagents::canvas_view(state, sid, workbench, optimistic_filter, panel_w)
+            }
+            RightTab::Btw => drawer::body(state, sid, thinking, expanded_tools, workbench),
+            RightTab::Subagent(agent_id) => {
+                subagent_tab::body(state, sid, agent_id, thinking, expanded_tools)
+            }
+        };
+
+        Some(
+            motion::enter_slide_right(view().h_full().flex_row().flex_shrink_0(), 180.0)
+                .child(
+                    view()
+                        .w(px(1.))
+                        .h_full()
+                        .bg(move || t.color(SIDEBAR_BORDER)),
+                )
+                .child(
+                    view()
+                        .w(move || px(panel_w.get() - 1.0))
+                        .h_full()
+                        .flex_col()
+                        .bg(move || t.color(SIDEBAR))
+                        .text_color(move || t.color(SIDEBAR_FOREGROUND))
+                        .child(dynamic(move || {
+                            let st = state.get();
+                            let s = st.sessions.get(&header_sid)?;
+                            let entry = workbench.with(|map| map.get(&header_sid).cloned())?;
+                            Some(tab_bar(
+                                state,
+                                s,
+                                st.locale,
+                                &entry,
+                                workbench,
+                                win_header.clone(),
+                            ))
+                        }))
+                        .child(content),
+                ),
+        )
+    })
+}
+
+fn tab_bar(
+    state: Snapshot,
+    s: &Session,
+    locale: Locale,
+    entry: &SessionTabs,
+    workbench: RightWorkbench,
+    win: desktop::WindowRef,
+) -> AnyElement {
+    let t = theme();
+    let str_tbl = locale.strings();
+    let sid = s.id.clone();
+    let collapse_sid = sid.clone();
+    let active_key = entry
+        .active
+        .as_ref()
+        .or_else(|| entry.tabs.first())
+        .map(|tab| SharedString::from(tab.key()));
+
+    let mut list = tabs_list()
+        .variant(TabsVariant::Line)
+        .size(Size::Xs)
+        .overflow(Some(TabsListOverflow::Menu));
+
+    for tab in &entry.tabs {
+        let key = SharedString::from(tab.key());
+        let close_tab_item = tab.clone();
+        let close_sid = sid.clone();
+        let trigger = tabs_trigger()
+            .value(key)
+            .on_close(move || handle_tab_close(state, workbench, &close_sid, &close_tab_item));
+
+        let trigger = match tab {
+            RightTab::Cluster => {
+                let running = s.has_running_subagents();
+                let pulse = motion::pulse_running();
+                trigger
+                    .text_value(Some(SharedString::from(str_tbl.agent_cluster)))
+                    .child(subagents_icon(13.))
+                    .child(text(str_tbl.agent_cluster).max_w(px(76.)).truncate())
+                    .when(running, |tr| {
+                        tr.child(
+                            view()
+                                .w(px(5.))
+                                .h(px(5.))
+                                .rounded(px(2.5))
+                                .flex_shrink_0()
+                                .bg(move || t.color(INFO))
+                                .style_with(move |st| {
+                                    if pulse.get() {
+                                        st.animation(motion::breathing_pulse())
+                                    } else {
+                                        st
+                                    }
+                                }),
+                        )
+                    })
+                    .child(
+                        tabs_close().accessibility_label(Some(SharedString::from(str_tbl.close))),
+                    )
+            }
+            RightTab::Btw => {
+                let running = s.drawer.as_ref().is_some_and(|d| d.chat.turn.is_some());
+                let has_messages = s
+                    .drawer
+                    .as_ref()
+                    .is_some_and(|d| !d.chat.transcript.0.is_empty());
+                trigger
+                    .text_value(Some(SharedString::from("Btw")))
+                    .when(running, |tr| tr.child(spinner().size(Some(Size::Xs))))
+                    .when(!running && has_messages, |tr| {
+                        tr.child(
+                            view()
+                                .w(px(5.))
+                                .h(px(5.))
+                                .rounded(px(2.5))
+                                .flex_shrink_0()
+                                .bg(move || t.color(INFO)),
+                        )
+                    })
+                    .child(text("Btw"))
+                    .child(
+                        tabs_close().accessibility_label(Some(SharedString::from(str_tbl.close))),
+                    )
+            }
+            RightTab::Subagent(agent_id) => {
+                let agent = s.agents.get(agent_id);
+                let full_name = agent
+                    .map(|a| a.name.clone())
+                    .unwrap_or_else(|| agent_id.clone());
+                let label = truncate_line(&full_name, 16);
+                let indicator = subagents::agent_indicator(agent);
+                trigger
+                    .text_value(Some(SharedString::from(full_name)))
+                    .child(indicator)
+                    .child(text(label).max_w(px(76.)).truncate())
+                    .child(
+                        tabs_close().accessibility_label(Some(SharedString::from(str_tbl.close))),
+                    )
+            }
+        };
+        list = list.child(trigger);
+    }
+
+    let select_sid = sid.clone();
+    let tab_strip = tabs()
+        .value(active_key)
+        .on_change(move |val: &SharedString| {
+            if let Some(tab) = RightTab::from_key(val.as_str()) {
+                select_tab(workbench, &select_sid, &tab);
+            }
+        })
+        .child(list);
+
+    let add_trigger = button()
+        .variant(ButtonVariant::Ghost)
+        .size(Size::Xs)
+        .icon_only(true)
+        .icon(Some(IconName::Plus))
+        .accessibility_label(str_tbl.new_tab);
+
+    let cluster_sid = sid.clone();
+    let btw_sid = sid.clone();
+    let mut add_menu = dropdown_menu()
+        .placement(Placement::Bottom)
+        .align(Align::End)
+        .trigger(add_trigger)
+        .child(
+            dropdown_menu_item()
+                .on_select(move || open_tab(workbench, &cluster_sid, RightTab::Cluster))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(subagents_icon(14.))
+                        .child(text(str_tbl.agent_cluster)),
+                ),
+        )
+        .child(
+            dropdown_menu_item()
+                .on_select(move || {
+                    open_tab(workbench, &btw_sid, RightTab::Btw);
+                    dispatch(Action::Session(btw_sid.clone(), Command::OpenBtw));
+                })
+                .child(text("Btw")),
+        );
+
+    if !s.agents.is_empty() {
+        add_menu = add_menu.child(dropdown_menu_separator());
+        for (aid, agent) in s.agents.iter() {
+            let open_sid = sid.clone();
+            let open_aid = aid.clone();
+            let indicator = subagents::agent_indicator(Some(agent));
+            add_menu = add_menu.child(
+                dropdown_menu_item()
+                    .on_select(move || {
+                        open_tab(workbench, &open_sid, RightTab::Subagent(open_aid.clone()))
+                    })
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(indicator)
+                            .child(text(truncate_line(&agent.name, 26))),
+                    ),
+            );
+        }
+    }
+
+    view()
+        .h(px(TITLE_BAR_HEIGHT))
+        .w_full()
+        .pl(px(8.))
+        .pr(move || px(8.) + win.title_bar().right)
+        .flex_row()
+        .items_center()
+        .gap(px(4.))
+        .border_b(px(1.))
+        .border_b_color(move || t.color(SIDEBAR_BORDER))
+        .window_drag(true)
+        .child(
+            view().flex_shrink_0().window_drag(false).child(
+                button()
+                    .variant(ButtonVariant::Ghost)
+                    .size(Size::Sm)
+                    .icon_only(true)
+                    .accessibility_label(str_tbl.hide)
+                    .on_press(move |_: &_| collapse_sidebar(workbench, &collapse_sid))
+                    .child(panel_right_icon(16.)),
+            ),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.))
+                .flex_row()
+                .items_center()
+                .gap(px(2.))
+                .child(
+                    view()
+                        .min_w(px(0.))
+                        .flex_shrink(1.0)
+                        .window_drag(false)
+                        .child(tab_strip),
+                )
+                .child(view().flex_shrink_0().window_drag(false).child(add_menu)),
+        )
+        .into_element()
+}
+
+fn handle_tab_close(state: Snapshot, workbench: RightWorkbench, sid: &str, tab: &RightTab) {
+    match tab {
+        RightTab::Btw => {
+            let needs_confirm = state.with_untracked(|st| {
+                st.sessions
+                    .get(sid)
+                    .and_then(|s| s.drawer.as_ref())
+                    .map(|d| !d.chat.transcript.0.is_empty() || d.chat.turn.is_some())
+            });
+            match needs_confirm {
+                Some(true) => dispatch(Action::Session(sid.into(), Command::ConfirmCloseBtw(true))),
+                Some(false) => {
+                    close_tab(workbench, sid, &RightTab::Btw);
+                    dispatch(Action::Session(sid.into(), Command::CloseBtw));
+                }
+                None => close_tab(workbench, sid, &RightTab::Btw),
+            }
+        }
+        RightTab::Cluster | RightTab::Subagent(_) => close_tab(workbench, sid, tab),
+    }
+}

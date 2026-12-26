@@ -13,6 +13,57 @@ fn store(home: &Path) -> SessionStore {
     SessionStore::new(home.join("sessions"), home.join("archive"))
 }
 
+#[tokio::test]
+async fn same_project_turns_capture_independent_checkpoints_and_release_project() {
+    let home = tempdir().unwrap();
+    let root = tempdir().unwrap();
+    let store = store(home.path());
+    let project = store.registry().resolve(root.path()).unwrap().project;
+    let open = || {
+        Runtime::open_store(
+            store.clone(),
+            root.path().to_owned(),
+            SessionStart::Project(project.id.to_string()),
+            None,
+            None,
+        )
+        .unwrap()
+        .connect(|_| {})
+    };
+    let clients = [open(), open()];
+    let barrier = std::sync::Barrier::new(2);
+    let handle = tokio::runtime::Handle::current();
+    let start = |client: &std::sync::Arc<Runtime>| {
+        let _guard = handle.enter();
+        barrier.wait();
+        client.send_prompt("hello".into(), vec![]).unwrap();
+    };
+    thread::scope(|scope| {
+        scope.spawn(|| start(&clients[0]));
+        start(&clients[1]);
+    });
+    let _guard = store.registry().project_lock(project.id.as_str()).unwrap();
+    fs::write(root.path().join("change.txt"), "after turn").unwrap();
+    thread::scope(|scope| {
+        for client in &clients {
+            scope.spawn(|| {
+                let state = client.state();
+                barrier.wait();
+                assert!(state.active.is_some());
+                assert!(state.session.checkpoints()[0].tree_hash.is_some());
+                let mut manager = state.checkpoints.lock().unwrap();
+                let step = manager
+                    .capture_active_step_if_changed(chrono::Utc::now().timestamp_millis())
+                    .unwrap();
+                assert!(manager.tree_exists(&step.tree_hash));
+            });
+        }
+    });
+    for client in clients {
+        client.interrupt_all();
+    }
+}
+
 #[test]
 fn concurrent_classification_enforces_global_boundaries_and_generations() {
     let home = tempdir().unwrap();

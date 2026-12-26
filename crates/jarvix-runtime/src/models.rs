@@ -184,6 +184,15 @@ impl ModelManager {
     pub fn router(&self) -> ProviderRouter {
         self.router.clone()
     }
+    pub(crate) fn reload(&mut self, roots: &[PathBuf]) {
+        self.config = ConfigStore::load_roots(roots, self.config.paths().clone());
+        self.utility = self.config.effective().utility.clone();
+        let (catalog, stale) =
+            load_cached_catalog(self.config.paths().models_dev_cache_file().as_deref());
+        self.catalog = Arc::new(catalog);
+        self.catalog_stale = stale;
+        self.refresh_router();
+    }
 
     pub fn default_model(&self, cli_override: Option<&str>) -> String {
         cli_override

@@ -1,0 +1,249 @@
+use super::*;
+use jarvix_transport::{
+    ReasoningEffort,
+    models::{ModelRole, ModelsSnapshot},
+};
+
+impl Hub {
+    fn settings_client(&mut self) -> Result<Client> {
+        if let Some(id) = self
+            .state
+            .focused
+            .as_ref()
+            .or_else(|| self.state.sessions.keys().next())
+        {
+            return self.client(id);
+        }
+        if let Some(client) = &self.settings_client {
+            return Ok(client.clone());
+        }
+        let client = self.directory.settings_client()?;
+        self.settings_client = Some(client.clone());
+        Ok(client)
+    }
+
+    fn refresh_settings(&mut self, client: &Client, ensure_provider: bool) {
+        let models = Arc::new(client.list_models());
+        let skills = Arc::new(client.list_skills());
+        if let Some(session) = self.state.sessions.get_mut(&client.session_id()) {
+            library::apply_model_settings(session, &client.model());
+            session.models = Some(models.clone());
+            session.skills = skills.clone();
+        }
+        let settings = &mut self.state.settings;
+        if ensure_provider && settings.provider.is_none() {
+            settings.provider = models
+                .providers
+                .iter()
+                .find(|p| p.configured || p.has_credentials)
+                .or_else(|| models.providers.first())
+                .map(|p| p.id.clone());
+        }
+        settings.models = Some(models);
+        settings.skills = skills;
+        if let Some(provider) = &settings.provider {
+            settings.choices = Arc::new(client.provider_models(provider));
+        }
+    }
+
+    pub(super) fn reload_others(&mut self, source: &str) -> Result {
+        let current = self.settings_client()?;
+        let current_id = current.session_id();
+        let mut errors = Vec::new();
+        for (id, live) in &self.clients {
+            let client = &live.client;
+            if source != id
+                && let Err(error) = client.reload_models()
+            {
+                errors.push(format!("{id}: {error}"));
+            }
+            if *id != current_id
+                && let Some(session) = self.state.sessions.get_mut(id)
+            {
+                library::apply_model_settings(session, &client.model());
+                session.models = Some(Arc::new(client.list_models()));
+            }
+        }
+        if let Some(client) = &self.settings_client
+            && source != client.session_id()
+            && let Err(error) = client.reload_models()
+        {
+            errors.push(error);
+        }
+        self.refresh_settings(&current, false);
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("\n"))
+        }
+    }
+
+    pub(super) fn open_settings(&mut self, tab: SettingsTab) -> Result {
+        self.state.overlay = Some(Overlay::Settings { tab });
+        if tab == SettingsTab::Archived {
+            self.refresh_archived()?;
+        }
+        let client = self.settings_client()?;
+        self.refresh_settings(&client, tab == SettingsTab::Providers);
+        Ok(())
+    }
+
+    pub(super) fn switch_model(
+        &mut self,
+        id: &str,
+        client: &Client,
+        spec: &str,
+        effort: Option<ReasoningEffort>,
+    ) -> Result {
+        let session = self.session(id)?;
+        session.model_spec = spec.to_owned();
+        session.effort = effort;
+        if let Some(choice) = session
+            .models
+            .as_ref()
+            .and_then(|snap| snap.models.iter().find(|m| m.spec == spec))
+        {
+            session.model.clone_from(&choice.display_name);
+            session.context_window = choice.context_window.or(session.context_window);
+        }
+        self.publish();
+        let result = client.switch_session_model(spec, effort);
+        let session = self.session(id)?;
+        library::apply_model_settings(session, &client.model());
+        session.models = Some(Arc::new(client.list_models()));
+        if self.state.focused.as_deref() == Some(id) {
+            self.state.settings.models = self.state.sessions[id].models.clone();
+        }
+        result
+    }
+
+    fn preview_settings(&mut self, action: &SettingsAction) {
+        use SettingsAction::*;
+        let settings = &mut self.state.settings;
+        match action {
+            ApplySkills(entries) => settings.skills = Arc::new(entries.clone()),
+            AllowSubagent {
+                provider,
+                model,
+                allowed,
+            } => {
+                let update = |items: &mut [jarvix_transport::models::ModelChoice]| {
+                    for item in items {
+                        if item.provider_id == *provider && item.model_id == *model {
+                            item.subagent = *allowed;
+                        }
+                    }
+                };
+                if let Some(models) = &mut settings.models {
+                    update(&mut Arc::make_mut(models).models);
+                }
+                update(Arc::make_mut(&mut settings.choices).as_mut_slice());
+            }
+            SwitchRole(..) | ResetRole(_) | Effort(..) => {
+                if let Some(models) = &mut settings.models {
+                    preview_role(Arc::make_mut(models), action);
+                }
+            }
+            _ => return,
+        }
+        self.publish();
+    }
+
+    pub(super) fn global_settings(&mut self, action: SettingsAction) -> Result {
+        use SettingsAction::*;
+        let client = self.settings_client()?;
+        let id = client.session_id();
+        let previous = self.state.settings.clone();
+        self.preview_settings(&action);
+        let result = match action {
+            SwitchRole(role, spec, effort) => client.switch_model_role(role, &spec, effort),
+            ResetRole(role) => client.reset_model_role(role),
+            Effort(role, effort) => client.set_role_effort(role, effort),
+            SaveProvider(draft) => client.save_provider(draft).map(|provider| {
+                self.state.settings.provider = Some(provider);
+            }),
+            ProviderModels(provider) => {
+                self.state.settings.choices = Arc::new(client.provider_models(&provider));
+                self.state.settings.provider = Some(provider);
+                return Ok(());
+            }
+            SaveModel {
+                provider,
+                original,
+                id: model,
+                detail,
+            } => client
+                .save_model_detail(&provider, original.as_deref(), &model, *detail)
+                .map(|_| ()),
+            AllowSubagent {
+                provider,
+                model,
+                allowed,
+            } => client.set_subagent_model(&provider, &model, allowed),
+            RefreshCatalog | SyncProvider(_) => {
+                if self.state.settings.syncing {
+                    return Err("Already syncing".into());
+                }
+                if let Some(session) = self.state.sessions.get_mut(&id) {
+                    session.syncing = true;
+                }
+                self.state.settings.syncing = true;
+                let tx = self.outgoing.clone();
+                self.jobs.spawn(async move {
+                    let result = if let SyncProvider(provider) = action {
+                        client.sync_provider(&provider).await
+                    } else {
+                        client.refresh_catalog().await
+                    };
+                    let _ = tx.send(Update::Synced(id, result));
+                });
+                return Ok(());
+            }
+            ApplySkills(entries) => {
+                let result = client.apply_skills(&entries);
+                let skills = Arc::new(client.list_skills());
+                if let Some(session) = self.state.sessions.get_mut(&id) {
+                    session.skills = skills.clone();
+                }
+                self.state.settings.skills = skills;
+                return result;
+            }
+        };
+        if let Err(error) = result {
+            self.state.settings = previous;
+            return Err(error);
+        }
+        self.reload_others(&id)
+    }
+}
+
+fn preview_role(models: &mut ModelsSnapshot, action: &SettingsAction) {
+    use SettingsAction::*;
+    let (role, spec, effort) = match action {
+        SwitchRole(role, spec, effort) => (*role, Some(spec), *effort),
+        Effort(role, effort) => (*role, None, *effort),
+        ResetRole(ModelRole::Utility) => {
+            models.roles.utility = models.roles.main.clone();
+            models.roles.utility.inherited = true;
+            return;
+        }
+        _ => return,
+    };
+    let target = match role {
+        ModelRole::Main => &mut models.roles.main,
+        ModelRole::Utility => &mut models.roles.utility,
+    };
+    if let Some(spec) = spec {
+        target.spec.clone_from(spec);
+    }
+    target.effort = effort;
+    target.inherited = false;
+    if role == ModelRole::Main && models.roles.utility.inherited {
+        models
+            .roles
+            .utility
+            .spec
+            .clone_from(&models.roles.main.spec);
+        models.roles.utility.effort = effort;
+    }
+}

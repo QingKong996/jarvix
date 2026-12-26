@@ -10,6 +10,26 @@ pub use jarvix_runtime::{
 pub struct Directory(pub(crate) SessionStore);
 
 impl Directory {
+    pub fn at(home: &std::path::Path) -> Self {
+        Self(SessionStore::new(
+            home.join("sessions"),
+            home.join("archive"),
+        ))
+    }
+    pub fn client(
+        &self,
+        cwd: std::path::PathBuf,
+        start: crate::SessionStart,
+    ) -> Result<crate::Client, String> {
+        crate::Runtime::open_store(self.0.clone(), cwd, start, None, None)
+            .map(crate::Client::connect)
+            .map_err(|error| error.to_string())
+    }
+    pub fn settings_client(&self) -> Result<crate::Client, String> {
+        crate::Runtime::open_settings(self.0.clone())
+            .map(crate::Client::connect)
+            .map_err(|error| error.to_string())
+    }
     pub fn open() -> Result<Self, SessionStoreError> {
         SessionStore::default_location().map(Self)
     }

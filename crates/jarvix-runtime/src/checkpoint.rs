@@ -112,6 +112,27 @@ fn valid_tree_hash(hash: &str) -> bool {
 }
 
 impl CheckpointManager {
+    pub(crate) fn lock_shadow(&self) -> Result<fs::File, CheckpointError> {
+        let dir = self
+            .shadow_dir
+            .as_ref()
+            .ok_or(CheckpointError::Unavailable)?;
+        fs::create_dir_all(dir.parent().ok_or(CheckpointError::Unavailable)?)?;
+        let file = fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.with_extension("lock"))?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    fn capture_lock(&self) -> Option<fs::File> {
+        self.lock_shadow()
+            .map_err(|error| warn!("checkpoint skipped: {error}"))
+            .ok()
+    }
     pub fn for_workspace(cwd: &Path) -> Self {
         let workspace_root = clean_path(cwd);
         let home = env::home_dir();
@@ -162,6 +183,7 @@ impl CheckpointManager {
         self.captured_roots.clear();
         self.active_step_turn = Some((session_id.to_owned(), turn_seq));
         self.step_ordinal = 0;
+        let _lock = self.capture_lock()?;
         let tree_hash = match self.capture() {
             Ok(snapshot) => {
                 self.captured_roots = snapshot.roots;
@@ -210,6 +232,7 @@ impl CheckpointManager {
         turn_seq: u64,
         now_ms: i64,
     ) -> Option<String> {
+        let _lock = self.capture_lock()?;
         let tree_hash = match self.capture() {
             Ok(snapshot) => {
                 self.captured_roots = snapshot.roots;
@@ -234,13 +257,16 @@ impl CheckpointManager {
             return None;
         }
         self.last_tree_hash = Some(tree_hash.clone());
-        if let Err(error) = self.prune_stale(Some((session_id, turn_seq))) {
+        if let Err(error) = self.prune_locked(Some((session_id, turn_seq))) {
             warn!("checkpoint step GC failed: {error}");
         }
         Some(tree_hash)
     }
 
     pub fn mark_turn_completed(&mut self, session_id: &str, turn_seq: u64, now_ms: i64) {
+        let Some(_lock) = self.capture_lock() else {
+            return;
+        };
         let Some(shadow_dir) = self.shadow_dir.clone() else {
             return;
         };
@@ -249,8 +275,8 @@ impl CheckpointManager {
         }
         let tree_hash = match self.last_tree_hash.clone() {
             Some(hash) => hash,
-            None => match self.capture_current_tree() {
-                Ok(hash) => hash,
+            None => match self.capture() {
+                Ok(snapshot) => snapshot.tree_hash,
                 Err(_) => return,
             },
         };
@@ -263,12 +289,13 @@ impl CheckpointManager {
                 GIT_CAPTURE_TIMEOUT,
             );
         }
-        if let Err(error) = self.prune_stale(None) {
+        if let Err(error) = self.prune_locked(None) {
             warn!("checkpoint GC failed: {error}");
         }
     }
 
     pub fn capture_current_tree(&self) -> Result<String, CheckpointError> {
+        let _lock = self.lock_shadow()?;
         Ok(self.capture()?.tree_hash)
     }
     pub fn tree_exists(&self, tree_hash: &str) -> bool {
@@ -314,6 +341,10 @@ impl CheckpointManager {
     }
 
     pub fn prune_stale(&self, active_turn: Option<(&str, u64)>) -> Result<usize, CheckpointError> {
+        let _lock = self.lock_shadow()?;
+        self.prune_locked(active_turn)
+    }
+    fn prune_locked(&self, active_turn: Option<(&str, u64)>) -> Result<usize, CheckpointError> {
         let shadow_dir = self
             .shadow_dir
             .as_ref()
@@ -381,6 +412,7 @@ impl CheckpointManager {
         let Some(shadow_dir) = self.shadow_dir.as_deref() else {
             return Ok(0);
         };
+        let _lock = self.lock_shadow()?;
         if !shadow_dir.join("HEAD").is_file() {
             return Ok(0);
         }

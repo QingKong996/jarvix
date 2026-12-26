@@ -252,6 +252,7 @@ impl CheckpointManager {
         now: i64,
         persist: impl FnOnce(StepSnapshot) -> Result<()>,
     ) -> Result<Plan> {
+        let _lock = self.lock_shadow()?;
         let current = self.capture()?;
         let plan = self.plan(target, &current)?;
         if plan.included.is_empty() {

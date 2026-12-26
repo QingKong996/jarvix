@@ -47,7 +47,7 @@ impl Runtime {
         if state.active.is_none() {
             self.refresh_binding(&mut state)?;
         }
-        let lock = state.write_lock()?;
+        let _lease = state.write_lock()?;
         let prompt = goal_prompt(None);
         let request = state.request(prompt.clone(), Vec::new());
         request.validate().map_err(|error| error.to_string())?;
@@ -55,7 +55,6 @@ impl Runtime {
             .set_goal(Some(GoalState::active(text.to_owned())))?;
         self.publish_goal(&state);
         if state.active.is_none() {
-            state.turn_lock = Some(lock);
             if let Err(error) = self.start_goal_turn(&mut state, request, text) {
                 self.pause(&mut state, "Could not start goal turn")?;
                 return Err(error);
@@ -226,8 +225,7 @@ impl Runtime {
         let reason = match decision {
             Ok(GoalDecision::Continue(prompt)) => {
                 let request = state.request(prompt, Vec::new());
-                let result = state.write_lock().and_then(|lock| {
-                    state.turn_lock = Some(lock);
+                let result = state.write_lock().and_then(|_lease| {
                     self.start_goal_turn(&mut state, request, "Goal continuation")
                 });
                 match result {

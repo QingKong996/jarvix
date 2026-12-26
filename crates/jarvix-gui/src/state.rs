@@ -1,0 +1,319 @@
+mod composer;
+mod i18n;
+#[cfg(test)]
+mod i18n_tests;
+mod transcript;
+
+pub use composer::*;
+pub use i18n::*;
+pub use transcript::*;
+
+use jarvix_transport::{
+    BtwSnapshot, Event, ForkPoint, IdentifiedEvent, ReasoningEffort, RewindEntry, TurnExitReason,
+    ask_user,
+    directory::{IndexedSession, ProjectInfo},
+    models::{ModelChoice, ModelsSnapshot},
+    skills::SkillEntry,
+    subagent::{SubagentListItem, SubagentStatus},
+};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    path::PathBuf,
+    sync::Arc,
+};
+
+#[derive(Clone, Default)]
+pub struct State {
+    pub projects: Vec<ProjectRow>,
+    pub archived_projects: Vec<ProjectRow>,
+    pub sessions: BTreeMap<String, Session>,
+    pub focused: Option<String>,
+    pub(crate) archived: bool,
+    pub overlay: Option<Overlay>,
+    pub settings: Settings,
+    pub error: Option<String>,
+    pub locale_preference: LocalePreference,
+    pub locale: Locale,
+    pub theme_preference: ThemePreference,
+    pub quitting: bool,
+}
+
+#[derive(Clone)]
+pub struct ProjectRow {
+    pub info: ProjectInfo,
+    pub read_only_reason: Option<String>,
+    pub rows: Arc<Vec<IndexedSession>>,
+    pub has_more: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsTab {
+    General,
+    Models,
+    Providers,
+    Skills,
+    Archived,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum Overlay {
+    Project(String),
+    Fork {
+        session: String,
+        points: Vec<ForkPoint>,
+    },
+    Rewind {
+        session: String,
+        entries: Vec<RewindEntry>,
+    },
+    Settings {
+        tab: SettingsTab,
+    },
+    Compact(String),
+}
+
+#[derive(Clone, Default)]
+pub struct Settings {
+    pub models: Option<Arc<ModelsSnapshot>>,
+    pub skills: Arc<Vec<SkillEntry>>,
+    pub provider: Option<String>,
+    pub choices: Arc<Vec<ModelChoice>>,
+    pub syncing: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Filter {
+    #[default]
+    All,
+    Main,
+    Child(String),
+}
+
+#[derive(Clone)]
+pub struct Agent {
+    pub name: String,
+    pub live: Option<SubagentListItem>,
+    pub transcript: Transcript,
+}
+
+#[derive(Clone, Default)]
+pub struct Session {
+    pub project: String,
+    pub id: String,
+    pub title: Option<String>,
+    pub generating: bool,
+    pub model: String,
+    pub model_spec: String,
+    pub effort: Option<ReasoningEffort>,
+    pub context_window: Option<u64>,
+    pub read_only_reason: Option<String>,
+    pub(crate) roots: Vec<PathBuf>,
+    pub unread: bool,
+    pub main: Chat,
+    pub starting: bool,
+    pub(crate) waiting: bool,
+    pub compacting: bool,
+    pub agents: Arc<BTreeMap<String, Agent>>,
+    pub agent_drafts: Arc<BTreeMap<String, String>>,
+    pub filter: Filter,
+    pub cluster_toggle: bool,
+    pub btw_open_seq: u64,
+    pub drawer: Option<Drawer>,
+    pub models: Option<Arc<ModelsSnapshot>>,
+    pub skills: Arc<Vec<SkillEntry>>,
+    pub syncing: bool,
+    pub queued: VecDeque<Slash>,
+}
+
+#[derive(Clone)]
+pub struct Drawer {
+    pub id: u64,
+    pub model: String,
+    pub chat: Chat,
+    pub confirm_close: bool,
+}
+
+impl From<BtwSnapshot> for Drawer {
+    fn from(snapshot: BtwSnapshot) -> Self {
+        Self {
+            id: snapshot.id,
+            model: snapshot.model_label,
+            confirm_close: false,
+            chat: Chat {
+                turn: snapshot.active_turn,
+                transcript: Transcript::history(&snapshot.messages),
+                ..Default::default()
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Pane {
+    Main,
+    Btw,
+}
+
+impl Session {
+    pub(crate) fn rollback(&mut self, draft: Composer, optimistic: std::ops::Range<usize>) {
+        self.starting = false;
+        self.queued.clear();
+        let log = &mut self.main.transcript.0;
+        if optimistic.end <= log.len() {
+            Arc::make_mut(log).drain(optimistic);
+        }
+        if self.main.composer.text.is_empty() && self.main.composer.attachments.is_empty() {
+            self.main.composer = draft;
+        }
+    }
+
+    pub(crate) fn chat_mut(&mut self, pane: Pane) -> Result<&mut Chat, String> {
+        match pane {
+            Pane::Main => Ok(&mut self.main),
+            Pane::Btw => self
+                .drawer
+                .as_mut()
+                .map(|d| &mut d.chat)
+                .ok_or_else(|| "Side chat closed".into()),
+        }
+    }
+    pub fn has_running_subagents(&self) -> bool {
+        self.agents.values().any(|a| {
+            a.live.as_ref().is_some_and(|x| {
+                matches!(x.status, SubagentStatus::Running | SubagentStatus::Waiting)
+            })
+        })
+    }
+    pub fn display_title_for(&self, locale: Locale) -> &str {
+        self.title
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| {
+                self.main
+                    .transcript
+                    .0
+                    .iter()
+                    .find_map(|block| match block.as_ref() {
+                        Block::User(body) => {
+                            let trimmed = body.trim();
+                            (!trimmed.is_empty()).then_some(trimmed)
+                        }
+                        _ => None,
+                    })
+            })
+            .unwrap_or(locale.strings().new_session)
+    }
+    pub fn running(&self) -> bool {
+        self.starting
+            || self.main.turn.is_some()
+            || self.waiting
+            || self.compacting
+            || self.has_running_subagents()
+    }
+    pub fn busy(&self) -> bool {
+        self.running() || self.drawer.as_ref().is_some_and(|d| d.chat.turn.is_some())
+    }
+    pub fn recipient(&self) -> Option<&str> {
+        match &self.filter {
+            Filter::Child(id) => Some(id),
+            _ => None,
+        }
+    }
+    pub fn transcript(&self, filter: &Filter) -> Option<&Transcript> {
+        match filter {
+            Filter::All | Filter::Main => Some(&self.main.transcript),
+            Filter::Child(id) => self.agents.get(id).map(|agent| &agent.transcript),
+        }
+    }
+    pub fn ask(&self) -> Option<&ask_user::Prompt> {
+        self.main.ask.as_ref()
+    }
+}
+
+impl State {
+    pub fn strings(&self) -> &'static Strings {
+        self.locale.strings()
+    }
+    pub fn active(&self) -> Option<&Session> {
+        self.sessions.get(self.focused.as_ref()?)
+    }
+    pub(crate) fn focus(&mut self, id: &str) {
+        if let Some(s) = self.sessions.get_mut(id) {
+            s.unread = false;
+            self.focused = Some(id.into());
+            self.overlay = None;
+        }
+    }
+    pub(crate) fn route(&mut self, item: IdentifiedEvent) {
+        let id = match &item.event {
+            Event::SessionTitle { session_id, .. } => session_id,
+            _ => &item.session_id,
+        };
+        if let Event::SessionTitle {
+            title, generating, ..
+        } = &item.event
+        {
+            for project in self
+                .projects
+                .iter_mut()
+                .filter(|p| p.info.project.id.as_str() == item.project_id)
+            {
+                if let Some(row) = Arc::make_mut(&mut project.rows)
+                    .iter_mut()
+                    .find(|r| r.summary.id == *id)
+                {
+                    row.summary.title.clone_from(title);
+                    row.summary.title_generating = *generating;
+                }
+            }
+        }
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        if session.project != item.project_id {
+            return;
+        }
+        match item.event {
+            Event::SessionTitle {
+                title, generating, ..
+            } => {
+                session.title = title;
+                session.generating = generating;
+                return;
+            }
+            Event::Turn(event) => {
+                let waiting = matches!(
+                    event.kind,
+                    jarvix_transport::TurnEventKind::Exited(TurnExitReason::Completed)
+                );
+                if !session.main.apply(event) {
+                    return;
+                }
+                session.waiting = waiting;
+            }
+            Event::BtwTurn { btw_id, event } => {
+                let Some(drawer) = &mut session.drawer else {
+                    return;
+                };
+                if btw_id != drawer.id || !drawer.chat.apply(event) {
+                    return;
+                }
+            }
+            Event::Wakeup { id, prompt } => {
+                session.main.turn = Some(id);
+                session.main.transcript.user(prompt);
+            }
+            Event::Idle(reason) => {
+                session.main.turn = None;
+                session.main.ask = None;
+                session.waiting = false;
+                if let TurnExitReason::Failed(error) = reason {
+                    session.main.transcript.notice(error);
+                }
+            }
+            Event::SubagentsChanged => {}
+            Event::GoalChanged(_) | Event::GoalReviewed { .. } => return,
+        }
+        session.unread |= self.focused.as_ref() != Some(&session.id);
+    }
+}

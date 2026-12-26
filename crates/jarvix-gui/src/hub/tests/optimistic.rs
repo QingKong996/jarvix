@@ -1,0 +1,272 @@
+use super::*;
+use jarvix_transport::ReasoningEffort;
+
+#[tokio::test]
+async fn optimistic_submit_clears_draft_immediately_and_does_not_duplicate_on_sent() {
+    let mut f = Fixture::new();
+    let id = f.session();
+    let hub = &mut f.hub;
+
+    hub.edit(&id, Pane::Main, "hello world".into(), 11).unwrap();
+    hub.command(&id, Command::Submit(Pane::Main)).unwrap();
+
+    let session = &hub.state.sessions[&id];
+    assert!(session.starting);
+    assert!(session.main.composer.text.is_empty());
+    assert_eq!(session.main.transcript.0.len(), 1);
+    assert_eq!(
+        session.main.transcript.0[0].as_ref(),
+        &Block::User("hello world".into())
+    );
+    assert_eq!(session.display_title_for(Locale::En), "hello world");
+
+    hub.command(&id, Command::Interrupt).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let update = hub.incoming.recv().await.unwrap();
+            let is_sent = matches!(&update, Update::Sent(sid, _, _, _) if sid == &id);
+            hub.update(update).unwrap();
+            if is_sent {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    let session = &hub.state.sessions[&id];
+    assert!(!session.starting);
+    assert_eq!(
+        session
+            .main
+            .transcript
+            .0
+            .iter()
+            .filter(|b| matches!(b.as_ref(), Block::User(t) if t == "hello world"))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn optimistic_submit_error_rolls_back_transcript_and_restores_draft() {
+    let mut f = Fixture::new();
+    let id = f.session();
+    let hub = &mut f.hub;
+
+    let session = hub.state.sessions.get_mut(&id).unwrap();
+    session.main.transcript.user("existing".into());
+    let before_len = session.main.transcript.0.len();
+    session.main.transcript.user("failed prompt".into());
+    session.main.transcript.notice("later event");
+    session.starting = true;
+
+    let err = hub.update(Update::Sent(
+        id.clone(),
+        Err("simulated failure".into()),
+        Composer {
+            text: "failed prompt".into(),
+            ..Default::default()
+        },
+        before_len..before_len + 1,
+    ));
+    assert!(err.is_err());
+
+    let session = &hub.state.sessions[&id];
+    assert!(!session.starting);
+    assert_eq!(session.main.transcript.0.len(), before_len + 1);
+    assert_eq!(
+        session.main.transcript.0[before_len].as_ref(),
+        &Block::Notice("later event".into())
+    );
+    assert_eq!(
+        session.main.transcript.0[0].as_ref(),
+        &Block::User("existing".into())
+    );
+    assert_eq!(session.main.composer.text, "failed prompt");
+}
+
+#[tokio::test]
+async fn optimistic_model_switch_and_subagent_toggle_publish_before_sync() {
+    let mut f = Fixture::new();
+    let id = f.session();
+    let hub = &mut f.hub;
+
+    hub.global_settings(SettingsAction::SaveProvider(ProviderDraft {
+        id: "opt".into(),
+        name: "Opt".into(),
+        protocol: ProviderProtocol::Auto,
+        base_url: "http://localhost:8123".into(),
+        api_key: String::new(),
+        api_key_env: String::new(),
+    }))
+    .unwrap();
+    hub.global_settings(SettingsAction::SaveModel {
+        provider: "opt".into(),
+        original: None,
+        id: "fast".into(),
+        detail: Box::new(ModelConfig::default()),
+    })
+    .unwrap();
+
+    let (tx, rx) = watch::channel(Arc::new(hub.state.clone()));
+    hub.snapshots = Some(tx);
+
+    hub.command(
+        &id,
+        Command::SwitchModel("opt::fast".into(), Some(ReasoningEffort::High)),
+    )
+    .unwrap();
+    assert_eq!(rx.borrow().sessions[&id].model_spec, "opt::fast");
+    assert_eq!(
+        rx.borrow().sessions[&id].effort,
+        Some(ReasoningEffort::High)
+    );
+
+    hub.global_settings(SettingsAction::AllowSubagent {
+        provider: "opt".into(),
+        model: "fast".into(),
+        allowed: true,
+    })
+    .unwrap();
+    assert!(
+        rx.borrow()
+            .settings
+            .models
+            .as_ref()
+            .unwrap()
+            .models
+            .iter()
+            .any(|m| m.provider_id == "opt" && m.model_id == "fast" && m.subagent)
+    );
+}
+
+#[tokio::test]
+async fn theme_and_locale_preferences_persist_with_legacy_defaults() {
+    let home = tempdir().unwrap();
+    let prefs_path = home.path().join("gui.json");
+    std::fs::write(&prefs_path, r#"{"locale":"en"}"#).unwrap();
+
+    let mut hub = Hub::new(
+        Directory::at(home.path()),
+        Some(home.path().join("history.jsonl")),
+    )
+    .unwrap();
+    assert_eq!(hub.state.locale_preference, LocalePreference::En);
+    assert_eq!(hub.state.theme_preference, ThemePreference::System);
+
+    hub.dispatch(Action::SetTheme(ThemePreference::Dark))
+        .unwrap();
+    assert_eq!(hub.state.theme_preference, ThemePreference::Dark);
+
+    hub.dispatch(Action::SetLocale(LocalePreference::ZhCn))
+        .unwrap();
+    assert_eq!(hub.state.locale_preference, LocalePreference::ZhCn);
+    assert_eq!(hub.state.theme_preference, ThemePreference::Dark);
+
+    let reloaded = Hub::new(
+        Directory::at(home.path()),
+        Some(home.path().join("history.jsonl")),
+    )
+    .unwrap();
+    assert_eq!(reloaded.state.locale_preference, LocalePreference::ZhCn);
+    assert_eq!(reloaded.state.theme_preference, ThemePreference::Dark);
+}
+
+#[tokio::test]
+async fn repeated_open_btw_increments_open_seq() {
+    let mut f = Fixture::new();
+    let id = f.session();
+    let hub = &mut f.hub;
+
+    hub.command(&id, Command::OpenBtw).unwrap();
+    let seq1 = hub.state.sessions[&id].btw_open_seq;
+    assert_eq!(seq1, 1);
+
+    hub.command(&id, Command::OpenBtw).unwrap();
+    let seq2 = hub.state.sessions[&id].btw_open_seq;
+    assert_eq!(seq2, 2);
+
+    hub.command(&id, Command::Slash(Slash::Btw(None))).unwrap();
+    let seq3 = hub.state.sessions[&id].btw_open_seq;
+    assert_eq!(seq3, 3);
+}
+
+#[tokio::test]
+async fn failed_role_change_restores_the_focused_snapshot_and_preserves_background_models() {
+    let mut f = Fixture::new();
+    let background = f.session();
+    let focused = f.session();
+    let hub = &mut f.hub;
+    hub.command(
+        &background,
+        Command::SwitchModel("local::background".into(), None),
+    )
+    .unwrap();
+    hub.command(
+        &focused,
+        Command::SwitchModel("local::focused".into(), Some(ReasoningEffort::High)),
+    )
+    .unwrap();
+    hub.open_settings(SettingsTab::Models).unwrap();
+    hub.update(Update::Synced(background.clone(), Ok(1)))
+        .unwrap();
+    let before = hub.state.settings.models.clone().unwrap();
+    assert_eq!(before.roles.main.spec, "local::focused");
+    assert_eq!(before.roles.main.effort, Some(ReasoningEffort::High));
+    let background_before = hub.state.sessions[&background].models.clone().unwrap();
+    let error = hub.global_settings(SettingsAction::SwitchRole(
+        ModelRole::Utility,
+        String::new(),
+        None,
+    ));
+    assert!(error.is_err());
+    assert_eq!(
+        hub.state.settings.models.as_ref().unwrap().roles,
+        before.roles
+    );
+    assert_eq!(
+        hub.state.sessions[&background]
+            .models
+            .as_ref()
+            .unwrap()
+            .roles,
+        background_before.roles
+    );
+}
+
+#[tokio::test]
+async fn failed_archive_restores_focus_unread_and_overlay() {
+    let mut f = Fixture::new();
+    let other = f.session();
+    let id = f.session();
+    let hub = &mut f.hub;
+    hub.session(&other).unwrap().unread = true;
+    hub.state.overlay = Some(Overlay::Compact(id.clone()));
+    assert!(
+        hub.library(&f.project, &id, LibraryAction::Archive)
+            .is_err()
+    );
+    assert_eq!(hub.state.focused.as_deref(), Some(id.as_str()));
+    assert!(hub.state.sessions[&other].unread);
+    assert!(matches!(&hub.state.overlay, Some(Overlay::Compact(target)) if *target == id));
+}
+
+#[tokio::test]
+async fn failed_agent_submit_preserves_the_session_draft() {
+    let mut f = Fixture::new();
+    let first = f.session();
+    let second = f.session();
+    let hub = &mut f.hub;
+    hub.command(
+        &first,
+        Command::EditAgentDraft("gone".into(), "pending".into()),
+    )
+    .unwrap();
+    assert!(
+        hub.command(&first, Command::SubmitAgentDraft("gone".into()))
+            .is_err()
+    );
+    assert_eq!(hub.state.sessions[&first].agent_drafts["gone"], "pending");
+    assert!(hub.state.sessions[&second].agent_drafts.is_empty());
+}
