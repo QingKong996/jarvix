@@ -1,7 +1,7 @@
 mod parser;
 #[cfg(test)]
 mod tests;
-use super::{MONO_FONT, dispatch};
+use super::{MONO_FONT, dispatch, platform_scroll};
 use crate::{hub::Action, state::Locale};
 use nsh_core::prelude::*;
 use nsh_ui::{
@@ -220,14 +220,18 @@ fn render_table(headers: &[String], rows: &[Vec<String>], muted: bool) -> AnyEle
         .bg(move || t.color(CARD))
         .overflow_hidden()
         .child(
-            scroll().w_full().horizontal().scrollbar(true).child(
-                view().w_full().min_w(px(min_width)).child(
-                    table()
-                        .size(Size::Sm)
-                        .child(table_header().bg(move || t.color(MUTED)).child(head_row))
-                        .child(body),
+            platform_scroll()
+                .w_full()
+                .horizontal()
+                .scrollbar(true)
+                .child(
+                    view().w_full().min_w(px(min_width)).child(
+                        table()
+                            .size(Size::Sm)
+                            .child(table_header().bg(move || t.color(MUTED)).child(head_row))
+                            .child(body),
+                    ),
                 ),
-            ),
         )
         .into_element()
 }

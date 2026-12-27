@@ -229,7 +229,7 @@ pub(super) fn pane(
             RightTab::Cluster => {
                 subagents::canvas_view(state, sid, workbench, optimistic_filter, panel_w)
             }
-            RightTab::Btw => drawer::body(state, sid, thinking, expanded_tools, workbench),
+            RightTab::Btw => drawer::body(state, sid, thinking, expanded_tools),
             RightTab::Subagent(agent_id) => {
                 subagent_tab::body(state, sid, agent_id, thinking, expanded_tools)
             }

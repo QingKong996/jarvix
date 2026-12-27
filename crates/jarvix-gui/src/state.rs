@@ -9,8 +9,8 @@ pub use i18n::*;
 pub use transcript::*;
 
 use jarvix_transport::{
-    BtwSnapshot, Event, ForkPoint, IdentifiedEvent, ReasoningEffort, RewindEntry, TurnExitReason,
-    ask_user,
+    BtwSnapshot, Event, ForkPoint, GoalSnapshot, GoalState, IdentifiedEvent, ReasoningEffort,
+    RewindEntry, TurnExitReason, TurnId, ask_user,
     directory::{IndexedSession, ProjectInfo},
     models::{ModelChoice, ModelsSnapshot},
     skills::SkillEntry,
@@ -22,7 +22,21 @@ use std::{
     sync::Arc,
 };
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopNotification {
+    pub id: String,
+    pub session_id: String,
+    pub title: String,
+    pub body: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotificationEffect {
+    Show(DesktopNotification),
+    Close(String),
+}
+
+#[derive(Clone)]
 pub struct State {
     pub projects: Vec<ProjectRow>,
     pub archived_projects: Vec<ProjectRow>,
@@ -35,7 +49,28 @@ pub struct State {
     pub locale_preference: LocalePreference,
     pub locale: Locale,
     pub theme_preference: ThemePreference,
+    pub desktop_notifications: bool,
     pub quitting: bool,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            projects: Vec::new(),
+            archived_projects: Vec::new(),
+            sessions: BTreeMap::new(),
+            focused: None,
+            archived: false,
+            overlay: None,
+            settings: Settings::default(),
+            error: None,
+            locale_preference: LocalePreference::default(),
+            locale: Locale::default(),
+            theme_preference: ThemePreference::default(),
+            desktop_notifications: true,
+            quitting: false,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -110,6 +145,9 @@ pub struct Session {
     pub(crate) roots: Vec<PathBuf>,
     pub unread: bool,
     pub main: Chat,
+    pub fork_points: Arc<Vec<ForkPoint>>,
+    pub goal: Option<GoalState>,
+    pub reviewing_turn: Option<TurnId>,
     pub starting: bool,
     pub(crate) waiting: bool,
     pub compacting: bool,
@@ -206,9 +244,16 @@ impl Session {
     pub fn running(&self) -> bool {
         self.starting
             || self.main.turn.is_some()
+            || self.reviewing_turn.is_some()
             || self.waiting
             || self.compacting
             || self.has_running_subagents()
+    }
+    pub(crate) fn apply_goal(&mut self, snapshot: GoalSnapshot) {
+        if snapshot.session_id == self.id {
+            self.goal = snapshot.goal;
+            self.reviewing_turn = snapshot.reviewing_turn;
+        }
     }
     pub fn busy(&self) -> bool {
         self.running() || self.drawer.as_ref().is_some_and(|d| d.chat.turn.is_some())
@@ -267,6 +312,7 @@ impl State {
                 }
             }
         }
+        let locale = self.locale;
         let Some(session) = self.sessions.get_mut(id) else {
             return;
         };
@@ -306,13 +352,27 @@ impl State {
             Event::Idle(reason) => {
                 session.main.turn = None;
                 session.main.ask = None;
+                session.reviewing_turn = None;
                 session.waiting = false;
                 if let TurnExitReason::Failed(error) = reason {
-                    session.main.transcript.notice(error);
+                    session.main.transcript.error(error);
                 }
             }
             Event::SubagentsChanged => {}
-            Event::GoalChanged(_) | Event::GoalReviewed { .. } => return,
+            Event::GoalChanged(snapshot) => {
+                session.apply_goal(snapshot);
+                return;
+            }
+            Event::GoalReviewed {
+                session_id,
+                verdict,
+            } => {
+                if session_id == session.id && verdict.met {
+                    session.main.transcript.notice(locale.strings().goal_met);
+                } else {
+                    return;
+                }
+            }
         }
         session.unread |= self.focused.as_ref() != Some(&session.id);
     }

@@ -17,6 +17,7 @@ pub(super) fn body(
     let t = theme();
     let scroll_ref = element_ref();
     let pinned = signal(true);
+    let copied: transcript::CopiedMessage = signal(None);
     let focused = signal(false);
     let draft_session = stored(sid.clone());
     let draft_agent = stored(agent_id.clone());
@@ -152,10 +153,9 @@ pub(super) fn body(
                     .w_full()
                     .flex_col()
                     .child(
-                        scroll()
+                        platform_scroll()
                             .flex_1()
                             .min_h(px(0.))
-                            .smooth_wheel(true)
                             .scrollbar(true)
                             .element_ref(&scroll_ref)
                             .on_scroll(move |e: &ScrollEvent| {
@@ -187,6 +187,19 @@ pub(super) fn body(
                                             st.locale,
                                             thinking,
                                             expanded_tools,
+                                            transcript::TranscriptOptions {
+                                                copied,
+                                                streaming: agent.live.as_ref().is_some_and(|l| {
+                                                    matches!(
+                                                        l.status,
+                                                        jarvix_transport::subagent::SubagentStatus::Running
+                                                            | jarvix_transport::subagent::SubagentStatus::Waiting
+                                                    )
+                                                }),
+                                                fork_session: None,
+                                                fork_disabled: true,
+                                                fork_indices: BTreeMap::new(),
+                                            },
                                         )),
                                 )
                             })),

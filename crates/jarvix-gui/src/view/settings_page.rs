@@ -4,7 +4,7 @@ use jarvix_transport::{
     models::{ModelChoice, ModelRole, ModelsSnapshot},
 };
 use nsh_ui::{
-    IconName, SelectItem, SelectValue, label, scroll_area, select,
+    IconName, SelectItem, SelectValue, label, scroll_area, select, switch,
     theme::{
         semantic::{
             BACKGROUND, FOREGROUND, MUTED_FOREGROUND, SIDEBAR, SIDEBAR_ACCENT,
@@ -261,6 +261,36 @@ fn general_tab(state: Snapshot) -> AnyElement {
                                     && let Some(pref) = ThemePreference::parse(raw.as_str())
                                 {
                                     dispatch(Action::SetTheme(pref));
+                                }
+                            }),
+                    ),
+            )
+            .child(
+                card_surface(view())
+                    .w_full()
+                    .px(px(16.))
+                    .py(px(14.))
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.))
+                    .child(label().child(text(s.desktop_notifications)))
+                    .child(
+                        switch()
+                            .checked(st.desktop_notifications)
+                            .size(Size::Sm)
+                            .accessibility_label(SharedString::from(s.desktop_notifications))
+                            .on_change(move |enabled: &bool| {
+                                let enabled = *enabled;
+                                dispatch(Action::SetDesktopNotifications(enabled));
+                                if enabled {
+                                    drop(spawn(async move {
+                                        if notification_permission().await
+                                            == NotificationPermission::Default
+                                        {
+                                            let _ = request_notification_permission().await;
+                                        }
+                                    }));
                                 }
                             }),
                     ),

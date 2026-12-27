@@ -1,0 +1,520 @@
+use super::*;
+use jarvix_transport::{
+    GoalSnapshot, GoalState, GoalStatus, GoalVerdict, TurnEvent, TurnEventKind,
+    ask_user::{Prompt, Question},
+};
+use std::time::Duration;
+
+fn drain(rx: &mut mpsc::UnboundedReceiver<NotificationEffect>) -> Vec<NotificationEffect> {
+    let mut out = Vec::new();
+    while let Ok(item) = rx.try_recv() {
+        out.push(item);
+    }
+    out
+}
+
+fn emit(hub: &mut Hub, project: &str, session: &str, event: Event) {
+    hub.update(Update::Event(IdentifiedEvent {
+        project_id: project.into(),
+        session_id: session.into(),
+        event,
+    }))
+    .unwrap();
+}
+
+#[tokio::test]
+async fn goal_slash_completes_runs_while_busy_and_persists_across_reopen() {
+    let mut composer = Composer::default();
+    composer.edit("/go".into(), 3, Pane::Main, &[]);
+    assert_eq!(composer.completion.as_ref().unwrap().items, ["/goal"]);
+    assert_eq!(Slash::parse("/goal"), Some(Slash::Goal(String::new())));
+    assert_eq!(
+        Slash::parse("/goal pause"),
+        Some(Slash::Goal("pause".into()))
+    );
+    assert_eq!(
+        Slash::parse("/goal clear"),
+        Some(Slash::Goal("clear".into()))
+    );
+    assert_eq!(
+        Slash::parse("/goal verify build"),
+        Some(Slash::Goal("verify build".into()))
+    );
+    assert!(!Slash::Goal("verify".into()).needs_idle());
+
+    let mut f = Fixture::new();
+    f.hub
+        .dispatch(Action::SetLocale(LocalePreference::En))
+        .unwrap();
+    let id = f.session();
+    let hub = &mut f.hub;
+    hub.edit(&id, Pane::Main, "/goal".into(), 5).unwrap();
+    hub.command(&id, Command::Submit(Pane::Main)).unwrap();
+    assert_eq!(
+        hub.state.sessions[&id]
+            .main
+            .transcript
+            .0
+            .last()
+            .unwrap()
+            .as_ref(),
+        &Block::Notice("No goal".into())
+    );
+
+    hub.edit(&id, Pane::Main, "/goal run tests".into(), 15)
+        .unwrap();
+    hub.command(&id, Command::Submit(Pane::Main)).unwrap();
+    let goal = hub.state.sessions[&id].goal.as_ref().unwrap();
+    assert_eq!(goal.text, "run tests");
+    assert_eq!(goal.status, GoalStatus::Active);
+
+    hub.command(&id, Command::Interrupt).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let update = hub.incoming.recv().await.unwrap();
+            let done =
+                matches!(&update, Update::Event(item) if matches!(item.event, Event::Idle(_)));
+            hub.update(update).unwrap();
+            if done {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let paused = hub.state.sessions[&id].goal.as_ref().unwrap();
+    assert_eq!(paused.status, GoalStatus::Paused);
+    assert_eq!(paused.reason.as_deref(), Some("Interrupted"));
+
+    hub.session(&id).unwrap().waiting = true;
+    hub.edit(&id, Pane::Main, "/goal pause".into(), 11).unwrap();
+    hub.command(&id, Command::Submit(Pane::Main)).unwrap();
+    assert!(hub.state.sessions[&id].queued.is_empty());
+    assert_eq!(
+        hub.state.sessions[&id]
+            .goal
+            .as_ref()
+            .unwrap()
+            .reason
+            .as_deref(),
+        Some("Paused by user")
+    );
+    hub.session(&id).unwrap().waiting = false;
+
+    hub.forget(&id);
+    hub.resume(&id).unwrap();
+    let restored = hub.state.sessions[&id].goal.as_ref().unwrap();
+    assert_eq!(restored.text, "run tests");
+    assert_eq!(restored.status, GoalStatus::Paused);
+
+    hub.edit(&id, Pane::Main, "/goal clear".into(), 11).unwrap();
+    hub.command(&id, Command::Submit(Pane::Main)).unwrap();
+    assert!(hub.state.sessions[&id].goal.is_none());
+
+    hub.command(&id, Command::SetGoal("pause".into())).unwrap();
+    let direct = hub.state.sessions[&id].goal.as_ref().unwrap();
+    assert_eq!(direct.text, "pause");
+    assert_eq!(direct.status, GoalStatus::Active);
+
+    hub.command(&id, Command::PauseGoal).unwrap();
+    assert_eq!(
+        hub.state.sessions[&id].goal.as_ref().unwrap().status,
+        GoalStatus::Paused
+    );
+
+    hub.command(&id, Command::ClearGoal).unwrap();
+    assert!(hub.state.sessions[&id].goal.is_none());
+}
+
+#[tokio::test]
+async fn notifications_fire_for_background_unfocused_and_settings_only() {
+    let mut f = Fixture::new();
+    f.hub
+        .dispatch(Action::SetLocale(LocalePreference::En))
+        .unwrap();
+    let mut rx = f.hub.notify.take_receiver().unwrap();
+    let first = f.session();
+    let second = f.session();
+    drain(&mut rx);
+
+    emit(
+        &mut f.hub,
+        &f.project,
+        &second,
+        Event::Idle(TurnExitReason::Completed),
+    );
+    assert!(drain(&mut rx).is_empty());
+
+    emit(
+        &mut f.hub,
+        &f.project,
+        &first,
+        Event::Idle(TurnExitReason::Completed),
+    );
+    let events = drain(&mut rx);
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        &events[0],
+        NotificationEffect::Show(n)
+            if n.id == first && n.session_id == first && n.body == "Response completed"
+    ));
+
+    f.hub.dispatch(Action::SetWindowFocused(false)).unwrap();
+    emit(
+        &mut f.hub,
+        &f.project,
+        &second,
+        Event::Idle(TurnExitReason::Completed),
+    );
+    let events = drain(&mut rx);
+    assert_eq!(events.len(), 1);
+    assert!(matches!(&events[0], NotificationEffect::Show(n) if n.session_id == second));
+
+    f.hub.dispatch(Action::SetWindowFocused(true)).unwrap();
+    assert_eq!(
+        drain(&mut rx),
+        vec![NotificationEffect::Close(second.clone())]
+    );
+
+    f.hub
+        .dispatch(Action::OpenSettings(SettingsTab::General))
+        .unwrap();
+    emit(
+        &mut f.hub,
+        &f.project,
+        &second,
+        Event::Idle(TurnExitReason::Completed),
+    );
+    let events = drain(&mut rx);
+    assert_eq!(events.len(), 1);
+    assert!(matches!(&events[0], NotificationEffect::Show(n) if n.session_id == second));
+}
+
+#[tokio::test]
+async fn notifications_respect_goal_review_failures_ask_user_cancel_and_btw() {
+    let mut f = Fixture::new();
+    f.hub
+        .dispatch(Action::SetLocale(LocalePreference::En))
+        .unwrap();
+    let mut rx = f.hub.notify.take_receiver().unwrap();
+    let bg = f.session();
+    let _fg = f.session();
+    let turn_id = start(&f.hub.client(&bg).unwrap());
+    drain(&mut rx);
+
+    emit(
+        &mut f.hub,
+        &f.project,
+        &bg,
+        Event::GoalChanged(GoalSnapshot {
+            session_id: bg.clone(),
+            goal: Some(GoalState::active("ship feature".into())),
+            reviewing_turn: Some(turn_id),
+        }),
+    );
+    assert!(f.hub.state.sessions[&bg].running());
+    emit(
+        &mut f.hub,
+        &f.project,
+        &bg,
+        Event::GoalReviewed {
+            session_id: bg.clone(),
+            verdict: GoalVerdict {
+                met: false,
+                reason: "tests missing".into(),
+            },
+        },
+    );
+    emit(
+        &mut f.hub,
+        &f.project,
+        &bg,
+        Event::GoalChanged(GoalSnapshot {
+            session_id: bg.clone(),
+            goal: Some(GoalState::active("ship feature".into())),
+            reviewing_turn: None,
+        }),
+    );
+    emit(
+        &mut f.hub,
+        &f.project,
+        &bg,
+        Event::Wakeup {
+            id: turn_id,
+            prompt: "<goal_continuation>\nContinue working toward the active goal.\n</goal_continuation>".into(),
+        },
+    );
+    assert!(drain(&mut rx).is_empty());
+
+    emit(
+        &mut f.hub,
+        &f.project,
+        &bg,
+        Event::GoalChanged(GoalSnapshot {
+            session_id: bg.clone(),
+            goal: Some(GoalState::active("ship feature".into())),
+            reviewing_turn: Some(turn_id),
+        }),
+    );
+    emit(
+        &mut f.hub,
+        &f.project,
+        &bg,
+        Event::GoalReviewed {
+            session_id: bg.clone(),
+            verdict: GoalVerdict {
+                met: true,
+                reason: "all checks green".into(),
+            },
+        },
+    );
+    emit(
+        &mut f.hub,
+        &f.project,
+        &bg,
+        Event::GoalChanged(GoalSnapshot {
+            session_id: bg.clone(),
+            goal: None,
+            reviewing_turn: None,
+        }),
+    );
+    emit(
+        &mut f.hub,
+        &f.project,
+        &bg,
+        Event::Idle(TurnExitReason::Completed),
+    );
+    let met = drain(&mut rx);
+    assert_eq!(met.len(), 1);
+    assert!(matches!(&met[0], NotificationEffect::Show(n) if n.body == "Goal met"));
+    assert_eq!(
+        f.hub.state.sessions[&bg]
+            .main
+            .transcript
+            .0
+            .last()
+            .unwrap()
+            .as_ref(),
+        &Block::Notice("Goal met".into())
+    );
+
+    emit(
+        &mut f.hub,
+        &f.project,
+        &bg,
+        Event::GoalChanged(GoalSnapshot {
+            session_id: bg.clone(),
+            goal: Some(GoalState::active("ship feature".into())),
+            reviewing_turn: Some(turn_id),
+        }),
+    );
+    emit(
+        &mut f.hub,
+        &f.project,
+        &bg,
+        Event::GoalChanged(GoalSnapshot {
+            session_id: bg.clone(),
+            goal: Some(GoalState::active("ship feature".into()).paused("review limit".into())),
+            reviewing_turn: None,
+        }),
+    );
+    emit(
+        &mut f.hub,
+        &f.project,
+        &bg,
+        Event::Idle(TurnExitReason::Completed),
+    );
+    let paused = drain(&mut rx);
+    assert_eq!(paused.len(), 1);
+    assert!(matches!(
+        &paused[0],
+        NotificationEffect::Show(n) if n.body == "Goal paused · review limit"
+    ));
+
+    emit(
+        &mut f.hub,
+        &f.project,
+        &bg,
+        Event::Idle(TurnExitReason::Failed("network down".into())),
+    );
+    let failed = drain(&mut rx);
+    assert_eq!(failed.len(), 1);
+    assert!(matches!(
+        &failed[0],
+        NotificationEffect::Show(n) if n.body == "failed · network down"
+    ));
+    assert_eq!(
+        f.hub.state.sessions[&bg]
+            .main
+            .transcript
+            .0
+            .last()
+            .unwrap()
+            .as_ref(),
+        &Block::Error("network down".into())
+    );
+
+    emit(
+        &mut f.hub,
+        &f.project,
+        &bg,
+        Event::Idle(TurnExitReason::Cancelled),
+    );
+    assert!(drain(&mut rx).is_empty());
+
+    let prompt = Prompt {
+        turn_id,
+        request_id: 42,
+        call_id: "ask-1".into(),
+        questions: vec![Question {
+            question: "Pick a target?".into(),
+            header: None,
+            multi_select: false,
+            options: vec![],
+        }],
+    };
+    emit(
+        &mut f.hub,
+        &f.project,
+        &bg,
+        Event::Turn(TurnEvent {
+            turn_id,
+            kind: TurnEventKind::Started,
+        }),
+    );
+    emit(
+        &mut f.hub,
+        &f.project,
+        &bg,
+        Event::Turn(TurnEvent {
+            turn_id,
+            kind: TurnEventKind::AskUserChanged(Some(prompt.clone())),
+        }),
+    );
+    emit(
+        &mut f.hub,
+        &f.project,
+        &bg,
+        Event::Turn(TurnEvent {
+            turn_id,
+            kind: TurnEventKind::AskUserChanged(Some(prompt)),
+        }),
+    );
+    let ask_events = drain(&mut rx);
+    assert_eq!(ask_events.len(), 1);
+    assert!(matches!(
+        &ask_events[0],
+        NotificationEffect::Show(n) if n.body == "Waiting for your answer · Pick a target?"
+    ));
+
+    emit(
+        &mut f.hub,
+        &f.project,
+        &bg,
+        Event::Turn(TurnEvent {
+            turn_id,
+            kind: TurnEventKind::AskUserChanged(None),
+        }),
+    );
+    assert_eq!(drain(&mut rx), vec![NotificationEffect::Close(bg.clone())]);
+
+    f.hub.command(&bg, Command::OpenBtw).unwrap();
+    let btw_id = f.hub.state.sessions[&bg].drawer.as_ref().unwrap().id;
+    emit(
+        &mut f.hub,
+        &f.project,
+        &bg,
+        Event::BtwTurn {
+            btw_id,
+            event: TurnEvent {
+                turn_id,
+                kind: TurnEventKind::Exited(TurnExitReason::Completed),
+            },
+        },
+    );
+    assert!(drain(&mut rx).is_empty());
+
+    f.hub.session(&bg).unwrap().reviewing_turn = Some(turn_id);
+    f.hub
+        .edit(&bg, Pane::Main, "/goal pause".into(), 11)
+        .unwrap();
+    f.hub.command(&bg, Command::Submit(Pane::Main)).unwrap();
+    emit(
+        &mut f.hub,
+        &f.project,
+        &bg,
+        Event::Idle(TurnExitReason::Completed),
+    );
+    assert!(drain(&mut rx).is_empty());
+
+    f.hub
+        .dispatch(Action::SetLocale(LocalePreference::ZhCn))
+        .unwrap();
+    emit(
+        &mut f.hub,
+        &f.project,
+        &bg,
+        Event::Idle(TurnExitReason::Completed),
+    );
+    let zh = drain(&mut rx);
+    assert_eq!(zh.len(), 1);
+    assert!(matches!(&zh[0], NotificationEffect::Show(n) if n.body == "回复已完成"));
+}
+
+#[tokio::test]
+async fn notification_preference_persists_and_open_notification_switches_safely() {
+    let mut f = Fixture::new();
+    std::fs::write(f.home.path().join("gui.json"), r#"{"locale":"en"}"#).unwrap();
+    let legacy = Hub::new(
+        Directory::at(f.home.path()),
+        Some(f.home.path().join("history.jsonl")),
+    )
+    .unwrap();
+    assert!(legacy.state.desktop_notifications);
+
+    let mut rx = f.hub.notify.take_receiver().unwrap();
+    let first = f.session();
+    let second = f.session();
+    drain(&mut rx);
+
+    assert!(f.hub.state.desktop_notifications);
+    f.hub
+        .dispatch(Action::SetDesktopNotifications(false))
+        .unwrap();
+    assert!(!f.hub.state.desktop_notifications);
+
+    let reloaded = Hub::new(
+        Directory::at(f.home.path()),
+        Some(f.home.path().join("history.jsonl")),
+    )
+    .unwrap();
+    assert!(!reloaded.state.desktop_notifications);
+
+    emit(
+        &mut f.hub,
+        &f.project,
+        &first,
+        Event::Idle(TurnExitReason::Completed),
+    );
+    assert!(drain(&mut rx).is_empty());
+
+    f.hub
+        .dispatch(Action::OpenSettings(SettingsTab::General))
+        .unwrap();
+    f.hub
+        .dispatch(Action::OpenNotification(first.clone()))
+        .unwrap();
+    assert_eq!(f.hub.state.focused.as_deref(), Some(first.as_str()));
+    assert!(f.hub.state.overlay.is_none());
+    assert!(drain(&mut rx).contains(&NotificationEffect::Close(first.clone())));
+
+    f.hub
+        .dispatch(Action::OpenNotification("nonexistent-session".into()))
+        .unwrap();
+    assert_eq!(f.hub.state.focused.as_deref(), Some(first.as_str()));
+    assert!(f.hub.state.error.is_none());
+
+    f.hub.dispatch(Action::Open(second.clone())).unwrap();
+    f.hub.forget(&first);
+    assert!(drain(&mut rx).contains(&NotificationEffect::Close(first)));
+}

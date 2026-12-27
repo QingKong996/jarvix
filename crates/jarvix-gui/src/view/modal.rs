@@ -12,7 +12,6 @@ use nsh_ui::{
 enum ModalKey {
     Delete(DeleteConfirm),
     CloseBtw(String),
-    AskUser(String, u64),
     Project(String),
     Fork(String),
     Rewind(String),
@@ -25,13 +24,10 @@ pub(super) fn host(state: Snapshot, pending_delete: PendingDelete) -> AnyElement
             return Some(ModalKey::Delete(target));
         }
         state.with(|s| {
-            if let Some(active) = s.active() {
-                if active.drawer.as_ref().is_some_and(|d| d.confirm_close) {
-                    return Some(ModalKey::CloseBtw(active.id.clone()));
-                }
-                if let Some(prompt) = active.ask() {
-                    return Some(ModalKey::AskUser(active.id.clone(), prompt.request_id));
-                }
+            if let Some(active) = s.active()
+                && active.drawer.as_ref().is_some_and(|d| d.confirm_close)
+            {
+                return Some(ModalKey::CloseBtw(active.id.clone()));
             }
             match s.overlay.as_ref()? {
                 Overlay::Project(pid) => Some(ModalKey::Project(pid.clone())),
@@ -56,7 +52,6 @@ pub(super) fn host(state: Snapshot, pending_delete: PendingDelete) -> AnyElement
 fn title_for(key: &ModalKey, locale: Locale) -> &'static str {
     let s = locale.strings();
     match key {
-        ModalKey::AskUser(_, _) => s.question,
         ModalKey::Project(_) => s.project,
         ModalKey::Fork(_) => s.fork,
         ModalKey::Rewind(_) => s.rewind,
@@ -72,21 +67,8 @@ fn render_dialog(
 ) -> Option<AnyElement> {
     let latest = state.get_untracked();
     let title_key = key.clone();
-    let mut cancel = Action::Overlay(None);
 
     let body = match key {
-        ModalKey::AskUser(session_id, _) => {
-            let s = latest.sessions.get(&session_id)?;
-            let prompt = s.ask()?;
-            cancel = Action::Session(
-                session_id.clone(),
-                Command::Respond {
-                    request: prompt.request_id,
-                    answers: None,
-                },
-            );
-            session_dialogs::ask_user(state, &session_id, prompt)
-        }
         ModalKey::Project(pid) => {
             let project = latest
                 .projects
@@ -127,7 +109,7 @@ fn render_dialog(
     Some(
         dialog()
             .open(true)
-            .on_cancel(move || dispatch(cancel.clone()))
+            .on_cancel(move || dispatch(Action::Overlay(None)))
             .child(content)
             .into_element(),
     )

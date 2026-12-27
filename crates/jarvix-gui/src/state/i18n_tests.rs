@@ -1,6 +1,6 @@
 use super::*;
 use jarvix_transport::{
-    ReasoningEffort, RewindMode,
+    GoalState, ReasoningEffort, RewindMode,
     checkpoint::{CheckpointKind, DiffSummary},
     subagent::SubagentStatus,
 };
@@ -86,6 +86,8 @@ fn both_locales_provide_non_empty_translations_and_formatters() {
             s.status_waiting,
             s.status_idle,
             s.status_interrupted,
+            s.status_cancelled,
+            s.status_answered,
             s.status_failed,
             s.status_killed,
             s.status_error,
@@ -132,6 +134,8 @@ fn both_locales_provide_non_empty_translations_and_formatters() {
             s.lang_system,
             s.lang_zh_cn,
             s.lang_en,
+            s.appearance,
+            s.desktop_notifications,
             s.default_models,
             s.stale,
             s.refresh_catalog,
@@ -199,6 +203,19 @@ fn both_locales_provide_non_empty_translations_and_formatters() {
             s.field_input_cost,
             s.field_output_cost,
             s.field_cache_cost,
+            s.goal_active,
+            s.goal_paused,
+            s.goal_reviewing,
+            s.goal_met,
+            s.goal_started,
+            s.goal_continuing,
+            s.goal_start,
+            s.goal_pause,
+            s.goal_placeholder,
+            s.no_goal,
+            s.compacted_notice,
+            s.notify_completed,
+            s.notify_ask_user,
         ];
         assert!(all.iter().all(|v| !v.trim().is_empty()));
 
@@ -250,7 +267,37 @@ fn both_locales_provide_non_empty_translations_and_formatters() {
         assert!(locale.delete_project_heading("Repo").contains("Repo"));
         assert_eq!(locale.window_title(None), "Jarvix");
         assert_eq!(locale.window_title(Some("Demo")), "Demo — Jarvix");
+        assert_eq!(locale.goal_status_notice(None), s.no_goal);
+        assert!(
+            locale
+                .goal_status_notice(Some(&GoalState::active("ship".into())))
+                .contains("ship")
+        );
+        assert!(
+            locale
+                .goal_status_notice(Some(
+                    &GoalState::active("ship".into()).paused("limit".into())
+                ))
+                .contains("limit")
+        );
+        assert!(
+            locale
+                .notify_ask_user_body(Some("Proceed?"))
+                .contains("Proceed?")
+        );
+        assert_eq!(locale.notify_ask_user_body(None), s.notify_ask_user);
     }
+    assert_eq!(
+        Locale::ZhCn.goal_paused_label(Some("Interrupted")),
+        "目标已暂停 · 已中断"
+    );
+    assert_eq!(
+        Locale::ZhCn.goal_paused_label(Some("Paused by user")),
+        "目标已暂停 · 手动暂停"
+    );
+    assert_eq!(Locale::ZhCn.localize_notice("· Goal started"), "目标已启动");
+    assert_eq!(Locale::ZhCn.localize_notice("Interrupted"), "已中断");
+    assert_eq!(Locale::En.localize_notice("· Goal started"), "Goal started");
     assert_ne!(
         Locale::En.strings().settings,
         Locale::ZhCn.strings().settings

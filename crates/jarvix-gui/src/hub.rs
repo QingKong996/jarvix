@@ -2,6 +2,7 @@ mod action;
 mod chat;
 mod input;
 mod library;
+mod notify;
 mod prefs;
 mod settings;
 
@@ -11,7 +12,11 @@ use crate::state::*;
 use jarvix_transport::{
     Client, Directory, Event, IdentifiedEvent, TurnExitReason, TurnId, config::ConfigPaths,
 };
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 use tokio::{
     sync::{broadcast, mpsc, watch},
     task::JoinHandle,
@@ -26,6 +31,7 @@ type Result<T = ()> = std::result::Result<T, String>;
 pub struct Store {
     actions: mpsc::UnboundedSender<Action>,
     pub state: watch::Receiver<Arc<State>>,
+    notifications: Arc<Mutex<Option<mpsc::UnboundedReceiver<NotificationEffect>>>>,
 }
 
 impl Store {
@@ -33,6 +39,13 @@ impl Store {
         if self.actions.send(action).is_err() {
             tracing::warn!("GUI hub has stopped");
         }
+    }
+
+    pub fn take_notifications(&self) -> Option<mpsc::UnboundedReceiver<NotificationEffect>> {
+        self.notifications
+            .lock()
+            .expect("notifications lock poisoned")
+            .take()
     }
 }
 
@@ -75,6 +88,7 @@ pub struct Hub {
     outgoing: mpsc::UnboundedSender<Update>,
     incoming: mpsc::UnboundedReceiver<Update>,
     snapshots: Option<watch::Sender<Arc<State>>>,
+    notify: notify::NotifyTracker,
     state: State,
     jobs: tokio::task::JoinSet<()>,
     searches: HashMap<(String, Pane), tokio::sync::oneshot::Receiver<()>>,
@@ -102,6 +116,7 @@ impl Hub {
                 locale_preference: saved_prefs.locale,
                 locale,
                 theme_preference: saved_prefs.theme,
+                desktop_notifications: saved_prefs.desktop_notifications,
                 ..Default::default()
             },
             directory,
@@ -114,18 +129,27 @@ impl Hub {
             outgoing,
             incoming,
             snapshots: None,
+            notify: notify::NotifyTracker::new(),
             jobs: Default::default(),
             searches: Default::default(),
         };
         hub.refresh(false)?;
         Ok(hub)
     }
-    pub fn start(self) -> (Store, JoinHandle<()>) {
+    pub fn start(mut self) -> (Store, JoinHandle<()>) {
         let (actions, rx) = mpsc::unbounded_channel();
         let (tx, state) = watch::channel(Arc::new(self.state.clone()));
+        let notifications = Arc::new(Mutex::new(self.notify.take_receiver()));
         let handle = tokio::runtime::Handle::current();
         let job = tokio::task::spawn_blocking(move || handle.block_on(self.run(rx, tx)));
-        (Store { actions, state }, job)
+        (
+            Store {
+                actions,
+                state,
+                notifications,
+            },
+            job,
+        )
     }
     fn publish(&self) {
         if let Some(snapshots) = &self.snapshots {
@@ -280,7 +304,11 @@ impl Hub {
                 session.starting = false;
                 session.main.turn = Some(turn);
                 if cancel {
-                    live.client.interrupt(turn);
+                    if session.goal.is_some() {
+                        live.client.interrupt_goal();
+                    } else {
+                        live.client.interrupt(turn);
+                    }
                 }
                 self.remember(&draft.text);
             }
@@ -305,12 +333,18 @@ impl Hub {
                 ) {
                     self.session(&id)?.queued.clear();
                 }
+                let ctx = self.before_route(&item);
+                let routed = item.clone();
                 self.state.route(item);
+                self.after_route(&routed, ctx);
                 if agents || idle || drawer_finished {
                     let client = self.client(&id)?;
                     let session = self.session(&id)?;
                     if agents || idle {
                         library::update_agents(session, &client);
+                    }
+                    if idle {
+                        session.fork_points = Arc::new(client.list_fork_points());
                     }
                     if idle || drawer_finished {
                         session.main.tokens = client.context_tokens();
@@ -325,6 +359,8 @@ impl Hub {
                     s.main.transcript = Transcript::history(&client.history());
                     s.main.ask = client.pending_ask_user();
                     s.main.turn = client.active_turn();
+                    s.fork_points = Arc::new(client.list_fork_points());
+                    s.apply_goal(client.goal());
                     s.waiting = false;
                     s.main.tokens = client.context_tokens();
                     s.main.retry = None;
@@ -346,6 +382,7 @@ impl Hub {
                         s.main.transcript = Transcript::history(&client.history());
                         s.main.transcript.notice(notice);
                         s.main.tokens = client.context_tokens();
+                        s.fork_points = Arc::new(client.list_fork_points());
                         library::rebind(s, &client)?;
                     }
                     Err(e) => {
@@ -387,11 +424,26 @@ impl Hub {
         let prefs = prefs::GuiPrefs {
             locale: self.state.locale_preference,
             theme: self.state.theme_preference,
+            desktop_notifications: self.state.desktop_notifications,
         };
         if let Some(path) = &self.prefs
             && let Err(error) = prefs::write_prefs(path, &prefs)
         {
             tracing::warn!(path = %path.display(), "Cannot save GUI preferences: {error}");
+        }
+    }
+
+    fn open_notification(&mut self, id: &str) {
+        if let Err(error) = self.resume(id) {
+            tracing::debug!(
+                session = id,
+                "Ignoring notification for unavailable session: {error}"
+            );
+            return;
+        }
+        self.notify.close(id);
+        if let Some(active) = self.state.focused.clone() {
+            let _ = self.run_queue(&active);
         }
     }
 
@@ -402,6 +454,7 @@ impl Hub {
             Action::Project(action) => self.project(action)?,
             Action::Open(id) => {
                 self.resume(&id)?;
+                self.close_visible_notification();
                 if let Some(active) = self.state.focused.clone() {
                     self.run_queue(&active)?;
                 }
@@ -418,10 +471,11 @@ impl Hub {
             Action::CopyText(text) => input::copy_text(&text)?,
             Action::Overlay(overlay) => {
                 self.state.overlay = overlay;
-                if self.state.overlay.is_none()
-                    && let Some(active) = self.state.focused.clone()
-                {
-                    self.run_queue(&active)?;
+                if self.state.overlay.is_none() {
+                    self.close_visible_notification();
+                    if let Some(active) = self.state.focused.clone() {
+                        self.run_queue(&active)?;
+                    }
                 }
             }
             Action::SetLocale(pref) => {
@@ -433,6 +487,17 @@ impl Hub {
                 self.state.theme_preference = pref;
                 self.save_prefs();
             }
+            Action::SetDesktopNotifications(enabled) => {
+                self.state.desktop_notifications = enabled;
+                self.save_prefs();
+            }
+            Action::SetWindowFocused(focused) => {
+                self.notify.set_window_focused(focused);
+                if focused {
+                    self.close_visible_notification();
+                }
+            }
+            Action::OpenNotification(id) => self.open_notification(&id),
             Action::DismissError => self.state.error = None,
             Action::Quit => self.state.quitting = true,
         }

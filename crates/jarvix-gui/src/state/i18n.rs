@@ -1,9 +1,10 @@
 mod strings;
 use jarvix_transport::{
-    ReasoningEffort, RewindMode,
+    GoalState, GoalStatus, ReasoningEffort, RewindMode,
     checkpoint::{CheckpointKind, DiffSummary},
     subagent::SubagentStatus,
 };
+use std::borrow::Cow;
 pub use strings::Strings;
 use strings::{EN, ZH_CN};
 
@@ -253,6 +254,89 @@ impl Locale {
         match self {
             Self::En => format!("Invalid {field}"),
             Self::ZhCn => format!("{field}格式无效"),
+        }
+    }
+
+    pub fn localize_goal_reason<'a>(self, reason: &'a str) -> Cow<'a, str> {
+        let trimmed = reason.trim();
+        if self != Self::ZhCn {
+            return Cow::Borrowed(trimmed);
+        }
+        let mapped = match trimmed {
+            "Interrupted" => "已中断",
+            "Paused by user" => "手动暂停",
+            "Session rewound" => "会话已回溯",
+            "Session switched" => "会话已切换",
+            "Could not start goal turn" => "无法启动目标轮次",
+            "Could not continue goal" => "无法继续执行目标",
+            "Goal review failed" => "目标评审失败",
+            "Invalid goal review response" => "目标评审响应无效",
+            "Empty goal review response" => "目标评审响应为空",
+            _ => return Cow::Borrowed(trimmed),
+        };
+        Cow::Borrowed(mapped)
+    }
+
+    pub fn localize_notice<'a>(self, raw: &'a str) -> Cow<'a, str> {
+        let s = self.strings();
+        let trimmed = raw.trim();
+        let stripped = trimmed.strip_prefix("· ").unwrap_or(trimmed);
+        match stripped {
+            "Goal started" => return Cow::Borrowed(s.goal_started),
+            "Continuing goal" => return Cow::Borrowed(s.goal_continuing),
+            "Goal met" => return Cow::Borrowed(s.goal_met),
+            "No goal" => return Cow::Borrowed(s.no_goal),
+            "Interrupted" => return Cow::Borrowed(s.status_interrupted),
+            "Conversation compacted" => return Cow::Borrowed(s.compacted_notice),
+            _ => {}
+        }
+        if self == Self::ZhCn {
+            if let Some(rest) = stripped.strip_prefix("Compacted · ") {
+                return Cow::Owned(format!("已压缩 · {}", rest.replace(" tokens", " token")));
+            }
+            if let Some(parent) = stripped.strip_prefix("Forked from ") {
+                return Cow::Owned(format!("从 {parent} 分支"));
+            }
+            if let Some(sender) = stripped.strip_prefix("Message from ") {
+                return Cow::Owned(format!("来自 {sender} 的消息"));
+            }
+            if let Some(count) = stripped.strip_suffix(" updates from subagents") {
+                return Cow::Owned(format!("来自子代理的 {count} 条更新"));
+            }
+            if let Some(rest) = stripped.strip_prefix("Subagent ") {
+                return Cow::Owned(format!("子代理 {rest}"));
+            }
+        }
+        Cow::Borrowed(stripped)
+    }
+
+    pub fn goal_paused_label(self, reason: Option<&str>) -> String {
+        let base = self.strings().goal_paused;
+        match reason.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(reason) => format!("{base} · {}", self.localize_goal_reason(reason)),
+            None => base.to_owned(),
+        }
+    }
+
+    pub fn goal_status_notice(self, goal: Option<&GoalState>) -> String {
+        let s = self.strings();
+        match goal {
+            None => s.no_goal.to_owned(),
+            Some(goal) => {
+                let prefix = match goal.status {
+                    GoalStatus::Active => s.goal_active.to_owned(),
+                    GoalStatus::Paused => self.goal_paused_label(goal.reason.as_deref()),
+                };
+                format!("{prefix} · {}", goal.text)
+            }
+        }
+    }
+
+    pub fn notify_ask_user_body(self, question: Option<&str>) -> String {
+        let base = self.strings().notify_ask_user;
+        match question.map(str::trim).filter(|q| !q.is_empty()) {
+            Some(question) => format!("{base} · {question}"),
+            None => base.to_owned(),
         }
     }
 }

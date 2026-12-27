@@ -27,6 +27,9 @@ pub enum Action {
     Overlay(Option<Overlay>),
     SetLocale(LocalePreference),
     SetTheme(ThemePreference),
+    SetDesktopNotifications(bool),
+    SetWindowFocused(bool),
+    OpenNotification(String),
     DismissError,
     Quit,
 }
@@ -90,6 +93,9 @@ pub enum Command {
     SendToSubagent(String, UserMessage),
     InterruptSubagents,
     Slash(Slash),
+    SetGoal(String),
+    PauseGoal,
+    ClearGoal,
     Fork {
         index: Option<usize>,
         project: Option<String>,

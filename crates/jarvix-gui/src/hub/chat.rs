@@ -67,6 +67,8 @@ impl Hub {
                         .get_mut(id)
                         .ok_or("Session closed")?
                         .cancel_start = true;
+                } else if session.goal.is_some() {
+                    client.interrupt_goal();
                 } else if let Some(turn) = session.main.turn {
                     client.interrupt(turn);
                 } else {
@@ -104,6 +106,9 @@ impl Hub {
                     self.slash(id, action)?;
                 }
             }
+            SetGoal(text) => self.apply_goal_op(id, &client, GoalOp::Set(text), false)?,
+            PauseGoal => self.apply_goal_op(id, &client, GoalOp::Pause, false)?,
+            ClearGoal => self.apply_goal_op(id, &client, GoalOp::Clear, false)?,
             Fork { index, project } => self.fork(id, project, index)?,
             Rewind(checkpoint, mode) => {
                 let result = client.rewind(&checkpoint, mode)?;
@@ -118,6 +123,8 @@ impl Hub {
                 }
                 session.main.tokens = client.context_tokens();
                 session.main.transcript.notice(result.notice);
+                session.fork_points = Arc::new(client.list_fork_points());
+                session.apply_goal(client.goal());
                 session.filter = Default::default();
                 library::update_agents(session, &client);
                 self.state.overlay = None;
@@ -201,7 +208,10 @@ impl Hub {
             if !draft.attachments.is_empty() {
                 return Err("This command does not accept images".into());
             }
-            record = matches!(slash, Slash::Compact(Some(_)) | Slash::Sessions(Some(_)));
+            record = matches!(
+                slash,
+                Slash::Compact(Some(_)) | Slash::Sessions(Some(_)) | Slash::Goal(_)
+            );
             Command::Slash(slash)
         } else if let Some(target) = session.recipient() {
             Command::SendToSubagent(target.into(), draft.message())
@@ -260,6 +270,7 @@ impl Hub {
                     points: client.list_fork_points(),
                 })
             }
+            Slash::Goal(args) => self.goal(id, &client, args)?,
             Slash::Rewind => {
                 self.state.overlay = Some(Overlay::Rewind {
                     session: id.into(),
@@ -292,4 +303,58 @@ impl Hub {
         }
         Ok(())
     }
+    fn goal(&mut self, id: &str, client: &Client, args: String) -> Result {
+        let op = match args.trim() {
+            "" => GoalOp::Show,
+            "pause" => GoalOp::Pause,
+            "clear" => GoalOp::Clear,
+            text => GoalOp::Set(text.to_owned()),
+        };
+        self.apply_goal_op(id, client, op, true)
+    }
+
+    fn apply_goal_op(
+        &mut self,
+        id: &str,
+        client: &Client,
+        op: GoalOp,
+        show_notice: bool,
+    ) -> Result {
+        let was_reviewing = self.session(id)?.reviewing_turn.is_some();
+        let mutated = !matches!(op, GoalOp::Show);
+        let stopped_review = was_reviewing && matches!(op, GoalOp::Pause | GoalOp::Clear);
+        let result = match op {
+            GoalOp::Show => Ok(client.goal()),
+            GoalOp::Pause => client.pause_goal(),
+            GoalOp::Clear => client.clear_goal(),
+            GoalOp::Set(text) => client.set_goal(text),
+        };
+        let snapshot = match result {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                if let Ok(session) = self.session(id) {
+                    session.apply_goal(client.goal());
+                }
+                return Err(error);
+            }
+        };
+        if mutated {
+            self.notify.mark_manual_goal_change(id, stopped_review);
+        }
+        let locale = self.state.locale;
+        let session = self.session(id)?;
+        session.apply_goal(snapshot);
+        if show_notice {
+            let notice = locale.goal_status_notice(session.goal.as_ref());
+            session.main.transcript.notice(notice);
+        }
+        Ok(())
+    }
+}
+
+enum GoalOp {
+    Show,
+    Set(String),
+    Pause,
+    Clear,
 }

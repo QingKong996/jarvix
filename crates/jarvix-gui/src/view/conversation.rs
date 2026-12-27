@@ -1,4 +1,7 @@
-use super::{composer, format::*, motion, right_panel, subagents::subagent_dot, transcript, *};
+use super::{
+    ask_user, composer, format::*, goal_bar, motion, right_panel, subagents::subagent_dot,
+    transcript, *,
+};
 use nsh_ui::{
     AlertVariant, IconName, alert, alert_title, empty, empty_content, empty_header, empty_title,
     spinner,
@@ -33,6 +36,7 @@ pub(super) fn pane(
     let win = desktop::current_window();
     let scroll_ref = element_ref();
     let pinned = signal(true);
+    let copied: transcript::CopiedMessage = signal(None);
     let last_session = signal(None::<String>);
     let last_user_count = signal(0usize);
 
@@ -160,7 +164,6 @@ pub(super) fn pane(
                         state,
                         session_id,
                         Pane::Main,
-                        workbench,
                     )))
                     .into_element()
             }
@@ -181,10 +184,9 @@ pub(super) fn pane(
                         .w_full()
                         .flex_col()
                         .child(
-                            scroll()
+                            platform_scroll()
                                 .flex_1()
                                 .min_h(px(0.))
-                                .smooth_wheel(true)
                                 .scrollbar(true)
                                 .element_ref(&scroll_ref)
                                 .on_scroll(move |e: &ScrollEvent| {
@@ -204,6 +206,7 @@ pub(super) fn pane(
                                             thinking,
                                             expanded_tools,
                                             optimistic_filter,
+                                            copied,
                                         )
                                     })
                                 })),
@@ -221,11 +224,14 @@ pub(super) fn pane(
                             view()
                                 .w_full()
                                 .max_w(px(740.))
+                                .flex_col()
+                                .gap(px(8.))
+                                .child(ask_user::dock(state, session_id.clone()))
                                 .child(match read_only_reason {
-                                    Some(reason) => read_only_footer(state, project_id, reason),
-                                    None => {
-                                        composer::pane(state, session_id, Pane::Main, workbench)
+                                    Some(reason) => {
+                                        read_only_footer(state, session_id, project_id, reason)
                                     }
+                                    None => composer::pane(state, session_id, Pane::Main),
                                 }),
                         ),
                 )
@@ -233,52 +239,66 @@ pub(super) fn pane(
         }))
 }
 
-fn read_only_footer(state: Snapshot, project_id: String, reason: String) -> AnyElement {
+fn read_only_footer(
+    state: Snapshot,
+    session_id: String,
+    project_id: String,
+    reason: String,
+) -> AnyElement {
     let t = theme();
-    dynamic(move || {
-        let s = state.get().strings();
-        let pid = project_id.clone();
-        let title = s.repoint_primary;
-        view()
-            .w_full()
-            .px(px(16.))
-            .py(px(11.))
-            .rounded(px(10.))
-            .border(px(1.))
-            .border_color(move || t.color(BORDER))
-            .bg(move || t.color(CARD))
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(12.))
-            .child(
-                text(truncate_line(&reason, 84))
-                    .text_size(px(13.))
-                    .text_color(move || t.color(MUTED_FOREGROUND))
-                    .truncate()
-                    .flex_1()
-                    .min_w(px(0.)),
-            )
-            .child(
-                button()
-                    .variant(ButtonVariant::Outline)
-                    .size(Size::Xs)
-                    .icon(Some(IconName::Folder))
-                    .on_press(move |_: &_| {
-                        let project = pid.clone();
-                        pick_folder(title, move |path| {
-                            dispatch(Action::Project(ProjectAction::Repoint { project, path }))
-                        });
-                    })
-                    .child(text(s.repoint_primary)),
-            )
-    })
-    .into_element()
+    view()
+        .w_full()
+        .flex_col()
+        .rounded(px(10.))
+        .overflow_hidden()
+        .border(px(1.))
+        .border_color(move || t.color(BORDER))
+        .bg(move || t.color(CARD))
+        .child(goal_bar::render(state, session_id))
+        .child(dynamic(move || {
+            let s = state.get().strings();
+            let pid = project_id.clone();
+            let title = s.repoint_primary;
+            view()
+                .w_full()
+                .px(px(16.))
+                .py(px(11.))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(
+                    text(truncate_line(&reason, 84))
+                        .text_size(px(13.))
+                        .text_color(move || t.color(MUTED_FOREGROUND))
+                        .truncate()
+                        .flex_1()
+                        .min_w(px(0.)),
+                )
+                .child(
+                    button()
+                        .variant(ButtonVariant::Outline)
+                        .size(Size::Xs)
+                        .icon(Some(IconName::Folder))
+                        .on_press(move |_: &_| {
+                            let project = pid.clone();
+                            pick_folder(title, move |path| {
+                                dispatch(Action::Project(ProjectAction::Repoint { project, path }))
+                            });
+                        })
+                        .child(text(s.repoint_primary)),
+                )
+        }))
+        .into_element()
 }
 
 pub(super) fn block_len(block: &Block) -> usize {
     match block {
-        Block::User(s) | Block::Markdown(s) | Block::Thinking(s) | Block::Notice(s) => s.len(),
+        Block::User(s)
+        | Block::Markdown(s)
+        | Block::Thinking(s)
+        | Block::Notice(s)
+        | Block::Error(s) => s.len(),
         Block::Tool(tool) => tool.output.len() + tool.result.as_ref().map_or(0, String::len),
     }
 }
@@ -498,6 +518,7 @@ fn body(
     thinking: ExpandedThinking,
     expanded_tools: ExpandedTools,
     optimistic_filter: OptimisticFilter,
+    copied: transcript::CopiedMessage,
 ) -> AnyElement {
     let t = theme();
     let str_tbl = locale.strings();
@@ -555,12 +576,41 @@ fn body(
             Filter::Child(aid) => format!("{}:agent:{aid}", s.id),
             Filter::All | Filter::Main => format!("{}:main", s.id),
         };
+        let streaming = match &active_filter {
+            Filter::Child(aid) => {
+                s.agents
+                    .get(aid)
+                    .and_then(|a| a.live.as_ref())
+                    .is_some_and(|l| {
+                        matches!(
+                            l.status,
+                            jarvix_transport::subagent::SubagentStatus::Running
+                                | jarvix_transport::subagent::SubagentStatus::Waiting
+                        )
+                    })
+            }
+            Filter::All | Filter::Main => s.main.turn.is_some(),
+        };
+        let (fork_session, fork_indices) = match &active_filter {
+            Filter::All | Filter::Main => (
+                Some(s.id.clone()),
+                assistant_fork_indices(&log.0, &s.fork_points),
+            ),
+            Filter::Child(_) => (None, BTreeMap::new()),
+        };
         col = col.child(transcript::messages(
             log,
             &scope,
             locale,
             thinking,
             expanded_tools,
+            transcript::TranscriptOptions {
+                copied,
+                streaming,
+                fork_session,
+                fork_disabled: s.busy() || s.syncing || s.read_only_reason.is_some(),
+                fork_indices,
+            },
         ));
     }
 
