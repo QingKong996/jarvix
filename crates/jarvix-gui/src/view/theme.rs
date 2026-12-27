@@ -64,7 +64,7 @@ pub(super) static GITHUB_THEME: LazyLock<ScopeTokens> = LazyLock::new(|| {
         .set_light_dark("secondary-foreground", "#1f2328", "#e6e6e8")
         .set_light_dark("muted", "#eff1f3", "#242428")
         .set_light_dark("muted-foreground", "#656d76", "#8b8b92")
-        .set_light_dark("accent", "#eaeef2", "#28282d")
+        .set_light_dark("accent", "#eaeef2", "#36363e")
         .set_light_dark("accent-foreground", "#1f2328", "#e6e6e8")
         .set_light_dark("sidebar-accent", "#eaeef2", "#242428")
         .set_light_dark("sidebar-accent-foreground", "#1f2328", "#e6e6e8")

@@ -28,6 +28,7 @@ pub enum Block {
     Markdown(String),
     Tool(ToolCard),
     Notice(String),
+    Error(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -76,6 +77,12 @@ impl Transcript {
     }
     pub(crate) fn notice(&mut self, text: impl Into<String>) {
         let block = Block::Notice(text.into());
+        if self.0.last().map(Arc::as_ref) != Some(&block) {
+            self.push(block);
+        }
+    }
+    pub(crate) fn error(&mut self, text: impl Into<String>) {
+        let block = Block::Error(text.into());
         if self.0.last().map(Arc::as_ref) != Some(&block) {
             self.push(block);
         }
@@ -231,7 +238,7 @@ impl Chat {
                 self.ask = None;
                 match reason {
                     TurnExitReason::Cancelled => log.notice("Interrupted"),
-                    TurnExitReason::Failed(reason) => log.notice(reason),
+                    TurnExitReason::Failed(reason) => log.error(reason),
                     TurnExitReason::Completed => {}
                 }
             }

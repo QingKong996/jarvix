@@ -1,8 +1,8 @@
-use crate::state::{Locale, Slash};
+use crate::state::{Block, Locale, Slash, ToolCard};
 use jarvix_transport::{
-    ReasoningEffort,
+    ForkPoint, ReasoningEffort,
     apply_patch::APPLY_PATCH_TOOL,
-    ask_user::ASK_USER_TOOL,
+    ask_user::{ASK_USER_TOOL, Response as AskUserResponse},
     config::{Modality, ModelConfig, ModelCost},
     models::{ModelChoice, format_cost, format_modalities, format_token_count, format_usd},
     shell::{EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL},
@@ -15,7 +15,10 @@ use jarvix_transport::{
 };
 use nsh_ui::chrono::{DateTime, Local, Utc};
 use serde_json::Value;
-use std::collections::VecDeque;
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DiffLineKind {
@@ -132,6 +135,7 @@ pub(super) fn queued_slash_summary(queued: &VecDeque<Slash>, locale: Locale) -> 
         Slash::Compact(_) => "/compact",
         Slash::Exit => "/exit",
         Slash::Fork => "/fork",
+        Slash::Goal(_) => "/goal",
         Slash::Settings(_) => "/settings",
         Slash::New => "/new",
         Slash::Rewind => "/rewind",
@@ -295,6 +299,194 @@ pub(super) fn tool_summary(name: &str, args: &Value) -> (String, Option<String>)
             (other.to_owned(), preview)
         }
     }
+}
+
+pub(super) fn format_ask_user_result(
+    tool: &ToolCard,
+    locale: Locale,
+) -> (Option<String>, Option<String>) {
+    let s = locale.strings();
+    let raw = if !tool.output.trim().is_empty() {
+        Some(tool.output.trim())
+    } else {
+        tool.result.as_deref().map(str::trim)
+    };
+    if let Some(json_str) = raw
+        && let Ok(response) = serde_json::from_str::<AskUserResponse>(json_str)
+    {
+        if response.cancelled {
+            return (Some(s.status_cancelled.to_owned()), None);
+        }
+        let sep = match locale {
+            Locale::En => ", ",
+            Locale::ZhCn => "、",
+        };
+        let per_answer: Vec<String> = response
+            .answers
+            .iter()
+            .map(|ans| {
+                let mut parts: Vec<&str> = ans
+                    .selected
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|v| !v.trim().is_empty())
+                    .collect();
+                if let Some(custom) = ans
+                    .custom
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                {
+                    parts.push(custom);
+                }
+                parts.join(sep)
+            })
+            .collect();
+        let non_empty: Vec<&str> = per_answer
+            .iter()
+            .map(String::as_str)
+            .filter(|v| !v.is_empty())
+            .collect();
+        let summary = if non_empty.is_empty() {
+            s.status_answered.to_owned()
+        } else {
+            truncate_line(&non_empty.join(" · "), 36)
+        };
+        let questions = tool.arguments.get("questions").and_then(Value::as_array);
+        let detail = if per_answer.len() <= 1 {
+            non_empty.first().map(|v| (*v).to_owned())
+        } else {
+            let lines: Vec<String> = per_answer
+                .iter()
+                .enumerate()
+                .filter(|(_, ans)| !ans.is_empty())
+                .map(|(idx, ans)| {
+                    let q = questions
+                        .and_then(|arr| arr.get(idx))
+                        .and_then(|item| item.get("question"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty());
+                    match q {
+                        Some(question) => format!("{}. {question}\n{ans}", idx + 1),
+                        None => format!("{}. {ans}", idx + 1),
+                    }
+                })
+                .collect();
+            (!lines.is_empty()).then(|| lines.join("\n\n"))
+        };
+        return (Some(summary), detail);
+    }
+    let summary = tool
+        .result
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|res| match res {
+            "answered" => s.status_answered.to_owned(),
+            "cancelled" => s.status_cancelled.to_owned(),
+            "interrupted" => s.status_interrupted.to_owned(),
+            other => truncate_line(other, 36),
+        });
+    (summary, None)
+}
+
+fn is_turn_boundary(block: &Block) -> bool {
+    match block {
+        Block::User(_) => true,
+        Block::Notice(body) => {
+            matches!(body.as_str(), "· Goal started" | "· Continuing goal")
+                || body.starts_with("· Message from ")
+                || body.starts_with("· Subagent ")
+                || (body.starts_with("· ") && body.ends_with(" updates from subagents"))
+        }
+        _ => false,
+    }
+}
+
+struct TurnCandidate {
+    block_idx: usize,
+    preview: String,
+    aborted: bool,
+}
+
+fn match_candidates_reverse(
+    candidates: &[&TurnCandidate],
+    points: &[(usize, &str)],
+) -> (BTreeMap<usize, usize>, usize) {
+    let mut matched = BTreeMap::new();
+    let mut cursor = candidates.len();
+    for &(msg_idx, preview) in points.iter().rev() {
+        if let Some(pos) = candidates[..cursor]
+            .iter()
+            .rposition(|candidate| candidate.preview == preview)
+        {
+            matched.insert(candidates[pos].block_idx, msg_idx);
+            cursor = pos;
+        }
+    }
+    let count = matched.len();
+    (matched, count)
+}
+
+pub(super) fn assistant_fork_indices(
+    blocks: &[Arc<Block>],
+    fork_points: &[ForkPoint],
+) -> BTreeMap<usize, usize> {
+    let points: Vec<(usize, &str)> = fork_points
+        .iter()
+        .filter_map(|point| Some((point.message_index?, point.preview.as_str())))
+        .collect();
+    if points.is_empty() {
+        return BTreeMap::new();
+    }
+
+    let mut candidates = Vec::new();
+    let mut turn_start = 0usize;
+    while turn_start < blocks.len() {
+        let mut turn_end = turn_start + 1;
+        while turn_end < blocks.len() && !is_turn_boundary(blocks[turn_end].as_ref()) {
+            turn_end += 1;
+        }
+        let slice = &blocks[turn_start..turn_end];
+        let after_tool = slice
+            .iter()
+            .rposition(|b| matches!(b.as_ref(), Block::Tool(_)))
+            .map_or(0, |pos| pos + 1);
+        let mut words = Vec::new();
+        let mut last_md = None;
+        for (offset, block) in slice[after_tool..].iter().enumerate() {
+            if let Block::Markdown(body) = block.as_ref() {
+                let before = words.len();
+                words.extend(body.split_whitespace());
+                if words.len() > before {
+                    last_md = Some(after_tool + offset);
+                }
+            }
+        }
+        if let Some(rel_md) = last_md {
+            let aborted = slice[rel_md + 1..].iter().any(|b| {
+                matches!(b.as_ref(), Block::Error(_))
+                    || matches!(b.as_ref(), Block::Notice(s) if s == "Interrupted")
+            });
+            candidates.push(TurnCandidate {
+                block_idx: turn_start + rel_md,
+                preview: words.join(" "),
+                aborted,
+            });
+        }
+        turn_start = turn_end;
+    }
+
+    if candidates.len() != points.len() {
+        let clean: Vec<&TurnCandidate> = candidates.iter().filter(|c| !c.aborted).collect();
+        let (matched, count) = match_candidates_reverse(&clean, &points);
+        if count == points.len() {
+            return matched;
+        }
+    }
+    let all: Vec<&TurnCandidate> = candidates.iter().collect();
+    match_candidates_reverse(&all, &points).0
 }
 
 fn patch_files_preview(input: Option<&str>) -> Option<String> {

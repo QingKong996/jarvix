@@ -1,3 +1,4 @@
+mod goal_notifications;
 mod optimistic;
 
 use super::input::{Clipboard, Paste};

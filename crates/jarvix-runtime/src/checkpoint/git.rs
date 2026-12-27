@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::{
     env,
     ffi::OsStr,
@@ -16,10 +18,14 @@ const JARVIX_HOME_ENV: &str = "JARVIX_HOME";
 const CHECKPOINTS_SUBDIR: &str = "checkpoints";
 pub(super) const BASELINE_BYTES_FILE: &str = "jarvix-baseline-bytes";
 const TURN_ORDINAL_FILE: &str = "jarvix-turn-seq";
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub(super) fn base_git_command(shadow_dir: &Path, work_tree: Option<&Path>) -> Command {
     let null_cfg = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let mut cmd = Command::new("git");
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
     cmd.env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR")
         .env_remove("GIT_OBJECT_DIRECTORY")

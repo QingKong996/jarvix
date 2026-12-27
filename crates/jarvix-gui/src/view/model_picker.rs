@@ -348,7 +348,7 @@ fn model_step(
                                     .text_color(move || t.color(ACCENT_FOREGROUND))
                             })
                             .when(!active, |v| {
-                                v.hover(move |st| st.bg(move || t.color(ACCENT).opacity(0.6)))
+                                v.hover(move |st| st.bg(move || t.color(ACCENT).opacity(0.75)))
                             })
                             .on_press(move || {
                                 if reasoning {
@@ -481,7 +481,7 @@ fn effort_step(
                             .text_color(move || t.color(ACCENT_FOREGROUND))
                     })
                     .when(!active, |v| {
-                        v.hover(move |st| st.bg(move || t.color(ACCENT).opacity(0.6)))
+                        v.hover(move |st| st.bg(move || t.color(ACCENT).opacity(0.75)))
                     })
                     .on_press(move || {
                         dispatch(Action::Session(

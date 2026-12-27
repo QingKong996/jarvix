@@ -12,11 +12,11 @@ pub(super) fn body(
     id: String,
     thinking: ExpandedThinking,
     expanded_tools: ExpandedTools,
-    workbench: RightWorkbench,
 ) -> AnyElement {
     let t = theme();
     let scroll_ref = element_ref();
     let pinned = signal(true);
+    let copied: transcript::CopiedMessage = signal(None);
     let scroll_sid = id.clone();
     let scroll_key = computed(move || {
         state.with(|st| {
@@ -72,10 +72,9 @@ pub(super) fn body(
                     .w_full()
                     .flex_col()
                     .child(
-                        scroll()
+                        platform_scroll()
                             .flex_1()
                             .min_h(px(0.))
-                            .smooth_wheel(true)
                             .scrollbar(true)
                             .element_ref(&scroll_ref)
                             .on_scroll(move |e: &ScrollEvent| {
@@ -106,6 +105,13 @@ pub(super) fn body(
                                         st.locale,
                                         thinking,
                                         expanded_tools,
+                                        transcript::TranscriptOptions {
+                                            copied,
+                                            streaming: drawer.chat.turn.is_some(),
+                                            fork_session: None,
+                                            fork_disabled: true,
+                                            fork_indices: BTreeMap::new(),
+                                        },
                                     ));
                                 if let Some(retry) = &drawer.chat.retry {
                                     content = content.child(
@@ -125,7 +131,7 @@ pub(super) fn body(
                     .px(px(14.))
                     .pb(px(14.))
                     .pt(px(8.))
-                    .child(composer::pane(state, id, Pane::Btw, workbench)),
+                    .child(composer::pane(state, id, Pane::Btw)),
             ),
         140.0,
     )

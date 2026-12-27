@@ -7,7 +7,7 @@ use jarvix_runtime::Runtime;
 pub use jarvix_runtime::{
     AssistantContent, BtwSnapshot, CompactError, CompactionConfig, CompactionKind,
     CompactionOutcome, Conversation, Event, ForkPoint, ForkResult, GoalSnapshot, GoalState,
-    GoalStatus, IdentifiedEvent, ImageContent, Message, ModelOptions, ModelSettings,
+    GoalStatus, GoalVerdict, IdentifiedEvent, ImageContent, Message, ModelOptions, ModelSettings,
     ProviderProtocol, ReasoningEffort, RewindEntry, RewindMode, RewindResult, SessionStart,
     SteerError, TURN_CANCELLED_NOTICE, TextContent, TurnEvent, TurnEventKind, TurnExitReason,
     TurnId, UserContent, UserMessage, ask_user, is_compaction_summary,

@@ -251,6 +251,8 @@ impl Hub {
         let model_settings = client.model();
         let models_snap = Arc::new(client.list_models());
         let skills = Arc::new(client.list_skills());
+        let fork_points = Arc::new(client.list_fork_points());
+        let goal = client.goal();
         let mut session = Session {
             id: id.clone(),
             project,
@@ -264,6 +266,9 @@ impl Hub {
                 ask: client.pending_ask_user(),
                 ..Default::default()
             },
+            fork_points,
+            goal: goal.goal,
+            reviewing_turn: goal.reviewing_turn,
             drawer: client.btw_snapshot().map(Drawer::from),
             models: Some(models_snap),
             skills,
@@ -293,6 +298,7 @@ impl Hub {
     pub(super) fn forget(&mut self, id: &str) {
         self.clients.remove(id);
         self.state.sessions.remove(id);
+        self.notify.forget(id);
         if self.state.focused.as_deref() == Some(id) {
             self.state.focused = None;
             if !matches!(self.state.overlay, Some(Overlay::Settings { .. })) {
@@ -502,6 +508,8 @@ pub(super) fn rebind(session: &mut Session, client: &Client) -> Result {
     session.read_only_reason = client.read_only_reason();
     session.skills = Arc::new(client.list_skills());
     session.models = Some(Arc::new(client.list_models()));
+    session.fork_points = Arc::new(client.list_fork_points());
+    session.apply_goal(client.goal());
     apply_model_settings(session, &client.model());
     match (&mut session.drawer, client.btw_snapshot()) {
         (Some(drawer), Some(snapshot)) => {

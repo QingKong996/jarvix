@@ -1,8 +1,8 @@
-use super::{format::*, model_picker, motion, right_panel, *};
+use super::{format::*, model_picker, motion, *};
 use nsh_core::canvas::LineCap;
 use nsh_ui::{
-    ButtonShape, IconName, InputPasteEvent, InputVariant, dropdown_menu, dropdown_menu_item,
-    dropdown_menu_separator, icon, spinner, textarea,
+    ButtonShape, IconName, InputPasteEvent, InputVariant, dropdown_menu, dropdown_menu_item, icon,
+    scroll_area, textarea,
     theme::{
         semantic::{
             ACCENT, ACCENT_FOREGROUND, BORDER, BORDER_WIDTH, CARD, DESTRUCTIVE, INFO,
@@ -14,17 +14,13 @@ use nsh_ui::{
 };
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-pub(super) fn pane(
-    state: Snapshot,
-    id: String,
-    pane: Pane,
-    workbench: RightWorkbench,
-) -> AnyElement {
+const COMPLETION_LIMIT: usize = 32;
+
+pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
     let t = theme();
     let session = stored(id);
     let selected = signal(0usize);
     let caret_utf16 = signal(None::<u32>);
-    let focused = signal(false);
     let initial_ratio = state.with_untracked(|st| {
         if pane != Pane::Main {
             return 0.0;
@@ -104,23 +100,11 @@ pub(super) fn pane(
             return None;
         }
         let id = session.get();
-        let count = menu.items.len().min(8);
+        let count = menu.items.len().min(COMPLETION_LIMIT);
         let active_idx = selected.get().min(count.saturating_sub(1));
-        let mut list = motion::enter_slide_up(
-            view()
-                .flex_col()
-                .w_full()
-                .p(px(4.))
-                .gap(px(2.))
-                .rounded(move || t.length(RADIUS_MD))
-                .border(move || t.length(BORDER_WIDTH))
-                .border_color(move || t.color(BORDER))
-                .bg(move || t.color(POPOVER))
-                .text_color(move || t.color(POPOVER_FOREGROUND)),
-            150.0,
-        );
+        let mut list = view().flex_col().w_full().p(px(4.)).gap(px(2.));
 
-        for (i, item) in menu.items.into_iter().take(8).enumerate() {
+        for (i, item) in menu.items.into_iter().take(COMPLETION_LIMIT).enumerate() {
             let highlighted = i == active_idx;
             let sid = id.clone();
             list = list.child(motion::color_transition(
@@ -136,7 +120,7 @@ pub(super) fn pane(
                             .text_color(move || t.color(ACCENT_FOREGROUND))
                     })
                     .when(!highlighted, |v| {
-                        v.hover(move |s| s.bg(move || t.color(ACCENT).opacity(0.6)))
+                        v.hover(move |s| s.bg(move || t.color(ACCENT).opacity(0.75)))
                     })
                     .on_press(move || {
                         selected.set(0);
@@ -152,7 +136,19 @@ pub(super) fn pane(
                     ),
             ));
         }
-        Some(list)
+        Some(motion::enter_slide_up(
+            view()
+                .flex_col()
+                .w_full()
+                .rounded(move || t.length(RADIUS_MD))
+                .border(move || t.length(BORDER_WIDTH))
+                .border_color(move || t.color(BORDER))
+                .bg(move || t.color(POPOVER))
+                .text_color(move || t.color(POPOVER_FOREGROUND))
+                .overflow_hidden()
+                .child(scroll_area().max_h(px(240.)).child(list)),
+            150.0,
+        ))
     });
 
     let attachments_strip = dynamic(move || {
@@ -187,8 +183,6 @@ pub(super) fn pane(
         .value(move || Some(SharedString::from(draft.get().text)))
         .min_h(px(44.))
         .max_h(px(180.))
-        .on_focus(move || focused.set(true))
-        .on_blur(move || focused.set(false))
         .on_selection_change(move |ev: &nsh_ui::TextareaEvent| {
             if let nsh_ui::TextareaEvent::SelectionChange { end, .. } = ev {
                 caret_utf16.set(Some(*end));
@@ -220,7 +214,7 @@ pub(super) fn pane(
             if menu.items.is_empty() {
                 return;
             }
-            let len = menu.items.len().min(8);
+            let len = menu.items.len().min(COMPLETION_LIMIT);
             match key.as_str() {
                 "ArrowUp" => {
                     let cur = selected.get_untracked();
@@ -256,7 +250,9 @@ pub(super) fn pane(
                 let token = current.text.get(menu.range.clone()).unwrap_or("");
                 let exact_single = menu.items.len() == 1 && menu.items[0] == token;
                 if !exact_single {
-                    let idx = selected.get_untracked().min(menu.items.len().min(8) - 1);
+                    let idx = selected
+                        .get_untracked()
+                        .min(menu.items.len().min(COMPLETION_LIMIT) - 1);
                     selected.set(0);
                     dispatch(Action::Session(session.get(), Command::Accept(pane, idx)));
                     return;
@@ -287,23 +283,20 @@ pub(super) fn pane(
         let s = st.sessions.get(&id)?;
         let is_ro = s.read_only_reason.is_some();
 
-        let (subagent_target, running) = match pane {
-            Pane::Main => {
-                let target = s.recipient().map(|agent_id| {
-                    s.agents
-                        .get(agent_id)
-                        .map(|a| a.name.clone())
-                        .unwrap_or_else(|| agent_id.to_owned())
-                });
-                (target, s.running())
+        let subagent_target = match pane {
+            Pane::Main => s.recipient().map(|agent_id| {
+                s.agents
+                    .get(agent_id)
+                    .map(|a| a.name.clone())
+                    .unwrap_or_else(|| agent_id.to_owned())
+            }),
+            Pane::Btw => {
+                let _ = s.drawer.as_ref()?;
+                None
             }
-            Pane::Btw => (None, s.drawer.as_ref()?.chat.turn.is_some()),
         };
 
-        let plus_control: AnyElement = if pane == Pane::Main {
-            let drawer_exists = s.drawer.is_some();
-            let drawer_running = s.drawer.as_ref().is_some_and(|d| d.chat.turn.is_some());
-            let btw_in_tabs = right_panel::has_tab(workbench, &id, &right_panel::RightTab::Btw);
+        let plus_control: AnyElement = if pane == Pane::Main && s.has_running_subagents() {
             let attach_sid = id.clone();
             let filter_label = str_tbl.images_filter;
             let trigger = button()
@@ -314,24 +307,7 @@ pub(super) fn pane(
                 .accessibility_label(str_tbl.session_actions)
                 .disabled(is_ro);
 
-            let mut btw_item_content = view()
-                .flex_row()
-                .items_center()
-                .gap(px(6.))
-                .child(text(str_tbl.side_chat));
-            if drawer_running {
-                btw_item_content = btw_item_content.child(spinner().size(Some(Size::Xs)));
-            } else if drawer_exists || btw_in_tabs {
-                btw_item_content = btw_item_content.child(
-                    view()
-                        .w(px(6.))
-                        .h(px(6.))
-                        .rounded(px(3.))
-                        .bg(move || t.color(INFO)),
-                );
-            }
-
-            let mut menu = dropdown_menu()
+            dropdown_menu()
                 .placement(Placement::Top)
                 .align(Align::Start)
                 .trigger(trigger)
@@ -352,53 +328,7 @@ pub(super) fn pane(
                         })
                         .child(text(str_tbl.add_image_ellipsis)),
                 )
-                .child(dropdown_menu_separator())
                 .child(
-                    dropdown_menu_item()
-                        .on_select({
-                            let sid = id.clone();
-                            move || {
-                                right_panel::open_tab(workbench, &sid, right_panel::RightTab::Btw);
-                                dispatch(Action::Session(sid.clone(), Command::OpenBtw));
-                            }
-                        })
-                        .child(btw_item_content),
-                )
-                .child(
-                    dropdown_menu_item()
-                        .on_select({
-                            let sid = id.clone();
-                            move || {
-                                dispatch(Action::Session(sid.clone(), Command::Slash(Slash::Fork)))
-                            }
-                        })
-                        .child(text(str_tbl.fork_ellipsis)),
-                )
-                .child(
-                    dropdown_menu_item()
-                        .on_select({
-                            let sid = id.clone();
-                            move || {
-                                dispatch(Action::Session(
-                                    sid.clone(),
-                                    Command::Slash(Slash::Rewind),
-                                ))
-                            }
-                        })
-                        .child(text(str_tbl.rewind_ellipsis)),
-                )
-                .child(
-                    dropdown_menu_item()
-                        .disabled(running)
-                        .on_select({
-                            let sid = id.clone();
-                            move || dispatch(Action::Overlay(Some(Overlay::Compact(sid.clone()))))
-                        })
-                        .child(text(str_tbl.compact_ellipsis)),
-                );
-
-            if s.has_running_subagents() {
-                menu = menu.child(
                     dropdown_menu_item()
                         .on_select({
                             let sid = id.clone();
@@ -407,9 +337,8 @@ pub(super) fn pane(
                             }
                         })
                         .child(text(str_tbl.interrupt_subagents)),
-                );
-            }
-            menu.into_element()
+                )
+                .into_element()
         } else {
             let attach_sid = id.clone();
             let filter_label = str_tbl.images_filter;
@@ -419,6 +348,11 @@ pub(super) fn pane(
                 .icon_only(true)
                 .icon(Some(IconName::Plus))
                 .accessibility_label(str_tbl.attach_image)
+                .tooltip(
+                    tooltip()
+                        .delay(Some(250.0))
+                        .child(text(str_tbl.attach_image)),
+                )
                 .disabled(is_ro)
                 .on_press(move |_: &_| {
                     let sid = attach_sid.clone();
@@ -496,6 +430,7 @@ pub(super) fn pane(
             ),
         };
 
+        let show_stop = running && (pane == Pane::Btw || is_ro || empty_draft || s.starting);
         let send_disabled = is_ro
             || empty_draft
             || (pane == Pane::Btw && running)
@@ -506,8 +441,7 @@ pub(super) fn pane(
             str_tbl.send
         };
 
-        let stop_sid = id.clone();
-        let submit_sid = id;
+        let action_sid = id;
         let mut right = view().flex_row().items_center().gap(px(6.)).flex_shrink_0();
 
         if pane == Pane::Main
@@ -515,18 +449,18 @@ pub(super) fn pane(
         {
             right = right.child(context_ring(s.main.tokens, s.context_window, ring_end, tip));
         }
-        if running {
-            right = right.child(
-                button()
-                    .variant(ButtonVariant::Outline)
-                    .size(Size::Xs)
-                    .on_press(move |_: &_| {
-                        dispatch(Action::Session(stop_sid.clone(), stop_cmd.clone()))
-                    })
-                    .child(text(str_tbl.stop)),
-            );
-        }
-        right = right.child(
+        let primary_button = if show_stop {
+            button()
+                .variant(ButtonVariant::Default)
+                .shape(ButtonShape::Round)
+                .size(Size::Xs)
+                .icon_only(true)
+                .accessibility_label(str_tbl.stop)
+                .on_press(move |_: &_| {
+                    dispatch(Action::Session(action_sid.clone(), stop_cmd.clone()))
+                })
+                .child(stop_icon(14.))
+        } else {
             button()
                 .variant(ButtonVariant::Default)
                 .shape(ButtonShape::Round)
@@ -535,10 +469,11 @@ pub(super) fn pane(
                 .accessibility_label(send_label)
                 .disabled(send_disabled)
                 .on_press(move |_: &_| {
-                    dispatch(Action::Session(submit_sid.clone(), Command::Submit(pane)))
+                    dispatch(Action::Session(action_sid.clone(), Command::Submit(pane)))
                 })
-                .child(arrow_up_icon(14.)),
-        );
+                .child(arrow_up_icon(14.))
+        };
+        right = right.child(primary_button);
 
         Some(right)
     });
@@ -567,27 +502,30 @@ pub(super) fn pane(
         .gap(px(6.))
         .child(completion_popup)
         .child(attachments_strip)
-        .child(motion::color_transition(
+        .child(
             view()
                 .flex_col()
                 .w_full()
                 .rounded(px(10.))
+                .overflow_hidden()
                 .border(move || t.length(BORDER_WIDTH))
-                .border_color(move || {
-                    if focused.get() {
-                        t.color(PRIMARY).opacity(0.65)
-                    } else {
-                        t.color(BORDER)
-                    }
-                })
+                .border_color(move || t.color(BORDER))
                 .bg(move || t.color(CARD))
-                .px(px(14.))
-                .pt(px(12.))
-                .pb(px(10.))
-                .gap(px(10.))
-                .child(editor)
-                .child(toolbar),
-        ))
+                .when(pane == Pane::Main, |v| {
+                    v.child(goal_bar::render(state, session.get()))
+                })
+                .child(
+                    view()
+                        .flex_col()
+                        .w_full()
+                        .px(px(14.))
+                        .pt(px(12.))
+                        .pb(px(10.))
+                        .gap(px(10.))
+                        .child(editor)
+                        .child(toolbar),
+                ),
+        )
         .into_element()
 }
 

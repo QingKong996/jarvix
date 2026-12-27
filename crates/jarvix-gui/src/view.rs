@@ -1,9 +1,13 @@
+mod ask_user;
+#[cfg(test)]
+mod ask_user_tests;
 mod composer;
 mod conversation;
 mod drawer;
 mod format;
 #[cfg(test)]
 mod format_tests;
+mod goal_bar;
 mod icons;
 mod markdown;
 mod modal;
@@ -35,8 +39,12 @@ use crate::{
 };
 use nsh_core::{
     desktop::{QuitMode, TitleBarControls, TitleBarOptions, TitleBarStyle, WindowAttributes},
-    element::{FONT_MONO, FONT_SANS, Root, Tokens, desktop},
+    element::{
+        FONT_MONO, FONT_SANS, Root, Tokens, close_notification, desktop, next_notification_press,
+        notification_permission, request_notification_permission, show_notification,
+    },
     file_dialog::{FileFilter, OpenDialog},
+    notifications::{Notification, NotificationPermission},
     prelude::*,
 };
 use nsh_ui::{
@@ -67,6 +75,8 @@ type RightWorkbench = Signal<BTreeMap<String, right_panel::SessionTabs>>;
 
 const TITLE_BAR_HEIGHT: f32 = 44.;
 const NARROW_WIDTH: f32 = 1100.0;
+#[cfg(target_os = "windows")]
+const WINDOWS_WHEEL_LINE_HEIGHT: f32 = 100.0 / 3.0;
 
 #[derive(Clone, PartialEq, Eq)]
 enum DeleteConfirm {
@@ -92,6 +102,13 @@ pub(super) fn root(store: Store) -> Root {
 
 fn dispatch(action: Action) {
     STORE.get().expect("desktop store").dispatch(action);
+}
+
+fn platform_scroll() -> Scroll {
+    let view = scroll();
+    #[cfg(target_os = "windows")]
+    let view = view.wheel_line_height(px(WINDOWS_WHEEL_LINE_HEIGHT));
+    view
 }
 
 fn error_banner(state: Snapshot) -> AnyElement {
@@ -135,21 +152,29 @@ fn scroll_to_bottom_button(
                 view()
                     .absolute()
                     .bottom(px(12.))
-                    .right(px(20.))
-                    .rounded(px(9999.))
-                    .bg(move || t.color(CARD))
+                    .left(px(0.))
+                    .right(px(0.))
+                    .flex_row()
+                    .justify_center()
+                    .pointer_events(PointerEvents::None)
                     .child(
-                        button()
-                            .variant(ButtonVariant::Outline)
-                            .shape(ButtonShape::Round)
-                            .size(Size::Sm)
-                            .icon_only(true)
-                            .icon(Some(IconName::ChevronDown))
-                            .accessibility_label(label_text)
-                            .on_press(move |_: &_| {
-                                pinned.set(true);
-                                scroll_ref.scroll_to_end(true);
-                            }),
+                        view()
+                            .pointer_events(PointerEvents::Auto)
+                            .rounded(px(9999.))
+                            .bg(move || t.color(CARD))
+                            .child(
+                                button()
+                                    .variant(ButtonVariant::Outline)
+                                    .shape(ButtonShape::Round)
+                                    .size(Size::Sm)
+                                    .icon_only(true)
+                                    .icon(Some(IconName::ChevronDown))
+                                    .accessibility_label(label_text)
+                                    .on_press(move |_: &_| {
+                                        pinned.set(true);
+                                        scroll_ref.scroll_to_end(true);
+                                    }),
+                            ),
                     ),
                 120.0,
             )
@@ -173,7 +198,7 @@ fn has_blocking_modal(state: Snapshot, pending_delete: PendingDelete) -> bool {
     }
     state.with_untracked(|s| {
         if let Some(active) = s.active()
-            && (active.drawer.as_ref().is_some_and(|d| d.confirm_close) || active.ask().is_some())
+            && active.drawer.as_ref().is_some_and(|d| d.confirm_close)
         {
             return true;
         }
@@ -314,6 +339,46 @@ impl Component for Shell {
                 effect(move || {
                     set_color_scheme(nsh_appearance(theme_pref.get()));
                 });
+                let win = desktop::current_window();
+                let last_focused = stored(None::<bool>);
+                let focus_win = win.clone();
+                effect(move || {
+                    if let Some(ws) = focus_win.state() {
+                        let focused = ws.focused && !ws.minimized;
+                        if last_focused.replace(Some(focused)) != Some(focused) {
+                            dispatch(Action::SetWindowFocused(focused));
+                        }
+                    }
+                });
+                if let Some(mut effects) = STORE.get().expect("desktop store").take_notifications()
+                {
+                    drop(spawn(async move {
+                        while let Some(effect) = effects.recv().await {
+                            match effect {
+                                NotificationEffect::Show(item) => {
+                                    if notification_permission().await
+                                        == NotificationPermission::Default
+                                    {
+                                        let _ = request_notification_permission().await;
+                                    }
+                                    let _ = show_notification(Notification::new(
+                                        item.id, item.title, item.body,
+                                    ))
+                                    .await;
+                                }
+                                NotificationEffect::Close(id) => close_notification(id),
+                            }
+                        }
+                    }));
+                    let press_win = win.clone();
+                    drop(spawn(async move {
+                        loop {
+                            let id = next_notification_press().await;
+                            press_win.focus();
+                            dispatch(Action::OpenNotification(id));
+                        }
+                    }));
+                }
                 let window_w = signal(1240.0f32);
                 let in_settings = computed(move || {
                     state.with(|s| matches!(s.overlay, Some(Overlay::Settings { .. })))

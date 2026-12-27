@@ -5,10 +5,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct GuiPrefs {
     pub(super) locale: LocalePreference,
     pub(super) theme: ThemePreference,
+    pub(super) desktop_notifications: bool,
+}
+
+impl Default for GuiPrefs {
+    fn default() -> Self {
+        Self {
+            locale: LocalePreference::default(),
+            theme: ThemePreference::default(),
+            desktop_notifications: true,
+        }
+    }
 }
 
 pub(super) fn prefs_path(history: Option<&Path>) -> Option<PathBuf> {
@@ -72,7 +83,15 @@ pub(super) fn read_prefs(path: Option<&Path>) -> GuiPrefs {
         .and_then(serde_json::Value::as_str)
         .and_then(ThemePreference::parse)
         .unwrap_or_default();
-    GuiPrefs { locale, theme }
+    let desktop_notifications = value
+        .get("desktop_notifications")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true);
+    GuiPrefs {
+        locale,
+        theme,
+        desktop_notifications,
+    }
 }
 
 pub(super) fn write_prefs(path: &Path, prefs: &GuiPrefs) -> std::io::Result<()> {
@@ -81,6 +100,7 @@ pub(super) fn write_prefs(path: &Path, prefs: &GuiPrefs) -> std::io::Result<()> 
     let payload = serde_json::json!({
         "locale": prefs.locale.as_str(),
         "theme": prefs.theme.as_str(),
+        "desktop_notifications": prefs.desktop_notifications,
     });
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     serde_json::to_writer_pretty(&mut temp, &payload)?;

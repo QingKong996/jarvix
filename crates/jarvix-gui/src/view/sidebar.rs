@@ -105,8 +105,6 @@ pub(super) fn pane(
             let s = state.get().strings();
             view()
                 .w_full()
-                .border_t(px(1.))
-                .border_t_color(move || t.color(SIDEBAR_BORDER))
                 .px(px(12.))
                 .py(px(10.))
                 .child(motion::color_transition(

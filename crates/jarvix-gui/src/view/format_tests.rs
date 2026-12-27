@@ -1,13 +1,16 @@
 use super::format::*;
-use crate::state::{Locale, Slash};
+use crate::state::{Block, Locale, Slash, ToolCard};
 use jarvix_transport::{
-    ReasoningEffort,
+    ForkPoint, ReasoningEffort,
     config::{Modality, ModelCost},
     models::ModelChoice,
     subagent::SubagentStatus,
 };
 use serde_json::json;
-use std::collections::VecDeque;
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+};
 
 #[test]
 fn classify_diff_lines_recognizes_headers_hunks_and_changes() {
@@ -109,6 +112,51 @@ fn tool_summary_extracts_labels_and_key_arguments() {
     );
     assert_eq!(label, "send_message → worker-1");
     assert_eq!(arg.as_deref(), Some("status?"));
+
+    let answered = ToolCard {
+        id: "1".into(),
+        name: "ask_user".into(),
+        arguments: json!({"questions":[{"question":"要做什么？"}]}),
+        diff: None,
+        output: String::new(),
+        result: Some(
+            r#"{"cancelled":false,"answers":[{"selected":["拉取 origin/master"]}]}"#.into(),
+        ),
+        error: false,
+    };
+    assert_eq!(
+        format_ask_user_result(&answered, Locale::ZhCn),
+        (
+            Some("拉取 origin/master".into()),
+            Some("拉取 origin/master".into())
+        )
+    );
+
+    let cancelled = ToolCard {
+        result: Some(r#"{"cancelled":true,"answers":[]}"#.into()),
+        ..answered.clone()
+    };
+    assert_eq!(
+        format_ask_user_result(&cancelled, Locale::ZhCn),
+        (Some("已取消".into()), None)
+    );
+    assert_eq!(
+        format_ask_user_result(&cancelled, Locale::En),
+        (Some("cancelled".into()), None)
+    );
+
+    let multi = ToolCard {
+        arguments: json!({"questions":[{"question":"First?"},{"question":"Second?"}]}),
+        output: r#"{"cancelled":false,"answers":[{"selected":["A","B"]},{"selected":[],"custom":"Custom"}]}"#.into(),
+        result: Some("answered".into()),
+        ..answered
+    };
+    let (summary, detail) = format_ask_user_result(&multi, Locale::En);
+    assert_eq!(summary.as_deref(), Some("A, B · Custom"));
+    assert_eq!(
+        detail.as_deref(),
+        Some("1. First?\nA, B\n\n2. Second?\nCustom")
+    );
 }
 
 #[test]
@@ -197,4 +245,59 @@ fn model_form_draft_round_trips_and_validates() {
     draft.cost_input = "-1".into();
     assert!(draft.to_config(Locale::En).is_err());
     assert!(draft.to_config(Locale::ZhCn).is_err());
+}
+
+fn fork_point(message_index: Option<usize>, preview: &str) -> ForkPoint {
+    ForkPoint {
+        message_index,
+        turn_number: message_index,
+        preview: preview.into(),
+        is_latest: false,
+    }
+}
+
+#[test]
+fn assistant_fork_indices_maps_final_turn_replies_and_skips_intermediate_or_aborted() {
+    let tool = ToolCard {
+        id: "t1".into(),
+        name: "shell".into(),
+        arguments: json!({}),
+        diff: None,
+        output: String::new(),
+        result: Some("ok".into()),
+        error: false,
+    };
+    let blocks = vec![
+        Arc::new(Block::User("turn 1".into())),
+        Arc::new(Block::Markdown("checking...".into())),
+        Arc::new(Block::Tool(tool)),
+        Arc::new(Block::Thinking("hmm".into())),
+        Arc::new(Block::Markdown("first\n  reply".into())),
+        Arc::new(Block::Notice("· Continuing goal".into())),
+        Arc::new(Block::Markdown("second reply".into())),
+        Arc::new(Block::User("turn 3".into())),
+        Arc::new(Block::Markdown("partial".into())),
+        Arc::new(Block::Notice("Interrupted".into())),
+    ];
+    let points = vec![
+        fork_point(Some(3), "first reply"),
+        fork_point(Some(5), "second reply"),
+        fork_point(None, "Current conversation"),
+    ];
+    assert_eq!(
+        assistant_fork_indices(&blocks, &points),
+        BTreeMap::from([(4, 3), (6, 5)])
+    );
+
+    let repeated = vec![
+        Arc::new(Block::User("1".into())),
+        Arc::new(Block::Markdown("ok".into())),
+        Arc::new(Block::User("2".into())),
+        Arc::new(Block::Markdown("ok".into())),
+        Arc::new(Block::Notice("Interrupted".into())),
+    ];
+    assert_eq!(
+        assistant_fork_indices(&repeated, &[fork_point(Some(1), "ok")]),
+        BTreeMap::from([(1, 1)])
+    );
 }

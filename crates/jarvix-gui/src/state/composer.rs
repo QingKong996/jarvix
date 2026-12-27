@@ -95,6 +95,7 @@ const COMMANDS: &[&str] = &[
     "/compact",
     "/exit",
     "/fork",
+    "/goal",
     "/models",
     "/new",
     "/provider",
@@ -114,6 +115,7 @@ pub enum Slash {
     Compact(Option<String>),
     Exit,
     Fork,
+    Goal(String),
     Settings(SettingsTab),
     New,
     Rewind,
@@ -129,6 +131,7 @@ impl Slash {
         Some(match command {
             "/btw" => Self::Btw(argument),
             "/compact" => Self::Compact(argument),
+            "/goal" => Self::Goal(argument.unwrap_or_default()),
             "/sessions" | "/resume" => Self::Sessions(argument),
             _ if argument.is_some() => return None,
             "/archive" => Self::Archive,
