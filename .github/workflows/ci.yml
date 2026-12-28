@@ -151,6 +151,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Run Clippy, workspace and SDK tests
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: node scripts/check.mjs --group platform
 
   result:

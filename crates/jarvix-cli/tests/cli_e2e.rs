@@ -329,16 +329,27 @@ max_output_tokens = 2048
         "expected shadow checkpoint ref after turn 1"
     );
 
+    let wait_for_buttons = |pty: &PtySession, left: &str, right: &str| {
+        assert!(
+            wait_until(Duration::from_secs(5), || {
+                let view = pty.viewport();
+                view.contains(left) && view.contains(right)
+            }),
+            "expected {left} and {right} in the current view: {}",
+            pty.viewport()
+        );
+    };
+    let wait_for_input = |pty: &PtySession| {
+        assert!(
+            wait_until(Duration::from_secs(5), || pty.viewport().contains('›')),
+            "expected the input prompt: {}",
+            pty.viewport()
+        );
+    };
+
     // Open /sessions, verify inline row action buttons, select [Archive] with Right + Enter.
     pty.send(b"/sessions\r");
-    assert!(
-        wait_until(Duration::from_secs(5), || {
-            let s = pty.screen();
-            s.contains("[Archive]") && s.contains("[Delete]")
-        }),
-        "sessions overlay with inline buttons did not render: {}",
-        pty.screen()
-    );
+    wait_for_buttons(&pty, "[Archive]", "[Delete]");
     pty.send(b"\x1b[C\r");
     assert!(
         wait_until(Duration::from_secs(5), || {
@@ -359,16 +370,9 @@ max_output_tokens = 2048
 
     // Close /sessions, open /archive via /arc completion, restore & open via default [Restore & Open].
     pty.send(b"\x1b");
-    thread::sleep(Duration::from_millis(100));
+    wait_for_input(&pty);
     pty.send(b"/arc\r");
-    assert!(
-        wait_until(Duration::from_secs(5), || {
-            let s = pty.screen();
-            s.contains("[Restore]") && s.contains("[Delete]")
-        }),
-        "archive overlay with inline buttons did not render: {}",
-        pty.screen()
-    );
+    wait_for_buttons(&pty, "[Restore]", "[Delete]");
     pty.send(b"\r");
     assert!(
         wait_until(Duration::from_secs(5), || {
@@ -384,19 +388,13 @@ max_output_tokens = 2048
     );
 
     // Open /sessions, trigger delete confirm, verify default [Cancel] is safe, then confirm with 'y'.
+    wait_for_input(&pty);
     pty.send(b"/sessions\r");
-    thread::sleep(Duration::from_millis(120));
+    wait_for_buttons(&pty, "[Archive]", "[Delete]");
     pty.send(b"d");
-    assert!(
-        wait_until(Duration::from_secs(5), || {
-            let s = pty.screen();
-            s.contains("Confirm") && s.contains("Cancel")
-        }),
-        "delete confirmation buttons did not render: {}",
-        pty.screen()
-    );
+    wait_for_buttons(&pty, "[Cancel]", "[Confirm]");
     pty.send(b"\r");
-    thread::sleep(Duration::from_millis(120));
+    wait_for_buttons(&pty, "[Archive]", "[Delete]");
     assert_eq!(
         fs::read_dir(&sessions_dir).unwrap().count(),
         1,
