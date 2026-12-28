@@ -3,20 +3,17 @@ import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { validateCommits, validatePullRequest, validateTitle } from './contributions.mjs';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
-const conventionalTitle =
-    /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(?:\([a-z0-9._/-]+\))?!?: [^\s].*$/;
-const cjkPattern = /[\u3400-\u9fff]/;
-const requiredBodySections = ['Why', 'What', 'How', 'Tests'];
 
 const usage = `Usage: node scripts/pr.mjs [options]
 
 Automate local checks, branch/commit, PR creation, CI wait, squash merge, and cleanup.
 
 Options:
-  --title <title>      Conventional Commit PR title in English
-  --body <markdown>    PR body in English (must include Why, What, How, Tests)
+  --title <title>      Scoped Conventional Commit PR title in English
+  --body <markdown>    PR body in English (Why, What, How, Tests, Breaking Changes)
   --body-file <path>   Read PR body from a file
   --branch <name>      Feature branch name (auto-derived from --title when on base branch)
   --base <branch>      Target base branch (default: master)
@@ -75,32 +72,6 @@ function deriveBranchName(title) {
         .slice(0, 48)
         .replace(/-+$/g, '');
     return `${type}/${slug || 'changes'}`;
-}
-
-function validateTitle(title) {
-    if (!title || !conventionalTitle.test(title)) {
-        throw new Error(
-            `PR title must follow Conventional Commits (e.g. "feat(cli): add markdown support"), got: ${JSON.stringify(title)}`,
-        );
-    }
-    if (cjkPattern.test(title)) {
-        throw new Error('PR title must be written in English.');
-    }
-}
-
-function validateBody(body) {
-    if (!body || !body.trim()) {
-        throw new Error('PR body is required (--body or --body-file).');
-    }
-    if (cjkPattern.test(body)) {
-        throw new Error('PR body must be written in English.');
-    }
-    for (const section of requiredBodySections) {
-        const pattern = new RegExp(`^#{1,3}\\s+${section}\\b`, 'im');
-        if (!pattern.test(body)) {
-            throw new Error(`PR body must include a "## ${section}" section.`);
-        }
-    }
 }
 
 function findPrByState(branch, base, state) {
@@ -204,9 +175,6 @@ async function main() {
     if (values.title !== undefined) {
         validateTitle(values.title);
     }
-    if (explicitBody !== undefined) {
-        validateBody(explicitBody);
-    }
 
     let targetBranch = currentBranch;
     if (currentBranch === base) {
@@ -255,12 +223,8 @@ async function main() {
         values.title ??
         existingPr?.title ??
         (!dirty && currentBranch !== base ? git(['log', '-1', '--format=%s']) : undefined);
-    validateTitle(title);
-
     const body = explicitBody ?? existingPr?.body;
-    if (!existingPr || explicitBody !== undefined) {
-        validateBody(body);
-    }
+    validatePullRequest(title, body);
 
     if (dryRun) {
         console.log('[dry-run] Plan:');
@@ -312,6 +276,7 @@ async function main() {
     if (!ahead) {
         throw new Error(`Branch ${targetBranch} has no commits ahead of origin/${base}.`);
     }
+    validateCommits(`origin/${base}`, 'HEAD');
 
     console.log(`\n==> Pushing ${targetBranch} to origin...`);
     runInherit('git', ['push', '-u', 'origin', targetBranch]);
@@ -352,7 +317,7 @@ async function main() {
     }
 
     console.log(`\n==> Squash merging PR #${pr.number}...`);
-    runInherit('gh', ['pr', 'merge', String(pr.number), '--squash', '--subject', title]);
+    runInherit('gh', ['pr', 'merge', String(pr.number), '--squash', '--subject', title, '--match-head-commit', headSha]);
 
     cleanupAfterMerge(pr.number, targetBranch, base);
 }
