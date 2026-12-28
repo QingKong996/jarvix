@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { diffRange, docsOnly } from '../ci-changes.mjs';
 
-test('only root Markdown, documentation, licenses and the PR template can skip checks', () => {
+test('only root Markdown, documentation, licenses, security policies and the PR template can skip checks', () => {
     assert.equal(docsOnly([
         'README.md', 'CONTRIBUTING.zh-CN.md', 'AGENTS.md', 'CLAUDE.md',
         'docs/index.md', 'docs/guide/getting started.mdx', 'docs/guide/使用.md',
-        '.github/PULL_REQUEST_TEMPLATE.md', 'LICENSE', 'THIRD_PARTY_LICENSES',
+        '.github/PULL_REQUEST_TEMPLATE.md', '.github/SECURITY.md', '.github/SECURITY.zh-CN.md',
+        'LICENSE', 'THIRD_PARTY_LICENSES',
     ]), true);
     for (const path of [
         'crates/example/src/lib.rs', 'sdk/example.md', 'sdk/package-lock.json', 'scripts/check.mjs',

@@ -1,7 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 
-const documents = new Set(['LICENSE', 'THIRD_PARTY_LICENSES', '.github/PULL_REQUEST_TEMPLATE.md']);
+const documents = new Set([
+    'LICENSE', 'THIRD_PARTY_LICENSES', '.github/PULL_REQUEST_TEMPLATE.md',
+    '.github/SECURITY.md', '.github/SECURITY.zh-CN.md',
+]);
 
 export function docsOnly(paths) {
     return paths.length > 0 && paths.every(path =>
