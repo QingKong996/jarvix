@@ -476,9 +476,13 @@ async fn cancelling_foreground_or_wait_preserves_existing_background_session_and
     let seen = seen.lock().unwrap();
     let ctrl_c_result = last_tool_result(seen.last().unwrap());
     assert!(
-        ctrl_c_result.text_body().contains("exit_code:"),
-        "got: {:?}",
+        ctrl_c_result.is_error && ctrl_c_result.text_body().contains("exit_code:"),
+        "expected a nonzero exit after Ctrl+C, got: {:?}",
         ctrl_c_result.text_body(),
+    );
+    assert!(
+        runtime.sessions.get(1).is_none(),
+        "interrupted session leaked"
     );
 }
 
