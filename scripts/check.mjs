@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import { validateCommits, validatePullRequest } from './contributions.mjs';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
@@ -23,32 +24,38 @@ function checkContributions() {
     }
 }
 
-try {
-    checkContributions();
-} catch (error) {
-    console.error(error.message);
-    process.exit(1);
+function run(command, ...args) {
+    const { error, status } = spawnSync(command, args, { cwd: repoRoot, stdio: 'inherit' });
+    if (error) throw error;
+    if (status !== 0) process.exit(status ?? 1);
 }
 
-const checks = [
-    [process.execPath, ['--test', 'scripts/tests/contributions.test.mjs']],
-    [process.execPath, ['scripts/check-comments.mjs']],
-    [process.execPath, ['scripts/check-arch.mjs']],
-    ['cargo', ['fmt', '--all', '--', '--check']],
-    [process.execPath, ['scripts/generate-protocol.mjs', '--check']],
-    [process.execPath, ['sdk/node_modules/typescript/bin/tsc', '-p', 'sdk']],
-    ['cargo', ['clippy', '--features', 'jarvix-transport/codegen', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings']],
-    ['cargo', ['test', '--workspace', '--locked']],
-    [process.execPath, ['scripts/test-sdk.mjs']],
-];
+function checkQuality() {
+    run(process.execPath, '--test', 'scripts/tests/contributions.test.mjs', 'scripts/tests/ci-changes.test.mjs');
+    run(process.execPath, 'scripts/check-comments.mjs');
+    run(process.execPath, 'scripts/check-arch.mjs');
+    run('cargo', 'fmt', '--all', '--', '--check');
+    run(process.execPath, 'scripts/generate-protocol.mjs', '--check');
+    run(process.execPath, 'sdk/node_modules/typescript/bin/tsc', '-p', 'sdk');
+}
 
-for (const [command, args] of checks) {
-    const { error, status } = spawnSync(command, args, { cwd: repoRoot, stdio: 'inherit' });
-    if (error) {
-        throw error;
+function checkPlatform() {
+    run('cargo', 'clippy', '--features', 'jarvix-transport/codegen', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings');
+    run('cargo', 'test', '--workspace', '--locked');
+    run(process.execPath, 'scripts/test-sdk.mjs');
+}
+
+const groups = { contributions: checkContributions, quality: checkQuality, platform: checkPlatform };
+
+try {
+    const { values: { group } } = parseArgs({ options: { group: { type: 'string' } } });
+    if (group !== undefined && !Object.hasOwn(groups, group)) {
+        throw new Error(`Unknown check group: ${group}. Expected ${Object.keys(groups).join(', ')}.`);
     }
-    if (status !== 0) {
-        process.exitCode = status ?? 1;
-        break;
+    for (const [name, check] of Object.entries(groups)) {
+        if (group === undefined || group === name) check();
     }
+} catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
 }
