@@ -1,5 +1,7 @@
 <h1 align="center">Jarvix</h1>
 
+<p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
+
 <p align="center"><strong>An attempt to build a real-life JARVIS.</strong></p>
 
 <p align="center">
@@ -73,7 +75,7 @@ After changing the Rust RPC protocol, run `node scripts/generate-protocol.mjs` t
 
 ## Acknowledgments
 
-Jarvix draws inspiration from OpenAI Codex, DeepSeek Harness, Magpie, OpenCode, Pi, and Alma.
+When designing Jarvix, we drew on some of the principles behind OpenAI Codex, DeepSeek Harness, Magpie, OpenCode, Pi, and Alma.
 
 ## License
 
