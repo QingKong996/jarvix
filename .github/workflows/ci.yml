@@ -9,16 +9,24 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUSTUP_TOOLCHAIN: 1.97.0
+
 jobs:
-  version:
-    name: Version
+  changes:
+    name: Changes
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      RUSTUP_TOOLCHAIN: 1.97.0
+    timeout-minutes: 3
+    outputs:
+      docs_only: ${{ steps.diff.outputs.docs_only }}
 
     steps:
-      - name: Checkout
+      - &checkout-history
+        name: Checkout with history
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
@@ -27,6 +35,33 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: 22
+
+      - name: Detect documentation-only changes
+        id: diff
+        run: node scripts/ci-changes.mjs
+
+  contributions:
+    name: Contributions & Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - *checkout-history
+
+      - &setup-node
+        name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: sdk/package-lock.json
+
+      - &install-tools
+        name: Install development tools
+        run: npm ci --prefix sdk --ignore-scripts
+
+      - name: Check contributions
+        run: node scripts/check.mjs --group contributions
 
       - name: Preview next version
         if: github.event_name == 'pull_request'
@@ -37,12 +72,95 @@ jobs:
           version=$(node scripts/version.mjs --base "$PR_BASE_SHA" --title="$PR_TITLE")
           printf 'Next version: `%s`\n' "$version" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Report current version
+        if: github.event_name == 'push'
+        run: |
+          version=$(node scripts/version.mjs)
+          printf 'Version: `%s`\n' "$version" >> "$GITHUB_STEP_SUMMARY"
+
+  quality:
+    name: Quality
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v5
+      - *setup-node
+      - *install-tools
+
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Generate the TypeScript client and JSON Schema from Rust
+        run: node scripts/generate-protocol.mjs
+
+      - name: Check code quality, SDK types and reproducible generation
+        run: node scripts/check.mjs --group quality
+
+      - name: Upload the TypeScript SDK source
+        uses: actions/upload-artifact@v7
+        with:
+          name: sdk-source
+          path: |
+            sdk/*.ts
+            sdk/protocol.schema.json
+            sdk/package.json
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Verify the checked-in SDK matches the generated protocol
+        run: |
+          files=(sdk/generated.ts sdk/protocol.schema.json)
+          if ! git ls-files --error-unmatch -- "${files[@]}" || ! git diff --exit-code HEAD -- "${files[@]}"; then
+            echo "::error::Copy generated.ts and protocol.schema.json from the sdk-source artifact into sdk/ and commit the changes."
+            exit 1
+          fi
+
+  test:
+    name: Test (${{ matrix.name }})
+    needs: [changes, quality]
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-latest
+          - name: Windows
+            os: windows-latest
+          - name: macOS
+            os: macos-latest
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Download the generated TypeScript SDK
+        uses: actions/download-artifact@v8
+        with:
+          name: sdk-source
+          path: sdk
+
+      - *setup-node
+      - *install-tools
+
       - name: Install native desktop dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq libgtk-4-dev clang pkg-config
 
       - name: Install fast linker
+        if: runner.os == 'Linux'
         run: |
           if sudo apt-get install -y -qq mold && printf 'int main(){return 0;}\n' | cc -fuse-ld=mold -x c - -o /tmp/ld-check 2>/dev/null; then
             rm -f /tmp/ld-check
@@ -55,16 +173,38 @@ jobs:
           fi
 
       - name: Install Rust
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
+        shell: bash
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
 
-      - name: Install development tools
-        run: npm ci --prefix sdk --ignore-scripts
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
 
-      - name: Check contributions and workspace
-        run: node scripts/check.mjs
+      - name: Run Clippy, workspace and SDK tests
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: node scripts/check.mjs --group platform
 
-      - name: Report current version
-        if: github.event_name == 'push'
+  result:
+    # Branch protection on master requires the check named Version.
+    name: Version
+    needs: [changes, contributions, quality, test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+
+    steps:
+      - name: CI Result
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          CONTRIBUTIONS: ${{ needs.contributions.result }}
+          QUALITY: ${{ needs.quality.result }}
+          TEST: ${{ needs.test.result }}
         run: |
-          version=$(node scripts/version.mjs)
-          printf 'Version: `%s`\n' "$version" >> "$GITHUB_STEP_SUMMARY"
+          echo "Changes=$CHANGES docs_only=$DOCS_ONLY contributions=$CONTRIBUTIONS quality=$QUALITY test=$TEST"
+          [[ "$CHANGES" == success && "$CONTRIBUTIONS" == success ]]
+          if [[ "$DOCS_ONLY" == true ]]; then
+            [[ "$QUALITY" == skipped && "$TEST" == skipped ]]
+          else
+            [[ "$QUALITY" == success && "$TEST" == success ]]
+          fi
