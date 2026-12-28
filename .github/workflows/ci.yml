@@ -96,12 +96,34 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Check code quality and generated files
+      - name: Generate the TypeScript client and JSON Schema from Rust
+        run: node scripts/generate-protocol.mjs
+
+      - name: Check code quality, SDK types and reproducible generation
         run: node scripts/check.mjs --group quality
+
+      - name: Upload the TypeScript SDK source
+        uses: actions/upload-artifact@v7
+        with:
+          name: sdk-source
+          path: |
+            sdk/*.ts
+            sdk/protocol.schema.json
+            sdk/package.json
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Verify the checked-in SDK matches the generated protocol
+        run: |
+          files=(sdk/generated.ts sdk/protocol.schema.json)
+          if ! git ls-files --error-unmatch -- "${files[@]}" || ! git diff --exit-code HEAD -- "${files[@]}"; then
+            echo "::error::Copy generated.ts and protocol.schema.json from the sdk-source artifact into sdk/ and commit the changes."
+            exit 1
+          fi
 
   test:
     name: Test (${{ matrix.name }})
-    needs: changes
+    needs: [changes, quality]
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -121,6 +143,13 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
+
+      - name: Download the generated TypeScript SDK
+        uses: actions/download-artifact@v8
+        with:
+          name: sdk-source
+          path: sdk
+
       - *setup-node
       - *install-tools
 
