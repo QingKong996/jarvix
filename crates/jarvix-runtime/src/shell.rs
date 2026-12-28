@@ -247,6 +247,19 @@ impl PtySession {
             .map_err(|error| format!("failed to open PTY: {error}"))?;
 
         let cmd = spec.command_builder(command, working_dir);
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+
+            // SAFETY: A null handler with FALSE clears the Ctrl+C ignore flag that
+            // PowerShell would inherit, without registering a callback.
+            if unsafe { SetConsoleCtrlHandler(None, 0) } == 0 {
+                return Err(format!(
+                    "failed to enable Ctrl+C for PTY commands: {}",
+                    io::Error::last_os_error()
+                ));
+            }
+        }
         let child = pair
             .slave
             .spawn_command(cmd)
