@@ -26,7 +26,6 @@ use jarvix_core::{
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 use serde_json::{Value, json};
 use termina::event::KeyCode;
-use tokio::sync::Notify;
 
 use crate::{
     Args, Command,
@@ -485,21 +484,10 @@ async fn e2e_single_shot_cli_cancels_in_flight_command_on_interrupt() {
     let isolated = tempfile::tempdir().unwrap();
     let core = Arc::new(build_core(endpoint, isolated.path()));
     let mut watcher = core.subscribe();
-    let trigger = Arc::new(Notify::new());
-    let trigger_clone = Arc::clone(&trigger);
-
-    tokio::spawn(async move {
-        while let Ok(event) = watcher.recv().await {
-            if matches!(event.kind, TurnEventKind::ToolCallStarted { .. }) {
-                trigger_clone.notify_one();
-                break;
-            }
-        }
-    });
+    let mut interrupted_at = None;
 
     let agents = AgentsTracker::new(isolated.path().to_path_buf(), AgentsDirs::default());
     let skills = SkillsTracker::new(isolated.path().to_path_buf(), SkillsDirs::default());
-    let started = Instant::now();
     let stdout = SharedBuffer::default();
     let stderr = SharedBuffer::default();
     let reason = run_prompt_with_io(
@@ -510,18 +498,24 @@ async fn e2e_single_shot_cli_cancels_in_flight_command_on_interrupt() {
         stdout.clone(),
         stderr.clone(),
         false,
-        async move {
-            trigger.notified().await;
-            Ok(())
+        async {
+            loop {
+                let event = watcher.recv().await.unwrap();
+                if matches!(event.kind, TurnEventKind::ToolCallStarted { .. }) {
+                    interrupted_at = Some(Instant::now());
+                    return Ok(());
+                }
+            }
         },
     )
     .await
     .unwrap();
 
     assert_eq!(reason, TurnExitReason::Cancelled);
+    let elapsed = interrupted_at.expect("expected an interrupt").elapsed();
     assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "interrupt should cancel in-flight PTY command promptly",
+        elapsed < Duration::from_secs(5),
+        "interrupt took {elapsed:?} to cancel the in-flight PTY command",
     );
     assert!(stdout.text().contains("$ "));
     assert_eq!(
