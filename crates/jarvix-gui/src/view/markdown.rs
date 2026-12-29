@@ -2,7 +2,10 @@ mod parser;
 #[cfg(test)]
 mod tests;
 use super::{MONO_FONT, dispatch, platform_scroll};
-use crate::{hub::Action, state::Locale};
+use crate::{
+    hub::Action,
+    state::{Block, Locale},
+};
 use nsh_core::prelude::*;
 use nsh_ui::{
     ButtonVariant, IconName, Size, button,
@@ -16,7 +19,57 @@ use nsh_ui::{
     },
 };
 use parser::*;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
+
+const INLINE_ROWS: usize = 32;
+
+pub(super) fn render_tail(
+    source: impl Fn() -> Option<Arc<Block>> + 'static,
+    locale: Memo<Locale>,
+) -> AnyElement {
+    let blocks = computed(move || {
+        let Some(block) = source() else {
+            return Vec::new();
+        };
+        let Block::Markdown(src) = block.as_ref() else {
+            return Vec::new();
+        };
+        let mut blocks = parse_blocks(src);
+        if blocks.is_empty() {
+            blocks.push(MdBlock::Paragraph(src.clone()));
+        }
+        blocks
+    });
+    let count = computed(move || blocks.with(Vec::len));
+    let render = move |index: usize| blocks.with(|items| items.get(index).cloned());
+    let cell = move |item: Memo<Option<MdBlock>>| {
+        dynamic(move || {
+            item.get()
+                .map(|block| render_block(block, false, locale.get()))
+        })
+    };
+    when(
+        move || count.get() > INLINE_ROWS,
+        move || {
+            list(
+                move || count.get(),
+                move |at| cell(computed(move || render(at.index()))),
+            )
+            .viewport(ListViewport::Parent)
+            .w_full()
+            .estimated_item_size(px(48.))
+            .row_gap(px(8.))
+        },
+    )
+    .otherwise(move || {
+        view().flex_col().gap(px(8.)).w_full().child(each(
+            move || (0..count.get()).collect::<Vec<_>>(),
+            |i| *i,
+            move |i, _| cell(computed(move || render(i.get()))),
+        ))
+    })
+    .into_element()
+}
 
 pub(super) fn render_markdown(src: &str, locale: Locale) -> AnyElement {
     let blocks = parse_blocks(src);
@@ -37,7 +90,7 @@ fn rows<T: Clone + 'static>(
     render: impl Fn(usize, T) -> AnyElement + 'static,
 ) -> AnyElement {
     let count = items.len();
-    if count <= 32 {
+    if count <= INLINE_ROWS {
         let mut col = view().flex_col().gap(px(gap)).w_full();
         for (i, item) in items.into_iter().enumerate() {
             col = col.child(render(i, item));
@@ -60,6 +113,44 @@ fn render_blocks(blocks: Vec<MdBlock>, muted: bool, locale: Locale) -> AnyElemen
     rows(blocks, 48., 8., move |_, block| {
         render_block(block, muted, locale)
     })
+}
+
+fn code_body(code: SharedString) -> AnyElement {
+    const CHUNK_LINES: usize = 8;
+    const LINE_HEIGHT: f32 = 19.;
+    let t = theme();
+    let render = move |chunk: SharedString| {
+        text(chunk)
+            .font_family(MONO_FONT)
+            .text_size(px(13.))
+            .line_height(px(LINE_HEIGHT))
+            .text_color(move || t.color(FOREGROUND))
+            .selectable(true)
+    };
+    let mut ends: Vec<_> = code
+        .match_indices('\n')
+        .skip(CHUNK_LINES - 1)
+        .step_by(CHUNK_LINES)
+        .map(|(end, _)| end)
+        .collect();
+    if ends.len() < 8 {
+        return render(code).into_element();
+    }
+    ends.push(code.len());
+    let count = ends.len();
+    let chunk = stored(move |index: usize| {
+        let start = if index == 0 { 0 } else { ends[index - 1] + 1 };
+        let body = &code[start..ends[index]];
+        let lines = body.matches('\n').count() + 1;
+        render(body.to_owned().into()).min_h(px(lines as f32 * LINE_HEIGHT))
+    });
+    list(count, move |at| {
+        dynamic(move || chunk.with(|chunk| chunk(at.index())))
+    })
+    .viewport(ListViewport::Parent)
+    .w_full()
+    .estimated_item_size(px(CHUNK_LINES as f32 * LINE_HEIGHT))
+    .into_element()
 }
 
 fn render_block(block: MdBlock, muted: bool, locale: Locale) -> AnyElement {
@@ -163,16 +254,7 @@ fn render_block(block: MdBlock, muted: bool, locale: Locale) -> AnyElement {
                         .child(header_left)
                         .child(copy_btn),
                 )
-                .child(
-                    view().px(px(12.)).py(px(10.)).child(
-                        text(code)
-                            .font_family(MONO_FONT)
-                            .text_size(px(13.))
-                            .line_height(px(19.))
-                            .text_color(move || t.color(FOREGROUND))
-                            .selectable(true),
-                    ),
-                )
+                .child(view().px(px(12.)).py(px(10.)).child(code_body(code)))
                 .into_element()
         }
         MdBlock::Table { headers, rows } => render_table(headers, rows, muted),

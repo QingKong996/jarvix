@@ -251,7 +251,6 @@ impl Hub {
         let model_settings = client.model();
         let models_snap = Arc::new(client.list_models());
         let skills = Arc::new(client.list_skills());
-        let fork_points = Arc::new(client.list_fork_points());
         let goal = client.goal();
         let mut session = Session {
             id: id.clone(),
@@ -261,12 +260,10 @@ impl Hub {
             roots: client.roots(),
             read_only_reason: client.read_only_reason(),
             main: Chat {
-                transcript: Transcript::history(&client.history()),
                 tokens: client.context_tokens(),
                 ask: client.pending_ask_user(),
                 ..Default::default()
             },
-            fork_points,
             goal: goal.goal,
             reviewing_turn: goal.reviewing_turn,
             drawer: client.btw_snapshot().map(Drawer::from),
@@ -274,6 +271,7 @@ impl Hub {
             skills,
             ..Default::default()
         };
+        session.load_history(&client.history());
         apply_model_settings(&mut session, &model_settings);
         let mut agents = BTreeMap::new();
         for saved in client.children()? {
@@ -500,15 +498,18 @@ pub(super) fn rebind(session: &mut Session, client: &Client) -> Result {
     if session.busy() || session.syncing {
         return Ok(());
     }
-    if let Err(error) = client.resume_session(&session.id) {
-        session.read_only_reason = Some(error.clone());
-        return Err(error);
-    }
+    let reloaded = client
+        .resume_session_with_reload(&session.id)
+        .inspect_err(|error| {
+            session.read_only_reason = Some(error.clone());
+        })?;
     session.roots = client.roots();
     session.read_only_reason = client.read_only_reason();
     session.skills = Arc::new(client.list_skills());
     session.models = Some(Arc::new(client.list_models()));
-    session.fork_points = Arc::new(client.list_fork_points());
+    if reloaded {
+        session.set_fork_points(&client.list_fork_points());
+    }
     session.apply_goal(client.goal());
     apply_model_settings(session, &client.model());
     match (&mut session.drawer, client.btw_snapshot()) {

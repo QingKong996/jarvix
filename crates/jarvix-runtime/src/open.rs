@@ -29,6 +29,12 @@ pub enum SessionStart {
     Project(String),
 }
 
+enum SessionSource {
+    New,
+    Saved(String),
+    Loaded(Box<Session>),
+}
+
 impl Runtime {
     pub fn open(
         cwd: PathBuf,
@@ -50,19 +56,19 @@ impl Runtime {
         let interactive = !matches!(start, SessionStart::OneShot);
         let (info, session) = match start {
             SessionStart::Resume(Some(id)) => {
-                let session = store.open(&id)?;
+                let meta = store.resume_meta(&id)?;
                 (
-                    registry.get(session.meta().project_id.as_str())?,
-                    Some(session),
+                    registry.get(meta.project_id.as_str())?,
+                    SessionSource::Saved(meta.id),
                 )
             }
             SessionStart::Resume(None) => {
                 let info = registry.resolve(&cwd)?;
-                let session = store.open_latest_for_workspace(info.primary())?;
-                (info, Some(session))
+                let id = store.latest_id(info.primary())?;
+                (info, SessionSource::Saved(id))
             }
-            SessionStart::Project(id) => (registry.get(&id)?, None),
-            _ => (registry.resolve(&cwd)?, None),
+            SessionStart::Project(id) => (registry.get(&id)?, SessionSource::New),
+            _ => (registry.resolve(&cwd)?, SessionSource::New),
         };
         let ask = interactive.then(|| Arc::new(AskUser::default()));
         let (core, state) = bind(store, info, session, model, effort, ask.clone())?;
@@ -159,7 +165,7 @@ impl Runtime {
         let (core, mut next) = bind(
             state.store.clone(),
             info,
-            Some(session),
+            SessionSource::Loaded(Box::new(session)),
             None,
             None,
             self.ask_user.clone(),
@@ -190,7 +196,7 @@ impl Runtime {
 fn bind(
     mut store: SessionStore,
     info: ProjectInfo,
-    session: Option<Session>,
+    source: SessionSource,
     model: Option<String>,
     effort: Option<ReasoningEffort>,
     ask: Option<Arc<AskUser>>,
@@ -201,9 +207,20 @@ fn bind(
     let roots = info.live_paths();
     let models = ModelManager::for_project(&roots, home.clone());
     let reasoning_effort = models.default_reasoning_effort(effort);
-    let session = match session {
-        Some(session) => session,
-        None => {
+    let mut writer = None;
+    let session = match source {
+        SessionSource::Saved(id) => {
+            if !readonly {
+                writer = Some(store.claim_writer(&id)?);
+            }
+            let session = store.open(&id)?;
+            if session.id() != id || session.meta().project_id != info.project.id {
+                return Err(crate::session_store::SessionStoreError::NotFound(id).into());
+            }
+            session
+        }
+        SessionSource::Loaded(session) => *session,
+        SessionSource::New => {
             if let Some(reason) = info.read_only_reason() {
                 return Err(reason.into());
             }
@@ -217,15 +234,16 @@ fn bind(
         )
         .into());
     }
-    let (session, writer) = if readonly {
-        (session, None)
+    let session = if readonly || writer.is_some() {
+        session
     } else {
         let (session, lease) = store.claim(session)?;
-        if let Some(model) = model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            session.switch_model(model)?;
-        }
-        (session, Some(lease))
+        writer = Some(lease);
+        session
     };
+    if !readonly && let Some(model) = model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        session.switch_model(model)?;
+    }
     let session = Arc::new(session);
     let model = session.model();
     let history = session.messages();

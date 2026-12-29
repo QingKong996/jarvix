@@ -16,6 +16,12 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 
 const COMPLETION_LIMIT: usize = 32;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PrimaryAction {
+    Stop,
+    Send { disabled: bool, steer: bool },
+}
+
 pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
     let t = theme();
     let session = stored(id);
@@ -74,23 +80,25 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
         })
     });
 
+    let locale = computed(move || state.with(|st| st.locale));
+    let recipient = computed(move || {
+        if pane == Pane::Btw {
+            return None;
+        }
+        let st = state.get();
+        let s = st.sessions.get(&session.get())?;
+        let id = s.recipient()?;
+        Some(s.agents.get(id).map_or(id, |a| &a.name).to_owned())
+    });
     let placeholder_text = computed(move || {
-        state.with(|s| {
-            let cur = s.sessions.get(&session.get());
-            match pane {
-                Pane::Btw => SharedString::from(s.strings().placeholder_btw),
-                Pane::Main => match cur.and_then(|c| c.recipient()) {
-                    Some(agent_id) => {
-                        let name = cur
-                            .and_then(|c| c.agents.get(agent_id))
-                            .map(|a| a.name.as_str())
-                            .unwrap_or(agent_id);
-                        SharedString::from(s.locale.message_agent_placeholder(name))
-                    }
-                    None => SharedString::from(s.strings().placeholder_message),
-                },
-            }
-        })
+        let locale = locale.get();
+        match pane {
+            Pane::Btw => SharedString::from(locale.strings().placeholder_btw),
+            Pane::Main => match recipient.get() {
+                Some(name) => SharedString::from(locale.message_agent_placeholder(&name)),
+                None => SharedString::from(locale.strings().placeholder_message),
+            },
+        }
     });
 
     let completion_popup = dynamic(move || {
@@ -156,7 +164,7 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
         if current.attachments.is_empty() {
             return None;
         }
-        let locale = state.get().locale;
+        let locale = locale.get();
         let id = session.get();
         let mut row = view().flex_row().flex_wrap().items_center().gap(px(6.));
         for i in 0..current.attachments.len() {
@@ -275,28 +283,21 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
             }
         });
 
-    let left_toolbar = dynamic(move || {
-        let id = session.get();
+    let interrupt_subagents = computed(move || {
         let st = state.get();
-        let locale = st.locale;
-        let str_tbl = locale.strings();
-        let s = st.sessions.get(&id)?;
-        let is_ro = s.read_only_reason.is_some();
+        let s = st.sessions.get(&session.get())?;
+        match pane {
+            Pane::Main => Some(s.has_running_subagents()),
+            Pane::Btw => s.drawer.as_ref().map(|_| false),
+        }
+    });
+    let left_toolbar = dynamic(move || {
+        let show_interrupt = interrupt_subagents.get()?;
+        let id = session.get();
+        let str_tbl = locale.get().strings();
+        let is_ro = read_only.get();
 
-        let subagent_target = match pane {
-            Pane::Main => s.recipient().map(|agent_id| {
-                s.agents
-                    .get(agent_id)
-                    .map(|a| a.name.clone())
-                    .unwrap_or_else(|| agent_id.to_owned())
-            }),
-            Pane::Btw => {
-                let _ = s.drawer.as_ref()?;
-                None
-            }
-        };
-
-        let plus_control: AnyElement = if pane == Pane::Main && s.has_running_subagents() {
+        let plus_control: AnyElement = if show_interrupt {
             let attach_sid = id.clone();
             let filter_label = str_tbl.images_filter;
             let trigger = button()
@@ -373,7 +374,7 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
             .min_w(px(0.))
             .child(plus_control);
 
-        if let Some(target_name) = subagent_target {
+        if let Some(target_name) = recipient.get() {
             let clear_sid = id.clone();
             left = left.child(
                 view()
@@ -409,73 +410,56 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
         Some(left)
     });
 
-    let right_actions = dynamic(move || {
-        let id = session.get();
+    let action = computed(move || {
         let st = state.get();
-        let str_tbl = st.locale.strings();
-        let s = st.sessions.get(&id)?;
-        let current_draft = match pane {
-            Pane::Main => &s.main.composer,
-            Pane::Btw => &s.drawer.as_ref()?.chat.composer,
+        let s = st.sessions.get(&session.get())?;
+        let running = match pane {
+            Pane::Main => s.running(),
+            Pane::Btw => s.drawer.as_ref()?.chat.turn.is_some(),
         };
-        let empty_draft =
-            current_draft.text.trim().is_empty() && current_draft.attachments.is_empty();
-        let is_ro = s.read_only_reason.is_some();
-
-        let (running, stop_cmd) = match pane {
-            Pane::Main => (s.running(), Command::Interrupt),
-            Pane::Btw => (
-                s.drawer.as_ref()?.chat.turn.is_some(),
-                Command::InterruptBtw,
-            ),
-        };
-
-        let show_stop = running && (pane == Pane::Btw || is_ro || empty_draft || s.starting);
-        let send_disabled = is_ro
-            || empty_draft
-            || (pane == Pane::Btw && running)
-            || (pane == Pane::Main && s.starting);
-        let send_label = if running && pane == Pane::Main && s.recipient().is_none() {
-            str_tbl.steer
-        } else {
-            str_tbl.send
-        };
-
-        let action_sid = id;
-        let mut right = view().flex_row().items_center().gap(px(6.)).flex_shrink_0();
-
-        if pane == Pane::Main
-            && let Some(tip) = format_context_tooltip(s.main.tokens, s.context_window)
-        {
-            right = right.child(context_ring(s.main.tokens, s.context_window, ring_end, tip));
+        let empty = draft.with(|d| d.text.trim().is_empty() && d.attachments.is_empty());
+        let disabled = read_only.get() || empty || (pane == Pane::Main && s.starting);
+        if running && (pane == Pane::Btw || disabled) {
+            return Some(PrimaryAction::Stop);
         }
-        let primary_button = if show_stop {
-            button()
-                .variant(ButtonVariant::Default)
-                .shape(ButtonShape::Round)
-                .size(Size::Xs)
-                .icon_only(true)
+        Some(PrimaryAction::Send {
+            disabled,
+            steer: running && s.recipient().is_none(),
+        })
+    });
+    let primary_button = dynamic(move || {
+        let action = action.get()?;
+        let action_sid = session.get();
+        let str_tbl = locale.get().strings();
+        let button = button()
+            .variant(ButtonVariant::Default)
+            .shape(ButtonShape::Round)
+            .size(Size::Xs)
+            .icon_only(true);
+        Some(match action {
+            PrimaryAction::Stop => button
                 .accessibility_label(str_tbl.stop)
                 .on_press(move |_: &_| {
-                    dispatch(Action::Session(action_sid.clone(), stop_cmd.clone()))
+                    let command = match pane {
+                        Pane::Main => Command::Interrupt,
+                        Pane::Btw => Command::InterruptBtw,
+                    };
+                    dispatch(Action::Session(action_sid.clone(), command))
                 })
-                .child(stop_icon(14.))
-        } else {
-            button()
-                .variant(ButtonVariant::Default)
-                .shape(ButtonShape::Round)
-                .size(Size::Xs)
-                .icon_only(true)
-                .accessibility_label(send_label)
-                .disabled(send_disabled)
+                .child(stop_icon(14.)),
+            PrimaryAction::Send { disabled, steer } => button
+                .accessibility_label(if steer { str_tbl.steer } else { str_tbl.send })
+                .disabled(disabled)
                 .on_press(move |_: &_| {
                     dispatch(Action::Session(action_sid.clone(), Command::Submit(pane)))
                 })
-                .child(arrow_up_icon(14.))
-        };
-        right = right.child(primary_button);
-
-        Some(right)
+                .child(arrow_up_icon(14.)),
+        })
+    });
+    let context = computed(move || {
+        let st = state.get();
+        let s = st.sessions.get(&session.get())?;
+        Some((s.main.tokens, s.context_window))
     });
 
     let toolbar = view()
@@ -492,8 +476,13 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
                 .flex_shrink_0()
                 .when(pane == Pane::Main, |v| {
                     v.child(model_picker::render(state, session))
+                        .child(dynamic(move || {
+                            let (tokens, window) = context.get()?;
+                            let tip = format_context_tooltip(tokens, window)?;
+                            Some(context_ring(tokens, window, ring_end, tip))
+                        }))
                 })
-                .child(right_actions),
+                .child(primary_button),
         );
 
     view()
