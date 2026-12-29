@@ -28,5 +28,10 @@ nsh-platform-macos = { version = "0.10.1", default-features = false, features = 
 [target.'cfg(target_os = "linux")'.dependencies]
 nsh-platform-linux = { version = "0.10.1", default-features = false, features = ["svg"] }
 
+[build-dependencies]
+image = { version = "0.25", default-features = false, features = ["ico"] }
+resvg = { version = "0.48", default-features = false }
+winresource = { version = "0.1.34", default-features = false }
+
 [lints]
 workspace = true
