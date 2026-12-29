@@ -194,7 +194,7 @@ fn estimates_image_tokens_per_provider_and_zero_when_unsupported() {
             headers: Vec::new(),
         },
     ]);
-    let adapter = GenaiAdapter::with_router(router).unwrap();
+    let adapter = GenaiAdapter::with_router(router.clone()).unwrap();
     let vision = ModelOptions {
         supports_images: true,
         ..ModelOptions::default()
@@ -340,6 +340,14 @@ fn estimates_image_tokens_per_provider_and_zero_when_unsupported() {
         adapter.estimate_message_tokens("gpt-4o", &vision, &o_tall) - base_cost(&o_tall),
         765
     );
+
+    let core = Core::new(adapter).with_history(vec![m.clone()]);
+    let estimate = || core.estimated_context_tokens("relay-anthropic::claude", &vision);
+    assert_eq!(estimate(), base_cost(&m) + 1334);
+    let mut route = router.get("relay-anthropic").unwrap();
+    route.protocol = ProviderProtocol::Gemini;
+    router.replace([route]);
+    assert_eq!(estimate(), base_cost(&m) + 1032);
 }
 
 struct MockImageTool;

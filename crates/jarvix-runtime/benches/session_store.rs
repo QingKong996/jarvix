@@ -2,9 +2,17 @@ use std::cell::LazyCell;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
+use std::sync::Arc;
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use jarvix_runtime::{Message, UserMessage, session_store::SessionStore};
+use jarvix_adapter::GenaiAdapter;
+use jarvix_core::{
+    AssistantContent, AssistantMessage, Core, TextContent, ToolCallContent, ToolResultMessage,
+    estimate_tokens,
+};
+use jarvix_runtime::{
+    Message, ModelOptions, Runtime, Session, SessionStart, UserMessage, session_store::SessionStore,
+};
 use tempfile::tempdir;
 
 fn message_line(text_bytes: usize) -> String {
@@ -84,5 +92,94 @@ fn session_list(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, session_restore, session_list);
+fn manifest_exchange() -> Vec<Message> {
+    vec![
+        Message::User(UserMessage::text(
+            "Which Rust edition does this workspace use?",
+        )),
+        Message::Assistant(AssistantMessage {
+            content: vec![AssistantContent::ToolCall(ToolCallContent {
+                call_id: "read".into(),
+                name: "read_manifest".into(),
+                arguments: serde_json::json!({}),
+            })],
+        }),
+        Message::ToolResult(ToolResultMessage::text(
+            "read",
+            "read_manifest",
+            include_str!("../../../Cargo.toml"),
+            false,
+        )),
+        Message::Assistant(AssistantMessage {
+            content: vec![AssistantContent::Text(TextContent {
+                text: "Rust 2024.".into(),
+            })],
+        }),
+    ]
+}
+
+fn session_context(c: &mut Criterion) {
+    let mut group = c.benchmark_group("session_context");
+    let adapter = Arc::new(GenaiAdapter::new().unwrap());
+    let session = Arc::new(Session::in_memory());
+    let messages = manifest_exchange();
+    let expected = estimate_tokens(None, &messages);
+    session.replace(messages).unwrap();
+    let options = ModelOptions {
+        supports_images: true,
+        ..ModelOptions::default()
+    };
+    let setup = || Core::new(Arc::clone(&adapter)).with_session(Arc::clone(&session));
+    let estimate = |core: &Core| core.estimated_context_tokens("gpt-4o", &options);
+    let core = setup();
+    assert_eq!(estimate(&core), expected);
+    group.bench_function("first_after_tool", |b| {
+        b.iter_batched_ref(setup, |core| estimate(core), BatchSize::PerIteration);
+    });
+    group.bench_function("refresh_after_tool", |b| b.iter(|| estimate(&core)));
+    group.finish();
+}
+
+fn runtime_context(c: &mut Criterion) {
+    let fixture = LazyCell::new(|| {
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = executor.enter();
+        let home = tempdir().unwrap();
+        let cwd = tempdir().unwrap();
+        let store = SessionStore::new(home.path().join("sessions"), home.path().join("archive"));
+        let project = store.registry().resolve(cwd.path()).unwrap().project;
+        let session = store.create(&project.id, "openai::gpt-4o");
+        let exchange = manifest_exchange();
+        session.append(&exchange).unwrap();
+        let id = session.id().to_owned();
+        drop(session);
+        let runtime = Runtime::open_store(
+            store,
+            cwd.path().to_owned(),
+            SessionStart::Resume(Some(id)),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(runtime.history(), exchange);
+        assert!(runtime.context_tokens() >= estimate_tokens(None, &exchange));
+        drop(_guard);
+        (runtime, executor, home, cwd)
+    });
+    c.bench_function("runtime_context/resumed_after_tool", |b| {
+        let (runtime, ..) = &*fixture;
+        b.iter(|| runtime.context_tokens());
+    });
+}
+
+criterion_group!(
+    benches,
+    session_restore,
+    session_list,
+    session_context,
+    runtime_context
+);
 criterion_main!(benches);

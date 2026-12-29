@@ -141,7 +141,7 @@ pub trait SessionPersistence: Send + Sync {
 #[derive(Debug)]
 struct SessionState {
     meta: SessionMeta,
-    model: String,
+    model: Arc<str>,
     messages: Arc<Vec<Message>>,
     checkpoints: Vec<SessionCheckpoint>,
     active_turn_seq: Option<u64>,
@@ -208,7 +208,7 @@ impl Session {
             persistence,
             state: Mutex::new(SessionState {
                 meta,
-                model,
+                model: model.into(),
                 messages: Arc::new(messages),
                 checkpoints,
                 active_turn_seq: None,
@@ -259,6 +259,10 @@ impl Session {
     }
 
     pub fn model(&self) -> String {
+        self.model_snapshot().to_string()
+    }
+
+    pub fn model_snapshot(&self) -> Arc<str> {
         self.state
             .lock()
             .expect("session state lock poisoned")
@@ -268,7 +272,7 @@ impl Session {
 
     pub fn switch_model(&self, model: &str) -> Result<(), SessionError> {
         let mut state = self.state.lock().expect("session state lock poisoned");
-        if state.model == model {
+        if state.model.as_ref() == model {
             return Ok(());
         }
         if let Some(persistence) = &self.persistence {
@@ -276,7 +280,7 @@ impl Session {
                 .on_model_changed(model, state.messages.len())
                 .map_err(SessionError::Persistence)?;
         }
-        state.model = model.to_owned();
+        state.model = Arc::from(model);
         Ok(())
     }
 
