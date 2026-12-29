@@ -2,11 +2,11 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { validateCommits, validatePullRequest } from './contributions.mjs';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 
-function checkContributions() {
+async function checkContributions() {
+    const { validateCommits, validatePullRequest } = await import('./contributions.mjs');
     const { GITHUB_EVENT_NAME, GITHUB_EVENT_PATH } = process.env;
     if (GITHUB_EVENT_NAME === 'pull_request') {
         const { pull_request: pr } = JSON.parse(readFileSync(GITHUB_EVENT_PATH, 'utf8'));
@@ -39,22 +39,25 @@ function checkQuality() {
     run(process.execPath, 'sdk/node_modules/typescript/bin/tsc', '-p', 'sdk');
 }
 
-function checkPlatform() {
+function checkClippy() {
     run('cargo', 'clippy', '--features', 'jarvix-transport/codegen', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings');
+}
+
+function checkPlatform() {
+    checkClippy();
     run('cargo', 'test', '--workspace', '--locked');
     run(process.execPath, 'scripts/test-sdk.mjs');
 }
 
-const groups = { contributions: checkContributions, quality: checkQuality, platform: checkPlatform };
+const groups = { contributions: checkContributions, quality: checkQuality, platform: checkPlatform, clippy: checkClippy };
 
 try {
     const { values: { group } } = parseArgs({ options: { group: { type: 'string' } } });
     if (group !== undefined && !Object.hasOwn(groups, group)) {
         throw new Error(`Unknown check group: ${group}. Expected ${Object.keys(groups).join(', ')}.`);
     }
-    for (const [name, check] of Object.entries(groups)) {
-        if (group === undefined || group === name) check();
-    }
+    const checks = group === undefined ? [checkContributions, checkQuality, checkPlatform] : [groups[group]];
+    for (const check of checks) await check();
 } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
