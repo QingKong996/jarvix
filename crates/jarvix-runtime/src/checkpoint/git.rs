@@ -8,8 +8,9 @@ use std::{
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
+use wait_timeout::ChildExt;
 
 use super::{CheckpointError, DiffSummary};
 
@@ -67,50 +68,40 @@ pub(super) fn run_command_with_timeout(
     .stderr(Stdio::piped());
 
     let mut child = cmd.spawn()?;
-    if let Some(bytes) = stdin_bytes
-        && let Some(mut stdin) = child.stdin.take()
-    {
-        stdin.write_all(bytes)?;
-    }
-    let mut stdout_pipe = child.stdout.take();
-    let mut stderr_pipe = child.stderr.take();
-    let out_handle = thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(ref mut pipe) = stdout_pipe {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let err_handle = thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(ref mut pipe) = stderr_pipe {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    });
-
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if Instant::now() >= deadline {
+    thread::scope(|scope| {
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        let out = scope.spawn(move || read_pipe(stdout));
+        let err = scope.spawn(move || read_pipe(stderr));
+        let input = child
+            .stdin
+            .take()
+            .zip(stdin_bytes)
+            .map(|(mut stdin, bytes)| scope.spawn(move || stdin.write_all(bytes)));
+        let result = child.wait_timeout(timeout);
+        let Ok(Some(status)) = result else {
             let _ = child.kill();
             let _ = child.wait();
-            let _ = out_handle.join();
-            let _ = err_handle.join();
+            result?;
             return Err(CheckpointError::Timeout);
+        };
+        if !status.success() {
+            let detail = err.join().expect("read git stderr")?;
+            return Err(CheckpointError::Git(
+                String::from_utf8_lossy(&detail).trim().to_owned(),
+            ));
         }
-        thread::sleep(Duration::from_millis(10));
-    };
+        if let Some(input) = input {
+            input.join().expect("write git stdin")?;
+        }
+        Ok(out.join().expect("read git stdout")?)
+    })
+}
 
-    let stdout = out_handle.join().unwrap_or_default();
-    let stderr = err_handle.join().unwrap_or_default();
-    if !status.success() {
-        let detail = String::from_utf8_lossy(&stderr).trim().to_owned();
-        return Err(CheckpointError::Git(detail));
-    }
-    Ok(stdout)
+fn read_pipe(mut pipe: impl Read) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    pipe.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 pub(super) fn parse_diff_tree_z(raw: &[u8]) -> (Vec<String>, Vec<String>, DiffSummary) {

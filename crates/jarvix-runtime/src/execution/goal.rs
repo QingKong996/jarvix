@@ -72,7 +72,7 @@ impl Runtime {
         label: &str,
     ) -> Result<(), String> {
         state.sync_instructions(&self.core());
-        state.capture_checkpoint(&self.core(), label, None);
+        state.capture_checkpoint(label, None);
         let prompt = request.prompt.clone();
         if let Err(error) = self.start(state, request, Some(prompt)) {
             state.observe_turn_event(

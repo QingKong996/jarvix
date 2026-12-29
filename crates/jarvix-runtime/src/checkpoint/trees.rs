@@ -5,7 +5,12 @@ use jarvix_session::SessionCheckpoint;
 use std::collections::BTreeMap;
 
 type Result<T> = std::result::Result<T, CheckpointError>;
-type Subtrees = BTreeMap<WorkspaceId, String>;
+pub(super) type Subtrees = BTreeMap<WorkspaceId, String>;
+
+pub(crate) struct WorkspaceTrees {
+    pub(super) roots: WorkspaceRoots,
+    pub(super) subtrees: Subtrees,
+}
 
 struct Change {
     id: WorkspaceId,
@@ -78,13 +83,13 @@ impl CheckpointManager {
         run_command_with_timeout(cmd, stdin, GIT_CAPTURE_TIMEOUT)
     }
 
-    pub(crate) fn capture(&self) -> Result<StepSnapshot> {
+    pub(crate) fn capture_workspaces(&self) -> Result<WorkspaceTrees> {
         let dir = self
             .shadow_dir
             .as_ref()
             .ok_or(CheckpointError::Unavailable)?;
         let mut roots = WorkspaceRoots::new();
-        let mut input = String::new();
+        let mut subtrees = Subtrees::new();
         for (id, root) in &self.roots {
             if !live(root)
                 || is_dangerous_root(root, env::home_dir().as_deref())
@@ -115,11 +120,23 @@ impl CheckpointManager {
             self.workspace_git(id, root, &["add", "-A"], None)?;
             let bytes = self.workspace_git(id, root, &["write-tree"], None)?;
             let hash = String::from_utf8_lossy(&bytes);
-            input.push_str(&format!("040000 tree {}\t{id}\n", hash.trim()));
+            subtrees.insert(id.clone(), hash.trim().to_owned());
             roots.insert(id.clone(), root.clone());
         }
         if roots.is_empty() {
             return Err(CheckpointError::Unavailable);
+        }
+        Ok(WorkspaceTrees { roots, subtrees })
+    }
+
+    pub(super) fn write_tree(&self, subtrees: &Subtrees) -> Result<String> {
+        let dir = self
+            .shadow_dir
+            .as_ref()
+            .ok_or(CheckpointError::Unavailable)?;
+        let mut input = String::new();
+        for (id, hash) in subtrees {
+            input.push_str(&format!("040000 tree {hash}\t{id}\n"));
         }
         let out = self.run_git(
             dir,
@@ -129,11 +146,7 @@ impl CheckpointManager {
         )?;
         let tree_hash = String::from_utf8_lossy(&out).trim().to_owned();
         read_or_init_baseline_bytes(dir);
-        Ok(StepSnapshot {
-            project_id: self.project_id.clone(),
-            roots,
-            tree_hash,
-        })
+        Ok(tree_hash)
     }
 
     fn subtrees(&self, hash: &str) -> Result<Subtrees> {
@@ -164,8 +177,12 @@ impl CheckpointManager {
         Ok(trees)
     }
 
-    pub(crate) fn plan(&self, target: &SessionCheckpoint, current: &StepSnapshot) -> Result<Plan> {
-        if target.project_id != current.project_id {
+    pub(crate) fn plan(
+        &self,
+        target: &SessionCheckpoint,
+        current: &WorkspaceTrees,
+    ) -> Result<Plan> {
+        if target.project_id != self.project_id {
             return Err(CheckpointError::SnapshotMissing);
         }
         let before = self.subtrees(
@@ -174,16 +191,17 @@ impl CheckpointManager {
                 .as_deref()
                 .ok_or(CheckpointError::SnapshotMissing)?,
         )?;
-        let now = self.subtrees(&current.tree_hash)?;
         let dir = self
             .shadow_dir
             .as_ref()
             .ok_or(CheckpointError::Unavailable)?;
         let mut plan = Plan::default();
         for (id, old) in &target.roots {
-            let (Some(root), Some(tree), Some(current)) =
-                (current.roots.get(id), before.get(id), now.get(id))
-            else {
+            let (Some(root), Some(tree), Some(current)) = (
+                current.roots.get(id),
+                before.get(id),
+                current.subtrees.get(id),
+            ) else {
                 plan.skipped
                     .push(format!("{} (removed or unavailable)", old.display()));
                 continue;
@@ -253,7 +271,7 @@ impl CheckpointManager {
         persist: impl FnOnce(StepSnapshot) -> Result<()>,
     ) -> Result<Plan> {
         let _lock = self.lock_shadow()?;
-        let current = self.capture()?;
+        let current = self.capture_workspaces()?;
         let plan = self.plan(target, &current)?;
         if plan.included.is_empty() {
             return Err(CheckpointError::Unavailable);
@@ -261,14 +279,19 @@ impl CheckpointManager {
         if plan.changes.is_empty() {
             return Ok(plan);
         }
+        let backup = StepSnapshot {
+            project_id: self.project_id.clone(),
+            tree_hash: self.write_tree(&current.subtrees)?,
+            roots: current.roots,
+        };
         let backup_ref = self.pin_snapshot(
             session_id,
             seq,
             CheckpointKind::Backup,
-            &current.tree_hash,
+            &backup.tree_hash,
             now,
         )?;
-        if let Err(error) = persist(current) {
+        if let Err(error) = persist(backup) {
             if let Some(dir) = &self.shadow_dir
                 && let Err(cleanup) = self.run_git(
                     dir,
@@ -304,11 +327,11 @@ impl CheckpointManager {
                 )?;
             }
         }
-        self.last_tree_hash = if plan.skipped.is_empty() {
+        self.set_last_tree_hash(if plan.skipped.is_empty() {
             target.tree_hash.clone()
         } else {
             None
-        };
+        });
         Ok(plan)
     }
 }
