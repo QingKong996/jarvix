@@ -1,0 +1,62 @@
+name: Windows concurrency comparison
+
+on:
+  push:
+    branches: [experiment/ci-parallelism]
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: 1.97.0
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - &rust
+        name: Install Rust
+        run: rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal
+      - &cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test
+          save-if: 'false'
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.154
+      - name: Compile the workspace
+        run: cargo test --workspace --locked --no-run
+      - name: Default concurrency
+        run: cargo nextest run --workspace --locked
+      - name: Eight threads
+        run: cargo nextest run --workspace --locked --test-threads 8
+      - name: Doctests
+        run: cargo test --workspace --locked --doc
+
+  sdk:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 3
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - *rust
+      - *cache
+      - name: Build standalone CLI
+        run: cargo build --locked -p jarvix-cli --bin jarvix
+      - name: Compare SDK suites
+        shell: bash
+        run: |
+          mkdir before
+          git archive HEAD~2 scripts/test-sdk.mjs sdk | tar -x -C before
+          sed -i 's|sdk/tests/|before/sdk/tests/|g' before/scripts/test-sdk.mjs
+          node before/scripts/test-sdk.mjs
+          node scripts/test-sdk.mjs
