@@ -66,6 +66,11 @@ impl TranscriptRow<'_> {
 }
 
 impl TranscriptLayout {
+    pub(super) fn text_row(&self, visible: &VisibleRow) -> Option<&TranscriptRow<'static>> {
+        let (block, row) = visible.source?;
+        self.blocks[block].rendered.as_ref()?.rows.get(row)
+    }
+
     pub(super) fn measure(
         &mut self,
         blocks: &[TranscriptBlock<'_>],
@@ -116,7 +121,7 @@ impl TranscriptLayout {
         visible.resize_with(page.len(), VisibleRow::default);
         let mut lines = vec![Line::default(); page.len()];
         let mut scratch = BlockRows::default();
-        for (block, layout) in blocks.iter().zip(&mut self.blocks) {
+        for (block_index, (block, layout)) in blocks.iter().zip(&mut self.blocks).enumerate() {
             let start = layout.range.start.max(page.start);
             let end = layout.range.end.min(page.end);
             if start >= end {
@@ -134,9 +139,12 @@ impl TranscriptLayout {
                 })
             };
             for index in start..end {
-                let row = &rendered.rows[index - layout.range.start];
+                let row_index = index - layout.range.start;
+                let row = &rendered.rows[row_index];
                 lines[index - page.start] = row.line.clone();
-                visible[index - page.start] = row.hit_targets(width);
+                if row.text.is_some() {
+                    visible[index - page.start].source = Some((block_index, row_index));
+                }
             }
             for (index, target) in &rendered.toggles {
                 let index = layout.range.start + index;
