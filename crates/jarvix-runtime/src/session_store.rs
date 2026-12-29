@@ -106,13 +106,13 @@ pub(super) enum SessionUpdate {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 pub(super) enum SessionRecord {
+    Message(Message),
     Replace(ReplaceRecord),
     Compaction(CompactionRecord),
     Checkpoint(CheckpointRecord),
     Rewind(RewindRecord),
     Archive(ArchiveRecord),
     Update(SessionUpdate),
-    Message(Message),
 }
 
 #[derive(Debug, Error)]
@@ -457,12 +457,20 @@ impl SessionStore {
         Ok((store, lease))
     }
 
+    pub(crate) fn claim_writer(
+        &mut self,
+        id: &str,
+    ) -> stdio::Result<Arc<crate::project::FileLock>> {
+        let (store, lease) = self.writer_for(id)?;
+        *self = store;
+        Ok(lease)
+    }
+
     pub(crate) fn claim(
         &mut self,
         session: Session,
     ) -> Result<(Session, Arc<crate::project::FileLock>), SessionStoreError> {
-        let (store, lease) = self.writer_for(session.id())?;
-        *self = store;
+        let lease = self.claim_writer(session.id())?;
         let path = exact_session_path(&self.dir, session.id())?;
         let current = if path.is_file() {
             read_session_file(self, &path)?
@@ -635,8 +643,21 @@ impl SessionStore {
     }
 
     pub fn open(&self, id_or_prefix: &str) -> Result<Session, SessionStoreError> {
+        read_session_file(self, &self.active_path(id_or_prefix)?)
+    }
+
+    pub(crate) fn resume_meta(&self, id_or_prefix: &str) -> Result<SessionMeta, SessionStoreError> {
+        let path = self.active_path(id_or_prefix)?;
+        let (meta, _) = read_session_header(&path)?;
+        if path.file_stem().and_then(|stem| stem.to_str()) != Some(meta.id.as_str()) {
+            return Err(SessionStoreError::NotFound(id_or_prefix.to_owned()));
+        }
+        Ok(meta)
+    }
+
+    fn active_path(&self, id_or_prefix: &str) -> Result<PathBuf, SessionStoreError> {
         match resolve_session_path(&self.dir, id_or_prefix) {
-            Ok(path) => read_session_file(self, &path),
+            Ok(path) => Ok(path),
             Err(SessionStoreError::NotFound(missing)) => {
                 if let Ok(archived_path) = resolve_session_path(&self.archive_dir, id_or_prefix) {
                     let archived_id = archived_path
@@ -653,11 +674,15 @@ impl SessionStore {
     }
 
     pub fn open_latest_for_workspace(&self, cwd: &Path) -> Result<Session, SessionStoreError> {
-        let summaries = self.list_for_workspace(cwd)?;
-        let latest = summaries
-            .first()
-            .ok_or(SessionStoreError::NoWorkspaceSessions)?;
-        self.open(&latest.id)
+        self.open(&self.latest_id(cwd)?)
+    }
+
+    pub(crate) fn latest_id(&self, cwd: &Path) -> Result<String, SessionStoreError> {
+        self.list_for_workspace(cwd)?
+            .into_iter()
+            .next()
+            .map(|summary| summary.id)
+            .ok_or(SessionStoreError::NoWorkspaceSessions)
     }
 
     pub fn archive(&self, id: &str) -> Result<DateTime<Utc>, SessionStoreError> {

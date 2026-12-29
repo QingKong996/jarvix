@@ -51,11 +51,15 @@ fn assistant_reply_preview(message: &Message) -> Option<String> {
     (!preview.is_empty()).then_some(preview)
 }
 
-fn is_final_turn_reply(history: &[Message], index: usize) -> bool {
-    if history
-        .get(index)
-        .and_then(assistant_reply_preview)
-        .is_none()
+pub fn is_final_turn_reply(history: &[Message], index: usize) -> bool {
+    let Some(Message::Assistant(assistant)) = history.get(index) else {
+        return false;
+    };
+    if assistant.has_tool_calls()
+        || !assistant
+            .content
+            .iter()
+            .any(|part| matches!(part, AssistantContent::Text(t) if !t.text.trim().is_empty()))
     {
         return false;
     }

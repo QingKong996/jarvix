@@ -113,20 +113,26 @@ impl Runtime {
         self.activate(&mut state, fresh)
     }
     pub fn resume_session(&self, id: &str) -> Result<(), String> {
+        self.resume_session_with_reload(id).map(|_| ())
+    }
+    pub fn resume_session_with_reload(&self, id: &str) -> Result<bool, String> {
         let id = id.trim();
         let mut state = self.state();
         if id == state.session.id() {
-            return self.refresh_binding(&mut state);
+            let previous = state.session.clone();
+            self.refresh_binding(&mut state)?;
+            return Ok(!std::sync::Arc::ptr_eq(&previous, &state.session));
         }
         state.ensure_idle()?;
         let loaded = state.store.open(id).map_err(|e| e.to_string())?;
         if loaded.id() == state.session.id() {
-            return Ok(());
+            return Ok(false);
         }
         if loaded.meta().subagent.is_some() {
             return Err("Resume the parent session".into());
         }
-        self.activate(&mut state, loaded)
+        self.activate(&mut state, loaded)?;
+        Ok(true)
     }
     pub fn archive_session(&self, id: &str) -> Result<bool, String> {
         self.remove_active(id, true)

@@ -25,7 +25,7 @@ pub use jarvix_session::Session;
 pub use subagent::workspace_tools;
 pub use workspace::RuntimeState;
 pub use workspace::btw::{BTW_SYSTEM_PROMPT, BtwSnapshot};
-pub use workspace::fork::{ForkPoint, ForkResult};
+pub use workspace::fork::{ForkPoint, ForkResult, is_final_turn_reply};
 pub use workspace::rewind::{RewindEntry, RewindMode, RewindResult};
 mod open;
 pub use open::SessionStart;

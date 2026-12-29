@@ -1,5 +1,4 @@
 use super::*;
-use jarvix_transport::ForkPoint;
 use nsh_core::{
     ApproxTextEngine, Core, EventKind, EventPayload, MountBatch, MountItem, PayloadValue,
     TextEngine,
@@ -42,7 +41,7 @@ fn fixture(id: &str, turns: usize) -> Arc<State> {
     let mut session = Session::default();
     session.id = id.to_owned();
     let mut blocks = Vec::new();
-    let mut points = Vec::new();
+    let forks = Arc::make_mut(&mut session.fork_indices);
     for n in 0..turns {
         blocks.push(Arc::new(Block::User(format!("{id} question {n}"))));
         blocks.push(Arc::new(Block::Thinking(format!("Working on {n}"))));
@@ -55,17 +54,10 @@ fn fixture(id: &str, turns: usize) -> Arc<State> {
             result: Some("Build completed successfully".into()),
             error: false,
         })));
-        let preview = format!("{id} reply {n}");
-        blocks.push(Arc::new(Block::Markdown(preview.clone())));
-        points.push(ForkPoint {
-            message_index: Some(n * 4 + 3),
-            turn_number: Some(n + 1),
-            preview,
-            is_latest: n + 1 == turns,
-        });
+        forks.insert(blocks.len(), n * 4 + 3);
+        blocks.push(Arc::new(Block::Markdown(format!("{id} reply {n}"))));
     }
     session.main.transcript = Transcript(Arc::new(blocks));
-    session.fork_points = Arc::new(points);
     state.sessions.insert(id.to_owned(), session);
     state.focused = Some(id.to_owned());
     Arc::new(state)
@@ -183,6 +175,76 @@ fn switching_equal_length_sessions_and_replacing_the_tail_refreshes_visible_text
     assert!(find_text(&delta, "second question 249").is_none());
 }
 
+fn replace_reply(state: &mut Arc<State>, body: &str) {
+    let session = Arc::make_mut(state).sessions.get_mut("next").unwrap();
+    let blocks = Arc::make_mut(&mut session.main.transcript.0);
+    *blocks.last_mut().unwrap() = Arc::new(Block::Markdown(body.into()));
+}
+
+#[test]
+fn updating_markdown_keeps_unchanged_blocks_and_handles_reparsing() {
+    let (mut core, trigger) = mount();
+    let mut state = fixture("next", 1);
+    replace_reply(&mut state, "# Result\n\nPartial");
+    let batch = update(&mut core, trigger, &state);
+    let title = find_text(&batch, "Result").unwrap();
+    replace_reply(&mut state, "# Result\n\nPartial **answer**");
+    let edit = update(&mut core, trigger, &state);
+    assert!(find_text(&edit, "Partial answer").is_some());
+    assert!(find_text(&edit, "Result").is_none());
+    assert!(core.measure(title).is_some());
+
+    replace_reply(&mut state, &format!("{}\n\nLast", "Line\n\n".repeat(45)));
+    let expanded = update(&mut core, trigger, &state);
+    assert!(find_text(&expanded, "Last").is_some());
+    replace_reply(
+        &mut state,
+        &format!("{}\n\nLast updated", "Line\n\n".repeat(45)),
+    );
+    let changed = update(&mut core, trigger, &state);
+    assert!(find_text(&changed, "Last updated").is_some());
+    assert!(find_text(&changed, "Line").is_none());
+    replace_reply(&mut state, "Replacement");
+    let replaced = update(&mut core, trigger, &state);
+    assert!(find_text(&replaced, "Replacement").is_some());
+}
+
+#[test]
+fn long_fenced_code_renders_only_nearby_lines_in_both_directions() {
+    let (mut core, trigger) = mount();
+    let mut state = fixture("next", 1);
+    let mut body = String::from("```rust\n");
+    for i in 0..2_500 {
+        body.push_str(&format!("    let value_{i} = {i};\n"));
+    }
+    body.push_str("```");
+    replace_reply(&mut state, &body);
+    let batch = update(&mut core, trigger, &state);
+    let list = list_id(&core, &batch);
+    let code = |batch: &MountBatch| {
+        batch
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Text { text, .. } if text.text.starts_with("    let value_") => {
+                    Some(text.text.to_string())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let end = code(&batch);
+    assert!(end.contains("value_2499 = 2499;"));
+    assert!(end.lines().count() < 200);
+    let mut y = 0.;
+    let top = code(&scroll_step(&mut core, list, &mut y, 0.));
+    assert!(top.contains("value_0 = 0;"));
+    let bottom = code(&scroll_step(&mut core, list, &mut y, f32::INFINITY));
+    assert!(bottom.contains("value_2499 = 2499;"));
+    assert!(bottom.lines().count() < 200);
+}
+
 #[test]
 #[ignore = "manual release timing"]
 fn measure_conversation_pane() {
@@ -240,7 +302,7 @@ fn markdown_fixture(turns: usize, long_blocks: bool) -> Arc<State> {
         .get_mut("markdown")
         .unwrap();
     let blocks = Arc::make_mut(&mut session.main.transcript.0);
-    let points = Arc::make_mut(&mut session.fork_points);
+    let forks = Arc::make_mut(&mut session.fork_indices);
     for n in 0..turns {
         blocks.push(Arc::new(Block::User(format!("请检查第 {n} 组构建结果。"))));
         let mut reply = format!(
@@ -267,12 +329,7 @@ fn markdown_fixture(turns: usize, long_blocks: bool) -> Arc<State> {
                 reply.push_str(&format!("- 文件 {i} 通过了 **检查**\n"));
             }
         }
-        points.push(ForkPoint {
-            message_index: Some(blocks.len()),
-            turn_number: Some(n + 1),
-            preview: reply.split_whitespace().collect::<Vec<_>>().join(" "),
-            is_latest: n + 1 == turns,
-        });
+        forks.insert(blocks.len(), blocks.len());
         blocks.push(Arc::new(Block::Markdown(reply)));
     }
     state
@@ -309,6 +366,95 @@ fn scroll_step(core: &mut Core<impl TextEngine>, list: u32, y: &mut f32, step: f
         }
     }
     batch
+}
+
+#[test]
+#[ignore = "manual release timing"]
+fn measure_long_replies() {
+    let _ = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .try_init();
+    let history = markdown_fixture(12_000, true);
+    for (case, start, line, lines) in [
+        ("short", "", "**通过**，查看 `output`。\n\n", 24),
+        ("long", "", "**通过**，查看 `output`。\n\n", 400),
+        (
+            "code",
+            "```rust\n",
+            "    let result_{} = compute(&data);\n",
+            2500,
+        ),
+        (
+            "table",
+            "| 任务 | 结果 |\n|---|---|\n",
+            "| {} | **通过** |\n",
+            400,
+        ),
+    ] {
+        #[cfg(windows)]
+        let (mut core, trigger) = mount_with(nsh_platform_windows::DWriteTextEngine::default());
+        #[cfg(not(windows))]
+        let (mut core, trigger) = mount();
+        let mut state = history.clone();
+        let mut body = start.to_owned();
+        for i in 0..lines {
+            body.push_str(&line.replace("{}", &i.to_string()));
+        }
+        let session = Arc::make_mut(&mut state)
+            .sessions
+            .get_mut("markdown")
+            .unwrap();
+        let blocks = Arc::make_mut(&mut session.main.transcript.0);
+        blocks.push(Arc::new(Block::User("请继续".into())));
+        blocks.push(Arc::new(Block::Markdown(body)));
+        let start = Instant::now();
+        let batch = update(&mut core, trigger, &state);
+        let open_us = start.elapsed().as_micros();
+        let list = list_id(&core, &batch);
+        tracing::info!(case, open_us, nodes = core.node_count());
+        for reading_history in [false, true] {
+            if reading_history {
+                scroll_step(&mut core, list, &mut 0., 0.);
+                assert_eq!(core.list_scroll_position(list).unwrap().index, 0);
+            }
+            let before = core.work_counts();
+            let mut frames = Vec::new();
+            let mut prep_us = 0;
+            for _ in 0..50 {
+                let start = Instant::now();
+                let session = Arc::make_mut(&mut state)
+                    .sessions
+                    .get_mut("markdown")
+                    .unwrap();
+                let last = Arc::make_mut(&mut session.main.transcript.0)
+                    .last_mut()
+                    .unwrap();
+                let Block::Markdown(body) = Arc::make_mut(last) else {
+                    unreachable!()
+                };
+                body.push_str("更多");
+                prep_us += start.elapsed().as_micros();
+                let start = Instant::now();
+                let _ = update(&mut core, trigger, &state);
+                frames.push(start.elapsed().as_micros());
+            }
+            let work = core.work_counts().since(before);
+            frames.sort_unstable();
+            tracing::info!(
+                case,
+                reading_history,
+                prep_us = prep_us / 50,
+                p50_us = frames[24],
+                p95_us = frames[47],
+                max_us = frames[49],
+                over_60hz = frames.iter().filter(|v| **v > 16_666).count(),
+                items = work.mount_items,
+                prepares = work.text_prepares,
+                layouts = work.layouts,
+            );
+        }
+    }
 }
 
 #[test]

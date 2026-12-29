@@ -105,7 +105,6 @@ pub(in crate::view) fn messages(
     }
 
     let locale = computed(move || state.with(|st| st.locale));
-    let forks = fork_indices(state, id);
     let fork_disabled = computed(move || {
         let st = state.get();
         st.sessions
@@ -133,10 +132,28 @@ pub(in crate::view) fn messages(
                     streaming_tail,
                 })
             });
-            let content = dynamic(move || {
-                row.with(|row| {
-                    let row = row.as_ref()?;
-                    Some(message(row, scope, thinking, expanded_tools))
+            let content = when(
+                move || {
+                    row.with(|row| {
+                        row.as_ref().is_some_and(|r| {
+                            r.index + 1 == count.get()
+                                && matches!(r.block.as_ref(), Block::Markdown(_))
+                        })
+                    })
+                },
+                move || {
+                    markdown::render_tail(
+                        move || row.with(|row| Some(row.as_ref()?.block.clone())),
+                        locale,
+                    )
+                },
+            )
+            .otherwise(move || {
+                dynamic(move || {
+                    row.with(|row| {
+                        let row = row.as_ref()?;
+                        Some(message(row, scope, thinking, expanded_tools))
+                    })
                 })
             });
             let actions = when(
@@ -148,7 +165,8 @@ pub(in crate::view) fn messages(
                             (main && matches!(row.block.as_ref(), Block::Markdown(_)))
                                 .then_some(row.index)
                         })?;
-                        let target = forks.with(|map| map.get(&index).copied())?;
+                        let st = state.get();
+                        let target = *st.sessions.get(&id.get())?.fork_indices.get(&index)?;
                         Some((target, fork_disabled.get()))
                     });
                     view()
@@ -236,24 +254,8 @@ pub(in crate::view) fn messages(
         .w_full()
         .flex_col()
         .child(rows)
-        .child(scroll_to_bottom_button(pinned, scroll_ref, state))
+        .child(scroll_to_bottom_button(pinned, scroll_ref, locale))
         .into_element()
-}
-
-fn fork_indices(state: Snapshot, id: Stored<String>) -> Memo<Arc<BTreeMap<usize, usize>>> {
-    let cached = stored((Arc::new(Vec::new()), Arc::new(BTreeMap::new())));
-    computed(move || {
-        let st = state.get();
-        cached.with(|(points, indices)| {
-            if let Some(s) = st.sessions.get(&id.get())
-                && !Arc::ptr_eq(points, &s.fork_points)
-            {
-                *points = s.fork_points.clone();
-                *indices = Arc::new(assistant_fork_indices(&s.main.transcript.0, points));
-            }
-            indices.clone()
-        })
-    })
 }
 
 fn message(
@@ -265,7 +267,7 @@ fn message(
     let locale = row.locale;
     match row.block.as_ref() {
         Block::User(body) => user_block(body),
-        Block::Markdown(body) => render_markdown(body, locale),
+        Block::Markdown(body) => markdown::render_markdown(body, locale),
         Block::Thinking(body) => thinking_block(body, &scope.get(), row.index, locale, thinking),
         Block::Notice(body) => notice_block(&locale.localize_notice(body), false),
         Block::Error(body) => notice_block(body, true),

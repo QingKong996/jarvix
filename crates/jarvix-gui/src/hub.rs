@@ -344,7 +344,7 @@ impl Hub {
                         library::update_agents(session, &client);
                     }
                     if idle {
-                        session.fork_points = Arc::new(client.list_fork_points());
+                        session.set_fork_points(&client.list_fork_points());
                     }
                     if idle || drawer_finished {
                         session.main.tokens = client.context_tokens();
@@ -356,10 +356,9 @@ impl Hub {
             Update::Recover(id) => {
                 if let Ok(client) = self.client(&id) {
                     let s = self.session(&id)?;
-                    s.main.transcript = Transcript::history(&client.history());
+                    s.load_history(&client.history());
                     s.main.ask = client.pending_ask_user();
                     s.main.turn = client.active_turn();
-                    s.fork_points = Arc::new(client.list_fork_points());
                     s.apply_goal(client.goal());
                     s.waiting = false;
                     s.main.tokens = client.context_tokens();
@@ -379,10 +378,9 @@ impl Hub {
                 s.compacting = false;
                 match result {
                     Ok(notice) => {
-                        s.main.transcript = Transcript::history(&client.history());
+                        s.load_history(&client.history());
                         s.main.transcript.notice(notice);
                         s.main.tokens = client.context_tokens();
-                        s.fork_points = Arc::new(client.list_fork_points());
                         library::rebind(s, &client)?;
                     }
                     Err(e) => {
