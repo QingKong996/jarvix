@@ -1,0 +1,78 @@
+name: Windows build ablation
+
+on:
+  push:
+    branches: [experiment/windows-build]
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: 1.97.0
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+
+jobs:
+  build:
+    name: Build (${{ matrix.variant }})
+    runs-on: windows-latest
+    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [remaining, runtime, linker]
+    steps:
+      - &checkout
+        uses: actions/checkout@v5
+      - &rust
+        name: Install Rust
+        run: rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal
+      - &cache
+        name: Restore master dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-rust
+          save-if: 'false'
+      - &nextest
+        name: Install nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.154
+      - name: Compare clean workspace builds
+        run: node scripts/windows-ablation.mjs build ${{ matrix.variant }}
+
+  seed:
+    name: Prepare identical dependency snapshots
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - *checkout
+      - *rust
+      - *cache
+      - name: Pack dependencies with native tar
+        run: node scripts/windows-ablation.mjs seed
+      - uses: actions/cache/save@v5
+        with: &snapshot
+          path: ${{ runner.temp }}/snapshots
+          key: windows-probe-${{ github.run_id }}-${{ github.run_attempt }}
+
+  restore:
+    name: Restore (${{ matrix.variant }})
+    needs: seed
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [original, indexed, expanded, overlap, platform]
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - *checkout
+      - *rust
+      - *nextest
+      - name: Download snapshots
+        uses: actions/cache/restore@v5
+        with: *snapshot
+      - name: Measure dependency restore and build
+        run: node scripts/windows-ablation.mjs restore ${{ matrix.variant }}
