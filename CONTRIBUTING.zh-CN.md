@@ -22,6 +22,32 @@
 
 提交 PR 前，请在仓库根目录运行 `node scripts/check.mjs`。所有检查均须通过。Clippy 警告视为错误。
 
+## 基准测试
+
+按改动范围运行对应的 Criterion 基准测试组。完整套件包含 4 个 Cargo 目标、20 个场景。
+
+| Crate | 目标 | 测试组与输入 |
+| --- | --- | --- |
+| `jarvix-core` | `conversation` | `context_tokens`（10、1,000、10,000 条消息），`single_turn`（10、10,000 条历史消息，使用固定的模型回复） |
+| `jarvix-session` | `history` | `history_read`（10、1,000、10,000 条消息，每条文本 256 字节），`history_append`（加载 10 或 10,000 条历史消息后首次追加一条，计入可能的扩容开销） |
+| `jarvix-runtime` | `session_store` | `session_restore`（预热文件缓存后恢复 1、10、100 MB 的 JSONL 文件），`session_list`（100、1,000 个已建立索引的会话） |
+| `jarvix-cli` | `transcript` | `markdown_render`（普通文本、代码块、长文本），`stream_update`（在 1 或 256 个段落后追加一个文本片段并重绘）。两组均使用 100 × 30 的内存终端。 |
+
+在仓库根目录运行以下命令可测量全部场景。追加 `-- --test` 可将每个场景执行一次，快速验证能否正常运行。
+
+```sh
+cargo bench --workspace --locked --bench conversation --bench history --bench session_store --bench transcript
+```
+
+对比单组性能时，在基准版本上执行第一条命令，改动后执行第二条。两次测量使用相同的基准测试代码、机器、Rust 工具链和 Cargo 构建目录。
+
+```sh
+cargo bench --locked -p jarvix-session --bench history -- history_read --save-baseline before
+cargo bench --locked -p jarvix-session --bench history -- history_read --baseline before
+```
+
+优先复用已有场景。新增性能敏感路径或发现可复现的性能回退时，若现有场景未覆盖，请在对应 crate 的 `benches/` 目录下补充用例。使用固定输入，在计时循环外验证结果，每次迭代前重置可变状态。
+
 ## Commit 与 PR 标题
 
 Commit 和 PR 均使用英文。每条 Commit 和每个 PR 的标题都须遵循 Conventional Commits，且 **scope 必填**。自动生成的合并提交除外。Commit 正文可选，标题不限长度。破坏性变更须在 scope 后加 `!`。
@@ -44,6 +70,9 @@ feat(cli)!: change the default output format
 | **Screenshots**（可选） | 展示改动的截图。 |
 | **How** | 验证步骤和预期结果。 |
 | **Tests** | 新增或更新的测试，或 `None`。 |
+| **Performance** | 仅当改动不涉及性能敏感路径时，才可填 `None`。所有 `perf` 类型的 PR 都须提供实测数据。 |
 | **Breaking Changes** | PR 标题含 `!` 时，说明影响和迁移步骤。否则填 `None`。 |
+
+请在 **Performance** 中写明测试负载、执行命令或手动测量步骤，以及相同条件下改动前后的结果。注明单位（如延迟用 ms，峰值内存用 MiB）。新增路径可提供初始基线。基准测试未覆盖的场景可提供可复现的手动测量结果。
 
 Jarvix 使用 PR 标题作为 squash 合并提交的标题。破坏性变更会使主版本号加一，次版本号和补丁版本号归零。其他合并会使补丁版本号加一。

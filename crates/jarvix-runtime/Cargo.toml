@@ -34,7 +34,12 @@ yaml-rust2 = { version = "0.13", default-features = false }
 windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 
 [dev-dependencies]
+criterion = { workspace = true }
 proptest = { workspace = true }
+
+[[bench]]
+name = "session_store"
+harness = false
 
 [lints]
 workspace = true

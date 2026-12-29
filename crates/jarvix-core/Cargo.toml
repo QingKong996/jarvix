@@ -15,7 +15,12 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tokio-util = "0.7"
 
 [dev-dependencies]
+criterion = { workspace = true }
 proptest = { workspace = true }
+
+[[bench]]
+name = "conversation"
+harness = false
 
 [lints]
 workspace = true
