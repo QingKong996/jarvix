@@ -288,6 +288,7 @@ fn cli_e2e_tui_auto_compaction_prunes_and_summarizes_mid_tool_loop_preserving_di
         format!(
             r#"
 model = "mock::mock-auto"
+permission_mode = "full-access"
 
 [providers.mock]
 name = "Mock"

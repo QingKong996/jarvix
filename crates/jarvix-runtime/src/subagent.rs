@@ -5,7 +5,7 @@ mod whiteboard;
 use crate::{
     apply_patch::ApplyPatchTool,
     session_store::{SessionStore, SessionStoreError},
-    shell::ShellRuntime,
+    shell::{ShellPolicy, ShellRuntime},
     view_image::ViewImageTool,
 };
 pub use jarvix_core::subagent::*;
@@ -34,10 +34,10 @@ pub fn default_whiteboards_dir() -> Option<PathBuf> {
 }
 
 pub fn workspace_tools(cwd: &Path) -> AgentTools {
-    project_tools(&[crate::project::clean_path(cwd)])
+    project_tools(&[crate::project::clean_path(cwd)], None)
 }
-pub(crate) fn project_tools(roots: &[PathBuf]) -> AgentTools {
-    let shell = ShellRuntime::for_roots(roots.to_vec());
+pub(crate) fn project_tools(roots: &[PathBuf], policy: Option<ShellPolicy>) -> AgentTools {
+    let shell = ShellRuntime::for_roots(roots.to_vec(), policy);
     let mut tools = shell.tools();
     tools.push(Arc::new(ApplyPatchTool::for_roots(roots.to_vec())));
     tools.push(Arc::new(ViewImageTool::for_roots(roots.to_vec())));
@@ -51,6 +51,7 @@ struct LocalSubagentHost {
     project_id: crate::project::ProjectId,
     roots: Vec<PathBuf>,
     store: SessionStore,
+    policy: Option<ShellPolicy>,
 }
 
 pub fn open_subagents(
@@ -61,10 +62,31 @@ pub fn open_subagents(
     store: SessionStore,
     parent: &str,
 ) -> (SubagentManager, mpsc::UnboundedReceiver<MainSubagentEvent>) {
+    open_subagents_with_policy(
+        adapter,
+        project,
+        whiteboard,
+        model_context,
+        store,
+        parent,
+        None,
+    )
+}
+
+pub(crate) fn open_subagents_with_policy(
+    adapter: Arc<dyn ModelAdapter>,
+    project: &crate::project::ProjectInfo,
+    whiteboard: Arc<Whiteboard>,
+    model_context: SubagentModelContext,
+    store: SessionStore,
+    parent: &str,
+    policy: Option<ShellPolicy>,
+) -> (SubagentManager, mpsc::UnboundedReceiver<MainSubagentEvent>) {
     let host = LocalSubagentHost {
         project_id: project.project.id.clone(),
         roots: project.live_paths(),
         store,
+        policy,
     };
     SubagentManager::new(
         adapter,
@@ -77,7 +99,7 @@ pub fn open_subagents(
 
 impl SubagentHost for LocalSubagentHost {
     fn tools(&self) -> AgentTools {
-        project_tools(&self.roots)
+        project_tools(&self.roots, self.policy.clone())
     }
 
     fn create_session(

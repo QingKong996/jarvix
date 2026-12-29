@@ -59,8 +59,39 @@ impl ConfigPaths {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PermissionMode {
+    #[default]
+    AutoReview,
+    FullAccess,
+}
+
+impl PermissionMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AutoReview => "auto-review",
+            Self::FullAccess => "full-access",
+        }
+    }
+}
+
+impl std::str::FromStr for PermissionMode {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "auto-review" => Ok(Self::AutoReview),
+            "full-access" => Ok(Self::FullAccess),
+            _ => Err("expected auto-review or full-access".into()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<PermissionMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -230,6 +261,7 @@ impl AppConfig {
     }
 
     pub fn merge_from(&mut self, overlay: Self) {
+        // Only the user's global configuration can grant full shell access.
         if overlay.model.is_some() {
             self.model = overlay.model;
         }

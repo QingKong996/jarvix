@@ -53,6 +53,7 @@ pub(crate) enum KeyAction {
         allow_text_fallback: bool,
     },
     Goal(String),
+    Permissions(String),
     NewSession,
     Compact(Option<String>),
     OpenSessions,

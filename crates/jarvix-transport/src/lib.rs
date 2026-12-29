@@ -20,7 +20,7 @@ use std::{error::Error, path::PathBuf, sync::Arc};
 use tokio::sync::{broadcast, oneshot};
 pub mod config {
     pub use jarvix_runtime::config::{
-        ConfigPaths, LAST_SUBAGENT_MODEL, Modality, ModelConfig, ModelCost,
+        ConfigPaths, LAST_SUBAGENT_MODEL, Modality, ModelConfig, ModelCost, PermissionMode,
     };
 }
 pub mod models {
@@ -62,7 +62,7 @@ pub mod view_image {
 pub mod checkpoint {
     pub use jarvix_runtime::checkpoint::{CheckpointKind, DiffSummary};
 }
-use config::ModelConfig;
+use config::{ModelConfig, PermissionMode};
 use models::{ModelChoice, ModelRole, ModelsSnapshot, ProviderDraft};
 use session_store::{ArchivedSessionSummary, SessionSummary};
 use skills::SkillEntry;
@@ -290,6 +290,15 @@ impl Client {
     }
     pub fn apply_skills(&self, entries: &[SkillEntry]) -> Result<(), String> {
         self.runtime.apply_skills(entries)
+    }
+    pub fn permission_mode(&self) -> PermissionMode {
+        self.runtime.permission_mode()
+    }
+    pub fn set_permission_mode(&self, mode: PermissionMode) {
+        self.runtime.set_permission_mode(mode)
+    }
+    pub fn save_permission_mode(&self, mode: PermissionMode) -> Result<(), String> {
+        self.runtime.save_permission_mode(mode)
     }
     pub fn model(&self) -> ModelSettings {
         self.runtime.model()

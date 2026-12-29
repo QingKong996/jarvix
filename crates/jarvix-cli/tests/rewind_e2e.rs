@@ -66,11 +66,6 @@ fn cli_e2e_rewind_restores_step_and_backup_injects_partial_prompt_and_survives_r
 
     let patch_v2 = "*** Begin Patch\n*** Update File: app.txt\n@@\n-v1\n+v2\n*** End Patch\n";
     let patch_extra = "*** Begin Patch\n*** Add File: notes/extra.txt\n+extra\n*** End Patch\n";
-    let readonly_cmd = if cfg!(windows) {
-        "Write-Output read-only-probe"
-    } else {
-        "echo read-only-probe"
-    };
     let working_dir = repo.path().to_string_lossy().into_owned();
 
     let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -81,7 +76,7 @@ fn cli_e2e_rewind_restores_step_and_backup_injects_partial_prompt_and_survives_r
             sse_tool_call(
                 "c2",
                 "exec_command",
-                json!({ "command": readonly_cmd, "working_dir": working_dir, "timeout_ms": 10_000 }),
+                json!({ "command": "pwd", "working_dir": working_dir, "timeout_ms": 10_000 }),
             ),
             sse_tool_call("c3", "apply_patch", json!({ "input": patch_extra })),
             sse_reply("All edits applied."),

@@ -324,6 +324,22 @@ fn execute_key_action(
             return true;
         }
         KeyAction::Goal(args) => controller.goal(chat, args),
+        KeyAction::Permissions(args) => {
+            if args.is_empty() {
+                chat.append_notice(format!(
+                    "· Shell permissions: {} · /permissions auto-review | full-access",
+                    controller.client.permission_mode().as_str()
+                ));
+            } else {
+                match args.parse::<jarvix_transport::config::PermissionMode>() {
+                    Ok(mode) => {
+                        controller.client.set_permission_mode(mode);
+                        chat.append_notice(format!("· Shell permissions: {}", mode.as_str()));
+                    }
+                    Err(error) => chat.show_error(error),
+                }
+            }
+        }
         KeyAction::InterruptGoal => {
             controller.client.interrupt_goal();
             controller.sync_subagents(chat);

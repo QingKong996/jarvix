@@ -485,8 +485,13 @@ async fn settings_refresh_all_projects_and_keep_local_models() {
         None,
     ))
     .unwrap();
+    let mode = jarvix_transport::config::PermissionMode::FullAccess;
+    hub.global_settings(SettingsAction::SetPermissionMode(mode))
+        .unwrap();
+    assert_eq!(hub.state.settings.permission_mode, mode);
     for id in [&second, &third] {
         let client = hub.client(id).unwrap();
+        assert_eq!(client.permission_mode(), mode);
         assert!(client.provider_models("shared")[0].subagent);
         assert_eq!(client.model().roles.utility.spec, "shared::small");
     }
@@ -799,6 +804,12 @@ async fn open_ready_and_global_settings_work_without_focused_session() {
     assert!(empty_hub.state.focused.is_some());
     let opened = empty_hub.state.focused.clone().unwrap();
     assert!(empty_hub.state.sessions[&opened].models.is_some());
+    let mode = jarvix_transport::config::PermissionMode::FullAccess;
+    empty_hub
+        .dispatch(Action::GlobalSettings(SettingsAction::SetPermissionMode(
+            mode,
+        )))
+        .unwrap();
 
     let mut fresh = Hub::new(
         Directory::at(home.path()),
@@ -807,6 +818,7 @@ async fn open_ready_and_global_settings_work_without_focused_session() {
     .unwrap();
     fresh.open_ready().unwrap();
     assert!(fresh.state.focused.is_some());
+    assert_eq!(fresh.state.settings.permission_mode, mode);
 }
 
 #[tokio::test]

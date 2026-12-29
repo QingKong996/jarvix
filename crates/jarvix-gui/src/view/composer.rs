@@ -1,8 +1,9 @@
 use super::{format::*, model_picker, motion, *};
+use jarvix_transport::config::PermissionMode;
 use nsh_core::canvas::LineCap;
 use nsh_ui::{
-    ButtonShape, IconName, InputPasteEvent, InputVariant, dropdown_menu, dropdown_menu_item, icon,
-    scroll_area, textarea,
+    ButtonShape, IconName, InputPasteEvent, InputVariant, dropdown_menu, dropdown_menu_item,
+    dropdown_menu_radio_group, dropdown_menu_radio_item, icon, scroll_area, textarea,
     theme::{
         semantic::{
             ACCENT, ACCENT_FOREGROUND, BORDER, BORDER_WIDTH, CARD, DESTRUCTIVE, INFO,
@@ -291,7 +292,7 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
             Pane::Btw => s.drawer.as_ref().map(|_| false),
         }
     });
-    let left_toolbar = dynamic(move || {
+    let attachments_button = dynamic(move || {
         let show_interrupt = interrupt_subagents.get()?;
         let id = session.get();
         let str_tbl = locale.get().strings();
@@ -366,48 +367,40 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
                 .into_element()
         };
 
-        let mut left = view()
-            .flex_row()
-            .items_center()
-            .gap(px(6.))
-            .flex_1()
-            .min_w(px(0.))
-            .child(plus_control);
+        Some(plus_control)
+    });
 
-        if let Some(target_name) = recipient.get() {
-            let clear_sid = id.clone();
-            left = left.child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.))
-                    .px(px(6.))
-                    .py(px(2.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .hover(move |st| st.bg(move || t.color(ACCENT).opacity(0.6)))
-                    .on_press(move || {
-                        dispatch(Action::Session(
-                            clear_sid.clone(),
-                            Command::Filter(Filter::All),
-                        ))
-                    })
-                    .child(
-                        text(format!("→ {target_name}"))
-                            .text_size(px(12.))
-                            .text_color(move || t.color(INFO))
-                            .truncate(),
-                    )
-                    .child(
-                        icon()
-                            .name(IconName::X)
-                            .size(Some(Size::Xs))
-                            .text_color(move || t.color(MUTED_FOREGROUND)),
-                    ),
-            );
-        }
-
-        Some(left)
+    let recipient_chip = dynamic(move || {
+        let id = session.get();
+        let target_name = recipient.get()?;
+        Some(
+            view()
+                .flex_row()
+                .min_w(px(0.))
+                .items_center()
+                .gap(px(4.))
+                .px(px(6.))
+                .py(px(2.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(move |st| st.bg(move || t.color(ACCENT).opacity(0.6)))
+                .on_press(move || {
+                    dispatch(Action::Session(id.clone(), Command::Filter(Filter::All)))
+                })
+                .child(
+                    text(format!("→ {target_name}"))
+                        .text_size(px(12.))
+                        .text_color(move || t.color(INFO))
+                        .min_w(px(0.))
+                        .truncate(),
+                )
+                .child(
+                    icon()
+                        .name(IconName::X)
+                        .size(Some(Size::Xs))
+                        .text_color(move || t.color(MUTED_FOREGROUND)),
+                ),
+        )
     });
 
     let action = computed(move || {
@@ -465,25 +458,25 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
     let toolbar = view()
         .flex_row()
         .items_center()
-        .justify_between()
-        .gap(px(8.))
-        .child(view().flex_1().min_w(px(0.)).child(left_toolbar))
+        .gap(px(6.))
+        .child(attachments_button)
+        .when(pane == Pane::Main, |v| v.child(permission_picker(state)))
         .child(
             view()
                 .flex_row()
-                .items_center()
-                .gap(px(6.))
-                .flex_shrink_0()
-                .when(pane == Pane::Main, |v| {
-                    v.child(model_picker::render(state, session))
-                        .child(dynamic(move || {
-                            let (tokens, window) = context.get()?;
-                            let tip = format_context_tooltip(tokens, window)?;
-                            Some(context_ring(tokens, window, ring_end, tip))
-                        }))
-                })
-                .child(primary_button),
-        );
+                .flex_1()
+                .min_w(px(0.))
+                .when(pane == Pane::Main, |v| v.child(recipient_chip)),
+        )
+        .when(pane == Pane::Main, |v| {
+            v.child(model_picker::render(state, session))
+                .child(dynamic(move || {
+                    let (tokens, window) = context.get()?;
+                    let tip = format_context_tooltip(tokens, window)?;
+                    Some(context_ring(tokens, window, ring_end, tip))
+                }))
+        })
+        .child(primary_button);
 
     view()
         .flex_col()
@@ -516,6 +509,58 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
                 ),
         )
         .into_element()
+}
+
+fn permission_picker(state: Snapshot) -> AnyElement {
+    let selection = computed(move || state.with(|st| (st.locale, st.settings.permission_mode)));
+    dynamic(move || {
+        let (locale, mode) = selection.get();
+        let s = locale.strings();
+        let label = match mode {
+            PermissionMode::AutoReview => s.auto_review,
+            PermissionMode::FullAccess => s.full_access,
+        };
+        let trigger = button()
+            .variant(ButtonVariant::Ghost)
+            .size(Size::Xs)
+            .icon_end(Some(IconName::ChevronDown))
+            .accessibility_label(format!("{} · {label}", s.shell_permissions))
+            .tooltip(
+                tooltip()
+                    .delay(Some(250.0))
+                    .child(text(s.shell_permissions)),
+            )
+            .child(text(label));
+
+        dropdown_menu()
+            .placement(Placement::Top)
+            .align(Align::Start)
+            .trigger(trigger)
+            .child(
+                dropdown_menu_radio_group()
+                    .value(mode.as_str())
+                    .on_change(move |value: &SharedString| {
+                        if let Ok(next) = value.as_str().parse()
+                            && next != mode
+                        {
+                            dispatch(Action::GlobalSettings(SettingsAction::SetPermissionMode(
+                                next,
+                            )));
+                        }
+                    })
+                    .child(
+                        dropdown_menu_radio_item()
+                            .value(PermissionMode::AutoReview.as_str())
+                            .child(text(s.auto_review)),
+                    )
+                    .child(
+                        dropdown_menu_radio_item()
+                            .value(PermissionMode::FullAccess.as_str())
+                            .child(text(s.full_access)),
+                    ),
+            )
+    })
+    .into_element()
 }
 
 fn context_arc_end(ratio: f32) -> f32 {

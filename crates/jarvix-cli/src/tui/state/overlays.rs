@@ -42,7 +42,7 @@ struct SlashCommand {
     summary: &'static str,
 }
 
-const BUILTIN_SLASH_COMMANDS: [SlashCommand; 13] = [
+const BUILTIN_SLASH_COMMANDS: [SlashCommand; 14] = [
     SlashCommand {
         name: "/archive",
         aliases: &[],
@@ -82,6 +82,11 @@ const BUILTIN_SLASH_COMMANDS: [SlashCommand; 13] = [
         name: "/new",
         aliases: &["/clear"],
         summary: "Start a new session",
+    },
+    SlashCommand {
+        name: "/permissions",
+        aliases: &[],
+        summary: "Set shell permissions",
     },
     SlashCommand {
         name: "/provider",
@@ -504,6 +509,11 @@ pub(super) fn resolve_slash_command(prompt: &str) -> Option<KeyAction> {
     }
     if trimmed == "/models" {
         return Some(KeyAction::OpenModels);
+    }
+    if let Some(args) = trimmed.strip_prefix("/permissions")
+        && (args.is_empty() || args.starts_with(char::is_whitespace))
+    {
+        return Some(KeyAction::Permissions(args.trim().to_owned()));
     }
     if trimmed == "/provider" {
         return Some(KeyAction::OpenProvider);
