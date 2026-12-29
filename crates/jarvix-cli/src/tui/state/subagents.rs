@@ -544,6 +544,7 @@ fn is_immediate_while_running(action: &KeyAction) -> bool {
         action,
         KeyAction::ToggleSubagentsSidebar
             | KeyAction::Goal(_)
+            | KeyAction::Permissions(_)
             | KeyAction::OpenBtw(_)
             | KeyAction::OpenModels
             | KeyAction::OpenProvider

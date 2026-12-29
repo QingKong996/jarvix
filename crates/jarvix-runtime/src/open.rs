@@ -5,10 +5,11 @@ use crate::{
     models::ModelManager,
     project::ProjectInfo,
     session_store::SessionStore,
+    shell::ShellPolicy,
     skills::{SkillsDirs, SkillsTracker},
     subagent::{
-        SubagentModelContext, WhiteboardLimits, main_agent_system_prompt, open_subagents,
-        open_whiteboard, project_tools,
+        SubagentModelContext, WhiteboardLimits, main_agent_system_prompt,
+        open_subagents_with_policy, open_whiteboard, project_tools,
     },
     workspace::RuntimeState,
 };
@@ -174,8 +175,9 @@ impl Runtime {
         self.before_switch(state)?;
         if next.session.id() == state.session.id() {
             next.effort = state.effort;
-            next.sync_subagent_model();
         }
+        next.permission_override = state.permission_override;
+        next.sync_agent_models();
         next.next_btw_id = state.next_btw_id;
         next.restore_btw(&core);
         state.shutdown_subagents();
@@ -289,15 +291,18 @@ fn bind(
             models: state.models.subagent_models(&model),
             agents_prompt: state.agents.current_instructions(),
         };
-        let (subagents, rx) = open_subagents(
+        let policy = ShellPolicy::new(adapter.clone(), state.shell_review_model());
+        let (subagents, rx) = open_subagents_with_policy(
             adapter,
             &info,
             whiteboard,
             model_ctx,
             state.store.clone(),
             state.session.id(),
+            Some(policy.clone()),
         );
-        let environment = project_tools(&roots);
+        let environment = project_tools(&roots, Some(policy.clone()));
+        state.shell_policy = Some(policy);
         core = core
             .with_system(main_agent_system_prompt(&environment.system_prompt))
             .with_tools(environment.tools)

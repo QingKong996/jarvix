@@ -48,7 +48,7 @@ impl Runtime {
         {
             return false;
         }
-        let (model, options) = state.title_model(session);
+        let (model, options) = state.utility_model(session);
         let agent = TitleAgent::new(&self.core());
         let weak = Arc::downgrade(self);
         let store = state.store.clone();

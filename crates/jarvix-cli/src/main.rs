@@ -8,7 +8,7 @@ use apply_patch::APPLY_PATCH_TOOL;
 use clap::{Parser, Subcommand};
 use jarvix_transport::{
     Client, Directory, Event, ImageContent, ReasoningEffort, SessionStart, TurnEventKind,
-    TurnExitReason, apply_patch, shell, subagent, view_image,
+    TurnExitReason, apply_patch, config::PermissionMode, shell, subagent, view_image,
 };
 use serde_json::Value;
 use shell::{EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL};
@@ -42,6 +42,12 @@ struct Args {
     model: Option<String>,
     #[arg(long, global = true, value_parser = parse_reasoning_effort)]
     reasoning_effort: Option<ReasoningEffort>,
+    #[arg(
+        long,
+        global = true,
+        help = "Shell permissions for this run: auto-review or full-access"
+    )]
+    permission_mode: Option<PermissionMode>,
     #[arg(
         short = 'i',
         long = "image",
@@ -276,6 +282,9 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
         Some(Command::AppServer { .. }) => (SessionStart::New, None),
     };
     let client = Client::open(cwd.clone(), start, args.model, args.reasoning_effort)?;
+    if let Some(mode) = args.permission_mode {
+        client.set_permission_mode(mode);
+    }
     if app_server {
         jarvix_transport::serve_stdio(client).await?;
         return Ok(TurnExitReason::Completed);

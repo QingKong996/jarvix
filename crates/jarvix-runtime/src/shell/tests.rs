@@ -15,7 +15,7 @@ use proptest::prelude::*;
 use serde_json::json;
 
 use super::{
-    EXEC_COMMAND_TOOL, ShellRuntime, WRITE_STDIN_TOOL, respond_to_cursor_queries,
+    EXEC_COMMAND_TOOL, ShellPolicy, ShellRuntime, WRITE_STDIN_TOOL, respond_to_cursor_queries,
     truncate_middle_out,
 };
 
@@ -290,7 +290,6 @@ async fn writes_interactive_stdin_and_cleans_up_session_after_exit() {
 async fn cancelling_foreground_or_wait_preserves_existing_background_session_and_ctrl_c_stops_it() {
     let cwd = env::current_dir().unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let runtime = ShellRuntime::new(&cwd);
     #[cfg(windows)]
     let bg_cmd = "Write-Output bg_alive; Start-Sleep -Seconds 30";
     #[cfg(not(windows))]
@@ -307,15 +306,22 @@ async fn cancelling_foreground_or_wait_preserves_existing_background_session_and
     // Turn 4: interrupt session 1 with Ctrl+C and verify it exits quickly and is cleaned up.
     let turn_calls = Arc::new(Mutex::new(vec![
         // Turn 1
-        vec![ToolCallContent {
-            call_id: "t1-bg".into(),
-            name: EXEC_COMMAND_TOOL.into(),
-            arguments: json!({
-                "command": bg_cmd,
-                "working_dir": cwd,
-                "timeout_ms": 1500
-            }),
-        }],
+        vec![
+            ToolCallContent {
+                call_id: "t1-bg".into(),
+                name: EXEC_COMMAND_TOOL.into(),
+                arguments: json!({
+                    "command": bg_cmd,
+                    "working_dir": cwd,
+                    "timeout_ms": 1500
+                }),
+            },
+            ToolCallContent {
+                call_id: "t1-poll".into(),
+                name: WRITE_STDIN_TOOL.into(),
+                arguments: json!({"session_id": 1, "input": "", "timeout_ms": 10}),
+            },
+        ],
         // Turn 2
         vec![ToolCallContent {
             call_id: "t2-fg".into(),
@@ -357,7 +363,17 @@ async fn cancelling_foreground_or_wait_preserves_existing_background_session_and
     impl ModelAdapter for TurnScriptAdapter {
         fn stream(&self, request: ModelRequest) -> ModelStream<'_> {
             let is_new_turn = matches!(request.messages.last(), Some(Message::User(_)));
+            let review = request.model == "reviewer";
             self.seen.lock().unwrap().push(request);
+            if review {
+                return Box::pin(stream::iter([Ok(ModelEvent::Completed(
+                    AssistantMessage {
+                        content: vec![AssistantContent::Text(TextContent {
+                            text: r#"{"allow":true}"#.into(),
+                        })],
+                    },
+                ))]));
+            }
             let mut active = self.active.lock().unwrap();
             if is_new_turn {
                 let mut turns = self.turns.lock().unwrap();
@@ -381,12 +397,24 @@ async fn cancelling_foreground_or_wait_preserves_existing_background_session_and
         }
     }
 
-    let core = Core::new(TurnScriptAdapter {
+    let adapter = Arc::new(TurnScriptAdapter {
         turns: turn_calls,
         active: Mutex::new(Vec::new()),
         seen: Arc::clone(&seen),
-    })
-    .with_tools(runtime.tools());
+    });
+    let policy = ShellPolicy::new(
+        adapter.clone(),
+        Some(("reviewer".into(), Default::default())),
+    );
+    let runtime = ShellRuntime::for_roots(vec![crate::project::clean_path(&cwd)], Some(policy));
+    let core = Core::new(adapter).with_tools(runtime.tools());
+    let review_count = || {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|request| request.model == "reviewer")
+            .count()
+    };
     let mut events = core.subscribe();
 
     // Turn 1: background session 1 starts and completes turn.
@@ -400,6 +428,10 @@ async fn cancelling_foreground_or_wait_preserves_existing_background_session_and
             break;
         }
     }
+    let poll = last_tool_result(seen.lock().unwrap().last().unwrap()).clone();
+    assert_eq!(poll.call_id, "t1-poll");
+    assert!(!poll.is_error);
+    assert_eq!(review_count(), 1);
 
     // Turn 2: cancel while foreground exec_command is running.
     let t2 = core
@@ -423,6 +455,7 @@ async fn cancelling_foreground_or_wait_preserves_existing_background_session_and
     }
 
     // Turn 3: cancel while write_stdin is waiting on session 1 (must NOT kill session 1).
+    let reviews_after_exec = review_count();
     let t3 = core
         .take_turn(TurnRequest::new("test-model", "wait bg"))
         .unwrap();
@@ -473,6 +506,7 @@ async fn cancelling_foreground_or_wait_preserves_existing_background_session_and
             .is_some_and(|summary| summary.starts_with("exit ")),
         "expected session 1 to still exist and exit on Ctrl+C, got: {t4_summary:?}",
     );
+    assert_eq!(review_count(), reviews_after_exec);
     let seen = seen.lock().unwrap();
     let ctrl_c_result = last_tool_result(seen.last().unwrap());
     assert!(

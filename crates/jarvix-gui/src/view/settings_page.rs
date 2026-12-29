@@ -4,7 +4,7 @@ use jarvix_transport::{
     models::{ModelChoice, ModelRole, ModelsSnapshot},
 };
 use nsh_ui::{
-    IconName, SelectItem, SelectValue, label, scroll_area, select, switch,
+    IconName, SelectElement, SelectItem, SelectValue, label, scroll_area, select, switch,
     theme::{
         semantic::{
             BACKGROUND, FOREGROUND, MUTED_FOREGROUND, SIDEBAR, SIDEBAR_ACCENT,
@@ -193,6 +193,14 @@ fn page_scroll(title: &'static str, child: AnyElement) -> AnyElement {
         .into_element()
 }
 
+fn settings_select() -> SelectElement {
+    let control = select().size(Size::Sm).align(Align::End);
+    // On Windows the text baseline sits a pixel below the centered chevron.
+    #[cfg(target_os = "windows")]
+    let control = control.value_style(|s| s.relative().top(px(-1.)));
+    control
+}
+
 fn general_tab(state: Snapshot) -> AnyElement {
     dynamic(move || {
         let st = state.get();
@@ -222,9 +230,7 @@ fn general_tab(state: Snapshot) -> AnyElement {
                     .gap(px(16.))
                     .child(label().child(text(s.language)))
                     .child(
-                        select()
-                            .size(Size::Sm)
-                            .align(Align::End)
+                        settings_select()
                             .items(locale_items)
                             .value(SelectValue::Controlled(Some(SharedString::from(
                                 st.locale_preference.as_str(),
@@ -249,9 +255,7 @@ fn general_tab(state: Snapshot) -> AnyElement {
                     .gap(px(16.))
                     .child(label().child(text(s.appearance)))
                     .child(
-                        select()
-                            .size(Size::Sm)
-                            .align(Align::End)
+                        settings_select()
                             .items(theme_items)
                             .value(SelectValue::Controlled(Some(SharedString::from(
                                 st.theme_preference.as_str(),
@@ -507,9 +511,7 @@ fn role_row(
         .gap(px(8.))
         .flex_shrink_0()
         .child(
-            select()
-                .size(Size::Sm)
-                .align(Align::End)
+            settings_select()
                 .searchable(true)
                 .placeholder(str_tbl.select_model)
                 .items(items.to_vec())
@@ -533,9 +535,7 @@ fn role_row(
     if supports_reasoning {
         let efforts = effort_options(choice, locale);
         controls = controls.child(
-            select()
-                .size(Size::Sm)
-                .align(Align::End)
+            settings_select()
                 .items(efforts)
                 .value(SelectValue::Controlled(Some(effort_value(
                     selection.effort,

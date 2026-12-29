@@ -1,5 +1,5 @@
 use crate::{
-    config::ModelConfig,
+    config::{ModelConfig, PermissionMode},
     models::{ModelChoice, ModelRole, ModelRoles, ModelsSnapshot, ProviderDraft},
     session_store::{ArchivedSessionSummary, SessionSummary},
     skills::SkillEntry,
@@ -17,6 +17,24 @@ pub struct ModelSettings {
 }
 
 impl Runtime {
+    pub fn permission_mode(&self) -> PermissionMode {
+        self.state().permission_mode()
+    }
+
+    pub fn set_permission_mode(&self, mode: PermissionMode) {
+        let mut state = self.state();
+        state.permission_override = Some(mode);
+        state.sync_agent_models();
+    }
+
+    pub fn save_permission_mode(&self, mode: PermissionMode) -> Result<(), String> {
+        let mut state = self.state();
+        state.models.save_permission_mode(mode)?;
+        state.permission_override = None;
+        state.sync_agent_models();
+        Ok(())
+    }
+
     pub fn project_id(&self) -> String {
         self.state().session.meta().project_id.to_string()
     }
@@ -266,7 +284,7 @@ impl Runtime {
             state.agents.roots().to_vec()
         };
         state.models.reload(&roots);
-        state.sync_subagent_model();
+        state.sync_agent_models();
         Ok(())
     }
     pub fn switch_session_model(
@@ -285,7 +303,7 @@ impl Runtime {
             .switch_model(spec)
             .map_err(|error| error.to_string())?;
         state.effort = effort;
-        state.sync_subagent_model();
+        state.sync_agent_models();
         Ok(())
     }
     pub fn switch_model(&self, spec: &str, effort: Option<ReasoningEffort>) -> Result<(), String> {
@@ -317,7 +335,7 @@ impl Runtime {
         let mut state = self.state();
         state.writable()?;
         let id = state.models.save_provider(draft)?;
-        state.sync_subagent_model();
+        state.sync_agent_models();
         Ok(id)
     }
     pub fn set_subagent_model(
@@ -329,7 +347,7 @@ impl Runtime {
         let mut state = self.state();
         state.writable()?;
         state.models.set_subagent_model(provider, model, allowed)?;
-        state.sync_subagent_model();
+        state.sync_agent_models();
         Ok(())
     }
     pub fn provider_models(&self, id: &str) -> Vec<ModelChoice> {
@@ -358,7 +376,7 @@ impl Runtime {
             }
             Ok(())
         })?;
-        state.sync_subagent_model();
+        state.sync_agent_models();
         Ok(active)
     }
 
@@ -369,7 +387,7 @@ impl Runtime {
         let count = catalog.providers.len();
         let mut state = self.state();
         state.models.apply_refreshed_catalog(catalog);
-        state.sync_subagent_model();
+        state.sync_agent_models();
         Ok(count)
     }
 
@@ -389,7 +407,7 @@ impl Runtime {
             return Err("Project changed during provider sync".into());
         }
         let count = state.models.apply_fetched_provider_models(fetched)?;
-        state.sync_subagent_model();
+        state.sync_agent_models();
         Ok(count)
     }
 }
@@ -422,7 +440,7 @@ impl RuntimeState {
         if role == ModelRole::Main {
             self.effort = effort;
         }
-        self.sync_subagent_model();
+        self.sync_agent_models();
         Ok(())
     }
 }

@@ -110,6 +110,7 @@ pub enum Overlay {
 
 #[derive(Clone, Default)]
 pub struct Settings {
+    pub permission_mode: jarvix_transport::config::PermissionMode,
     pub models: Option<Arc<ModelsSnapshot>>,
     pub skills: Arc<Vec<SkillEntry>>,
     pub provider: Option<String>,

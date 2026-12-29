@@ -9,7 +9,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    CoreState, ToolAllowlist,
+    CoreState,
     compact::{
         CompactionConfig, CompactionOutcome, StepCompactionContext, StepCompactionExit,
         estimate_context_tokens_with_pending, run_step_compaction,
@@ -165,6 +165,17 @@ pub struct TurnEvent {
     pub kind: TurnEventKind,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ToolPolicy {
+    AllowAll,
+    AllowOnly {
+        names: &'static [&'static str],
+        error: &'static str,
+    },
+    IgnoreCalls,
+    RejectCalls,
+}
+
 pub(crate) struct TurnRun {
     pub(crate) model: String,
     pub(crate) options: ModelOptions,
@@ -173,7 +184,7 @@ pub(crate) struct TurnRun {
     pub(crate) system: Option<String>,
     pub(crate) user_message: Message,
     pub(crate) max_steps: Option<usize>,
-    pub(crate) tool_allowlist: Option<ToolAllowlist>,
+    pub(crate) tool_policy: ToolPolicy,
 }
 
 pub(crate) struct TurnOutcome {
@@ -228,7 +239,7 @@ impl Turn {
             system,
             user_message,
             max_steps,
-            tool_allowlist,
+            tool_policy,
         } = run;
 
         let available_tools: Vec<Arc<dyn Tool>> = tools
@@ -395,10 +406,18 @@ impl Turn {
             };
 
             steps += 1;
-            if tool_allowlist.is_some_and(|list| list.names.is_empty()) {
-                assistant
+            match tool_policy {
+                ToolPolicy::RejectCalls if assistant.has_tool_calls() => {
+                    return TurnOutcome {
+                        reason: TurnExitReason::Failed("Unexpected tool call".into()),
+                        user_committed,
+                        unrecorded_systems,
+                    };
+                }
+                ToolPolicy::IgnoreCalls => assistant
                     .content
-                    .retain(|part| !matches!(part, crate::AssistantContent::ToolCall(_)));
+                    .retain(|part| !matches!(part, crate::AssistantContent::ToolCall(_))),
+                _ => {}
             }
             if !assistant.has_tool_calls() {
                 let (steered, wakeups) = state
@@ -463,9 +482,14 @@ impl Turn {
             let calls: Vec<_> = assistant
                 .tool_calls()
                 .map(|call| {
-                    let blocked = tool_allowlist
-                        .filter(|list| !list.names.contains(&call.name.as_str()))
-                        .map(|list| list.error);
+                    let blocked = match tool_policy {
+                        ToolPolicy::AllowOnly { names, error }
+                            if !names.contains(&call.name.as_str()) =>
+                        {
+                            Some(error)
+                        }
+                        _ => None,
+                    };
                     let tool = definitions
                         .iter()
                         .position(|definition| definition.name == call.name)

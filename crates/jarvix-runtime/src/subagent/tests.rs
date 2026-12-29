@@ -1,3 +1,5 @@
+mod permissions;
+
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
@@ -771,6 +773,7 @@ async fn saved_workers_can_be_resumed_and_new_workers_skip_occupied_ids() {
         )))
         .unwrap();
     let host = LocalSubagentHost {
+        policy: None,
         project_id: child.meta().project_id,
         roots: vec![dir.path().into()],
         store: store.clone(),

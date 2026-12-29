@@ -1,3 +1,6 @@
+mod review;
+pub(crate) use review::ShellPolicy;
+
 #[cfg(test)]
 mod tests;
 
@@ -140,11 +143,11 @@ pub struct ShellRuntime {
 
 impl ShellRuntime {
     pub fn new(cwd: &Path) -> Self {
-        Self::for_roots(vec![crate::project::clean_path(cwd)])
+        Self::for_roots(vec![crate::project::clean_path(cwd)], None)
     }
-    pub(crate) fn for_roots(roots: Vec<PathBuf>) -> Self {
+    pub(crate) fn for_roots(roots: Vec<PathBuf>, policy: Option<ShellPolicy>) -> Self {
         Self {
-            sessions: Arc::new(SessionManager::new(roots)),
+            sessions: Arc::new(SessionManager::new(roots, policy)),
         }
     }
 
@@ -171,15 +174,17 @@ impl ShellRuntime {
 struct SessionManager {
     roots: Vec<PathBuf>,
     spec: ShellSpec,
+    policy: Option<ShellPolicy>,
     next_id: AtomicU64,
     sessions: Mutex<HashMap<u64, Arc<PtySession>>>,
 }
 
 impl SessionManager {
-    fn new(roots: Vec<PathBuf>) -> Self {
+    fn new(roots: Vec<PathBuf>, policy: Option<ShellPolicy>) -> Self {
         Self {
             roots,
             spec: ShellSpec::detect(),
+            policy,
             next_id: AtomicU64::new(1),
             sessions: Mutex::new(HashMap::new()),
         }
@@ -227,6 +232,9 @@ struct SessionBuffer {
 }
 
 struct PtySession {
+    command: String,
+    working_dir: PathBuf,
+    input_history: tokio::sync::Mutex<review::InputHistory>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
@@ -292,6 +300,9 @@ impl PtySession {
         spawn_waiter_thread(child, Arc::clone(&buffer), Arc::clone(&notify));
 
         Ok(Self {
+            command: command.to_owned(),
+            working_dir: working_dir.to_owned(),
+            input_history: tokio::sync::Mutex::default(),
             killer: Mutex::new(killer),
             writer,
             master: Mutex::new(Some(pair.master)),
@@ -605,6 +616,16 @@ impl Tool for ExecCommandTool {
                 Ok(path) => path,
                 Err(e) => return tool_error("invalid working_dir", e),
             };
+            if let Err(error) = self
+                .sessions
+                .authorize(&args.command, &working_dir, None)
+                .await
+            {
+                return error;
+            }
+            if context.cancellation().is_cancelled() {
+                return tool_error("cancelled", "command cancelled");
+            }
             let session = match PtySession::spawn(&self.sessions.spec, &args.command, &working_dir)
             {
                 Ok(session) => Arc::new(session),
@@ -692,10 +713,8 @@ impl Tool for WriteStdinTool {
                 );
             };
 
-            if !args.input.is_empty()
-                && let Err(error) = session.write_input(&args.input)
-            {
-                return tool_error("write failed", error);
+            if let Err(error) = session.send_input(&self.sessions, &args.input).await {
+                return error;
             }
 
             let timeout = Duration::from_millis(args.timeout_ms);

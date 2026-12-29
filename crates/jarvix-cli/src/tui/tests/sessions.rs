@@ -226,6 +226,7 @@ async fn slash_completion_aligns_filters_accepts_and_ignores_non_commands() {
         ("/goal", "View or set a goal"),
         ("/models", "Switch model and reasoning effort"),
         ("/new", "Start a new session"),
+        ("/permissions", "Set shell permissions"),
         ("/provider", "Configure providers and sync models"),
         ("/rewind", "Rewind conversation or files to a checkpoint"),
         ("/sessions", "Manage workspace sessions"),

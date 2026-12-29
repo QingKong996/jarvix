@@ -27,7 +27,8 @@ use self::{
     openai::fetch_openai_models,
 };
 use crate::config::{
-    ConfigPaths, ConfigStore, Modality, ModelConfig, ModelCost, ProviderConfig, RoleConfig,
+    ConfigPaths, ConfigStore, Modality, ModelConfig, ModelCost, PermissionMode, ProviderConfig,
+    RoleConfig,
 };
 
 pub const FALLBACK_DEFAULT_MODEL: &str = "deepseek::deepseek-flash";
@@ -183,6 +184,15 @@ impl ModelManager {
 
     pub fn router(&self) -> ProviderRouter {
         self.router.clone()
+    }
+
+    pub(crate) fn permission_mode(&self) -> PermissionMode {
+        self.config.effective().permission_mode.unwrap_or_default()
+    }
+
+    pub(crate) fn save_permission_mode(&mut self, mode: PermissionMode) -> Result<(), String> {
+        self.config
+            .update_global(|config| config.permission_mode = Some(mode))
     }
     pub(crate) fn reload(&mut self, roots: &[PathBuf]) {
         self.config = ConfigStore::load_roots(roots, self.config.paths().clone());

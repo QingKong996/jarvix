@@ -15,8 +15,10 @@ use tracing::warn;
 use crate::{
     agents::AgentsTracker,
     checkpoint::CheckpointManager,
+    config::PermissionMode,
     models::{ModelManager, ModelRole},
     session_store::SessionStore,
+    shell::ShellPolicy,
     skills::SkillsTracker,
     subagent::{MainSubagentEvent, SubagentManager},
 };
@@ -30,6 +32,8 @@ pub struct RuntimeState {
     pub(crate) agents: AgentsTracker,
     pub(crate) skills: SkillsTracker,
     pub(crate) models: ModelManager,
+    pub(crate) permission_override: Option<PermissionMode>,
+    pub(crate) shell_policy: Option<ShellPolicy>,
     pub checkpoints: Arc<Mutex<CheckpointManager>>,
     pub(crate) effort: Option<ReasoningEffort>,
     pub(crate) active: Option<TurnId>,
@@ -56,6 +60,8 @@ impl RuntimeState {
         rewind::sync_last_tree_hash(&session, &checkpoints, false);
         Self {
             binding: None,
+            permission_override: None,
+            shell_policy: None,
             writer: None,
             effort: None,
             active: None,
@@ -142,7 +148,7 @@ impl RuntimeState {
         }
     }
 
-    pub(crate) fn title_model(&self, session: &Session) -> (String, jarvix_core::ModelOptions) {
+    pub(crate) fn utility_model(&self, session: &Session) -> (String, jarvix_core::ModelOptions) {
         let selection = self
             .models
             .resolve_role(ModelRole::Utility, &session.model(), self.effort);
@@ -154,7 +160,20 @@ impl RuntimeState {
         (selection.spec, options)
     }
 
-    pub(crate) fn sync_subagent_model(&self) {
+    pub(crate) fn permission_mode(&self) -> PermissionMode {
+        self.permission_override
+            .unwrap_or_else(|| self.models.permission_mode())
+    }
+
+    pub(crate) fn shell_review_model(&self) -> Option<(String, jarvix_core::ModelOptions)> {
+        (self.permission_mode() == PermissionMode::AutoReview)
+            .then(|| self.utility_model(&self.session))
+    }
+
+    pub(crate) fn sync_agent_models(&self) {
+        if let Some(policy) = &self.shell_policy {
+            policy.update(self.shell_review_model());
+        }
         if let Some(subagents) = &self.subagents {
             subagents.update_models(self.models.subagent_models(&self.session.model()));
         }
@@ -241,7 +260,7 @@ impl RuntimeState {
         if let Some(manager) = &self.subagents {
             manager.switch_session(self.session.id());
         }
-        self.sync_subagent_model();
+        self.sync_agent_models();
         self.sync_subagent_agents_prompt();
         self.restore_btw(core);
         Ok(())
