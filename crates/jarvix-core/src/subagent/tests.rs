@@ -1,3 +1,4 @@
+mod goal;
 mod models;
 use std::{
     collections::{HashMap, VecDeque},

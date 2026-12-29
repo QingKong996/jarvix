@@ -317,13 +317,13 @@ async fn cancelling_during_backoff_exits_immediately_and_tool_steps_get_fresh_re
         .take_turn(TurnRequest::new("m", "cancel me"))
         .unwrap();
     let exit = loop {
-        let ev = events.recv().await.unwrap();
+        let ev = super::next_event(&mut events).await;
         if ev.turn_id != turn_id {
             continue;
         }
         match ev.kind {
             TurnEventKind::Retrying { .. } => {
-                cancel_core.cancel_turn(turn_id);
+                assert!(cancel_core.cancel_turn(turn_id));
             }
             TurnEventKind::Exited(reason) => break reason,
             _ => {}

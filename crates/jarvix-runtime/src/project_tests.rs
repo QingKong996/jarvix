@@ -13,6 +13,116 @@ fn store(home: &Path) -> SessionStore {
     SessionStore::new(home.join("sessions"), home.join("archive"))
 }
 
+#[test]
+fn project_locks_validate_names_and_release_even_with_a_duplicate_handle() {
+    let home = tempdir().unwrap();
+    let lock = |name| crate::project::lock_file(home.path(), name);
+    for invalid in ["", "bad.name", "../root"] {
+        assert!(lock(invalid).is_err());
+    }
+    let lease = lock("project_1").unwrap();
+    let _duplicate = lease.0.try_clone().unwrap();
+    assert!(lock("project_1").is_err());
+    drop(lease);
+    lock("project_1").unwrap();
+}
+
+#[tokio::test]
+async fn opening_an_explicit_project_and_resuming_latest_use_the_bound_store() {
+    let home = tempdir().unwrap();
+    let root = tempdir().unwrap();
+    let other = tempdir().unwrap();
+    let store = store(home.path());
+    let registry = store.registry();
+    let project = registry.resolve(root.path()).unwrap().project;
+    let foreign = registry.resolve(other.path()).unwrap().project;
+    let outside = store.create(&foreign.id, "mock");
+    outside
+        .push(Message::User(UserMessage::text("private")))
+        .unwrap();
+    let open = |cwd: &Path, start, model| {
+        Runtime::open_store(store.clone(), cwd.to_owned(), start, model, None).unwrap()
+    };
+    fs::write(home.path().join("config.toml"), "model = 'local::chosen'").unwrap();
+    let rt = open(
+        other.path(),
+        SessionStart::Project(project.id.to_string()),
+        None,
+    );
+    assert_eq!(rt.project_id(), project.id.as_str());
+    assert_eq!(rt.model().spec, "local::chosen");
+    assert!(rt.ask_user.is_some());
+    assert!(rt.state().writer.is_some());
+    assert!(rt.delete_session(outside.id()).is_err());
+    assert!(store.open(outside.id()).is_ok());
+    let id = rt.session_id();
+    rt.state().check_target(&id).unwrap();
+    let core = rt.core();
+    rt.resume_session(&id).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&core, &rt.core()));
+    registry
+        .rename(project.id.as_str(), None, "updated")
+        .unwrap();
+    rt.resume_session(&id).unwrap();
+    assert_eq!(rt.state().binding.as_ref().unwrap().project.name, "updated");
+    rt.state()
+        .session
+        .push(Message::User(UserMessage::text("saved local prompt")))
+        .unwrap();
+    assert!(rt.context_tokens() > 1);
+    assert_eq!(rt.list_fork_points().len(), 1);
+    drop(rt);
+
+    let resumed = open(
+        root.path(),
+        SessionStart::Resume(None),
+        Some(" local::override ".into()),
+    );
+    assert_eq!(resumed.session_id(), id);
+    assert_eq!(resumed.model().spec, "local::override");
+    assert_eq!(resumed.history().len(), 1);
+    fs::remove_file(home.path().join("sessions").join(format!("{id}.jsonl"))).unwrap();
+    registry
+        .rename(project.id.as_str(), None, "after removal")
+        .unwrap();
+    assert!(resumed.resume_session(&id).is_err());
+    assert_eq!(resumed.history().len(), 1);
+    let once = open(root.path(), SessionStart::OneShot, None);
+    assert!(once.ask_user.is_none());
+    assert!(once.respond_ask_user(1, None).is_err());
+}
+
+#[tokio::test]
+async fn a_bound_session_receives_changes_from_its_own_subagents() {
+    let home = tempdir().unwrap();
+    let root = tempdir().unwrap();
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let rt = Runtime::open_store(
+        store(home.path()),
+        root.path().into(),
+        SessionStart::New,
+        None,
+        None,
+    )
+    .unwrap()
+    .connect_identified(move |event| {
+        if matches!(event.event, crate::Event::SubagentsChanged) {
+            let _ = tx.send(event.session_id);
+        }
+    });
+    for switch in [false, true] {
+        if switch {
+            rt.new_session().unwrap();
+        }
+        rt.state().subagents.as_ref().unwrap().kill_all();
+        let changed = tokio::time::timeout(std::time::Duration::from_secs(3), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(changed, rt.session_id());
+    }
+}
+
 #[tokio::test]
 async fn same_project_turns_capture_independent_checkpoints_and_release_project() {
     let home = tempdir().unwrap();
@@ -81,6 +191,7 @@ fn concurrent_classification_enforces_global_boundaries_and_generations() {
     });
     assert_eq!(first, second);
     assert_eq!(first.primary(), clean_path(&repo));
+    assert_eq!(first.project.name, "repo");
     let target = registry.create(extra.path(), None).unwrap();
     let target_id = target.project.id.as_str();
     for path in [parent.path(), &repo, &nested] {
@@ -91,11 +202,19 @@ fn concurrent_classification_enforces_global_boundaries_and_generations() {
     let sibling = parent.path().join("repo-other");
     fs::create_dir(&sibling).unwrap();
     fs::write(sibling.join("kept"), "content").unwrap();
+    let file = clean_path(&sibling.join("kept"));
+    assert!(!crate::project::live(&file));
+    assert!(registry.create(&file, None).is_err());
     let added = registry.add(target_id, &sibling).unwrap();
     assert_eq!(registry.resolve(&sibling).unwrap(), added);
     assert!(resolve_path(&added.live_paths(), &sibling.join("new")).is_ok());
     assert!(resolve_path(&added.live_paths(), &nested).is_err());
     let wid = &added.workspaces[1].id;
+    let renamed = registry
+        .rename(target_id, Some(wid.as_str()), " renamed ")
+        .unwrap();
+    assert_eq!(renamed.workspaces[1].name, "renamed");
+    assert!(registry.rename(target_id, Some("missing"), "new").is_err());
     registry.remove(target_id, wid.as_str()).unwrap();
     assert!(sibling.join("kept").is_file());
     let next = registry.add(target_id, &sibling).unwrap();
@@ -237,6 +356,9 @@ async fn partitioned_rewind_requires_durable_backup_and_ignores_replaced_roots()
         None,
     )
     .unwrap();
+    let complete = rt.list_checkpoints().pop().unwrap();
+    assert_eq!(complete.included.len(), 2);
+    assert!(complete.skipped.is_empty());
     registry
         .remove(project.id.as_str(), info.workspaces[1].id.as_str())
         .unwrap();
@@ -258,7 +380,8 @@ async fn partitioned_rewind_requires_durable_backup_and_ignores_replaced_roots()
     assert!(rt.rewind("turn", RewindMode::CodeOnly).is_err());
     assert_eq!(fs::read_to_string(&file).unwrap(), "later");
     fs::rename(offline, path).unwrap();
-    rt.rewind("turn", RewindMode::CodeOnly).unwrap();
+    let result = rt.rewind("turn", RewindMode::CodeOnly).unwrap();
+    assert!(result.notice.contains("Skipped"));
     assert_eq!(fs::read_to_string(file).unwrap(), "base");
     assert_eq!(fs::read_to_string(addon).unwrap(), "new");
     let backup = store
@@ -305,6 +428,14 @@ async fn live_workspace_changes_rebind_instructions_skills_and_tool_paths() {
     .unwrap();
     let rule = extra.path().join("AGENTS.md");
     fs::write(&rule, "extra workspace instructions").unwrap();
+    fs::write(home.path().join("AGENTS.md"), "global test instructions").unwrap();
+    let global = home.path().join("skills/home-skill");
+    fs::create_dir_all(&global).unwrap();
+    fs::write(
+        global.join("SKILL.md"),
+        "---\nname: home-skill\ndescription: global\n---\nbody",
+    )
+    .unwrap();
     let rt = Runtime::open_store(
         store.clone(),
         extra.path().to_owned(),
@@ -314,6 +445,18 @@ async fn live_workspace_changes_rebind_instructions_skills_and_tool_paths() {
     )
     .unwrap();
     assert_eq!(rt.cwd(), info.primary());
+    let mut entries = rt.list_skills();
+    let skill = entries.iter_mut().find(|s| s.name == "home-skill").unwrap();
+    assert!(skill.enabled);
+    skill.enabled = false;
+    rt.apply_skills(&entries).unwrap();
+    assert!(
+        !rt.list_skills()
+            .iter()
+            .find(|s| s.name == "home-skill")
+            .unwrap()
+            .enabled
+    );
     assert!(
         rt.list_skills()
             .iter()
@@ -322,6 +465,14 @@ async fn live_workspace_changes_rebind_instructions_skills_and_tool_paths() {
     {
         let mut state = rt.state();
         state.sync_instructions(&rt.core());
+        assert_eq!(state.skills.roots(), info.live_paths());
+        assert!(
+            state
+                .agents
+                .current_instructions()
+                .unwrap()
+                .contains("global test instructions")
+        );
         assert!(
             state
                 .agents

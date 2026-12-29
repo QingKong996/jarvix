@@ -259,10 +259,12 @@ async fn prune_and_summary_strip_images_and_adapter_estimation_triggers_compacti
     ]);
     let mut compact_req = CompactRequest::new("vision-model");
     compact_req.options.supports_images = true;
+    compact_req.options.max_output_tokens = Some(512);
     summary_core.compact(compact_req).await.unwrap();
     let summary_reqs = summary_seen.lock().unwrap();
     assert_eq!(summary_reqs.len(), 1);
     assert!(!summary_reqs[0].options.supports_images);
+    assert_eq!(summary_reqs[0].options.max_output_tokens, Some(512));
     for msg in &summary_reqs[0].messages {
         assert!(!matches!(msg, Message::ToolResult(_)));
         if let Message::User(user) = msg {

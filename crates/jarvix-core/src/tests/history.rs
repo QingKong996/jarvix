@@ -181,7 +181,7 @@ async fn replace_history_rejects_while_turn_is_running() {
     );
     assert!(core.cancel_turn(id));
     loop {
-        let event = events.recv().await.unwrap();
+        let event = super::next_event(&mut events).await;
         if event.turn_id == id && matches!(event.kind, TurnEventKind::Exited(_)) {
             assert_eq!(event.kind, TurnEventKind::Exited(TurnExitReason::Cancelled));
             break;
@@ -443,8 +443,7 @@ async fn commits_completed_steps_incrementally_and_avoids_duplication_on_exit() 
             _ = gate.notified() => {
                 assert!(cancel_core.cancel_turn(cancel_id));
             }
-            event = cancel_events.recv() => {
-                let event = event.unwrap();
+            event = super::next_event(&mut cancel_events) => {
                 if event.turn_id != cancel_id {
                     continue;
                 }

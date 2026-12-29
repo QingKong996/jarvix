@@ -31,7 +31,7 @@ async fn wait_for_exit(
     id: crate::TurnId,
 ) -> TurnExitReason {
     loop {
-        let event = events.recv().await.unwrap();
+        let event = super::next_event(events).await;
         if event.turn_id == id
             && let TurnEventKind::Exited(reason) = event.kind
         {

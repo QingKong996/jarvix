@@ -149,12 +149,7 @@ async fn event_loop(
 
     loop {
         let status_deadline = chat.view.status_deadline();
-        let animating = chat.view.motion.is_running()
-            || chat
-                .view
-                .sessions
-                .as_ref()
-                .is_some_and(|picker| picker.animating());
+        let animating = chat.view.animating();
         tokio::select! {
             _ = files_ready.notified() => {
                 if let Some(key) = chat.view.take_pending_completion() {

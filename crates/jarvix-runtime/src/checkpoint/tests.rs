@@ -9,6 +9,8 @@ use std::{
 use proptest::prelude::*;
 use tempfile::tempdir;
 
+mod roots;
+
 use super::{
     CheckpointError, CheckpointKind, CheckpointManager, DiffSummary,
     gc::{
@@ -24,14 +26,8 @@ use super::{
 };
 
 impl CheckpointManager {
-    fn restore_tree(
-        &mut self,
-        hash: &str,
-        session: &str,
-        seq: u64,
-        now: i64,
-    ) -> Result<(Option<String>, DiffSummary), CheckpointError> {
-        let cp = jarvix_session::SessionCheckpoint {
+    fn checkpoint(&self, hash: &str, seq: u64) -> jarvix_session::SessionCheckpoint {
+        jarvix_session::SessionCheckpoint {
             id: "fixture".into(),
             project_id: self.project_id.clone(),
             roots: self.roots.clone(),
@@ -42,7 +38,17 @@ impl CheckpointManager {
             label: String::new(),
             prompt: None,
             created_at: String::new(),
-        };
+        }
+    }
+
+    fn restore_tree(
+        &mut self,
+        hash: &str,
+        session: &str,
+        seq: u64,
+        now: i64,
+    ) -> Result<(Option<String>, DiffSummary), CheckpointError> {
+        let cp = self.checkpoint(hash, seq);
         let mut backup = None;
         let plan = self.restore(&cp, session, seq, now, |snapshot| {
             backup = Some(snapshot.tree_hash);
@@ -80,6 +86,20 @@ fn entry(session_id: &str, turn_seq: u64, kind: CheckpointKind, ordinal: u64) ->
         kind,
         ordinal,
     }
+}
+
+#[test]
+fn tree_ids_require_a_full_hex_digest_and_broken_sequence_files_are_preserved() {
+    for length in [40, 64] {
+        assert!(super::valid_tree_hash(&"B".repeat(length)));
+        assert!(!super::valid_tree_hash(&"g".repeat(length)));
+    }
+    assert!(!super::valid_tree_hash("abc"));
+    let dir = tempdir().unwrap();
+    let marker = dir.path().join("jarvix-turn-seq");
+    fs::write(&marker, [0xff]).unwrap();
+    assert!(super::git::next_global_turn_ordinal(dir.path()).is_err());
+    assert_eq!(fs::read(marker).unwrap(), [0xff]);
 }
 
 #[test]

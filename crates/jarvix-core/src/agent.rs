@@ -154,7 +154,6 @@ impl TitleAgent {
             .with_options(ModelOptions {
                 reasoning_effort: options.reasoning_effort,
                 max_output_tokens: Some(options.max_output_tokens.unwrap_or(96).min(96)),
-                supports_images: false,
                 ..Default::default()
             });
         let Some(reply) = self.0.run_once(request).await? else {

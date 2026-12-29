@@ -602,6 +602,57 @@ proptest! {
 }
 
 #[test]
+fn project_overrides_cannot_leave_the_effective_subagent_list_empty() {
+    let home = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+    let project = repo.path().join(".jarvix");
+    fs::create_dir(&project).unwrap();
+    fs::write(
+        home.path().join("config.toml"),
+        "[providers.p.models.a]\nsubagent = true\n[providers.p.models.b]\nsubagent = true\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join("config.toml"),
+        "[providers.p.models.b]\nsubagent = false\n",
+    )
+    .unwrap();
+    let mut store = ConfigStore::load(
+        repo.path(),
+        ConfigPaths {
+            jarvix_home: Some(home.path().into()),
+            ..Default::default()
+        },
+    );
+    let error = store
+        .update_global_then(
+            |config| {
+                config
+                    .providers
+                    .get_mut("p")
+                    .unwrap()
+                    .models
+                    .get_mut("a")
+                    .unwrap()
+                    .subagent = Some(false);
+            },
+            || Ok(()),
+        )
+        .unwrap_err();
+    assert_eq!(error, super::LAST_SUBAGENT_MODEL);
+    assert_eq!(
+        store.effective().subagent_models().collect::<Vec<_>>(),
+        [("p", "a")]
+    );
+}
+
+#[test]
+fn missing_project_config_is_excluded_from_candidate_files() {
+    let repo = tempdir().unwrap();
+    assert!(super::find_project_config_files(repo.path(), None).is_empty());
+}
+
+#[test]
 fn failed_session_commit_rolls_back_only_its_own_config_change() {
     let home = tempdir().unwrap();
     let path = home.path().join("config.toml");

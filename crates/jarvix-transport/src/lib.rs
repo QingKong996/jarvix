@@ -99,7 +99,7 @@ impl Client {
         let tx = events.clone();
         let btw_tx = btw_events.clone();
         let runtime = runtime.connect_identified(move |item| {
-            if scoped_tx.receiver_count() > 0 {
+            if scoped_tx.receiver_count() != 0 {
                 let _ = scoped_tx.send(item.clone());
             }
             match item.event {

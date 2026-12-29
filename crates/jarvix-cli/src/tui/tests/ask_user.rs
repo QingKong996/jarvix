@@ -158,17 +158,43 @@ async fn single_select_submits_immediately_and_preserves_the_composer() {
     assert!(screen.find("Choose settings").unwrap() < screen.find("Cool tone").unwrap());
     assert!(screen.contains("Other") && screen.contains("waiting…"));
     assert!(!screen.contains("Review"));
+    assert!(screen.contains("Which color?"));
+    for code in [
+        KeyCode::Tab,
+        KeyCode::BackTab,
+        KeyCode::Left,
+        KeyCode::Right,
+    ] {
+        interaction.key(code);
+        assert_eq!(interaction.tab(), 0);
+    }
+    let mut repeated = KeyEvent::from(KeyCode::Enter);
+    repeated.kind = termina::event::KeyEventKind::Repeat;
+    interaction.key(repeated);
+    assert!(interaction.controller.client.pending_ask_user().is_some());
+    assert!(matches!(
+        interaction.chat.on_key(
+            KeyEvent::new(KeyCode::Char('v'), Modifiers::CONTROL),
+            &interaction.controller.client
+        ),
+        KeyAction::PasteClipboard {
+            allow_text_fallback: true
+        }
+    ));
     interaction.key(KeyCode::Down);
     interaction.key(KeyCode::Enter);
     let response = interaction.result("answered").await;
     assert_eq!(response.answers[0].selected, ["Red"]);
 
     let mut custom = Interaction::start(false).await;
+    custom.key(KeyCode::Char('z'));
     custom.key(KeyCode::Up);
     custom.key(KeyCode::Char('X'));
+    custom.key(KeyCode::Char(' '));
+    custom.key(KeyCode::Char('Y'));
     custom.key(KeyCode::Enter);
     let response = custom.result("answered").await;
-    assert_eq!(response.answers[0].custom.as_deref(), Some("X"));
+    assert_eq!(response.answers[0].custom.as_deref(), Some("X Y"));
     assert!(response.answers[0].selected.is_empty());
 }
 
@@ -222,19 +248,32 @@ async fn review_requires_every_answer_and_keeps_choices_with_supplementary_text(
     interaction.key(KeyCode::Char(' '));
     interaction.key(KeyCode::Down);
     interaction.chat.view.paste("extra");
+    interaction.key(KeyCode::Char('!'));
     interaction.key(KeyCode::BackTab);
     interaction.key(KeyCode::Tab);
     assert!(interaction.screen().contains("extra"));
     interaction.key(KeyCode::Tab);
     let review = interaction.screen();
-    assert!(review.contains("A, B, extra"));
+    assert!(review.contains("A, B, extra!"));
+    interaction.key(KeyCode::Down);
+    assert_eq!(
+        interaction
+            .chat
+            .view
+            .ask_user
+            .as_ref()
+            .unwrap()
+            .review_scroll,
+        1
+    );
+    interaction.key(KeyCode::Up);
     assert!(review.contains("Review"));
     assert!(interaction.controller.client.pending_ask_user().is_some());
     interaction.key(KeyCode::Enter);
     let response = interaction.result("answered").await;
     assert_eq!(response.answers[0].selected, ["Blue"]);
     assert_eq!(response.answers[1].selected, ["A", "B"]);
-    assert_eq!(response.answers[1].custom.as_deref(), Some("extra"));
+    assert_eq!(response.answers[1].custom.as_deref(), Some("extra!"));
 }
 
 #[tokio::test]

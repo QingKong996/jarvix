@@ -12,6 +12,7 @@ use crate::{
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PersistEvent {
+    Materialize(String, usize),
     Append { total: usize, added: usize },
     Replace(usize),
     ModelChanged(String, usize),
@@ -33,6 +34,17 @@ impl RecordingPersistence {
 }
 
 impl SessionPersistence for RecordingPersistence {
+    fn ensure_materialized(&self, meta: &SessionMeta, messages: &[Message]) -> Result<(), String> {
+        if let Some(err) = self.fail_next.lock().unwrap().take() {
+            return Err(err);
+        }
+        self.events
+            .lock()
+            .unwrap()
+            .push(PersistEvent::Materialize(meta.id.clone(), messages.len()));
+        Ok(())
+    }
+
     fn on_append(
         &self,
         _meta: &SessionMeta,
@@ -127,6 +139,7 @@ fn goal_updates_are_durable_before_publication_and_excluded_from_children() {
     let child =
         Session::new(child, Some(persistence.clone())).with_restored_goal(Some(goal.clone()));
     child.set_goal(Some(goal.clone())).unwrap();
+    assert_eq!(child.subagent().unwrap().agent_id, "sa-1");
     assert!(child.goal().is_none());
     assert_eq!(
         persistence.events(),
@@ -360,6 +373,60 @@ fn model_switch_commits_once_and_can_retry_after_persistence_failure() {
         sink.events(),
         [PersistEvent::ModelChanged("other".into(), 0)]
     );
+}
+
+#[test]
+fn fork_title_capture_starts_at_the_first_local_turn_and_syncs_only_its_own_title() {
+    let persistence = Arc::new(RecordingPersistence::default());
+    let mut meta = sample_meta("branch");
+    meta.parent_session_id = Some("parent".into());
+    let turn = [
+        Message::User(UserMessage::text("prompt")),
+        Message::Assistant(AssistantMessage {
+            content: vec![AssistantContent::Text(TextContent {
+                text: "reply".into(),
+            })],
+        }),
+    ];
+    let checkpoint = SessionCheckpoint {
+        id: "first".into(),
+        kind: CheckpointKind::Turn,
+        turn_seq: 1,
+        history_len: turn.len(),
+        tree_hash: None,
+        project_id: meta.project_id.clone(),
+        roots: Default::default(),
+        label: "first".into(),
+        prompt: None,
+        created_at: meta.created_at.clone(),
+    };
+    let session = Session::restore(
+        meta.clone(),
+        turn.to_vec(),
+        vec![checkpoint],
+        Some(persistence.clone()),
+    );
+    assert!(session.title_context().is_none());
+    *persistence.fail_next.lock().unwrap() = Some("disk full".into());
+    assert_eq!(
+        session.ensure_persisted(),
+        Err(SessionError::Persistence("disk full".into()))
+    );
+    session.ensure_persisted().unwrap();
+    assert_eq!(
+        persistence.events(),
+        [PersistEvent::Materialize("branch".into(), 2)]
+    );
+    session.capture_title_turn();
+    session.append(&turn).unwrap();
+    assert!(session.take_title_turn().unwrap().has_user_input());
+    assert!(session.take_title_turn().is_none());
+    assert!(session.title_context().unwrap().has_user_input());
+    meta.title = Some("Branch title".into());
+    meta.title_source = Some(crate::TitleSource::Auto);
+    session.sync_title(&meta);
+    session.sync_title(&sample_meta("parent"));
+    assert_eq!(session.meta(), meta);
 }
 
 #[test]

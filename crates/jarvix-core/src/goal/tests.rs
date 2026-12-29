@@ -3,10 +3,39 @@ use std::{collections::VecDeque, sync::Mutex, time::Duration};
 use tokio::sync::{mpsc, oneshot};
 
 use super::*;
+use crate::tests::GoalSession;
 use crate::{
     AssistantMessage, ConversationSession, ModelError, ModelEvent, ModelRequest, ModelStream,
     TextContent, ToolResultMessage, UserMessage,
 };
+
+#[test]
+fn goal_instructions_and_wakeups_only_apply_to_active_goals() {
+    let active = GoalState::active("build".into());
+    assert_eq!(
+        anchored_system(Some("system"), Some(active.clone())).as_deref(),
+        Some("system\n\nActive user goal:\nbuild")
+    );
+    let paused = active.paused("blocked".into());
+    assert_eq!(paused.status, GoalStatus::Paused);
+    assert_eq!(paused.reason.as_deref(), Some("blocked"));
+    assert_eq!(
+        anchored_system(Some("system"), Some(paused)).as_deref(),
+        Some("system")
+    );
+    let label = crate::subagent::summarize_main_wakeup_notice;
+    assert_eq!(label(&goal_prompt(None)).as_deref(), Some("· Goal started"));
+    assert_eq!(
+        label(&goal_prompt(Some("try again"))).as_deref(),
+        Some("· Continuing goal")
+    );
+    assert_eq!(label("<goal_continuation>\nunfinished"), None);
+    assert_eq!(bounded("甲乙丙丁戊己".into(), 4), "甲…戊己");
+    let summary = crate::format_compaction_summary("previous work");
+    let messages = [summary.clone(), "instructions".into()]
+        .map(|text| Message::System(crate::SystemMessage::text(text)));
+    assert_eq!(transcript(&messages), format!("Summary: {summary}"));
+}
 
 #[test]
 fn transcript_keeps_twelve_turns_in_order_and_bounds_unicode_and_tool_evidence() {
@@ -137,8 +166,13 @@ fn scripted(
 }
 
 async fn review(core: &Core) -> Result<GoalVerdict, String> {
+    let options = ModelOptions {
+        supports_images: true,
+        prompt_cache_key: Some("main".into()),
+        ..Default::default()
+    };
     GoalReviewer::new(core)
-        .review("main".into(), ModelOptions::default(), "build", &[])
+        .review("main".into(), options, "build", &[])
         .await
 }
 
@@ -149,6 +183,8 @@ async fn format_retries_use_the_same_isolated_schema_and_can_recover() {
     assert_eq!(calls.len(), 3);
     let first = calls.try_recv().unwrap();
     assert!(first.tools.is_empty());
+    assert!(!first.options.supports_images);
+    assert_eq!(first.options.prompt_cache_key, None);
     assert_eq!(first.messages.len(), 1);
     let format = first.options.response_format.as_ref().unwrap();
     assert_eq!(format.name, "goal_verdict");
@@ -205,20 +241,88 @@ async fn transport_errors_obey_the_parent_retry_budget_only() {
     assert_eq!(calls.len(), 1);
 }
 
-struct GoalSession;
-
-impl ConversationSession for GoalSession {
-    fn messages(&self) -> Vec<Message> {
-        Vec::new()
+#[tokio::test]
+async fn only_completed_active_turns_are_reviewed_and_the_verdict_commits_once() {
+    let (core, _calls) = scripted([
+        Err(ModelError::permanent("failed")),
+        Ok("done"),
+        Ok("done"),
+        Ok(YES),
+    ]);
+    let session = Arc::new(GoalSession::default());
+    let core = core.with_session(session.clone());
+    let mut events = core.subscribe();
+    let active = GoalState::active("build".into());
+    for (goal, ready) in [
+        (active.clone(), false),
+        (active.clone().paused("pause".into()), false),
+        (active, true),
+    ] {
+        core.set_goal(Some(goal.clone())).unwrap();
+        assert_eq!(session.goal(), Some(goal));
+        core.take_turn(TurnRequest::new("main", "work")).unwrap();
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(2), events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if matches!(event.kind, crate::TurnEventKind::Exited(_)) {
+                break;
+            }
+        }
+        assert_eq!(core.state.lock().unwrap().goal.completed.is_some(), ready);
     }
+    let (sender, receiver) = oneshot::channel();
+    assert!(
+        core.review_goal(None, "main".into(), Default::default(), move |review| {
+            let _ = sender.send(review);
+        })
+    );
+    assert_eq!(core.reviewing_turn(), Some(TurnId(3)));
+    assert!(
+        core.review_goal(None, "main".into(), Default::default(), |_| panic!(
+            "duplicate review"
+        ))
+    );
+    let review = tokio::time::timeout(Duration::from_secs(2), receiver)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        core.finish_goal_review(None, &review),
+        Ok(GoalDecision::Idle)
+    );
+    assert_eq!(session.goal(), None);
+    assert_eq!(
+        core.finish_goal_review(None, &review),
+        Ok(GoalDecision::Stale)
+    );
+}
 
-    fn append(&self, _: &[Message]) {}
-
-    fn replace(&self, _: Vec<Message>) {}
-
-    fn goal(&self) -> Option<GoalState> {
-        Some(GoalState::active("build".into()))
+#[test]
+fn replacing_a_goal_cancels_its_review_and_keeps_other_wakeups() {
+    let (core, _) = scripted([]);
+    let core = core.with_session(Arc::new(GoalSession::default()));
+    let token = CancellationToken::new();
+    let other = UserMessage::text("agent message");
+    {
+        let mut state = core.state.lock().unwrap();
+        state.pending_wakeups = vec![UserMessage::text(goal_prompt(None)), other.clone()];
+        state.goal.completed = Some(token.clone());
+        state.goal.reviewing = true;
     }
+    core.set_goal(Some(GoalState::active("new".into())))
+        .unwrap();
+    assert!(token.is_cancelled());
+    assert_eq!(core.state.lock().unwrap().pending_wakeups, [other]);
+    let stale = GoalReview {
+        token: CancellationToken::new(),
+        verdict: Err("old".into()),
+    };
+    assert_eq!(
+        core.finish_goal_review(None, &stale),
+        Ok(GoalDecision::Stale)
+    );
 }
 
 #[tokio::test]
@@ -229,11 +333,13 @@ async fn cancellation_during_retry_backoff_discards_the_review() {
         Ok(YES),
     ]);
     let core = core
-        .with_session(Arc::new(GoalSession))
+        .with_session(Arc::new(GoalSession::default()))
         .with_retry_policy(RetryPolicy {
             base_delay: Duration::from_secs(60),
             ..Default::default()
         });
+    core.set_goal(Some(GoalState::active("build".into())))
+        .unwrap();
     core.state.lock().unwrap().goal.completed = Some(CancellationToken::new());
     let (done, result) = oneshot::channel();
     assert!(core.review_goal(

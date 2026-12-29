@@ -26,9 +26,21 @@ fn deletion_removes_only_matching_children_and_prevents_late_writes() {
     let child_path = |id: &str| sessions.join(format!("{id}.jsonl"));
     let second_path = child_path(second.id());
     let header = fs::read_to_string(&second_path).unwrap();
-    fs::write(&second_path, format!("{header}truncated message")).unwrap();
     let unrelated = sessions.join(format!("{}--sa-2.jsonl", parent.id()));
     fs::copy(child_path(parent.id()), &unrelated).unwrap();
+    let children = store.children(parent.id()).unwrap();
+    assert_eq!(
+        children.iter().map(|child| child.id()).collect::<Vec<_>>(),
+        [first.id(), second.id()]
+    );
+    fs::write(&second_path, format!("{header}truncated message")).unwrap();
+    let project = parent.meta().project_id;
+    store.check_project(parent.id(), &project).unwrap();
+    let wrong = String::from("other").try_into().unwrap();
+    assert!(store.check_project(parent.id(), &wrong).is_err());
+    assert!(store.check_project(first.id(), &project).is_err());
+    assert!(store.open_for_title(first.id()).is_err());
+    assert!(store.write_title(first.id(), "child".into(), true).is_err());
 
     assert!(matches!(
         store.delete_archived(parent.id()),
@@ -36,6 +48,10 @@ fn deletion_removes_only_matching_children_and_prevents_late_writes() {
     ));
     assert!(child_path(first.id()).is_file());
     store.delete_active(parent.id()).unwrap();
+    assert!(matches!(
+        store.clone().claim(parent),
+        Err(SessionStoreError::NotFound(_))
+    ));
     assert!(
         first
             .push(Message::User(UserMessage::text("late")))

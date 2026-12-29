@@ -382,6 +382,34 @@ max_output_tokens = 100
 }
 
 #[test]
+fn display_history_excludes_blocked_calls_and_their_results_from_mixed_batches() {
+    use jarvix_core::{ToolCallContent, ToolResultMessage};
+    let call = |name: &str| {
+        AssistantContent::ToolCall(ToolCallContent {
+            call_id: name.into(),
+            name: name.into(),
+            arguments: json!({}),
+        })
+    };
+    let reply = |content| Message::Assistant(AssistantMessage { content });
+    let result =
+        |name: &str| Message::ToolResult(ToolResultMessage::text(name, name, "done", false));
+    let image = super::VIEW_IMAGE_TOOL;
+    let messages = [
+        reply(vec![call("blocked")]),
+        result("blocked"),
+        reply(vec![call(image), call("other")]),
+        result(image),
+        result("other"),
+    ];
+    let visible: Vec<_> = messages
+        .iter()
+        .filter_map(super::strip_blocked_tool_artifacts)
+        .collect();
+    assert_eq!(visible, [reply(vec![call(image)]), result(image)]);
+}
+
+#[test]
 fn stale_close_preserves_newer_revision_and_compaction_only_replaces_model_history() {
     use jarvix_core::ConversationSession;
     let dir = tempfile::tempdir().unwrap();
@@ -422,9 +450,20 @@ fn stale_close_preserves_newer_revision_and_compaction_only_replaces_model_histo
     current.retire();
     current.append(&conversation);
     assert_eq!(reload().message_count(), 1);
+    let mut changed: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    changed["session_id"] = json!("other");
+    fs::write(&path, changed.to_string()).unwrap();
+    writer.append(&conversation);
+    assert_eq!(writer.message_count(), 1);
+    assert!(writer.check_writable().is_err());
     fs::write(&path, b"broken").unwrap();
     assert!(writer.close_and_delete().is_err());
-    assert_eq!(fs::read(path).unwrap(), b"broken");
+    assert_eq!(fs::read(&path).unwrap(), b"broken");
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(writer.close_and_delete().is_err());
+    fs::remove_dir(&path).unwrap();
+    writer.close_and_delete().unwrap();
 }
 
 #[test]
@@ -489,8 +528,15 @@ async fn deleting_from_the_wrong_store_cannot_remove_the_side_conversation() {
     let side = dir.path().join("btw").join(format!("{id}.json"));
     runtime.open_btw().unwrap();
     assert!(runtime.delete_archived_session(&id).is_err());
+    let lease = runtime
+        .store()
+        .registry()
+        .project_lock(&runtime.project_id())
+        .unwrap();
+    assert!(runtime.delete_session(&id).is_err());
     assert!(runtime.btw_snapshot().is_some());
     assert!(runtime.archive_session(&id).unwrap());
+    drop(lease);
     assert!(runtime.delete_session(&id).is_err());
     assert!(side.is_file());
     runtime.restore_session(&id).unwrap();
@@ -498,7 +544,9 @@ async fn deleting_from_the_wrong_store_cannot_remove_the_side_conversation() {
     assert!(runtime.btw_snapshot().is_some());
     runtime.new_session().unwrap();
     assert!(!runtime.archive_session(&id).unwrap());
+    runtime.open_btw().unwrap();
     runtime.delete_archived_session(&id).unwrap();
+    assert!(runtime.btw_snapshot().is_some());
     assert!(!side.exists());
     assert!(runtime.restore_session(&id).is_err());
 }

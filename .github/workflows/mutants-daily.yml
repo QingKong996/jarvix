@@ -26,13 +26,14 @@ concurrency:
   group: mutants-daily
   cancel-in-progress: false
 
+env:
+  RUSTUP_TOOLCHAIN: 1.97.0
+
 jobs:
   plan:
     name: Plan Daily Diff Mutants
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      RUSTUP_TOOLCHAIN: 1.94.0
     outputs:
       base_sha: ${{ steps.plan.outputs.base_sha }}
       head_sha: ${{ steps.plan.outputs.head_sha }}
@@ -82,8 +83,6 @@ jobs:
       fail-fast: false
       matrix:
         shard: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    env:
-      RUSTUP_TOOLCHAIN: 1.94.0
 
     steps:
       - name: Checkout
@@ -97,9 +96,13 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install fast linker
+      - name: Install native desktop dependencies
         run: |
           sudo apt-get update -qq
+          sudo apt-get install -y -qq libgtk-4-dev clang pkg-config
+
+      - name: Install fast linker
+        run: |
           if sudo apt-get install -y -qq mold && printf 'int main(){return 0;}\n' | cc -fuse-ld=mold -x c - -o /tmp/ld-check 2>/dev/null; then
             rm -f /tmp/ld-check
             echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"

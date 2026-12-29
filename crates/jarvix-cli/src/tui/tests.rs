@@ -3,12 +3,15 @@ mod ask_user;
 mod collapse;
 mod fixtures;
 mod fork;
+mod goals;
 mod history;
 mod images;
 mod markdown;
+mod model_updates;
 mod models;
 mod retry;
 mod sessions;
+use fixtures::PendingAdapter;
 use jarvix_core::{
     CompactionConfig, CompactionKind, CompactionOutcome, Core, ModelAdapter, ModelRequest,
     ModelStream, TurnEventKind, TurnExitReason,
@@ -38,13 +41,6 @@ use jarvix_transport::{
 };
 
 const SETTLE: Duration = Duration::from_secs(1);
-
-struct PendingAdapter;
-impl ModelAdapter for PendingAdapter {
-    fn stream(&self, _request: ModelRequest) -> ModelStream<'_> {
-        Box::pin(futures_util::stream::pending())
-    }
-}
 
 fn row_text(buffer: &Buffer, y: u16) -> String {
     (buffer.area.left()..buffer.area.right())

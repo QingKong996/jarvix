@@ -55,7 +55,15 @@ async fn title_uses_a_bounded_private_context_and_single_line_output() {
         },
     );
     let title = TitleAgent::new(&parent)
-        .generate("custom".into(), context)
+        .generate_with_options(
+            "custom".into(),
+            ModelOptions {
+                reasoning_effort: Some(crate::ReasoningEffort::Low),
+                supports_images: true,
+                ..Default::default()
+            },
+            context,
+        )
         .await
         .unwrap();
     assert_eq!(title.as_deref(), Some("修复 登录"));
@@ -64,6 +72,10 @@ async fn title_uses_a_bounded_private_context_and_single_line_output() {
     let request = &requests[0];
     assert_eq!(request.model, "custom");
     assert!(request.tools.is_empty());
+    assert_eq!(
+        request.options.reasoning_effort,
+        Some(crate::ReasoningEffort::Low)
+    );
     assert_eq!(request.options.max_output_tokens, Some(96));
     assert!(!request.options.supports_images);
     assert_eq!(request.options.prompt_cache_key, None);
@@ -91,4 +103,51 @@ fn images_are_numbered_without_sending_pixels() {
     let user = UserMessage::with_images("look", vec![image.clone(), image]);
     let context = TitleContext::new(&user, &AssistantMessage::default());
     assert_eq!(context.user, "look [Image #1] [Image #2]");
+}
+
+#[test]
+fn title_uses_first_user_and_skips_internal_wakeups_and_unfinished_responses() {
+    let mut context = TitleContext::default();
+    assert!(!context.has_user_input());
+    let prompt = Message::User(UserMessage::text("question"));
+    let answer = Message::Assistant(AssistantMessage {
+        content: vec![AssistantContent::Text(TextContent {
+            text: "answer".into(),
+        })],
+    });
+    let call = Message::Assistant(AssistantMessage {
+        content: vec![
+            AssistantContent::Text(TextContent {
+                text: "checking".into(),
+            }),
+            AssistantContent::ToolCall(ToolCallContent {
+                call_id: "id".into(),
+                name: "read".into(),
+                arguments: serde_json::json!({}),
+            }),
+        ],
+    });
+    context.observe(&[
+        prompt.clone(),
+        Message::User(UserMessage::text("followup")),
+        call.clone(),
+    ]);
+    assert!(context.has_user_input());
+    assert_eq!(context.user, "question");
+    assert!(context.reply.is_empty());
+    context.observe(std::slice::from_ref(&answer));
+    assert_eq!(context.reply, "answer");
+
+    let mut history = vec![
+        Message::User(UserMessage::text(crate::goal_prompt(None))),
+        answer.clone(),
+        prompt,
+        call,
+        Message::Assistant(AssistantMessage::default()),
+    ];
+    assert!(TitleContext::from_history(&history).is_none());
+    history.push(answer);
+    let restored = TitleContext::from_history(&history).unwrap();
+    assert_eq!(restored.user, context.user);
+    assert_eq!(restored.reply, context.reply);
 }

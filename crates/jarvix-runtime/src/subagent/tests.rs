@@ -761,6 +761,12 @@ async fn saved_workers_can_be_resumed_and_new_workers_skip_occupied_ids() {
             "first",
         )))
         .unwrap();
+    let host = LocalSubagentHost {
+        project_id: child.meta().project_id,
+        roots: vec![dir.path().into()],
+        store: store.clone(),
+    };
+    assert!(host.load_session("parent", "sa-2").unwrap().is_none());
     let adapter = RoutedAdapter::shared(vec![
         (
             "sa-1",

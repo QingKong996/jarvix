@@ -328,6 +328,8 @@ async fn failed_or_empty_titles_keep_preview_and_manual_runs_respect_priority() 
         .send(Err(ModelError::permanent("no title")))
         .unwrap();
     assert_eq!(f.finished(&id).await, None);
+    f.rt.new_session().unwrap();
+    f.rt.resume_session(&id).unwrap();
     f.complete("second prompt").await;
     assert!(f.rt.generating_session_ids().is_empty());
     let summary = f.rt.list_sessions().unwrap().pop().unwrap();
@@ -359,6 +361,31 @@ async fn failed_or_empty_titles_keep_preview_and_manual_runs_respect_priority() 
         f.rt.state().session.meta().title_source,
         Some(TitleSource::Auto)
     );
+}
+
+#[tokio::test]
+async fn empty_context_cannot_start_a_forced_title_run() {
+    let root = tempfile::tempdir().unwrap();
+    let f = Fixture::new(root.path());
+    let mut state = f.rt.state();
+    let session = state.session.clone();
+    assert!(
+        !f.rt
+            .start_title(&mut state, &session, Default::default(), true)
+    );
+    assert!(state.title_runs.is_empty());
+}
+
+#[tokio::test]
+async fn dropping_runtime_stops_a_pending_title_request() {
+    let root = tempfile::tempdir().unwrap();
+    let mut f = Fixture::new(root.path());
+    f.complete("first prompt").await;
+    let (_, mut tx) = f.request().await;
+    drop(f.rt);
+    tokio::time::timeout(Duration::from_secs(3), tx.closed())
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
