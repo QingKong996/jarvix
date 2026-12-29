@@ -1,11 +1,10 @@
 import { spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
 const [phase, variant] = process.argv.slice(2);
 const temp = process.env.RUNNER_TEMP;
-const home = process.env.CARGO_HOME || join(process.env.USERPROFILE, '.cargo');
 const tar = join(process.env.SystemRoot, 'System32', 'tar.exe');
 const snapshots = join(temp, 'snapshots');
 const workspace = process.cwd();
@@ -26,29 +25,14 @@ async function run(label, command, args, env = {}) {
   return Buffer.concat(output).toString('utf8');
 }
 
-async function pack(name, base, paths) {
-  const file = join(snapshots, name + '.tar');
-  await run('pack-' + name, tar, ['-cf', file, '-C', base, ...paths]);
-  console.log('SIZE', name, Math.round(statSync(file).size / 1048576));
-}
-
 function unpack(name, base) {
   return run('unpack-' + name, tar, ['-xf', join(snapshots, name + '.tar'), '-C', base]);
 }
 
 async function metadata(platform = false) {
   const filter = platform ? ['--filter-platform', host] : [];
-  const data = await run('metadata', 'cargo', ['metadata', '--locked', '--format-version', '1', ...filter]);
+  const data = await run('metadata', 'cargo', ['metadata', '--locked', '--format-version', '1', '--all-features', ...filter]);
   console.log('PACKAGES', JSON.parse(data).packages.length);
-}
-
-async function seed() {
-  mkdirSync(snapshots);
-  await pack('target', workspace, ['target']);
-  await pack('original', home, ['registry']);
-  await metadata();
-  await pack('indexed', home, ['registry/cache', 'registry/index']);
-  await pack('expanded', home, ['registry']);
 }
 
 async function compile(label, args, env = {}) {
@@ -71,19 +55,17 @@ async function compile(label, args, env = {}) {
 }
 
 async function compare() {
-  await metadata();
+  await metadata(true);
   const all = ['--workspace'];
   const subset = {
-    remaining: ['--workspace', '--exclude', 'jarvix-runtime'],
-    runtime: ['-p', 'jarvix-runtime'],
-    linker: all,
+    libraries: ['--workspace', '--lib'],
+    executables: ['--workspace', '--bins', '--test', '*'],
   }[variant];
-  const alternate = variant === 'linker' ? { CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: 'rust-lld' } : {};
   const reference = await compile('A1', all);
   for (const label of ['B1', 'B2', 'A2']) {
     await run('clean', 'cargo', ['clean', ...members.flatMap(member => ['-p', member])]);
     const test = label.startsWith('B');
-    const actual = await compile(label, test ? subset : all, test ? alternate : {});
+    const actual = await compile(label, test ? subset : all);
     const missing = reference.filter(a => !actual.includes(a));
     const extra = actual.filter(a => !reference.includes(a));
     console.log('FEATURES', label, 'missing', missing.length, 'added', extra.length,
@@ -91,23 +73,22 @@ async function compare() {
   }
 }
 
-async function restore() {
-  const start = performance.now();
-  const archive = ['original', 'expanded'].includes(variant) ? variant : 'indexed';
-  await unpack(archive, home);
-  if (variant === 'overlap') {
-    await Promise.all([unpack('target', workspace), metadata()]);
-  } else {
-    await unpack('target', workspace);
-    await metadata(variant === 'platform');
+async function placement() {
+  await run('volumes', 'pwsh', ['-NoProfile', '-Command', 'Get-Volume -DriveLetter C,D | Format-Table DriveLetter,FileSystem | Out-Host']).then(console.log);
+  await unpack('target', workspace);
+  for (const label of ['C1', 'D1', 'D2', 'C2']) {
+    const base = label.startsWith('C') ? process.env.LOCALAPPDATA : temp;
+    const root = join(base, 'cargo-bench-' + label);
+    mkdirSync(root);
+    process.env.CARGO_HOME = root;
+    const start = performance.now();
+    await unpack(variant, root);
+    await metadata(true);
+    console.log('MEASURE', label, elapsed(start), root);
   }
-  console.log('MEASURE ready', elapsed(start));
-  await compile('workspace', ['--workspace']);
-  console.log('MEASURE ready-built', elapsed(start));
-  await run('nextest-list', 'cargo', ['nextest', 'list', '--workspace', '--locked', '--list-type', 'binaries-only']);
-  console.log('MEASURE total', elapsed(start));
+  process.env.CARGO_HOME = join(temp, 'cargo-bench-D2');
+  await compile('D-drive', ['--workspace']);
 }
 
 if (phase === 'build') await compare();
-if (phase === 'seed') await seed();
-if (phase === 'restore') await restore();
+if (phase === 'placement') await placement();

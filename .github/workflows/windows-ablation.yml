@@ -1,4 +1,4 @@
-name: Windows build ablation
+name: Windows targets and registry placement
 
 on:
   push:
@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [remaining, runtime, linker]
+        variant: [libraries, executables]
     steps:
       - &checkout
         uses: actions/checkout@v5
@@ -41,38 +41,25 @@ jobs:
       - name: Compare clean workspace builds
         run: node scripts/windows-ablation.mjs build ${{ matrix.variant }}
 
-  seed:
-    name: Prepare identical dependency snapshots
-    runs-on: windows-latest
-    timeout-minutes: 12
-    steps:
-      - *checkout
-      - *rust
-      - *cache
-      - name: Pack dependencies with native tar
-        run: node scripts/windows-ablation.mjs seed
-      - uses: actions/cache/save@v5
-        with: &snapshot
-          path: ${{ runner.temp }}/snapshots
-          key: windows-probe-${{ github.run_id }}-${{ github.run_attempt }}
-
-  restore:
-    name: Restore (${{ matrix.variant }})
-    needs: seed
+  placement:
+    name: Cargo home (${{ matrix.variant }})
     runs-on: windows-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        variant: [original, indexed, expanded, overlap, platform]
+        variant: [original, indexed]
     env:
       CARGO_INCREMENTAL: '0'
     steps:
       - *checkout
       - *rust
       - *nextest
-      - name: Download snapshots
+      - name: Download identical snapshots
         uses: actions/cache/restore@v5
-        with: *snapshot
-      - name: Measure dependency restore and build
-        run: node scripts/windows-ablation.mjs restore ${{ matrix.variant }}
+        with:
+          path: ${{ runner.temp }}/snapshots
+          key: windows-probe-52457778928-1
+          fail-on-cache-miss: true
+      - name: Compare registries on C and D
+        run: node scripts/windows-ablation.mjs placement ${{ matrix.variant }}
