@@ -133,19 +133,19 @@ jobs:
       # One primary job per OS saves the workspace cache and runs all doctests.
       matrix:
         include:
-          - name: Windows runtime
+          - name: Windows libraries
             os: windows-latest
-            filter: 'package(=jarvix-runtime)'
+            targets: --lib
             cache: windows-rust
             primary: false
-          - name: Windows remaining workspace
+          - name: Windows binaries and integration tests
             os: windows-latest
-            filter: 'not package(=jarvix-runtime)'
+            targets: --bins --test '*'
             cache: windows-rust
             primary: true
           - name: macOS
             os: macos-latest
-            filter: 'all()'
+            targets: ''
             cache: macos-rust
             primary: true
     env: &test-env
@@ -158,6 +158,12 @@ jobs:
       - name: Install Rust
         shell: bash
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+
+      - &windows-cargo-home
+        name: Keep Cargo dependencies on the workspace drive
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo "CARGO_HOME=$RUNNER_TEMP/cargo" >> "$GITHUB_ENV"
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
@@ -173,9 +179,8 @@ jobs:
       - name: Run workspace tests
         env:
           TMPDIR: ${{ runner.temp }}
-          TEST_FILTER: ${{ matrix.filter }}
         shell: bash
-        run: cargo nextest run --workspace --locked -E "$TEST_FILTER"
+        run: cargo nextest run --workspace --locked ${{ matrix.targets }}
 
       - name: Run doctests
         if: matrix.primary
@@ -227,6 +232,8 @@ jobs:
       - name: Install Rust
         shell: bash
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
+
+      - *windows-cargo-home
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
