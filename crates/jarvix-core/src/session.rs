@@ -24,7 +24,7 @@ pub struct SubagentSessionMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<crate::ReasoningEffort>,
 }
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::Message;
 
@@ -43,7 +43,15 @@ pub trait ConversationSession: Send + Sync {
 
     fn messages(&self) -> Vec<Message>;
 
+    fn message_snapshot(&self) -> Arc<Vec<Message>> {
+        Arc::new(self.messages())
+    }
+
     fn append(&self, messages: &[Message]);
+
+    fn append_owned(&self, messages: Vec<Message>) {
+        self.append(&messages);
+    }
 
     fn replace(&self, messages: Vec<Message>);
 
@@ -67,14 +75,14 @@ pub trait ConversationSession: Send + Sync {
 #[derive(Default)]
 pub(crate) struct MemorySession {
     id: Option<String>,
-    messages: Mutex<Vec<Message>>,
+    messages: Mutex<Arc<Vec<Message>>>,
 }
 
 impl MemorySession {
     pub(crate) fn with_id(id: Option<String>, messages: Vec<Message>) -> Self {
         Self {
             id,
-            messages: Mutex::new(messages),
+            messages: Mutex::new(Arc::new(messages)),
         }
     }
 }
@@ -92,6 +100,10 @@ impl ConversationSession for MemorySession {
     }
 
     fn messages(&self) -> Vec<Message> {
+        self.message_snapshot().as_ref().clone()
+    }
+
+    fn message_snapshot(&self) -> Arc<Vec<Message>> {
         self.messages
             .lock()
             .expect("memory session lock poisoned")
@@ -102,13 +114,23 @@ impl ConversationSession for MemorySession {
         if messages.is_empty() {
             return;
         }
-        self.messages
-            .lock()
-            .expect("memory session lock poisoned")
-            .extend_from_slice(messages);
+        let mut history = self.messages.lock().expect("memory session lock poisoned");
+        Arc::make_mut(&mut history).extend_from_slice(messages);
+    }
+
+    fn append_owned(&self, messages: Vec<Message>) {
+        if messages.is_empty() {
+            return;
+        }
+        let mut history = self.messages.lock().expect("memory session lock poisoned");
+        if history.is_empty() {
+            *Arc::make_mut(&mut history) = messages;
+        } else {
+            Arc::make_mut(&mut history).extend(messages);
+        }
     }
 
     fn replace(&self, messages: Vec<Message>) {
-        *self.messages.lock().expect("memory session lock poisoned") = messages;
+        *self.messages.lock().expect("memory session lock poisoned") = Arc::new(messages);
     }
 }

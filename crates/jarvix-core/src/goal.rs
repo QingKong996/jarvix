@@ -36,10 +36,10 @@ impl GoalState {
     }
 }
 
-pub(crate) fn anchored_system(
-    system: Option<&str>,
-    goal: Option<GoalState>,
-) -> Option<Cow<'_, str>> {
+pub(crate) fn anchored_system<'a>(
+    system: Option<&'a str>,
+    goal: Option<&GoalState>,
+) -> Option<Cow<'a, str>> {
     let Some(goal) = goal.filter(|goal| goal.status == GoalStatus::Active) else {
         return system.map(Cow::Borrowed);
     };
@@ -345,7 +345,7 @@ impl Core {
         let session = state.session.clone();
         let reviewer = GoalReviewer::new(self);
         tokio::spawn(async move {
-            let history = session.messages();
+            let history = session.message_snapshot();
             let verdict = tokio::select! {
                 biased;
                 _ = token.cancelled() => return,

@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use jarvix_core::{Core, ReasoningEffort, TurnEventKind, TurnId};
+use jarvix_core::{ConversationSession, Core, ReasoningEffort, TurnEventKind, TurnId};
 use jarvix_session::Session;
 use tokio::sync::mpsc;
 use tracing::warn;
@@ -251,11 +251,12 @@ impl RuntimeState {
         let session = Arc::new(session);
         core.set_session(session.clone())
             .map_err(|e| e.to_string())?;
-        let history = session.messages();
+        let history = session.message_snapshot();
         self.agents =
             AgentsTracker::from_history(self.cwd.clone(), self.agents.source().clone(), &history);
         self.skills =
             SkillsTracker::from_history(self.cwd.clone(), self.skills.dirs().clone(), &history);
+        drop(history);
         self.needs_title = session.meta().title.is_none() && session.title_context().is_none();
         self.session = session;
         self.waiting_for_children = false;

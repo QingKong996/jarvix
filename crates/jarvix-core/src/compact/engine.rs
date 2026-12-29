@@ -3,7 +3,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     CompactError, CompactionKind, CompactionOutcome, ManualCompactionContext,
-    StepCompactionContext, StepCompactionExit, format_compaction_summary, is_compaction_summary,
+    StepCompactionContext, StepCompactionExit, estimate_context_tokens, format_compaction_summary,
+    is_compaction_summary,
     messages::{extract_assistant_text, sanitize_for_summarizer, strip_thinking},
 };
 use crate::{
@@ -26,52 +27,64 @@ pub(crate) struct StepCompactionRun {
 }
 
 pub(crate) async fn run_step_compaction(
-    mut work: Vec<Message>,
-    mut current_tokens: u64,
+    request: &[Message],
+    history_len: usize,
     ctx: StepCompactionContext<'_>,
 ) -> StepCompactionRun {
-    let Some(thresholds) = ctx.config.thresholds() else {
+    let thresholds = ctx.thresholds;
+    let last_usage = ctx
+        .last_usage
+        .filter(|&(_, covered)| covered <= history_len);
+    let mut current_tokens = estimate_context_tokens(
+        ctx.adapter,
+        ctx.model,
+        ctx.options,
+        ctx.system,
+        request,
+        last_usage,
+    );
+    if current_tokens < thresholds.prune_at {
         return StepCompactionRun {
             updated: None,
             exit: StepCompactionExit::Done(Vec::new()),
         };
-    };
+    }
 
+    let (history, pending) = request.split_at(history_len);
+    let mut work = history.to_vec();
     let estimate_msg = |msg: &Message| {
         ctx.adapter
             .estimate_message_tokens(ctx.model, ctx.options, msg)
     };
-    let build_request = |base: &[Message]| -> Vec<Message> {
-        let mut out = Vec::with_capacity(base.len() + ctx.pending_messages.len());
-        out.extend(base.iter().cloned());
-        out.extend(ctx.pending_messages.iter().cloned());
-        out
+    let estimate = |messages: &[Message]| {
+        ctx.adapter
+            .estimate_tokens(ctx.model, ctx.options, ctx.system, messages)
+    };
+    let estimate_with_pending = |history: &mut Vec<Message>| {
+        let len = history.len();
+        history.extend_from_slice(pending);
+        let tokens = estimate(history);
+        history.truncate(len);
+        tokens
     };
 
-    let mut request_messages = build_request(&work);
-    let est_now =
-        ctx.adapter
-            .estimate_tokens(ctx.model, ctx.options, ctx.system, &request_messages);
     let mut outcomes = Vec::new();
     let mut changed = false;
-
-    if current_tokens >= thresholds.prune_at {
-        let pruned = prune_tool_outputs(&mut work);
-        if pruned > 0 {
-            request_messages = build_request(&work);
-            let after_est =
-                ctx.adapter
-                    .estimate_tokens(ctx.model, ctx.options, ctx.system, &request_messages);
-            let saved = est_now.saturating_sub(after_est);
-            let after_tokens = current_tokens.saturating_sub(saved);
-            outcomes.push(CompactionOutcome {
-                kind: CompactionKind::Prune,
-                before_tokens: current_tokens,
-                after_tokens,
-            });
-            changed = true;
-            current_tokens = after_tokens;
-        }
+    // Savings compare two adapter estimates, even when usage supplied the threshold count.
+    let mut full_estimate = last_usage.is_none().then_some(current_tokens);
+    if prune_tool_outputs(&mut work) > 0 {
+        let before_est = full_estimate.unwrap_or_else(|| estimate(request));
+        let after_est = estimate_with_pending(&mut work);
+        let saved = before_est.saturating_sub(after_est);
+        let after_tokens = current_tokens.saturating_sub(saved);
+        outcomes.push(CompactionOutcome {
+            kind: CompactionKind::Prune,
+            before_tokens: current_tokens,
+            after_tokens,
+        });
+        full_estimate = Some(after_est);
+        changed = true;
+        current_tokens = after_tokens;
     }
 
     if current_tokens >= thresholds.summary_at {
@@ -117,13 +130,8 @@ pub(crate) async fn run_step_compaction(
             match summary {
                 Ok(text) => {
                     work = assemble_compacted_history(pinned, &text, split.tail);
-                    request_messages = build_request(&work);
-                    let after_tokens = ctx.adapter.estimate_tokens(
-                        ctx.model,
-                        ctx.options,
-                        ctx.system,
-                        &request_messages,
-                    );
+                    let after_tokens = estimate_with_pending(&mut work);
+                    full_estimate = Some(after_tokens);
                     outcomes.push(CompactionOutcome {
                         kind: CompactionKind::Summary,
                         before_tokens,
@@ -143,9 +151,6 @@ pub(crate) async fn run_step_compaction(
     }
 
     if current_tokens >= thresholds.summary_at {
-        let est_before =
-            ctx.adapter
-                .estimate_tokens(ctx.model, ctx.options, ctx.system, &request_messages);
         let res = drop_oldest_exponential(
             &work,
             current_tokens,
@@ -155,10 +160,8 @@ pub(crate) async fn run_step_compaction(
         );
         if res.dropped_units > 0 {
             work = res.messages;
-            request_messages = build_request(&work);
-            let after_est =
-                ctx.adapter
-                    .estimate_tokens(ctx.model, ctx.options, ctx.system, &request_messages);
+            let est_before = full_estimate.unwrap_or_else(|| estimate(request));
+            let after_est = estimate_with_pending(&mut work);
             let saved = est_before.saturating_sub(after_est);
             let after_tokens = current_tokens.saturating_sub(saved);
             outcomes.push(CompactionOutcome {
@@ -177,13 +180,13 @@ pub(crate) async fn run_step_compaction(
 }
 
 pub(crate) async fn run_manual_compaction(
-    snapshot: Vec<Message>,
+    snapshot: &[Message],
     before_tokens: u64,
     ctx: ManualCompactionContext<'_>,
 ) -> Result<(Vec<Message>, CompactionOutcome), CompactError> {
     let model = ctx.request.model.trim();
     let tail_budget = ctx.request.config.manual_tail_budget();
-    let split = split_between_turns(&snapshot, tail_budget, &|msg| {
+    let split = split_between_turns(snapshot, tail_budget, &|msg| {
         ctx.adapter
             .estimate_message_tokens(model, &ctx.request.options, msg)
     });
@@ -191,7 +194,7 @@ pub(crate) async fn run_manual_compaction(
         return Err(CompactError::EmptyHistory);
     }
     let preserved = if ctx.request.preserved_systems.is_empty() {
-        collect_pinned_systems(&snapshot)
+        collect_pinned_systems(snapshot)
     } else {
         ctx.request.preserved_systems
     };

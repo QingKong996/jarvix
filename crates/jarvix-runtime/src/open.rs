@@ -15,7 +15,7 @@ use crate::{
 };
 use chrono::Utc;
 use jarvix_adapter::GenaiAdapter;
-use jarvix_core::{Core, ModelAdapter, ReasoningEffort, ask_user::AskUser};
+use jarvix_core::{ConversationSession, Core, ModelAdapter, ReasoningEffort, ask_user::AskUser};
 use jarvix_session::Session;
 use std::{
     error::Error,
@@ -248,7 +248,7 @@ fn bind(
     }
     let session = Arc::new(session);
     let model = session.model();
-    let history = session.messages();
+    let history = session.message_snapshot();
     let mut agents = AgentsTracker::from_history(
         cwd.clone(),
         AgentsDirs {
@@ -265,6 +265,7 @@ fn bind(
         },
         &history,
     );
+    drop(history);
     agents.set_roots(roots.clone());
     skills.set_roots(roots.clone());
     let checkpoints = Arc::new(Mutex::new(CheckpointManager::for_project(&info, &home)));
