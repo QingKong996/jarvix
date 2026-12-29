@@ -1541,6 +1541,52 @@
         "enabled"
       ]
     },
+    "PromptPrediction": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PredictionUsage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "PredictionUsage": {
+      "type": "object",
+      "properties": {
+        "inputTokens": {
+          "type": "string"
+        },
+        "outputTokens": {
+          "type": "string"
+        },
+        "totalTokens": {
+          "type": "string"
+        },
+        "cachedTokens": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "inputTokens",
+        "outputTokens",
+        "totalTokens"
+      ]
+    },
     "Project": {
       "type": "object",
       "properties": {
@@ -3522,6 +3568,32 @@
           ]
         },
         "method": {
+          "const": "session/predictPrompt"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionId"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "method": {
           "const": "provider/sync"
         },
         "params": {
@@ -4992,6 +5064,9 @@
             },
             {
               "type": "null"
+            },
+            {
+              "$ref": "#/$defs/PromptPrediction"
             },
             {
               "type": "integer",

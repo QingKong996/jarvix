@@ -503,6 +503,9 @@ max_output_tokens = 2048
         "turn 1 reply did not render: {}",
         pty1.screen()
     );
+    assert!(wait_until(Duration::from_secs(5), || {
+        pty1.viewport().contains("Run the tests")
+    }));
 
     pty1.send(b"row1-beta\x0arow2-beta\r");
     assert!(
@@ -522,6 +525,7 @@ max_output_tokens = 2048
     let history_raw = fs::read_to_string(home.path().join("history.jsonl")).unwrap();
     assert!(history_raw.contains("alpha-one"));
     assert!(history_raw.contains("row1-beta\\nrow2-beta"));
+    assert!(!history_raw.contains("Run the tests"));
     assert!(!history_raw.contains("/models"));
 
     let mut pty2 = PtySession::spawn(ws2.path(), home.path(), &models_url, None, None);

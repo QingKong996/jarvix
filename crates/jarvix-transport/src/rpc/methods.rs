@@ -666,6 +666,21 @@ methods! {
         Ok(())
     }
     @background
+    predict_prompt "session/predictPrompt" (client, input: SessionId) -> PromptPrediction {
+        if input.session_id != client.session_id() {
+            return Err(RpcError::invalid_params());
+        }
+        let prediction = client.predict_prompt().await;
+        Ok(PromptPrediction {
+            text: prediction.text.filter(|_| input.session_id == client.session_id()),
+            usage: prediction.usage.map(|usage| PredictionUsage {
+                input_tokens: usage.input_tokens.to_string(),
+                output_tokens: usage.output_tokens.to_string(),
+                total_tokens: usage.total_tokens.to_string(),
+                cached_tokens: usage.cached_tokens.map(|n| n.to_string()),
+            }),
+        })
+    }
     sync_provider "provider/sync" (client, input: ProviderId) -> usize {
         let id = input.provider_id.trim();
         if id.is_empty() {

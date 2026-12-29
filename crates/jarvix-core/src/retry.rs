@@ -103,7 +103,7 @@ pub(crate) async fn sleep_with_cancel(delay: Duration, cancel: Option<&Cancellat
     }
 }
 
-enum StepStreamOutcome {
+pub(crate) enum StepStreamOutcome {
     Completed(AssistantMessage, Option<TokenUsage>),
     Cancelled,
     Failed(ModelError),
@@ -150,7 +150,7 @@ pub(crate) async fn stream_step_with_retry(
     }
 }
 
-async fn consume_model_stream(
+pub(crate) async fn consume_model_stream(
     adapter: &dyn ModelAdapter,
     request: ModelRequest,
     cancellation: &CancellationToken,

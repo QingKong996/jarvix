@@ -8,6 +8,7 @@ use std::{ops::Range, sync::Arc};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Composer {
     pub text: String,
+    pub prediction: Option<String>,
     pub attachments: Arc<Vec<ImageContent>>,
     pub completion: Option<Completion>,
 }
@@ -25,10 +26,18 @@ impl Composer {
         UserMessage::with_images(self.text.clone(), self.attachments.as_ref().clone())
     }
     pub(crate) fn edit(&mut self, text: String, cursor: usize, pane: Pane, skills: &[SkillEntry]) {
+        self.prediction = None;
         self.text = text;
         self.completion = Completion::parse(&self.text, cursor, pane, skills);
     }
     pub(crate) fn accept(&mut self, index: usize) {
+        if self.text.is_empty()
+            && self.attachments.is_empty()
+            && let Some(prediction) = self.prediction.take()
+        {
+            self.text = prediction;
+            return;
+        }
         if let Some(menu) = self.completion.take()
             && let Some(item) = menu.items.get(index)
         {
@@ -39,6 +48,7 @@ impl Composer {
         }
     }
     pub(crate) fn dismiss_completion(&mut self) {
+        self.prediction = None;
         self.completion = None;
     }
 }

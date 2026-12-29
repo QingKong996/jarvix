@@ -126,6 +126,17 @@ wire_types! {
     struct SessionId {
         pub session_id: String,
     }
+    struct PromptPrediction {
+        pub text: Option<String>,
+        pub usage: Option<PredictionUsage>,
+    }
+    #[serde(rename_all = "camelCase")]
+    struct PredictionUsage {
+        pub input_tokens: String,
+        pub output_tokens: String,
+        pub total_tokens: String,
+        pub cached_tokens: Option<String>,
+    }
     #[serde(rename_all = "camelCase")]
     #[serde(deny_unknown_fields)]
     struct GenerateSessionTitle {

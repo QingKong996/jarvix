@@ -288,6 +288,7 @@ impl Hub {
         }
         session.agents = Arc::new(agents);
         update_agents(&mut session, &client);
+        self.state.settings.prompt_prediction = client.prompt_prediction_enabled();
         self.state.settings.permission_mode = client.permission_mode();
         self.subscribe(client);
         self.state.sessions.insert(id.clone(), session);

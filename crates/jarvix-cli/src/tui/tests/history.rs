@@ -22,6 +22,40 @@ fn type_text(chat: &mut Chat, core: &Core, text: &str) {
     }
 }
 
+#[test]
+fn a_prediction_is_only_editable_input_after_tab() {
+    let core = Core::new(PendingAdapter);
+    let mut chat = Chat::new("test".into());
+    chat.view.input.set_placeholder_text("run the tests");
+    let mut terminal = Terminal::new(TestBackend::new(90, 25)).unwrap();
+    terminal
+        .draw(|frame| view::render(frame, &mut chat, SETTLE))
+        .unwrap();
+    assert!(find_row(terminal.backend().buffer(), "run the tests").is_some());
+    let enter = KeyCode::Enter.into();
+    chat.handle_key(enter, &core);
+    assert!(chat.pending_submit(enter).is_none());
+    assert!(!chat.is_busy());
+    chat.handle_key(KeyCode::Tab.into(), &core);
+    assert_eq!(chat.pending_submit(enter).unwrap().0, "run the tests");
+    assert!(chat.view.input.placeholder_text().is_empty());
+    assert!(!chat.is_busy());
+
+    chat.view.clear_input();
+    chat.view.input.set_placeholder_text("discard");
+    chat.handle_key(KeyCode::Escape.into(), &core);
+    assert!(chat.view.input.placeholder_text().is_empty());
+    chat.view.input.set_placeholder_text("discard");
+    type_text(&mut chat, &core, "x");
+    chat.handle_key(KeyCode::Backspace.into(), &core);
+    assert!(chat.view.input.placeholder_text().is_empty());
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    chat.view.prediction = Some(Box::pin(async move { receiver.await.unwrap() }));
+    chat.view.paste("用户草稿");
+    assert!(sender.is_closed());
+    assert_eq!(chat.pending_submit(enter).unwrap().0, "用户草稿");
+}
+
 async fn finish_active_turn(
     chat: &mut Chat,
     core: &Core,

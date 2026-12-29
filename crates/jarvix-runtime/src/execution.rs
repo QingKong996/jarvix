@@ -328,6 +328,16 @@ impl Runtime {
         self.state().active.or_else(|| self.core().reviewing_turn())
     }
 
+    pub async fn predict_prompt(&self) -> PromptPrediction {
+        let (core, model, options) = {
+            let state = self.state();
+            let model = state.session.model();
+            let options = state.models.model_options(&model, state.effort);
+            (self.core(), model, options)
+        };
+        core.predict_prompt(model, options).await
+    }
+
     pub fn execution_snapshot(&self) -> (Option<TurnId>, bool, Vec<Message>, GoalSnapshot) {
         let state = self.state();
         let goal = self.goal_snapshot(&state);

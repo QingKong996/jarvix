@@ -31,6 +31,7 @@ impl Hub {
             session.skills = skills.clone();
         }
         let settings = &mut self.state.settings;
+        settings.prompt_prediction = client.prompt_prediction_enabled();
         settings.permission_mode = client.permission_mode();
         if ensure_provider && settings.provider.is_none() {
             settings.provider = models
@@ -157,6 +158,7 @@ impl Hub {
         let previous = self.state.settings.clone();
         self.preview_settings(&action);
         let result = match action {
+            SetPromptPrediction(enabled) => client.save_prompt_prediction(enabled),
             SetPermissionMode(mode) => client.save_permission_mode(mode),
             SwitchRole(role, spec, effort) => client.switch_model_role(role, &spec, effort),
             ResetRole(role) => client.reset_model_role(role),

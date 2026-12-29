@@ -404,6 +404,7 @@ impl Chat {
     }
 
     pub(crate) fn reset_to_empty_session(&mut self) {
+        self.view.clear_prediction();
         self.turns = Turns.state_machine();
         self.view.exchanges.clear();
         self.view.queued_commands.clear();

@@ -112,6 +112,7 @@ pub enum Command {
 
 #[derive(Clone)]
 pub enum SettingsAction {
+    SetPromptPrediction(bool),
     SetPermissionMode(jarvix_transport::config::PermissionMode),
     SwitchRole(ModelRole, String, Option<ReasoningEffort>),
     ResetRole(ModelRole),

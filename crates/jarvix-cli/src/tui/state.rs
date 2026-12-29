@@ -9,6 +9,7 @@ mod items;
 pub(super) mod model_form;
 mod model_popup;
 mod overlays;
+mod prediction;
 mod provider_models;
 mod provider_picker;
 mod rewind;
@@ -76,6 +77,7 @@ pub(crate) struct Chat {
 pub(crate) struct ViewState {
     pub(super) ask_user: Option<ask_user::Questionnaire>,
     pub(super) input: TextArea<'static>,
+    pub(super) prediction: Option<jarvix_transport::PendingPrediction>,
     pub(super) attachments: Vec<PendingImage>,
     pub(super) next_image_id: usize,
     pub(super) cwd: Option<PathBuf>,
@@ -121,6 +123,7 @@ impl Chat {
             view: ViewState {
                 ask_user: None,
                 input: composer::new_editor(),
+                prediction: None,
                 attachments: Vec::new(),
                 next_image_id: 1,
                 cwd: None,
@@ -179,6 +182,7 @@ impl Chat {
     }
 
     pub(crate) fn set_model_config(&mut self, model: String, options: ModelOptions) {
+        self.view.clear_prediction();
         self.model_label = default_model_label(&model);
         self.model = model;
         self.model_options = options;
@@ -246,6 +250,7 @@ impl Chat {
     ) {
         self.view.clear_overlays();
         if let Some(history) = history {
+            self.view.clear_prediction();
             self.turns = Turns.state_machine();
             self.view.retrying = None;
             self.view.exchanges = exchanges_from_history(history);
@@ -366,6 +371,7 @@ impl Chat {
     }
 
     pub(crate) fn load_session(&mut self, model: String, history: &[Message]) {
+        self.view.clear_prediction();
         self.model_label = default_model_label(&model);
         self.model = model;
         self.turns = Turns.state_machine();
@@ -448,7 +454,7 @@ impl Chat {
             view.clear_status();
             return KeyAction::Continue;
         }
-        if view.try_focus_btw_from_main(shortcut, compacting) {
+        if view.prediction_key(shortcut) || view.try_focus_btw_from_main(shortcut, compacting) {
             return KeyAction::Continue;
         }
         match shortcut {
@@ -650,6 +656,7 @@ impl ViewState {
     }
 
     pub(super) fn reset_composer_state(&mut self) {
+        self.clear_prediction();
         self.completion_state = CompletionState::default();
         self.input_history.reset_navigation();
     }
@@ -660,6 +667,7 @@ impl ViewState {
 
     fn navigate_history(&mut self, up: bool) {
         if self.input_history.navigate(&mut self.input, up) {
+            self.clear_prediction();
             self.reconcile_attachments();
             self.completion_state = CompletionState::default();
             self.completion_state.dismissed = true;

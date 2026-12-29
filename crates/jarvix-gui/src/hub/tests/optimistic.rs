@@ -2,6 +2,41 @@ use super::*;
 use jarvix_transport::ReasoningEffort;
 
 #[tokio::test]
+async fn prompt_predictions_stay_out_of_submissions_until_accepted() {
+    let mut f = Fixture::new();
+    let id = f.session();
+    let hub = &mut f.hub;
+    let session = hub.session(&id).unwrap();
+    session.main.transcript.user("earlier prompt".into());
+    session.main.composer.prediction = Some("运行测试".into());
+    hub.command(&id, Command::Submit(Pane::Main)).unwrap();
+    let session = &hub.state.sessions[&id];
+    assert!(!session.starting);
+    assert_eq!(session.main.transcript.0.len(), 1);
+    assert!(session.main.composer.text.is_empty());
+    hub.command(&id, Command::Accept(Pane::Main, 0)).unwrap();
+    let session = &hub.state.sessions[&id];
+    assert_eq!(session.main.composer.text, "运行测试");
+    assert!(session.main.composer.prediction.is_none());
+    assert!(!session.can_predict());
+    assert!(!session.starting);
+
+    hub.edit(&id, Pane::Main, String::new(), 0).unwrap();
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    hub.prediction = Some(Box::pin(async move { receiver.await.unwrap() }));
+    hub.command(&id, Command::DismissCompletion(Pane::Main))
+        .unwrap();
+    assert!(sender.is_closed());
+    assert!(hub.state.settings.prompt_prediction);
+    hub.global_settings(SettingsAction::SetPromptPrediction(false))
+        .unwrap();
+    hub.client(&id).unwrap().reload_models().unwrap();
+    assert!(!hub.client(&id).unwrap().prompt_prediction_enabled());
+    hub.request_prediction();
+    assert!(hub.prediction.is_none());
+}
+
+#[tokio::test]
 async fn optimistic_submit_clears_draft_immediately_and_does_not_duplicate_on_sent() {
     let mut f = Fixture::new();
     let id = f.session();

@@ -17,9 +17,10 @@ pub use execution::*;
 pub use jarvix_adapter::ProviderProtocol;
 pub use jarvix_core::{
     AssistantContent, CompactError, CompactionConfig, CompactionKind, CompactionOutcome, GoalState,
-    GoalStatus, GoalVerdict, ImageContent, Message, ModelOptions, ReasoningEffort,
-    TURN_CANCELLED_NOTICE, TextContent, ToolResultContent, TurnEvent, TurnEventKind,
-    TurnExitReason, TurnId, UserContent, UserMessage, ask_user, is_compaction_summary,
+    GoalStatus, GoalVerdict, ImageContent, Message, ModelOptions, PromptPrediction,
+    ReasoningEffort, TURN_CANCELLED_NOTICE, TextContent, ToolResultContent, TurnEvent,
+    TurnEventKind, TurnExitReason, TurnId, UserContent, UserMessage, ask_user,
+    is_compaction_summary,
 };
 pub use jarvix_session::Session;
 pub use subagent::workspace_tools;

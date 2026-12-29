@@ -110,6 +110,7 @@ pub enum Overlay {
 
 #[derive(Clone, Default)]
 pub struct Settings {
+    pub prompt_prediction: bool,
     pub permission_mode: jarvix_transport::config::PermissionMode,
     pub models: Option<Arc<ModelsSnapshot>>,
     pub skills: Arc<Vec<SkillEntry>>,
@@ -195,6 +196,17 @@ pub enum Pane {
 }
 
 impl Session {
+    pub(crate) fn can_predict(&self) -> bool {
+        !self.running()
+            && self.read_only_reason.is_none()
+            && self.recipient().is_none()
+            && self.queued.is_empty()
+            && self.main.ask.is_none()
+            && !self.main.transcript.0.is_empty()
+            && self.main.composer.text.is_empty()
+            && self.main.composer.attachments.is_empty()
+    }
+
     pub(crate) fn rollback(&mut self, draft: Composer, optimistic: std::ops::Range<usize>) {
         self.starting = false;
         self.queued.clear();

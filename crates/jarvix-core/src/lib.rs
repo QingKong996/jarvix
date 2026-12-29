@@ -5,6 +5,8 @@ mod compact;
 mod goal;
 pub use goal::{GoalDecision, GoalReview, GoalVerdict, goal_prompt};
 mod model;
+mod prediction;
+pub use prediction::PromptPrediction;
 mod retry;
 mod session;
 pub mod subagent;
@@ -491,11 +493,7 @@ impl Core {
         {
             return Err(CompactError::EmptyHistory);
         }
-        if request.options.prompt_cache_key.is_none()
-            && let Some(id) = session.id()
-        {
-            request.options.prompt_cache_key = Some(id.to_owned());
-        }
+        request.options.use_session_cache(session.as_ref());
         state.compacting = true;
         Ok(session)
     }
@@ -558,11 +556,7 @@ impl Core {
 
         let session = Arc::clone(&state.session);
         let mut options = request.options;
-        if options.prompt_cache_key.is_none()
-            && let Some(id) = session.id()
-        {
-            options.prompt_cache_key = Some(id.to_owned());
-        }
+        options.use_session_cache(session.as_ref());
         let user_message = Message::User(UserMessage {
             content: user_content,
         });

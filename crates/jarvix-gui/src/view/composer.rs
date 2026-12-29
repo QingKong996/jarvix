@@ -1,6 +1,10 @@
 use super::{format::*, model_picker, motion, *};
 use jarvix_transport::config::PermissionMode;
-use nsh_core::canvas::LineCap;
+use nsh_core::{
+    canvas::LineCap,
+    element::{KeyOptions, on_key_with},
+    keymap::When,
+};
 use nsh_ui::{
     ButtonShape, IconName, InputPasteEvent, InputVariant, dropdown_menu, dropdown_menu_item,
     dropdown_menu_radio_group, dropdown_menu_radio_item, icon, scroll_area, textarea,
@@ -97,7 +101,10 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
             Pane::Btw => SharedString::from(locale.strings().placeholder_btw),
             Pane::Main => match recipient.get() {
                 Some(name) => SharedString::from(locale.message_agent_placeholder(&name)),
-                None => SharedString::from(locale.strings().placeholder_message),
+                None => match draft.get().prediction {
+                    Some(text) => SharedString::from(text),
+                    None => SharedString::from(locale.strings().placeholder_message),
+                },
             },
         }
     });
@@ -184,6 +191,20 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
         Some(row)
     });
 
+    let focused = signal(false);
+    effect(move || {
+        if pane == Pane::Main && focused.get() && draft.with(|d| d.prediction.is_some()) {
+            on_key_with(
+                "tab",
+                KeyOptions {
+                    when: When::Always,
+                    for_focus: true,
+                    ..Default::default()
+                },
+                move |_| dispatch(Action::Session(session.get(), Command::Accept(pane, 0))),
+            );
+        }
+    });
     let editor = textarea()
         .variant(InputVariant::Unstyled)
         .placeholder(move || Some(placeholder_text.get()))
@@ -192,6 +213,8 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
         .value(move || Some(SharedString::from(draft.get().text)))
         .min_h(px(44.))
         .max_h(px(180.))
+        .on_focus(move || focused.set(true))
+        .on_blur(move || focused.set(false))
         .on_selection_change(move |ev: &nsh_ui::TextareaEvent| {
             if let nsh_ui::TextareaEvent::SelectionChange { end, .. } = ev {
                 caret_utf16.set(Some(*end));
@@ -217,7 +240,15 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
             }
         })
         .on_key_press(move |key: &String| {
-            let Some(menu) = draft.get_untracked().completion else {
+            let current = draft.get_untracked();
+            if pane == Pane::Main && current.text.is_empty() && key == "Escape" {
+                dispatch(Action::Session(
+                    session.get(),
+                    Command::DismissCompletion(pane),
+                ));
+                return;
+            }
+            let Some(menu) = current.completion else {
                 return;
             };
             if menu.items.is_empty() {
