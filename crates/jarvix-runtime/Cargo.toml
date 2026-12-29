@@ -46,5 +46,9 @@ tokio = { workspace = true, features = ["test-util"] }
 name = "session_store"
 harness = false
 
+[[bench]]
+name = "instructions"
+harness = false
+
 [lints]
 workspace = true
