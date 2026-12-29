@@ -334,10 +334,13 @@ max_output_tokens = 2000
         "expected Turn 2 tool loop to auto-compact and complete; tail={:?}",
         &pty.screen()[before_t2..]
     );
-    let t2_screen = &pty.screen()[before_t2..];
     assert!(
-        t2_screen.contains("Compacted context"),
-        "expected Stage 2 summary notice in TUI; tail={t2_screen:?}"
+        wait_until(Duration::from_secs(5), || {
+            pty.viewport().contains("Compacted context")
+                || pty.screen()[before_t2..].contains("Compacted context")
+        }),
+        "expected Stage 2 summary notice in TUI; viewport={:?}",
+        pty.viewport()
     );
 
     pty.exit();

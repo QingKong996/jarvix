@@ -397,7 +397,16 @@ fn cli_e2e_tui_models_fetches_gzipped_models_dev_and_syncs_openai_provider_via_s
         pty.viewport()
     );
 
-    pty.send(b"relay-manual\tRelay Manual\t32000\r");
+    pty.send(b"relay-manual\tRelay Manual\t32000");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let view = pty.viewport();
+            view.contains("relay-manual") && view.contains("Relay Manual") && view.contains("32000")
+        }),
+        "expected the completed model form before saving; viewport={:?}",
+        pty.viewport()
+    );
+    pty.send(b"\r");
     assert!(
         wait_until(Duration::from_secs(5), || {
             fs::read_to_string(&config_file)
