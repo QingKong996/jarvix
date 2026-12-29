@@ -24,6 +24,14 @@ enum CenterMode {
     },
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct Header {
+    session_id: String,
+    compacting: bool,
+    queued: Option<String>,
+    background_active: bool,
+}
+
 pub(super) fn pane(
     state: Snapshot,
     thinking: ExpandedThinking,
@@ -34,6 +42,18 @@ pub(super) fn pane(
 ) -> impl IntoElement {
     let win = desktop::current_window();
     let copied = signal(None);
+    let title_bar = computed(move || {
+        state.with(|st| {
+            let active = st.active().map(|s| Header {
+                session_id: s.id.clone(),
+                compacting: s.compacting,
+                queued: queued_slash_summary(&s.queued, st.locale),
+                background_active: s.has_running_subagents()
+                    || s.drawer.as_ref().is_some_and(|d| d.chat.turn.is_some()),
+            });
+            (st.locale, active)
+        })
+    });
     let mode = computed(move || {
         state.with(|st| {
             let Some(s) = st.active() else {
@@ -74,14 +94,14 @@ pub(super) fn pane(
         .child(dynamic({
             let win = win.clone();
             move || {
-                let st = state.get();
+                let (locale, active) = title_bar.get();
                 let show_expand = !sidebar_open.get();
-                match st.active() {
+                match active {
                     Some(s) => {
-                        let right_open = right_panel::is_open(workbench, &s.id);
+                        let right_open = right_panel::is_open(workbench, &s.session_id);
                         header(
                             s,
-                            st.locale,
+                            locale,
                             show_expand,
                             sidebar_open,
                             right_open,
@@ -89,7 +109,7 @@ pub(super) fn pane(
                             win.clone(),
                         )
                     }
-                    None => landing_header(st.locale, show_expand, sidebar_open, win.clone()),
+                    None => landing_header(locale, show_expand, sidebar_open, win.clone()),
                 }
             }
         }))
@@ -259,7 +279,7 @@ fn landing_header(
 }
 
 fn header(
-    s: &Session,
+    s: Header,
     locale: Locale,
     show_expand: bool,
     sidebar_open: Signal<bool>,
@@ -269,10 +289,8 @@ fn header(
 ) -> AnyElement {
     let t = theme();
     let str_tbl = locale.strings();
-    let bg_active =
-        s.has_running_subagents() || s.drawer.as_ref().is_some_and(|d| d.chat.turn.is_some());
     let pulse = motion::pulse_running();
-    let sid = s.id.clone();
+    let sid = s.session_id;
 
     let mut left = view()
         .flex_row()
@@ -309,7 +327,7 @@ fn header(
                 ),
         );
     }
-    if let Some(queued) = queued_slash_summary(&s.queued, locale) {
+    if let Some(queued) = s.queued {
         left = left.child(
             text(queued)
                 .font_family(MONO_FONT)
@@ -357,7 +375,7 @@ fn header(
                             .on_press(move |_: &_| right_panel::toggle_sidebar(workbench, &sid))
                             .child(panel_right_icon(16.)),
                     )
-                    .when(bg_active, |dot_wrap| {
+                    .when(s.background_active, |dot_wrap| {
                         dot_wrap.child(
                             view()
                                 .absolute()

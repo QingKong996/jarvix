@@ -10,7 +10,7 @@ pub use jarvix_runtime::{
     GoalStatus, GoalVerdict, IdentifiedEvent, ImageContent, Message, ModelOptions, ModelSettings,
     ProviderProtocol, ReasoningEffort, RewindEntry, RewindMode, RewindResult, SessionStart,
     SteerError, TURN_CANCELLED_NOTICE, TextContent, TurnEvent, TurnEventKind, TurnExitReason,
-    TurnId, UserContent, UserMessage, ask_user, is_compaction_summary,
+    TurnId, UserContent, UserMessage, ask_user, is_compaction_summary, is_final_turn_reply,
 };
 #[cfg(feature = "codegen")]
 pub use rpc::protocol;
@@ -257,6 +257,9 @@ impl Client {
     }
     pub fn resume_session(&self, id: &str) -> Result<(), String> {
         self.runtime.resume_session(id)
+    }
+    pub fn resume_session_with_reload(&self, id: &str) -> Result<bool, String> {
+        self.runtime.resume_session_with_reload(id)
     }
     pub fn archive_session(&self, id: &str) -> Result<bool, String> {
         self.runtime.archive_session(id)

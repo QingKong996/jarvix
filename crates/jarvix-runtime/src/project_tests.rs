@@ -58,12 +58,12 @@ async fn opening_an_explicit_project_and_resuming_latest_use_the_bound_store() {
     let id = rt.session_id();
     rt.state().check_target(&id).unwrap();
     let core = rt.core();
-    rt.resume_session(&id).unwrap();
+    assert!(!rt.resume_session_with_reload(&id).unwrap());
     assert!(std::sync::Arc::ptr_eq(&core, &rt.core()));
     registry
         .rename(project.id.as_str(), None, "updated")
         .unwrap();
-    rt.resume_session(&id).unwrap();
+    assert!(rt.resume_session_with_reload(&id).unwrap());
     assert_eq!(rt.state().binding.as_ref().unwrap().project.name, "updated");
     rt.state()
         .session

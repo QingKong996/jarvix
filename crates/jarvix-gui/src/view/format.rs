@@ -1,6 +1,6 @@
-use crate::state::{Block, Locale, Slash, ToolCard};
+use crate::state::{Locale, Slash, ToolCard};
 use jarvix_transport::{
-    ForkPoint, ReasoningEffort,
+    ReasoningEffort,
     apply_patch::APPLY_PATCH_TOOL,
     ask_user::{ASK_USER_TOOL, Response as AskUserResponse},
     config::{Modality, ModelConfig, ModelCost},
@@ -15,10 +15,7 @@ use jarvix_transport::{
 };
 use nsh_ui::chrono::{DateTime, Local, Utc};
 use serde_json::Value;
-use std::{
-    collections::{BTreeMap, VecDeque},
-    sync::Arc,
-};
+use std::collections::VecDeque;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DiffLineKind {
@@ -389,104 +386,6 @@ pub(super) fn format_ask_user_result(
             other => truncate_line(other, 36),
         });
     (summary, None)
-}
-
-fn is_turn_boundary(block: &Block) -> bool {
-    match block {
-        Block::User(_) => true,
-        Block::Notice(body) => {
-            matches!(body.as_str(), "· Goal started" | "· Continuing goal")
-                || body.starts_with("· Message from ")
-                || body.starts_with("· Subagent ")
-                || (body.starts_with("· ") && body.ends_with(" updates from subagents"))
-        }
-        _ => false,
-    }
-}
-
-struct TurnCandidate {
-    block_idx: usize,
-    preview: String,
-    aborted: bool,
-}
-
-fn match_candidates_reverse(
-    candidates: &[&TurnCandidate],
-    points: &[(usize, &str)],
-) -> (BTreeMap<usize, usize>, usize) {
-    let mut matched = BTreeMap::new();
-    let mut cursor = candidates.len();
-    for &(msg_idx, preview) in points.iter().rev() {
-        if let Some(pos) = candidates[..cursor]
-            .iter()
-            .rposition(|candidate| candidate.preview == preview)
-        {
-            matched.insert(candidates[pos].block_idx, msg_idx);
-            cursor = pos;
-        }
-    }
-    let count = matched.len();
-    (matched, count)
-}
-
-pub(super) fn assistant_fork_indices(
-    blocks: &[Arc<Block>],
-    fork_points: &[ForkPoint],
-) -> BTreeMap<usize, usize> {
-    let points: Vec<(usize, &str)> = fork_points
-        .iter()
-        .filter_map(|point| Some((point.message_index?, point.preview.as_str())))
-        .collect();
-    if points.is_empty() {
-        return BTreeMap::new();
-    }
-
-    let mut candidates = Vec::new();
-    let mut turn_start = 0usize;
-    while turn_start < blocks.len() {
-        let mut turn_end = turn_start + 1;
-        while turn_end < blocks.len() && !is_turn_boundary(blocks[turn_end].as_ref()) {
-            turn_end += 1;
-        }
-        let slice = &blocks[turn_start..turn_end];
-        let after_tool = slice
-            .iter()
-            .rposition(|b| matches!(b.as_ref(), Block::Tool(_)))
-            .map_or(0, |pos| pos + 1);
-        let mut words = Vec::new();
-        let mut last_md = None;
-        for (offset, block) in slice[after_tool..].iter().enumerate() {
-            if let Block::Markdown(body) = block.as_ref() {
-                let before = words.len();
-                words.extend(body.split_whitespace());
-                if words.len() > before {
-                    last_md = Some(after_tool + offset);
-                }
-            }
-        }
-        if let Some(rel_md) = last_md {
-            let aborted = slice[rel_md + 1..].iter().any(|b| {
-                matches!(b.as_ref(), Block::Error(_))
-                    || matches!(b.as_ref(), Block::Notice(s) if s == "Interrupted")
-            });
-            candidates.push(TurnCandidate {
-                block_idx: turn_start + rel_md,
-                preview: words.join(" "),
-                aborted,
-            });
-        }
-        turn_start = turn_end;
-    }
-
-    if candidates.len() != points.len() {
-        let clean: Vec<&TurnCandidate> = candidates.iter().filter(|c| !c.aborted).collect();
-        let (matched, count) = match_candidates_reverse(&clean, &points);
-        if count == points.len() {
-            return matched;
-        }
-    }
-    let all: Vec<&TurnCandidate> = candidates.iter().collect();
-    match_candidates_reverse(&all, &points).0
 }
 
 fn patch_files_preview(input: Option<&str>) -> Option<String> {

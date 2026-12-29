@@ -2,7 +2,7 @@ mod list;
 
 pub(super) use list::{Source, messages};
 
-use super::{format::*, markdown::render_markdown, motion, *};
+use super::{format::*, markdown, motion, *};
 use nsh_core::prelude::set_timeout;
 use nsh_ui::{
     IconName, spinner,

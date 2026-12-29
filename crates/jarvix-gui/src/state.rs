@@ -1,4 +1,5 @@
 mod composer;
+mod forks;
 mod i18n;
 #[cfg(test)]
 mod i18n_tests;
@@ -145,7 +146,7 @@ pub struct Session {
     pub(crate) roots: Vec<PathBuf>,
     pub unread: bool,
     pub main: Chat,
-    pub fork_points: Arc<Vec<ForkPoint>>,
+    pub fork_indices: Arc<BTreeMap<usize, usize>>,
     pub goal: Option<GoalState>,
     pub reviewing_turn: Option<TurnId>,
     pub starting: bool,

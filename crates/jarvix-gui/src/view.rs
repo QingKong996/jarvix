@@ -114,10 +114,9 @@ fn platform_scroll() -> Scroll {
 }
 
 fn error_banner(state: Snapshot) -> AnyElement {
+    let error = computed(move || state.with(|st| Some((st.error.clone()?, st.strings().dismiss))));
     dynamic(move || {
-        let st = state.get();
-        let dismiss_label = st.strings().dismiss;
-        st.error.clone().map(|error| {
+        error.get().map(|(error, dismiss_label)| {
             view().px(px(24.)).pt(px(8.)).child(
                 alert()
                     .variant(AlertVariant::Destructive)
@@ -141,14 +140,14 @@ fn error_banner(state: Snapshot) -> AnyElement {
 fn scroll_to_bottom_button(
     pinned: Signal<bool>,
     scroll_ref: ElementRef,
-    state: Snapshot,
+    locale: Memo<Locale>,
 ) -> AnyElement {
     dynamic(move || {
         if pinned.get() {
             return None;
         }
         let t = theme();
-        let label_text = state.get().strings().scroll_to_bottom;
+        let label_text = locale.get().strings().scroll_to_bottom;
         Some(
             motion::enter_fade(
                 view()

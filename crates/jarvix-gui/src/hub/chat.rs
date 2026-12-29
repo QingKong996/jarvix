@@ -113,7 +113,9 @@ impl Hub {
             Rewind(checkpoint, mode) => {
                 let result = client.rewind(&checkpoint, mode)?;
                 if let Some(messages) = result.history {
-                    session.main.transcript = Transcript::history(&messages);
+                    session.load_history(&messages);
+                } else {
+                    session.set_fork_points(&client.list_fork_points());
                 }
                 if let Some(prefill) = result.prefill {
                     session.main.composer = Composer {
@@ -123,7 +125,6 @@ impl Hub {
                 }
                 session.main.tokens = client.context_tokens();
                 session.main.transcript.notice(result.notice);
-                session.fork_points = Arc::new(client.list_fork_points());
                 session.apply_goal(client.goal());
                 session.filter = Default::default();
                 library::update_agents(session, &client);

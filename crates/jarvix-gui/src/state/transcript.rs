@@ -1,12 +1,12 @@
-use super::Composer;
+use super::{Composer, Session};
 use jarvix_transport::{
     AssistantContent, Message, TurnEvent, TurnEventKind, TurnExitReason, TurnId, UserMessage,
     apply_patch::{APPLY_PATCH_TOOL, preview_patch_diff},
-    ask_user, is_compaction_summary,
+    ask_user, is_compaction_summary, is_final_turn_reply,
     subagent::wakeup_parts,
 };
 use serde_json::Value;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone, Default)]
 pub struct Chat {
@@ -42,10 +42,21 @@ pub struct ToolCard {
     pub error: bool,
 }
 
+impl Session {
+    pub(crate) fn load_history(&mut self, messages: &[Message]) {
+        let mut forks = BTreeMap::new();
+        self.main.transcript = Transcript::from_messages(messages, Some(&mut forks));
+        self.fork_indices = Arc::new(forks);
+    }
+}
+
 impl Transcript {
     pub(crate) fn history(messages: &[Message]) -> Self {
+        Self::from_messages(messages, None)
+    }
+    fn from_messages(messages: &[Message], mut forks: Option<&mut BTreeMap<usize, usize>>) -> Self {
         let mut log = Self::default();
-        for message in messages {
+        for (index, message) in messages.iter().enumerate() {
             match message {
                 Message::System(system) if is_compaction_summary(&system.text) => {
                     log.notice("Conversation compacted")
@@ -53,6 +64,7 @@ impl Transcript {
                 Message::System(_) => {}
                 Message::User(user) => log.message(user),
                 Message::Assistant(assistant) => {
+                    let start = log.0.len();
                     for part in &assistant.content {
                         match part {
                             AssistantContent::Thinking(t) => {
@@ -65,6 +77,14 @@ impl Transcript {
                                 log.start(t.call_id.clone(), t.name.clone(), t.arguments.clone())
                             }
                         }
+                    }
+                    if let Some(forks) = forks.as_deref_mut()
+                        && is_final_turn_reply(messages, index)
+                        && let Some(offset) = log.0[start..].iter().rposition(|b| {
+                            matches!(b.as_ref(), Block::Markdown(text) if !text.trim().is_empty())
+                        })
+                    {
+                        forks.insert(start + offset, index);
                     }
                 }
                 Message::ToolResult(r) => log.finish(&r.call_id, r.text_body(), r.is_error),
