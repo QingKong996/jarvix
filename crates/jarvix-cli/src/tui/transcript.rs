@@ -74,43 +74,13 @@ struct Selection {
 
 #[derive(Default)]
 struct VisibleRow {
-    text: Option<TextPosition>,
-    targets: Vec<MouseTarget>,
+    source: Option<(usize, usize)>,
     toggle: Option<ToggleTarget>,
 }
 
 struct MouseTarget {
     columns: Range<u16>,
     bytes: Range<usize>,
-}
-
-impl VisibleRow {
-    fn target_at(&self, column: u16) -> Option<Range<TextPosition>> {
-        let position = self.text?;
-        let bytes = if let Some(target) = self
-            .targets
-            .iter()
-            .find(|target| column < target.columns.end)
-        {
-            if target.columns.contains(&column) {
-                target.bytes.clone()
-            } else {
-                target.bytes.start..target.bytes.start
-            }
-        } else {
-            let end = self.targets.last().map_or(0, |target| target.bytes.end);
-            end..end
-        };
-        let start = TextPosition {
-            byte: position.byte + bytes.start,
-            ..position
-        };
-        let end = TextPosition {
-            byte: position.byte + bytes.end,
-            ..position
-        };
-        Some(start..end)
-    }
 }
 
 impl TranscriptViewport {
@@ -354,14 +324,19 @@ impl TranscriptViewport {
     fn target_at(&self, position: Position) -> Option<Range<TextPosition>> {
         let row = usize::from(position.y.saturating_sub(self.body.y));
         let column = position.x.saturating_sub(self.body.x);
+        let target = |row, column| {
+            self.layout
+                .text_row(row)?
+                .target_at(column, self.body.width)
+        };
         self.visible
             .get(row)
-            .and_then(|row| row.target_at(column))
+            .and_then(|row| target(row, column))
             .or_else(|| {
                 self.visible
                     .iter()
                     .skip(row)
-                    .find_map(|row| row.target_at(0))
+                    .find_map(|row| target(row, 0))
                     .map(|range| range.start..range.start)
             })
             .or_else(|| {
@@ -369,7 +344,7 @@ impl TranscriptViewport {
                     .iter()
                     .take(row)
                     .rev()
-                    .find_map(|row| row.target_at(u16::MAX))
+                    .find_map(|row| target(row, u16::MAX))
             })
     }
 
@@ -381,14 +356,18 @@ impl TranscriptViewport {
         if start == end {
             return;
         }
-        for (row_number, row) in self.visible.iter().enumerate() {
+        for (row_number, visible) in self.visible.iter().enumerate() {
+            let Some(row) = self.layout.text_row(visible) else {
+                continue;
+            };
             let Some(position) = row.text else {
                 continue;
             };
             if !(start.block..=end.block).contains(&position.block) {
                 continue;
             }
-            let mut selected = row.targets.iter().filter(|target| {
+            let targets = row.hit_targets(self.body.width);
+            let mut selected = targets.iter().filter(|target| {
                 let glyph_start = TextPosition {
                     byte: position.byte + target.bytes.start,
                     ..position
@@ -424,13 +403,35 @@ struct TranscriptRow<'a> {
 }
 
 impl TranscriptRow<'_> {
-    fn hit_targets(&self, width: u16) -> VisibleRow {
-        let mut row = VisibleRow {
-            text: self.text,
-            ..VisibleRow::default()
+    fn target_at(&self, column: u16, width: u16) -> Option<Range<TextPosition>> {
+        let position = self.text?;
+        let targets = self.hit_targets(width);
+        let bytes = if let Some(target) = targets.iter().find(|target| column < target.columns.end)
+        {
+            if target.columns.contains(&column) {
+                target.bytes.clone()
+            } else {
+                target.bytes.start..target.bytes.start
+            }
+        } else {
+            let end = targets.last().map_or(0, |target| target.bytes.end);
+            end..end
         };
+        let start = TextPosition {
+            byte: position.byte + bytes.start,
+            ..position
+        };
+        let end = TextPosition {
+            byte: position.byte + bytes.end,
+            ..position
+        };
+        Some(start..end)
+    }
+
+    fn hit_targets(&self, width: u16) -> Vec<MouseTarget> {
+        let mut targets = Vec::new();
         if self.text.is_none() || self.line.spans.is_empty() {
-            return row;
+            return targets;
         }
 
         let mut column = 0_u16;
@@ -449,12 +450,12 @@ impl TranscriptRow<'_> {
                 }
                 let next = column.saturating_add(cells);
                 if next > width {
-                    return row;
+                    return targets;
                 }
                 if is_target {
                     let byte = selectable_byte
                         + (symbol.as_ptr() as usize - span.content.as_ptr() as usize);
-                    row.targets.push(MouseTarget {
+                    targets.push(MouseTarget {
                         columns: column..next,
                         bytes: byte..byte + symbol.len(),
                     });
@@ -465,7 +466,7 @@ impl TranscriptRow<'_> {
                 selectable_byte += span.content.len();
             }
         }
-        row
+        targets
     }
 }
 
