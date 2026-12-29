@@ -101,12 +101,11 @@ pub(crate) fn finish_turn_checkpoint(
 pub(crate) fn capture_turn_checkpoint(
     session: &Session,
     checkpoints: &mut CheckpointManager,
-    core: &Core,
     prompt: &str,
     prefill: Option<&str>,
 ) {
     let turn_seq = session.next_turn_seq();
-    let history_len = core.history().len();
+    let history_len = session.message_count();
     let now = Utc::now();
     let tree_hash = checkpoints.capture_turn(session.id(), turn_seq, now.timestamp_millis());
     let checkpoint = SessionCheckpoint {
@@ -132,7 +131,9 @@ pub(crate) fn build_rewind_entries(
     capture: bool,
 ) -> Vec<RewindEntry> {
     let lock = capture.then(|| checkpoints.lock_shadow().ok()).flatten();
-    let current_tree = lock.as_ref().and_then(|_| checkpoints.capture().ok());
+    let current_tree = lock
+        .as_ref()
+        .and_then(|_| checkpoints.capture_workspaces().ok());
     session
         .checkpoints()
         .into_iter()
@@ -215,7 +216,7 @@ pub(crate) fn execute_rewind(
                         id: Uuid::new_v4().to_string(),
                         kind: CheckpointKind::Backup,
                         turn_seq,
-                        history_len: core.history().len(),
+                        history_len: session.message_count(),
                         tree_hash: Some(snapshot.tree_hash),
                         project_id: snapshot.project_id,
                         roots: snapshot.roots,

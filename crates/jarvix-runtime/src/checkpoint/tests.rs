@@ -880,9 +880,9 @@ fn for_workspace_scopes_to_cwd_directly_and_delete_session_refs_cleans_only_targ
 
     let shadow_dir = mgr.shadow_dir.as_deref().unwrap().to_path_buf();
     let remaining = mgr.list_checkpoint_refs(&shadow_dir).unwrap();
-    assert_eq!(remaining.len(), 1);
-    assert_eq!(remaining[0].session_id, "s10");
-    let remaining_done = mgr.list_done_refs(&shadow_dir).unwrap();
+    assert_eq!(remaining.entries.len(), 1);
+    assert_eq!(remaining.entries[0].session_id, "s10");
+    let remaining_done = remaining.completed_turns;
     assert!(remaining_done.contains(&("s10".to_owned(), 1)));
     assert!(!remaining_done.contains(&("s1".to_owned(), 1)));
 

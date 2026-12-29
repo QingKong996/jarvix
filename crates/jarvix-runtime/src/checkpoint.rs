@@ -94,6 +94,12 @@ pub enum CheckpointError {
     Io(#[from] io::Error),
 }
 
+#[derive(Default)]
+struct CheckpointRefs {
+    entries: Vec<RefEntry>,
+    completed_turns: HashSet<(String, u64)>,
+}
+
 #[derive(Debug, Clone)]
 pub struct CheckpointManager {
     pub(crate) project_id: jarvix_core::ProjectId,
@@ -103,6 +109,7 @@ pub struct CheckpointManager {
     shadow_dir: Option<PathBuf>,
     pub(crate) captured_roots: jarvix_core::WorkspaceRoots,
     last_tree_hash: Option<String>,
+    last_subtrees: trees::Subtrees,
     active_step_turn: Option<(String, u64)>,
     step_ordinal: u64,
 }
@@ -170,6 +177,7 @@ impl CheckpointManager {
             shadow_dir: None,
             captured_roots: Default::default(),
             last_tree_hash: None,
+            last_subtrees: trees::Subtrees::new(),
             active_step_turn: None,
             step_ordinal: 0,
         }
@@ -177,6 +185,7 @@ impl CheckpointManager {
 
     pub fn set_last_tree_hash(&mut self, tree_hash: Option<String>) {
         self.last_tree_hash = tree_hash;
+        self.last_subtrees.clear();
     }
 
     pub fn capture_turn(&mut self, session_id: &str, turn_seq: u64, now_ms: i64) -> Option<String> {
@@ -184,28 +193,34 @@ impl CheckpointManager {
         self.active_step_turn = Some((session_id.to_owned(), turn_seq));
         self.step_ordinal = 0;
         let _lock = self.capture_lock()?;
-        let tree_hash = match self.capture() {
-            Ok(snapshot) => {
-                self.captured_roots = snapshot.roots;
-                snapshot.tree_hash
-            }
-            Err(error) => {
+        self.capture_and_pin(session_id, turn_seq, CheckpointKind::Turn, now_ms)
+            .unwrap_or_else(|error| {
                 warn!("checkpoint turn capture skipped: {error}");
-                return None;
-            }
-        };
-        if let Err(error) = self.pin_snapshot(
-            session_id,
-            turn_seq,
-            CheckpointKind::Turn,
-            &tree_hash,
-            now_ms,
-        ) {
-            warn!("checkpoint turn pin failed: {error}");
-            return None;
+                None
+            })
+    }
+
+    fn capture_and_pin(
+        &mut self,
+        session_id: &str,
+        turn_seq: u64,
+        kind: CheckpointKind,
+        now_ms: i64,
+    ) -> Result<Option<String>, CheckpointError> {
+        let current = self.capture_workspaces()?;
+        self.captured_roots = current.roots;
+        if kind == CheckpointKind::Step && self.last_subtrees == current.subtrees {
+            return Ok(None);
         }
+        let tree_hash = self.write_tree(&current.subtrees)?;
+        if kind == CheckpointKind::Step && self.last_tree_hash.as_ref() == Some(&tree_hash) {
+            self.last_subtrees = current.subtrees;
+            return Ok(None);
+        }
+        self.pin_snapshot(session_id, turn_seq, kind, &tree_hash, now_ms)?;
         self.last_tree_hash = Some(tree_hash.clone());
-        Some(tree_hash)
+        self.last_subtrees = current.subtrees;
+        Ok(Some(tree_hash))
     }
 
     pub fn clear_active_step_turn(&mut self) {
@@ -233,30 +248,14 @@ impl CheckpointManager {
         now_ms: i64,
     ) -> Option<String> {
         let _lock = self.capture_lock()?;
-        let tree_hash = match self.capture() {
-            Ok(snapshot) => {
-                self.captured_roots = snapshot.roots;
-                snapshot.tree_hash
-            }
-            Err(error) => {
-                warn!("checkpoint step capture skipped: {error}");
-                return None;
-            }
-        };
-        if self.last_tree_hash.as_deref() == Some(tree_hash.as_str()) {
-            return None;
-        }
-        if let Err(error) = self.pin_snapshot(
-            session_id,
-            turn_seq,
-            CheckpointKind::Step,
-            &tree_hash,
-            now_ms,
-        ) {
-            warn!("checkpoint step pin failed: {error}");
-            return None;
-        }
-        self.last_tree_hash = Some(tree_hash.clone());
+        let tree_hash =
+            match self.capture_and_pin(session_id, turn_seq, CheckpointKind::Step, now_ms) {
+                Ok(hash) => hash?,
+                Err(error) => {
+                    warn!("checkpoint step capture skipped: {error}");
+                    return None;
+                }
+            };
         if let Err(error) = self.prune_locked(Some((session_id, turn_seq))) {
             warn!("checkpoint step GC failed: {error}");
         }
@@ -275,8 +274,8 @@ impl CheckpointManager {
         }
         let tree_hash = match self.last_tree_hash.clone() {
             Some(hash) => hash,
-            None => match self.capture() {
-                Ok(snapshot) => snapshot.tree_hash,
+            None => match self.capture_tree_locked() {
+                Ok(hash) => hash,
                 Err(_) => return,
             },
         };
@@ -296,7 +295,11 @@ impl CheckpointManager {
 
     pub fn capture_current_tree(&self) -> Result<String, CheckpointError> {
         let _lock = self.lock_shadow()?;
-        Ok(self.capture()?.tree_hash)
+        self.capture_tree_locked()
+    }
+
+    fn capture_tree_locked(&self) -> Result<String, CheckpointError> {
+        self.write_tree(&self.capture_workspaces()?.subtrees)
     }
     pub fn tree_exists(&self, tree_hash: &str) -> bool {
         let Some(shadow_dir) = &self.shadow_dir else {
@@ -368,12 +371,11 @@ impl CheckpointManager {
 
         let mut total_removed = 0usize;
         for _ in 0..MAX_SIZE_PRUNE_ROUNDS {
-            let entries = self.list_checkpoint_refs(shadow_dir)?;
-            let completed_turns = self.list_done_refs(shadow_dir)?;
+            let refs = self.list_checkpoint_refs(shadow_dir)?;
             let current_bytes = dir_size_bytes(shadow_dir);
             let plan = select_refs_to_prune(
-                &entries,
-                &completed_turns,
+                &refs.entries,
+                &refs.completed_turns,
                 active_turn,
                 current_bytes,
                 limits,
@@ -385,18 +387,13 @@ impl CheckpointManager {
                 }
                 break;
             }
-            for ref_name in plan
-                .delete_checkpoint_refs
-                .iter()
-                .chain(plan.delete_done_refs.iter())
-            {
-                let _ = self.run_git(
-                    shadow_dir,
-                    &["update-ref", "-d", ref_name],
-                    None,
-                    GIT_CAPTURE_TIMEOUT,
-                );
-            }
+            self.delete_refs(
+                shadow_dir,
+                plan.delete_checkpoint_refs
+                    .iter()
+                    .chain(&plan.delete_done_refs)
+                    .map(String::as_str),
+            )?;
             let _ = self.run_git(
                 shadow_dir,
                 &["gc", "--prune=now", "--quiet"],
@@ -418,24 +415,38 @@ impl CheckpointManager {
         }
         let cp_prefix = format!("{CHECKPOINTS_REF_PREFIX}{session_id}");
         let done_prefix = format!("{DONE_REF_PREFIX}{session_id}");
+        let refs = self.list_refs(shadow_dir, &cp_prefix, &done_prefix)?;
+        self.delete_refs(shadow_dir, refs.lines())
+    }
+
+    fn list_refs(
+        &self,
+        shadow_dir: &Path,
+        cp_prefix: &str,
+        done_prefix: &str,
+    ) -> Result<String, CheckpointError> {
         let raw = self.run_git(
             shadow_dir,
             &[
                 "for-each-ref",
                 "--format=%(refname)",
-                &cp_prefix,
-                &done_prefix,
+                cp_prefix,
+                done_prefix,
             ],
             None,
             GIT_CAPTURE_TIMEOUT,
         )?;
+        Ok(String::from_utf8_lossy(&raw).into_owned())
+    }
+
+    fn delete_refs<'a>(
+        &self,
+        shadow_dir: &Path,
+        refs: impl Iterator<Item = &'a str>,
+    ) -> Result<usize, CheckpointError> {
         let mut batch = String::new();
         let mut count = 0usize;
-        for ref_name in String::from_utf8_lossy(&raw)
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-        {
+        for ref_name in refs {
             batch.push_str("delete ");
             batch.push_str(ref_name);
             batch.push('\n');
@@ -453,34 +464,17 @@ impl CheckpointManager {
         Ok(count)
     }
 
-    fn list_checkpoint_refs(&self, shadow_dir: &Path) -> Result<Vec<RefEntry>, CheckpointError> {
-        let raw = self.run_git(
-            shadow_dir,
-            &[
-                "for-each-ref",
-                "--format=%(refname)",
-                CHECKPOINTS_REF_PREFIX,
-            ],
-            None,
-            GIT_CAPTURE_TIMEOUT,
-        )?;
-        Ok(String::from_utf8_lossy(&raw)
-            .lines()
-            .filter_map(|line| parse_checkpoint_ref(line.trim()))
-            .collect())
-    }
-
-    fn list_done_refs(&self, shadow_dir: &Path) -> Result<HashSet<(String, u64)>, CheckpointError> {
-        let raw = self.run_git(
-            shadow_dir,
-            &["for-each-ref", "--format=%(refname)", DONE_REF_PREFIX],
-            None,
-            GIT_CAPTURE_TIMEOUT,
-        )?;
-        Ok(String::from_utf8_lossy(&raw)
-            .lines()
-            .filter_map(|line| parse_done_ref(line.trim()))
-            .collect())
+    fn list_checkpoint_refs(&self, shadow_dir: &Path) -> Result<CheckpointRefs, CheckpointError> {
+        let raw = self.list_refs(shadow_dir, CHECKPOINTS_REF_PREFIX, DONE_REF_PREFIX)?;
+        let mut refs = CheckpointRefs::default();
+        for name in raw.lines() {
+            if let Some(entry) = parse_checkpoint_ref(name) {
+                refs.entries.push(entry);
+            } else if let Some(turn) = parse_done_ref(name) {
+                refs.completed_turns.insert(turn);
+            }
+        }
+        Ok(refs)
     }
 
     fn ensure_initialized(&self, shadow_dir: &Path) -> Result<(), CheckpointError> {
