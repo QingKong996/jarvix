@@ -255,22 +255,22 @@ async fn event_loop(
                     Ok(ClientEvent::Wakeup { id, prompt }) => chat.show_wakeup(id, prompt),
                     Ok(ClientEvent::Idle(_)) => {},
                     Ok(ClientEvent::Turn(event)) => {
-                        let kind = event.kind.clone();
+                        let exited = matches!(event.kind, TurnEventKind::Exited(_));
+                        let tool_finished = matches!(event.kind, TurnEventKind::ToolCallFinished { .. });
+                        let tool_started = matches!(event.kind, TurnEventKind::ToolCallStarted { .. });
                         chat.handle_client_turn(event, &controller.client);
 
-                        if matches!(
-                            kind,
-                            TurnEventKind::ToolCallStarted { .. }
-                                | TurnEventKind::ToolCallFinished { .. }
-                                | TurnEventKind::StepCompleted { .. }
-                                | TurnEventKind::Exited(_)
-                        ) {
+                        if exited {
                             controller.sync_chat_skills(chat);
+                        } else if (tool_started || tool_finished)
+                            && let Some(entries) = controller.client.synced_skills()
+                        {
+                            chat.set_skills(entries);
                         }
-                        if matches!(kind, TurnEventKind::ToolCallFinished { .. } | TurnEventKind::Exited(_)) {
+                        if tool_finished || exited {
                             controller.sync_subagents(chat);
                         }
-                        if matches!(kind, TurnEventKind::Exited(_)) && drain_queued_commands(chat, controller, &async_tx, &mut clipboard) {
+                        if exited && drain_queued_commands(chat, controller, &async_tx, &mut clipboard) {
                             return Ok(());
                         }
                     }

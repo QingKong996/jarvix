@@ -223,9 +223,12 @@ fn lazy_loads_child_skills_and_merges_disk_updates_and_removals() {
     let mut tracker = SkillsTracker::new(repo.path().to_path_buf(), SkillsDirs::default());
     tracker.sync_changes(&core);
     assert!(system_texts(&core).is_empty());
+    assert!(tracker.synced_entries().unwrap().is_empty());
 
     let patch = "*** Begin Patch\n*** Add File: sub/file.rs\n+fn main() {}\n*** End Patch";
     tracker.observe_tool_call(&core, APPLY_PATCH_TOOL, &json!({ "input": patch }));
+    let initial = tracker.synced_entries().unwrap();
+    assert_eq!(initial.len(), 2);
     let texts = system_texts(&core);
     assert_eq!(texts.len(), 1);
     assert!(texts[0].contains("name=\"s1\""));
@@ -251,6 +254,55 @@ fn lazy_loads_child_skills_and_merges_disk_updates_and_removals() {
     assert!(texts[1].contains("updated sub skill"));
     assert!(texts[1].contains("name=\"s2\""));
     assert!(texts[1].contains("status=\"removed\""));
+    let updated = tracker.synced_entries().unwrap();
+    assert_eq!(updated.len(), 1);
+    assert_eq!(updated[0].description, "updated sub skill");
+    assert_eq!(initial[0].description, "first sub skill");
+
+    tracker.set_roots(vec![sub]);
+    assert!(tracker.synced_entries().is_none());
+}
+
+#[test]
+fn manual_invocations_and_picker_follow_edits_without_model_updates() {
+    let repo = tempdir().unwrap();
+    let root = repo.path().join(".agents/skills");
+    let core = Core::new(NoopAdapter);
+    let mut tracker = SkillsTracker::new(repo.path().into(), SkillsDirs::default());
+    let write_deploy = |verb: &str, hint: &str| {
+        write_skill(
+            &root,
+            "deploy",
+            &format!(
+                "\u{feff}---\r\nname: deploy\r\ndescription: deploy\r\ndisable-model-invocation: true\r\nargument-hint: {hint}\r\n---\r\n{verb} $ARGUMENTS\r\n"
+            ),
+        );
+    };
+    write_deploy("Push", "host");
+    tracker.prepare_prompt(&core, "$deploy prod").unwrap();
+    assert!(system_texts(&core)[0].contains("Push prod"));
+    write_deploy("Ship", "host");
+    tracker.prepare_prompt(&core, "$deploy prod").unwrap();
+    assert!(system_texts(&core)[1].contains("Ship prod"));
+
+    write_deploy("Ship", "site");
+    tracker.sync_changes(&core);
+    let entries = tracker.synced_entries().unwrap();
+    assert_eq!(entries[0].argument_hint.as_deref(), Some("site"));
+    write_skill(
+        &root,
+        "build",
+        "---\nname: build\ndescription: build\n---\nBuild",
+    );
+    let refreshed = tracker.refresh_entries();
+    assert_eq!(refreshed.len(), 2);
+    assert_eq!(system_texts(&core).len(), 2);
+    tracker.sync_changes(&core);
+    assert!(std::sync::Arc::ptr_eq(
+        &refreshed,
+        &tracker.synced_entries().unwrap()
+    ));
+    assert_eq!(system_texts(&core).len(), 3);
 }
 
 #[test]

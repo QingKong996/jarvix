@@ -248,6 +248,12 @@ impl Runtime {
     pub fn list_skills(&self) -> Vec<SkillEntry> {
         self.state().skills.list_entries()
     }
+    pub fn refresh_skills(&self) -> std::sync::Arc<[SkillEntry]> {
+        self.state().skills.refresh_entries()
+    }
+    pub fn synced_skills(&self) -> Option<std::sync::Arc<[SkillEntry]>> {
+        self.state().skills.synced_entries()
+    }
     pub fn apply_skills(&self, entries: &[SkillEntry]) -> Result<(), String> {
         let mut state = self.state();
         state.writable()?;

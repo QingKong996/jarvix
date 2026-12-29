@@ -16,7 +16,7 @@ mod sessions;
 mod subagents;
 pub(super) mod turns;
 
-use std::{collections::VecDeque, path::PathBuf, time::Duration};
+use std::{collections::VecDeque, path::PathBuf, sync::Arc, time::Duration};
 
 use jarvix_transport::{
     CompactionConfig, CompactionOutcome, Message, ModelOptions, ReasoningEffort, TurnEvent,
@@ -87,7 +87,7 @@ pub(crate) struct ViewState {
     pub(super) skills: Option<SkillsPicker>,
     pub(super) model_popup: Option<ModelPopup>,
     pub(super) providers: Option<ProviderPicker>,
-    available_skills: Vec<SkillEntry>,
+    available_skills: Arc<[SkillEntry]>,
     input_history: InputHistory,
     completion_state: CompletionState,
     pub(crate) file_search: files::FileSearch,
@@ -132,7 +132,7 @@ impl Chat {
                 skills: None,
                 model_popup: None,
                 providers: None,
-                available_skills: Vec::new(),
+                available_skills: Arc::default(),
                 input_history: InputHistory::default(),
                 completion_state: CompletionState::default(),
                 file_search: files::FileSearch::default(),
@@ -306,15 +306,15 @@ impl Chat {
         self.view.cwd = Some(cwd);
     }
 
-    pub(crate) fn set_skills(&mut self, entries: Vec<SkillEntry>) {
-        self.view.available_skills = entries;
+    pub(crate) fn set_skills(&mut self, entries: impl Into<Arc<[SkillEntry]>>) {
+        self.view.available_skills = entries.into();
     }
 
-    pub(crate) fn open_skills(&mut self, entries: Vec<SkillEntry>) {
-        self.view.available_skills = entries.clone();
+    pub(crate) fn open_skills(&mut self, entries: impl Into<Arc<[SkillEntry]>>) {
+        self.set_skills(entries);
         self.view.clear_overlays();
         self.view.skills = Some(SkillsPicker {
-            entries,
+            entries: self.view.available_skills.to_vec(),
             selected: 0,
             dirty: false,
         });

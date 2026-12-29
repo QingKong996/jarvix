@@ -146,16 +146,6 @@ pub(super) fn extract_dollar_mentions(prompt: &str) -> Vec<DollarMention<'_>> {
     mentions
 }
 
-pub(super) fn read_skill_body(path: &Path) -> Result<String, String> {
-    let raw = fs::read_to_string(path)
-        .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
-    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
-    let stripped = normalized.trim_start_matches('\u{feff}');
-    let (_, body) = split_frontmatter(stripped)
-        .ok_or_else(|| format!("missing frontmatter in {}", path.display()))?;
-    Ok(body.trim().to_owned())
-}
-
 pub(super) fn parse_skills_update(text: &str) -> Vec<ParsedSkillEvent> {
     let Some(body) = text
         .strip_prefix(BLOCK_OPEN)
@@ -227,9 +217,6 @@ pub(super) fn parse_skills_update(text: &str) -> Vec<ParsedSkillEvent> {
 }
 
 pub(super) fn scan_skills_root(root: &Path) -> Vec<DiscoveredSkill> {
-    if !root.is_dir() {
-        return Vec::new();
-    }
     let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
     };
@@ -247,25 +234,26 @@ pub(super) fn scan_skills_root(root: &Path) -> Vec<DiscoveredSkill> {
     let mut skills = Vec::new();
     for dir in dirs {
         let skill_file = dir.join(SKILL_FILENAME);
-        if !skill_file.is_file()
-            || !jarvix_core::within_workspace(&clean_path(&skill_file), &clean_path(root))
-        {
+        if !skill_file.is_file() {
+            continue;
+        }
+        let cleaned = clean_path(&skill_file);
+        if !jarvix_core::within_workspace(&cleaned, root) {
             continue;
         }
         let fallback_name = dir
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or_default();
-        if let Some(parsed) = parse_skill_file(&dir, &skill_file, fallback_name) {
-            let cleaned = clean_path(&skill_file);
+        if let Some(parsed) = parse_skill_file(&dir, &cleaned, fallback_name) {
             skills.push(DiscoveredSkill {
                 name: parsed.name,
-                path_key: path_key(&cleaned),
+                path_key: resolved_path_key(&cleaned),
                 path: cleaned,
                 description: parsed.description,
                 argument_hint: parsed.argument_hint,
                 invocation: parsed.invocation,
-                content_key: parsed.content_key,
+                body: parsed.body,
             });
         }
     }
@@ -277,7 +265,7 @@ struct ParsedSkillMeta {
     description: String,
     argument_hint: Option<String>,
     invocation: SkillInvocation,
-    content_key: String,
+    body: String,
 }
 
 fn parse_skill_file(dir: &Path, path: &Path, fallback_name: &str) -> Option<ParsedSkillMeta> {
@@ -288,7 +276,11 @@ fn parse_skill_file(dir: &Path, path: &Path, fallback_name: &str) -> Option<Pars
             return None;
         }
     };
-    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let normalized = if raw.contains('\r') {
+        raw.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        raw
+    };
     let stripped = normalized.trim_start_matches('\u{feff}');
     let (frontmatter, body) = split_frontmatter(stripped)?;
     let docs = match YamlLoader::load_from_str(frontmatter) {
@@ -322,13 +314,12 @@ fn parse_skill_file(dir: &Path, path: &Path, fallback_name: &str) -> Option<Pars
     };
     let user_invocable = parse_yaml_bool(&doc["user-invocable"]).unwrap_or(true);
     let invocation = SkillInvocation::from_flags(model_invocable, user_invocable);
-    let content_key = format!("{description}\n{}", body.trim());
     Some(ParsedSkillMeta {
         name,
         description,
         argument_hint,
         invocation,
-        content_key,
+        body: body.trim().to_owned(),
     })
 }
 
@@ -441,7 +432,10 @@ fn take_json_string(input: &str) -> Option<(String, &str)> {
 pub(super) use crate::project::clean_path;
 pub(super) use jarvix_core::descendant_components;
 pub(super) fn path_key(path: &Path) -> String {
-    let cleaned = clean_path(path);
+    resolved_path_key(&clean_path(path))
+}
+
+pub(super) fn resolved_path_key(cleaned: &Path) -> String {
     let text = cleaned.to_string_lossy();
     #[cfg(windows)]
     {

@@ -141,6 +141,13 @@ async fn e2e_tui_skills_discovery_lazy_load_and_batched_toggle_injection() {
         let kind = event.kind.clone();
         chat.handle_turn_event(event);
 
+        if matches!(
+            kind,
+            TurnEventKind::ToolCallStarted { .. } | TurnEventKind::ToolCallFinished { .. }
+        ) {
+            let entries = runtime.client.synced_skills().unwrap();
+            assert!(entries.iter().any(|entry| entry.name == "sub-skill"));
+        }
         if matches!(kind, TurnEventKind::Exited(_)) {
             break;
         }
