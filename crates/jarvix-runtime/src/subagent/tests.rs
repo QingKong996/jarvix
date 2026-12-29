@@ -392,7 +392,14 @@ async fn spawned_workers_keep_their_model_and_compaction_when_roles_change() {
         parent.id(),
     );
     let core = Core::new(adapter).with_session(parent.clone());
-    let workspace = worker_workspace(dir.path(), workers.clone(), events, Some(parent));
+    let home = tempdir().unwrap();
+    let workspace = worker_workspace(
+        dir.path(),
+        home.path(),
+        workers.clone(),
+        events,
+        Some(parent),
+    );
     let runtime = crate::Runtime::new(Arc::new(core), workspace);
     let high = Some(ReasoningEffort::High);
     let low = Some(ReasoningEffort::Low);
@@ -507,13 +514,13 @@ async fn rewind_stops_workers_only_after_validation_in_every_mode() {
         parent.id(),
     );
     let core = Core::new(adapter).with_session(parent.clone());
-    let mut workspace = worker_workspace(dir.path(), workers.clone(), events, Some(parent.clone()));
-    workspace.checkpoints = Arc::new(Mutex::new(
-        crate::checkpoint::CheckpointManager::with_roots(
-            dir.path().to_owned(),
-            home.path().join("checkpoints"),
-        ),
-    ));
+    let workspace = worker_workspace(
+        dir.path(),
+        home.path(),
+        workers.clone(),
+        events,
+        Some(parent.clone()),
+    );
     let tree = workspace
         .checkpoints
         .lock()
@@ -583,6 +590,7 @@ async fn rewind_stops_workers_only_after_validation_in_every_mode() {
 
 fn worker_workspace(
     dir: &std::path::Path,
+    home: &std::path::Path,
     subagents: SubagentManager,
     subagent_rx: tokio::sync::mpsc::UnboundedReceiver<MainSubagentEvent>,
     session: Option<Arc<jarvix_session::Session>>,
@@ -607,7 +615,7 @@ fn worker_workspace(
         Arc::new(Mutex::new(
             crate::checkpoint::CheckpointManager::with_roots(
                 dir.to_owned(),
-                dir.join("checkpoints"),
+                home.join("checkpoints"),
             ),
         )),
     )
@@ -622,7 +630,8 @@ async fn run_with_workers(
     session: Option<Arc<jarvix_session::Session>>,
     prompt: &str,
 ) -> (TurnExitReason, Vec<u8>) {
-    let workspace = worker_workspace(dir, subagents, subagent_rx, session);
+    let home = tempdir().unwrap();
+    let workspace = worker_workspace(dir, home.path(), subagents, subagent_rx, session);
     let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
     let runtime = crate::Runtime::new(Arc::new(core), workspace).connect(move |event| {
         let _ = tx.send(event);

@@ -182,22 +182,23 @@ pub(super) async fn run_prompt_with_io(
     interrupt: impl std::future::Future<Output = io::Result<()>>,
 ) -> Result<TurnExitReason, Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path();
-    let store = SessionStore::new(path.join("sessions"), path.join("archive"));
+    let path = dir.path().join("workspace");
+    std::fs::create_dir(&path)?;
+    let store = SessionStore::new(dir.path().join("sessions"), dir.path().join("archive"));
     let session = Arc::new(store.create(
-        &store.registry().resolve(path).unwrap().project.id,
+        &store.registry().resolve(&path).unwrap().project.id,
         &request.model,
     ));
     let workspace = jarvix_runtime::RuntimeState::new(
         store,
-        path.to_owned(),
+        path.clone(),
         session,
         agents,
         skills,
-        ModelManager::load(path, ConfigPaths::default()),
+        ModelManager::load(&path, ConfigPaths::default()),
         Arc::new(Mutex::new(CheckpointManager::with_roots(
-            path.to_owned(),
-            path.join("checkpoints"),
+            path,
+            dir.path().join("checkpoints"),
         ))),
     );
     let client = jarvix_transport::Client::connect(jarvix_runtime::Runtime::new(core, workspace));

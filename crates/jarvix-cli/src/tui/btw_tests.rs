@@ -103,39 +103,39 @@ fn build_controller(
     adapter: impl ModelAdapter + 'static,
     existing_session_id: Option<&str>,
 ) -> (Controller, String) {
+    let cwd = dir.join("workspace");
+    std::fs::create_dir_all(&cwd).unwrap();
     let store = SessionStore::new(dir.join("sessions"), dir.join("archive"));
     let session = Arc::new(match existing_session_id {
         Some(id) => store.open(id).unwrap(),
         None => store.create(
-            &store.registry().resolve(dir).unwrap().project.id,
+            &store.registry().resolve(&cwd).unwrap().project.id,
             "mock::m1",
         ),
     });
     let session_id = session.id().to_owned();
     let workspace = RuntimeState::new(
         store,
-        dir.to_owned(),
+        cwd.clone(),
         Arc::clone(&session),
-        AgentsTracker::new(dir.to_owned(), AgentsDirs::default()),
-        SkillsTracker::new(dir.to_owned(), SkillsDirs::default()),
+        AgentsTracker::new(cwd.clone(), AgentsDirs::default()),
+        SkillsTracker::new(cwd.clone(), SkillsDirs::default()),
         ModelManager::load(
-            dir,
+            &cwd,
             ConfigPaths {
                 jarvix_home: Some(dir.to_owned()),
                 models_dev_url: Some("http://127.0.0.1:1/unused".into()),
             },
         ),
         Arc::new(Mutex::new(CheckpointManager::with_roots(
-            dir.to_owned(),
+            cwd.clone(),
             dir.join("checkpoints"),
         ))),
     );
     let core = Core::new(adapter)
         .with_system("Main sys")
         .with_tool(StubTool)
-        .with_tool(jarvix_runtime::view_image::ViewImageTool::new(
-            dir.to_owned(),
-        ))
+        .with_tool(jarvix_runtime::view_image::ViewImageTool::new(cwd))
         .with_session(session);
     let client = Client::connect(Runtime::new(Arc::new(core), workspace));
     (Controller { client }, session_id)
@@ -433,7 +433,12 @@ fn btw_focus_switches_via_tab_edge_arrows_and_mouse_and_strips_blocked_tool_arti
 
     let store = SessionStore::new(dir.path().join("sessions"), dir.path().join("archive"));
     let seeded = store.create(
-        &store.registry().resolve(dir.path()).unwrap().project.id,
+        &store
+            .registry()
+            .resolve(&controller.client.cwd())
+            .unwrap()
+            .project
+            .id,
         "mock::m1",
     );
     seeded

@@ -14,7 +14,7 @@ use serde_json::json;
 use tempfile::tempdir;
 
 use super::{
-    ImageLimits, MAX_BASE64_BYTES, MAX_DECODE_DIMENSION, MAX_EDGE, MAX_FILE_BYTES, VIEW_IMAGE_TOOL,
+    ImageLimits, MAX_BASE64_BYTES, MAX_DECODE_DIMENSION, MAX_FILE_BYTES, VIEW_IMAGE_TOOL,
     ViewImageTool, base64_encoded_len, encode_rgba_image, encode_rgba_image_with_limits,
     format_byte_size, has_image_extension, load_image, load_image_from_path, resolve_path,
     to_rgb8_flattened,
@@ -100,36 +100,40 @@ fn passthrough_preserves_small_png_jpeg_webp_and_gif_bytes() {
 #[test]
 fn resizes_oversized_png_keeping_png_when_compact_and_jpeg_ladder_otherwise() {
     let dir = tempdir().unwrap();
+    let limits = ImageLimits {
+        max_edge: 200,
+        ..ImageLimits::default()
+    };
 
     let solid_large = dir.path().join("wide.png");
-    DynamicImage::ImageRgb8(RgbImage::from_pixel(2400, 1200, Rgb([240, 240, 240])))
+    DynamicImage::ImageRgb8(RgbImage::from_pixel(240, 120, Rgb([240, 240, 240])))
         .save_with_format(&solid_large, ImageFormat::Png)
         .unwrap();
-    let resized_png = load_image(&solid_large, ImageLimits::default()).unwrap();
+    let resized_png = load_image(&solid_large, limits).unwrap();
     assert_eq!(resized_png.content.media_type, "image/png");
-    assert_eq!(resized_png.original_width, 2400);
-    assert_eq!(resized_png.original_height, 1200);
-    assert_eq!(resized_png.content.width, Some(MAX_EDGE));
-    assert_eq!(resized_png.content.height, Some(1000));
+    assert_eq!(resized_png.original_width, 240);
+    assert_eq!(resized_png.original_height, 120);
+    assert_eq!(resized_png.content.width, Some(200));
+    assert_eq!(resized_png.content.height, Some(100));
 
     let tall_large = dir.path().join("tall.png");
-    DynamicImage::ImageRgb8(RgbImage::from_pixel(1200, 2400, Rgb([20, 40, 60])))
+    DynamicImage::ImageRgb8(RgbImage::from_pixel(120, 240, Rgb([20, 40, 60])))
         .save_with_format(&tall_large, ImageFormat::Png)
         .unwrap();
-    let resized_tall = load_image(&tall_large, ImageLimits::default()).unwrap();
-    assert_eq!(resized_tall.content.width, Some(1000));
-    assert_eq!(resized_tall.content.height, Some(MAX_EDGE));
+    let resized_tall = load_image(&tall_large, limits).unwrap();
+    assert_eq!(resized_tall.content.width, Some(100));
+    assert_eq!(resized_tall.content.height, Some(200));
 
     let wide_jpg = dir.path().join("wide.jpg");
     let mut big_jpg = Vec::new();
     JpegEncoder::new_with_quality(&mut big_jpg, 85)
-        .encode_image(&RgbImage::from_pixel(2400, 1200, Rgb([100, 120, 140])))
+        .encode_image(&RgbImage::from_pixel(240, 120, Rgb([100, 120, 140])))
         .unwrap();
     fs::write(&wide_jpg, &big_jpg).unwrap();
-    let resized_jpg = load_image(&wide_jpg, ImageLimits::default()).unwrap();
+    let resized_jpg = load_image(&wide_jpg, limits).unwrap();
     assert_eq!(resized_jpg.content.media_type, "image/jpeg");
-    assert_eq!(resized_jpg.content.width, Some(MAX_EDGE));
-    assert_eq!(resized_jpg.content.height, Some(1000));
+    assert_eq!(resized_jpg.content.width, Some(200));
+    assert_eq!(resized_jpg.content.height, Some(100));
 
     let noisy = dir.path().join("noisy.png");
     write_noisy_png(&noisy, 400, 400);

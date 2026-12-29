@@ -7,7 +7,10 @@ use serde_json::Value;
 
 fn read_only_session_file(home: &Path) -> Option<String> {
     let dir = home.join("sessions");
-    let entry = fs::read_dir(dir).ok()?.next()?.ok()?;
+    let entry = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .find(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))?;
     fs::read_to_string(entry.path()).ok()
 }
 
@@ -118,6 +121,8 @@ max_output_tokens = 2000
     assert!(
         wait_until(Duration::from_secs(10), || {
             pty.screen()[before_t3..].contains("Continuing cleanly.")
+                && read_only_session_file(home.path())
+                    .is_some_and(|raw| raw.contains("Continuing cleanly."))
         }),
         "expected Turn 3 reply after compaction; tail={:?}",
         &pty.screen()[before_t3..]

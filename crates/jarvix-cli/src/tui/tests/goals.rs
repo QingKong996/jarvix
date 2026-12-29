@@ -14,7 +14,7 @@ async fn binding_and_goal_commands_mirror_the_client() {
     assert_eq!(chat.view.goal.as_ref(), Some(&active));
     let mut restored = Chat::new("mock".into());
     controller.bind_project(&mut restored);
-    assert_eq!(restored.view.cwd.as_deref(), Some(dir.path()));
+    assert_eq!(restored.view.cwd, Some(dir.path().join("workspace")));
     assert_eq!(
         restored.view.file_search.roots,
         Some(controller.client.roots())
