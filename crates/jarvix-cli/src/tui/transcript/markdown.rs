@@ -198,7 +198,7 @@ fn flatten_styled_spans(
     spans: Vec<Span<'_>>,
     base_style: Style,
 ) -> (String, Vec<(Range<usize>, Style)>) {
-    let mut text = String::new();
+    let mut text = String::with_capacity(spans.iter().map(|span| span.content.len()).sum());
     let mut ranges = Vec::with_capacity(spans.len());
     for span in spans {
         if span.content.is_empty() {
@@ -277,42 +277,7 @@ fn push_markdown_rows<'a>(
                 let framed = box_width >= MIN_CARD_WIDTH;
                 let wrap_width = if framed { box_width - 4 } else { width.max(1) };
 
-                if code.is_empty() {
-                    if framed {
-                        push_code_box_row(
-                            rows,
-                            &prefix.spans,
-                            Vec::new(),
-                            wrap_width,
-                            border,
-                            TextPosition {
-                                block: id,
-                                byte: line_start,
-                            },
-                        );
-                    } else {
-                        rows.push(TranscriptRow {
-                            line: Line::default(),
-                            text: Some(TextPosition {
-                                block: id,
-                                byte: line_start,
-                            }),
-                            selectable_spans: Some(0..0),
-                        });
-                    }
-                    line_start += 1;
-                    continue;
-                }
-
-                let mut seg_byte = 0_usize;
-                for segment in textwrap::wrap(code, wrap_width) {
-                    if let Cow::Borrowed(borrowed) = &segment
-                        && !borrowed.is_empty()
-                    {
-                        seg_byte = borrowed.as_ptr() as usize - code.as_ptr() as usize;
-                    }
-                    let seg_end = seg_byte + segment.len();
-                    let spans = slice_styled_spans(code, seg_byte..seg_end, styled_ranges);
+                for (seg_byte, spans) in wrapped_spans(code, styled_ranges, wrap_width) {
                     let pos = TextPosition {
                         block: id,
                         byte: line_start + seg_byte,
@@ -327,7 +292,6 @@ fn push_markdown_rows<'a>(
                             selectable_spans: Some(0..span_count),
                         });
                     }
-                    seg_byte = seg_end;
                 }
                 line_start += code.len() + 1;
             }
@@ -335,28 +299,7 @@ fn push_markdown_rows<'a>(
                 plain,
                 styled_ranges,
             } => {
-                if plain.is_empty() {
-                    rows.push(TranscriptRow {
-                        line: Line::default(),
-                        text: Some(TextPosition {
-                            block: id,
-                            byte: line_start,
-                        }),
-                        selectable_spans: Some(0..0),
-                    });
-                    line_start += 1;
-                    continue;
-                }
-
-                let mut seg_byte = 0_usize;
-                for segment in textwrap::wrap(plain, width) {
-                    if let Cow::Borrowed(borrowed) = &segment
-                        && !borrowed.is_empty()
-                    {
-                        seg_byte = borrowed.as_ptr() as usize - plain.as_ptr() as usize;
-                    }
-                    let seg_end = seg_byte + segment.len();
-                    let spans = slice_styled_spans(plain, seg_byte..seg_end, styled_ranges);
+                for (seg_byte, spans) in wrapped_spans(plain, styled_ranges, width) {
                     let span_count = spans.len();
                     rows.push(TranscriptRow {
                         line: Line::from(spans),
@@ -366,7 +309,6 @@ fn push_markdown_rows<'a>(
                         }),
                         selectable_spans: Some(0..span_count),
                     });
-                    seg_byte = seg_end;
                 }
                 line_start += plain.len() + 1;
             }
@@ -414,13 +356,45 @@ fn push_code_box_row<'a>(
     });
 }
 
+fn wrapped_spans<'a>(
+    plain: &'a str,
+    styles: &'a [(Range<usize>, Style)],
+    width: usize,
+) -> impl Iterator<Item = (usize, Vec<Span<'static>>)> + 'a {
+    let fits = !plain.ends_with(' ')
+        && !plain.contains(['\n', '\x1b'])
+        && (plain.len() < width || textwrap::core::display_width(plain) <= width);
+    let segments = if fits {
+        Vec::new()
+    } else {
+        textwrap::wrap(plain, width)
+    };
+    let mut offset = 0;
+    fits.then_some(Cow::Borrowed(plain))
+        .into_iter()
+        .chain(segments)
+        .map(move |segment| {
+            if let Cow::Borrowed(text) = &segment
+                && !text.is_empty()
+            {
+                offset = text.as_ptr() as usize - plain.as_ptr() as usize;
+            }
+            let start = offset;
+            offset += segment.len();
+            (start, slice_styled_spans(plain, start..offset, styles))
+        })
+}
+
 fn slice_styled_spans(
     plain: &str,
     range: Range<usize>,
     styled_ranges: &[(Range<usize>, Style)],
 ) -> Vec<Span<'static>> {
-    let mut spans = Vec::new();
-    for (span_range, style) in styled_ranges {
+    let first = styled_ranges.partition_point(|(span, _)| span.end <= range.start);
+    let styled_ranges = &styled_ranges[first..];
+    let count = styled_ranges.partition_point(|(span, _)| span.start < range.end);
+    let mut spans = Vec::with_capacity(count);
+    for (span_range, style) in &styled_ranges[..count] {
         let start = range.start.max(span_range.start);
         let end = range.end.min(span_range.end);
         if start < end {
