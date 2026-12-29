@@ -151,6 +151,25 @@ impl Fixture {
         call
     }
 
+    async fn start_review(&mut self) -> Call {
+        self.runtime.set_goal(GOAL.into()).unwrap();
+        assert!(
+            matches!(self.events.try_recv(), Ok(Event::GoalChanged(snapshot)) if snapshot.goal == self.runtime.goal().goal)
+        );
+        self.main().await.reply("done");
+        let review = self.review().await;
+        assert!(self.runtime.goal().reviewing_turn.is_some());
+        review
+    }
+
+    async fn assert_review_stopped(&mut self, mut review: Call, status: Option<GoalStatus>) {
+        timeout(LIMIT, review.response.closed()).await.unwrap();
+        let snapshot = self.runtime.goal();
+        assert_eq!(snapshot.reviewing_turn, None);
+        assert_eq!(snapshot.goal.map(|goal| goal.status), status);
+        assert!(self.requests.try_recv().is_err());
+    }
+
     async fn exhaust_format_retries(&mut self) {
         for text in ["looks done", "", "invalid"] {
             self.review().await.reply(text);
@@ -323,75 +342,93 @@ async fn active_question_accepts_one_answer_and_stale_controls_are_rejected() {
 }
 
 #[tokio::test]
-async fn interrupt_or_switch_aborts_an_inflight_reviewer_and_invalidates_the_callback() {
-    for action in [
-        "interrupt",
-        "all",
-        "goal",
-        "switch",
-        "clear",
-        "pause",
-        "replace",
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let mut f = Fixture::new(dir.path());
-        let runtime = f.runtime.clone();
-        let id = runtime.session_id();
-        runtime.set_goal(GOAL.into()).unwrap();
-        assert!(
-            matches!(f.events.try_recv(), Ok(Event::GoalChanged(snapshot)) if snapshot.goal == runtime.goal().goal)
-        );
-        f.main().await.reply("done");
-        if action == "interrupt" {
-            f.review().await.reply("invalid");
-        }
-        let mut review = f.review().await;
-        let turn_id = runtime.goal().reviewing_turn.unwrap();
-        match action {
-            "interrupt" => assert!(runtime.interrupt(turn_id)),
-            "all" => assert!(runtime.interrupt_all()),
-            "goal" => runtime.interrupt_goal(),
-            "switch" => {
-                runtime.new_session().unwrap();
-                assert!(runtime.goal().goal.is_none());
-                assert_eq!(f.idle().await, TurnExitReason::Completed);
-                runtime.resume_session(&id).unwrap();
-                assert!(
-                    matches!(f.events.try_recv(), Ok(Event::GoalChanged(snapshot)) if snapshot == runtime.goal())
-                );
-            }
-            "pause" => {
-                runtime.pause_goal().unwrap();
-            }
-            "clear" => {
-                runtime.clear_goal().unwrap();
-            }
-            "replace" => {
-                runtime.set_goal("replacement".into()).unwrap();
-                let next = f.call().await;
-                assert!(next.system().contains("replacement"));
-                assert!(!next.system().contains(GOAL));
-                assert!(runtime.interrupt_all());
-            }
-            _ => unreachable!(),
-        }
-        timeout(LIMIT, review.response.closed()).await.unwrap();
-        assert_eq!(runtime.goal().reviewing_turn, None);
-        if action != "switch" {
-            let idle = f.idle().await;
-            if matches!(action, "interrupt" | "all" | "goal" | "replace") {
-                assert_eq!(idle, TurnExitReason::Cancelled);
-            } else {
-                assert_eq!(idle, TurnExitReason::Completed);
-            }
-        }
-        if action == "clear" {
-            assert_eq!(runtime.goal().goal, None);
-        } else {
-            assert_eq!(runtime.goal().goal.unwrap().status, GoalStatus::Paused);
-        }
-        assert!(f.requests.try_recv().is_err());
-    }
+async fn interrupt_turn_aborts_a_retried_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = Fixture::new(dir.path());
+    f.start_review().await.reply("invalid");
+    let review = f.review().await;
+    assert!(
+        f.runtime
+            .interrupt(f.runtime.goal().reviewing_turn.unwrap())
+    );
+    assert_eq!(f.idle().await, TurnExitReason::Cancelled);
+    f.assert_review_stopped(review, Some(GoalStatus::Paused))
+        .await;
+}
+
+#[tokio::test]
+async fn interrupt_all_aborts_a_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = Fixture::new(dir.path());
+    let review = f.start_review().await;
+    assert!(f.runtime.interrupt_all());
+    assert_eq!(f.idle().await, TurnExitReason::Cancelled);
+    f.assert_review_stopped(review, Some(GoalStatus::Paused))
+        .await;
+}
+
+#[tokio::test]
+async fn interrupt_goal_aborts_a_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = Fixture::new(dir.path());
+    let review = f.start_review().await;
+    f.runtime.interrupt_goal();
+    assert_eq!(f.idle().await, TurnExitReason::Cancelled);
+    f.assert_review_stopped(review, Some(GoalStatus::Paused))
+        .await;
+}
+
+#[tokio::test]
+async fn switching_sessions_aborts_a_review_and_resumes_with_a_paused_goal() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = Fixture::new(dir.path());
+    let id = f.runtime.session_id();
+    let review = f.start_review().await;
+    f.runtime.new_session().unwrap();
+    assert!(f.runtime.goal().goal.is_none());
+    assert_eq!(f.idle().await, TurnExitReason::Completed);
+    f.runtime.resume_session(&id).unwrap();
+    assert!(
+        matches!(f.events.try_recv(), Ok(Event::GoalChanged(snapshot)) if snapshot == f.runtime.goal())
+    );
+    f.assert_review_stopped(review, Some(GoalStatus::Paused))
+        .await;
+}
+
+#[tokio::test]
+async fn clearing_a_goal_aborts_its_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = Fixture::new(dir.path());
+    let review = f.start_review().await;
+    f.runtime.clear_goal().unwrap();
+    assert_eq!(f.idle().await, TurnExitReason::Completed);
+    f.assert_review_stopped(review, None).await;
+}
+
+#[tokio::test]
+async fn pausing_a_goal_aborts_its_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = Fixture::new(dir.path());
+    let review = f.start_review().await;
+    f.runtime.pause_goal().unwrap();
+    assert_eq!(f.idle().await, TurnExitReason::Completed);
+    f.assert_review_stopped(review, Some(GoalStatus::Paused))
+        .await;
+}
+
+#[tokio::test]
+async fn replacing_a_goal_aborts_its_review_and_starts_the_new_goal() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = Fixture::new(dir.path());
+    let review = f.start_review().await;
+    f.runtime.set_goal("replacement".into()).unwrap();
+    let next = f.call().await;
+    assert!(next.system().contains("replacement"));
+    assert!(!next.system().contains(GOAL));
+    assert!(f.runtime.interrupt_all());
+    assert_eq!(f.idle().await, TurnExitReason::Cancelled);
+    f.assert_review_stopped(review, Some(GoalStatus::Paused))
+        .await;
 }
 
 #[tokio::test]
