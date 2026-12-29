@@ -1,4 +1,4 @@
-name: CI matrix preflight
+name: CI cleanup preflight
 
 on:
   push:
@@ -15,270 +15,6 @@ env:
   RUSTUP_TOOLCHAIN: 1.97.0
 
 jobs:
-  changes:
-    name: Changes
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-    outputs:
-      docs_only: ${{ steps.diff.outputs.docs_only }}
-
-    steps:
-      - &checkout-history
-        name: Checkout with history
-        uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-
-      - &node
-        name: Set up Node.js
-        uses: actions/setup-node@v5
-        with:
-          node-version: 22
-
-      - name: Detect documentation-only changes
-        id: diff
-        run: |
-          printf '%s\n' '{"before":"d9f0a34","after":"ce0e6ab"}' > "$RUNNER_TEMP/docs.json"
-          GITHUB_EVENT_PATH="$RUNNER_TEMP/docs.json" node scripts/ci-changes.mjs
-          grep -qx 'docs_only=true' "$GITHUB_OUTPUT"
-
-  contributions:
-    name: Contributions & Version
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-
-    steps:
-      - *checkout-history
-
-      - &setup-node
-        name: Set up Node.js
-        uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: sdk/package-lock.json
-
-      - &install-tools
-        name: Install development tools
-        run: npm ci --prefix sdk --ignore-scripts
-
-      - name: Check contributions
-        run: node scripts/check.mjs --group contributions
-
-      - name: Preview next version
-        if: github.event_name == 'pull_request'
-        env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-        run: |
-          version=$(node scripts/version.mjs --base "$PR_BASE_SHA" --title="$PR_TITLE")
-          printf 'Next version: `%s`\n' "$version" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Report current version
-        if: github.event_name == 'push'
-        run: |
-          version=$(node scripts/version.mjs)
-          printf 'Version: `%s`\n' "$version" >> "$GITHUB_STEP_SUMMARY"
-
-  quality:
-    name: Quality
-    needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-
-    steps:
-      - uses: actions/checkout@v5
-      - *setup-node
-      - *install-tools
-
-      - name: Install Rust
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
-
-      - name: Generate the TypeScript client and JSON Schema from Rust
-        run: node scripts/generate-protocol.mjs
-
-      - name: Check code quality, SDK types and reproducible generation
-        run: node scripts/check.mjs --group quality
-
-      - name: Upload the TypeScript SDK source
-        uses: actions/upload-artifact@v7
-        with:
-          name: sdk-source
-          path: |
-            sdk/*.ts
-            sdk/protocol.schema.json
-            sdk/package.json
-          if-no-files-found: error
-          overwrite: true
-
-      - name: Verify the checked-in SDK matches the generated protocol
-        run: |
-          files=(sdk/generated.ts sdk/protocol.schema.json)
-          if ! git ls-files --error-unmatch -- "${files[@]}" || ! git diff --exit-code HEAD -- "${files[@]}"; then
-            echo "::error::Copy generated.ts and protocol.schema.json from the sdk-source artifact into sdk/ and commit the changes."
-            exit 1
-          fi
-
-  rust:
-    name: Rust tests (${{ matrix.name }})
-    needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      # One primary job per OS saves the workspace cache and runs all doctests.
-      matrix:
-        include:
-          - name: Windows runtime
-            os: windows-latest
-            filter: 'package(=jarvix-runtime)'
-            cache: windows-rust
-            primary: false
-          - name: Windows remaining workspace
-            os: windows-latest
-            filter: 'not package(=jarvix-runtime)'
-            cache: windows-rust
-            primary: true
-          - name: macOS
-            os: macos-latest
-            filter: 'all()'
-            cache: macos-rust
-            primary: true
-    env: &test-env
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Install Rust
-        shell: bash
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ${{ matrix.cache }}
-          save-if: ${{ matrix.primary }}
-
-      - name: Install nextest
-        uses: taiki-e/install-action@v2
-        with: &nextest
-          tool: nextest@0.9.154
-
-      - name: Run workspace tests
-        env:
-          TMPDIR: ${{ runner.temp }}
-          TEST_FILTER: ${{ matrix.filter }}
-        shell: bash
-        run: cargo nextest run --workspace --locked -E "$TEST_FILTER"
-
-      - name: Run doctests
-        if: matrix.primary
-        env:
-          TMPDIR: ${{ runner.temp }}
-        run: cargo test --workspace --locked --doc
-
-  test:
-    name: Test (${{ matrix.name }})
-    needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    env: *test-env
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Linux
-            os: ubuntu-latest
-          - name: Windows Clippy and SDK
-            os: windows-latest
-          - name: macOS Clippy and SDK
-            os: macos-latest
-
-    steps:
-      - uses: actions/checkout@v5
-      - *node
-
-      - name: Install native desktop dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq libgtk-4-dev clang pkg-config
-
-      - name: Install fast linker
-        if: runner.os == 'Linux'
-        run: |
-          if sudo apt-get install -y -qq mold && printf 'int main(){return 0;}\n' | cc -fuse-ld=mold -x c - -o /tmp/ld-check 2>/dev/null; then
-            rm -f /tmp/ld-check
-            echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "Using mold linker."
-          elif sudo apt-get install -y -qq lld && printf 'int main(){return 0;}\n' | cc -fuse-ld=lld -x c - -o /tmp/ld-check 2>/dev/null; then
-            rm -f /tmp/ld-check
-            echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
-            echo "Using lld linker."
-          fi
-
-      - name: Install Rust
-        shell: bash
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
-
-      - name: Run Clippy
-        run: node scripts/check.mjs --group clippy
-
-      - name: Install nextest
-        if: runner.os == 'Linux'
-        uses: taiki-e/install-action@v2
-        with: *nextest
-
-      - name: Run workspace tests and doctests
-        if: runner.os == 'Linux'
-        env:
-          TMPDIR: ${{ runner.temp }}
-        run: |
-          cargo nextest run --workspace --locked
-          cargo test --workspace --locked --doc
-
-      - name: Run SDK tests
-        env:
-          TMPDIR: ${{ runner.temp }}
-        run: node scripts/test-sdk.mjs
-
-  result:
-    # Branch protection on master requires the check named Version.
-    name: Version
-    needs: [changes, contributions, quality, rust, test]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-
-    steps:
-      - name: CI Result
-        env:
-          CHANGES: ${{ needs.changes.result }}
-          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
-          CONTRIBUTIONS: ${{ needs.contributions.result }}
-          QUALITY: ${{ needs.quality.result }}
-          RUST_TESTS: ${{ needs.rust.result }}
-          TEST: ${{ needs.test.result }}
-        run: |
-          echo "Changes=$CHANGES docs_only=$DOCS_ONLY contributions=$CONTRIBUTIONS quality=$QUALITY rust_tests=$RUST_TESTS test=$TEST"
-          [[ "$CHANGES" == success && "$CONTRIBUTIONS" == success ]]
-          if [[ "$DOCS_ONLY" == true ]]; then
-            [[ "$QUALITY" == skipped && "$RUST_TESTS" == skipped && "$TEST" == skipped ]]
-          else
-            [[ "$QUALITY" == success && "$RUST_TESTS" == success && "$TEST" == success ]]
-          fi
-
   preflight:
     name: Check proposed tree
     runs-on: ubuntu-latest
@@ -289,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: 883a2a3e24f0aebb6711b0beaed452bf62c96e70
+          ref: 4e220aafb8c41d3b174df785f479572fdce23f7e
           fetch-depth: 0
       - uses: actions/setup-node@v5
         with:
@@ -309,116 +45,30 @@ jobs:
         run: |
           unset GITHUB_EVENT_NAME
           node scripts/check.mjs
-      - name: Validate all matrix and quality gate results
-        run: |
-          node --input-type=module <<'JS'
-          import { readFileSync } from 'node:fs';
-          import { spawnSync } from 'node:child_process';
-          import assert from 'node:assert/strict';
-          const yaml = readFileSync('.github/workflows/ci.yml', 'utf8');
-          const script = yaml.split('  result:\n').at(-1).split('        run: |\n').at(-1);
-          for (const docs of [true, false]) {
-            const expected = docs ? 'skipped' : 'success';
-            for (const key of ['RUST_TESTS', 'TEST', 'QUALITY']) {
-            for (const result of ['success', 'skipped', 'failure', 'cancelled']) {
-              const env = { ...process.env, CHANGES: 'success', CONTRIBUTIONS: 'success', DOCS_ONLY: String(docs),
-                  QUALITY: expected, TEST: expected, RUST_TESTS: expected, [key]: result };
-              const { status } = spawnSync('bash', ['-e', '-c', script], { env, stdio: 'inherit' });
-              assert.equal(status === 0, result === expected);
-            }
-            }
-          }
-          JS
 
-  verify:
-    name: Rust tests (${{ matrix.name }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      # One primary job per OS saves the workspace cache and runs all doctests.
-      matrix:
-        include:
-          - name: Windows remaining workspace
-            os: windows-latest
-            filter: 'not package(=jarvix-runtime)'
-            cache: windows-rust
-            primary: true
-          - name: macOS
-            os: macos-latest
-            filter: 'all()'
-            cache: test
-            primary: true
-    env: &verify-env
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-
+  cleanup:
+    permissions:
+      actions: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: 883a2a3e24f0aebb6711b0beaed452bf62c96e70
-
-      - name: Install Rust
-        shell: bash
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ${{ matrix.cache }}
-          save-if: 'false'
-
-      - name: Install nextest
-        uses: taiki-e/install-action@v2
-        with: &verify-nextest
-          tool: nextest@0.9.154
-
-      - name: Run workspace tests
+      - name: Verify closed merge refs with read-only permissions
         env:
-          TMPDIR: ${{ runner.temp }}
-          TEST_FILTER: ${{ matrix.filter }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         shell: bash
-        run: cargo nextest run --workspace --locked -E "$TEST_FILTER"
-
-      - name: Run doctests
-        if: matrix.primary
-        env:
-          TMPDIR: ${{ runner.temp }}
-        run: cargo test --workspace --locked --doc
-
-  index:
-    name: Compare Cargo metadata with and without a local index
-    runs-on: windows-latest
-    timeout-minutes: 12
-    env: *test-env
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: 883a2a3e24f0aebb6711b0beaed452bf62c96e70
-      - name: Install Rust
-        run: rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: windows-rust
-          save-if: 'false'
-      - name: Measure metadata on the same runner
         run: |
-          $cargoDir = Join-Path $env:USERPROFILE '.cargo'
-          Get-ChildItem "$cargoDir/registry" -Name
-          function Measure-Metadata([string]$Label) {
-              $timer = [Diagnostics.Stopwatch]::StartNew()
-              cargo metadata --locked --format-version 1 > $null
-              if ($LASTEXITCODE -ne 0) { throw "Cargo metadata failed" }
-              Write-Output "$Label took $($timer.Elapsed.TotalSeconds) seconds"
-          }
-          Measure-Metadata 'Actual restored cache'
-          foreach ($case in @('index-1','empty-1','empty-2','index-2')) {
-              $env:CARGO_HOME = Join-Path $env:RUNNER_TEMP "metadata-$case"
-              $registry = Join-Path $env:CARGO_HOME 'registry'
-              New-Item -ItemType Directory -Path $registry -Force | Out-Null
-              Copy-Item "$cargoDir/registry/cache" $registry -Recurse
-              if ($case.StartsWith('index')) {
-                  Copy-Item "$cargoDir/registry/index" $registry -Recurse
-              }
-              Measure-Metadata $case
-          }
+          gh cache delete --help | grep -F -- '--succeed-on-no-caches'
+          gh cache delete --help | grep -F -- '--ref'
+          gh api --paginate "repos/$GH_REPO/actions/caches?per_page=100" --jq '.actions_caches[].ref' |
+            sort -u | while read -r ref; do
+              [[ "$ref" =~ ^refs/pull/([0-9]+)/merge$ ]] || continue
+              state=$(gh api "repos/$GH_REPO/pulls/${BASH_REMATCH[1]}" --jq .state)
+              if [[ "$state" == closed ]]; then
+                echo "$ref" >> "$RUNNER_TEMP/closed-refs"
+              fi
+            done
+          cat "$RUNNER_TEMP/closed-refs"
+          grep -qx 'refs/pull/194/merge' "$RUNNER_TEMP/closed-refs"
+          if grep -q '^refs/heads/' "$RUNNER_TEMP/closed-refs"; then exit 1; fi
