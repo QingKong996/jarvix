@@ -43,6 +43,7 @@ pub(crate) enum ExchangeItem {
     UserPrompt { text: String, image_count: usize },
 }
 
+#[derive(Hash)]
 pub(crate) struct ToolCard {
     pub(crate) call_id: String,
     pub(crate) kind: ToolCardKind,
@@ -50,6 +51,7 @@ pub(crate) struct ToolCard {
     pub(crate) status: ToolCardStatus,
 }
 
+#[derive(Hash)]
 pub(crate) enum ToolCardKind {
     AskUser {
         questions: Vec<String>,
@@ -101,7 +103,7 @@ pub(crate) enum ToolCardKind {
     },
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) enum ToolCardStatus {
     Running,
     Finished { summary: String, is_error: bool },

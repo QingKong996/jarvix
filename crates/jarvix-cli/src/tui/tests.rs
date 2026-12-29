@@ -11,6 +11,7 @@ mod model_updates;
 mod models;
 mod retry;
 mod sessions;
+mod transcript_render;
 use fixtures::PendingAdapter;
 use jarvix_core::{
     CompactionConfig, CompactionKind, CompactionOutcome, Core, ModelAdapter, ModelRequest,

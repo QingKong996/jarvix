@@ -1,8 +1,9 @@
 mod collapse;
+mod layout;
 mod markdown;
 mod tool_card;
 
-use std::{borrow::Cow, collections::HashMap, ops::Range};
+use std::{borrow::Cow, ops::Range};
 
 use ratatui::{
     Frame,
@@ -15,6 +16,7 @@ use ratatui::{
 
 use self::{
     collapse::{CollapseState, ToggleTarget, push_activity_group_row, push_collapsed_thinking_row},
+    layout::TranscriptLayout,
     markdown::MarkdownCache,
     tool_card::push_tool_card,
 };
@@ -37,6 +39,7 @@ pub(super) struct TranscriptViewport {
     selection: Option<Selection>,
     collapse: CollapseState,
     pressed_toggle: Option<ToggleTarget>,
+    layout: TranscriptLayout,
     markdown_cache: MarkdownCache,
 }
 
@@ -304,31 +307,22 @@ impl TranscriptViewport {
         .areas(area);
 
         self.body = body;
-        let (lines, toggles) = transcript_lines(
-            &self.collapse,
-            exchanges,
-            submit_error,
-            usize::from(body.width),
-            &mut self.markdown_cache,
-        );
-        let toggle_map: HashMap<usize, ToggleTarget> = toggles.into_iter().collect();
+        let blocks = self.collapse.transcript_blocks(exchanges, submit_error);
+        let width = usize::from(body.width);
+        let height = self
+            .layout
+            .measure(&blocks, width, &mut self.markdown_cache);
         let page = usize::from(body.height);
-        self.max_offset = lines.len().saturating_sub(page);
+        self.max_offset = height.saturating_sub(page);
         self.offset = self.offset.filter(|&offset| offset < self.max_offset);
         let first_row = self.first_row();
-        self.visible.clear();
-        let visible: Vec<_> = lines
-            .into_iter()
-            .enumerate()
-            .skip(first_row)
-            .take(page)
-            .map(|(row_idx, row)| {
-                let mut visible_row = row.hit_targets(body.width);
-                visible_row.toggle = toggle_map.get(&row_idx).cloned();
-                self.visible.push(visible_row);
-                row.line
-            })
-            .collect();
+        let visible = self.layout.visible_lines(
+            &blocks,
+            first_row..height.min(first_row + page),
+            body.width,
+            &mut self.markdown_cache,
+            &mut self.visible,
+        );
         frame.render_widget(Paragraph::new(visible), body);
         self.highlight_selection(frame);
 
@@ -475,6 +469,7 @@ impl TranscriptRow<'_> {
     }
 }
 
+#[derive(Clone, Hash)]
 enum BlockContent<'a> {
     Prompt {
         text: &'a str,
@@ -518,6 +513,7 @@ impl BlockContent<'_> {
     }
 }
 
+#[derive(Clone, Hash)]
 struct TranscriptBlock<'a> {
     id: BlockId,
     content: BlockContent<'a>,
@@ -724,24 +720,6 @@ fn prompt_segment_line<'a>(
     }
     let content_end = spans.len();
     (Line::from(spans), Some(content_start..content_end))
-}
-
-fn transcript_lines<'a>(
-    collapse: &CollapseState,
-    exchanges: impl IntoIterator<Item = &'a Exchange>,
-    submit_error: Option<&'a str>,
-    width: usize,
-    cache: &mut MarkdownCache,
-) -> (Vec<TranscriptRow<'a>>, Vec<(usize, ToggleTarget)>) {
-    let mut rows = Vec::new();
-    let mut toggles = Vec::new();
-    for block in collapse.transcript_blocks(exchanges, submit_error) {
-        if !rows.is_empty() {
-            rows.push(TranscriptRow::default());
-        }
-        block.push_rows(&mut rows, &mut toggles, width, cache);
-    }
-    (rows, toggles)
 }
 
 pub(super) fn truncate_to_width(text: &str, max_width: usize) -> String {

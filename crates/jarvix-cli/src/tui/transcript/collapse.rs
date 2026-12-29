@@ -9,7 +9,7 @@ use crate::tui::{
     theme,
 };
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum ToggleTarget {
     Section(String),
     Group(usize, usize),
