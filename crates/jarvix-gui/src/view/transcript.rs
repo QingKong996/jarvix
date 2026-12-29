@@ -1,7 +1,11 @@
+mod list;
+
+pub(super) use list::{Source, messages};
+
 use super::{format::*, markdown::render_markdown, motion, *};
 use nsh_core::prelude::set_timeout;
 use nsh_ui::{
-    IconName, icon, spinner,
+    IconName, spinner,
     theme::{
         semantic::{
             ACCENT, BORDER, DESTRUCTIVE, FOREGROUND, INFO, MUTED, MUTED_FOREGROUND, RADIUS_MD,
@@ -15,117 +19,77 @@ use std::time::Duration;
 
 pub(super) type CopiedMessage = Signal<Option<(String, usize, u64)>>;
 
-pub(super) struct TranscriptOptions {
-    pub(super) copied: CopiedMessage,
-    pub(super) streaming: bool,
-    pub(super) fork_session: Option<String>,
-    pub(super) fork_disabled: bool,
-    pub(super) fork_indices: BTreeMap<usize, usize>,
-}
-
-fn is_activity_block(block: &Block) -> bool {
-    matches!(block, Block::Thinking(_) | Block::Tool(_))
-}
-
-pub(super) fn messages(
-    log: &Transcript,
-    scope_key: &str,
+#[derive(PartialEq)]
+struct Row {
+    index: usize,
+    block: Arc<Block>,
+    compact: bool,
     locale: Locale,
-    thinking: ExpandedThinking,
-    expanded_tools: ExpandedTools,
-    options: TranscriptOptions,
-) -> AnyElement {
-    let t = theme();
-    let mut list = view()
-        .flex_col()
-        .w_full()
-        .selectable(true)
-        .selection_color(move || resolve_color(t.color(FOREGROUND).opacity(0.16)));
-    let mut prev_activity = false;
-    let total = log.0.len();
-    for (idx, block) in log.0.iter().enumerate() {
-        let activity = is_activity_block(block.as_ref());
-        let top_gap = if idx == 0 {
-            0.0
-        } else if activity && prev_activity {
-            4.0
-        } else {
-            14.0
-        };
-        prev_activity = activity;
+    streaming_tail: bool,
+}
 
-        let el = match block.as_ref() {
-            Block::User(body) => user_block(body, scope_key, idx, locale, options.copied),
-            Block::Markdown(body) => {
-                let streaming_tail = options.streaming && idx + 1 == total;
-                let fork = (!streaming_tail)
-                    .then(|| {
-                        let sid = options.fork_session.as_ref()?;
-                        let msg_idx = options.fork_indices.get(&idx).copied()?;
-                        Some((sid.clone(), msg_idx, options.fork_disabled))
-                    })
-                    .flatten();
-                assistant_block(
-                    body,
-                    scope_key,
-                    idx,
-                    locale,
-                    options.copied,
-                    !streaming_tail && !body.trim().is_empty(),
-                    fork,
-                )
-            }
-            Block::Thinking(body) => thinking_block(body, scope_key, idx, locale, thinking),
-            Block::Notice(body) => notice_block(&locale.localize_notice(body), false),
-            Block::Error(body) => notice_block(body, true),
-            Block::Tool(tool) => tool_row(tool, scope_key, locale, expanded_tools),
-        };
-        if top_gap > 0.0 {
-            list = list.child(view().w_full().mt(px(top_gap)).child(el));
-        } else {
-            list = list.child(el);
+impl Row {
+    fn copy_text(&self) -> Option<&str> {
+        match self.block.as_ref() {
+            Block::User(body) => Some(body),
+            Block::Markdown(body) if !self.streaming_tail && !body.trim().is_empty() => Some(body),
+            _ => None,
         }
     }
-    list.into_element()
 }
 
+type BoundRow = Memo<Option<Row>>;
+type ForkTarget = Memo<Option<(usize, bool)>>;
+
 fn copy_button(
-    scope_key: &str,
-    idx: usize,
-    body: String,
-    locale: Locale,
+    scope: Stored<String>,
+    row: BoundRow,
+    locale: Memo<Locale>,
     copied: CopiedMessage,
 ) -> AnyElement {
     let t = theme();
-    let s = locale.strings();
-    let scope_check = scope_key.to_owned();
-    let scope_press = scope_key.to_owned();
     let is_copied = computed(move || {
         copied.with(|entry| {
-            entry
-                .as_ref()
-                .is_some_and(|(k, i, _)| *i == idx && k == &scope_check)
+            entry.as_ref().is_some_and(|(key, index, _)| {
+                scope.with(|s| s == key)
+                    && row.with(|row| row.as_ref().is_some_and(|r| r.index == *index))
+            })
         })
     });
+    let label = move || {
+        let s = locale.get().strings();
+        SharedString::from(if is_copied.get() { s.copied } else { s.copy })
+    };
     button()
         .variant(ButtonVariant::Ghost)
         .size(Size::Xs)
         .icon_only(true)
-        .accessibility_label(move || {
-            Some(SharedString::from(if is_copied.get() {
-                s.copied
+        .icon(move || {
+            Some(if is_copied.get() {
+                IconName::Check
             } else {
-                s.copy
-            }))
+                IconName::Copy
+            })
         })
-        .tooltip(tooltip().delay(Some(200.0)).child(dynamic(move || {
-            text(if is_copied.get() { s.copied } else { s.copy })
-        })))
+        .text_color(move || {
+            t.color(if is_copied.get() {
+                SUCCESS
+            } else {
+                MUTED_FOREGROUND
+            })
+        })
+        .accessibility_label(move || Some(label()))
+        .tooltip(tooltip().delay(Some(200.0)).child(text(label)))
         .on_press(move |_: &_| {
-            dispatch(Action::CopyText(body.clone()));
+            let target = row.with_untracked(|row| {
+                let row = row.as_ref()?;
+                Some((row.index, row.copy_text()?.to_owned()))
+            });
+            let Some((idx, body)) = target else { return };
+            dispatch(Action::CopyText(body));
             let next_gen = copied
                 .with_untracked(|entry| entry.as_ref().map_or(0, |(_, _, g)| *g).wrapping_add(1));
-            let scope = scope_press.clone();
+            let scope = scope.get();
             copied.set(Some((scope.clone(), idx, next_gen)));
             drop(set_timeout(Duration::from_millis(1500), move || {
                 if copied
@@ -137,118 +101,59 @@ fn copy_button(
                 }
             }));
         })
-        .child(dynamic(move || {
-            if is_copied.get() {
-                icon()
-                    .name(IconName::Check)
-                    .size(Some(Size::Xs))
-                    .text_color(move || t.color(SUCCESS))
-                    .into_element()
-            } else {
-                icon()
-                    .name(IconName::Copy)
-                    .size(Some(Size::Xs))
-                    .text_color(move || t.color(MUTED_FOREGROUND))
-                    .into_element()
-            }
-        }))
         .into_element()
 }
 
-fn fork_button(session_id: String, msg_idx: usize, disabled: bool, locale: Locale) -> AnyElement {
+fn fork_button(session: Stored<String>, target: ForkTarget, locale: Memo<Locale>) -> AnyElement {
     let t = theme();
-    let s = locale.strings();
+    let label = move || SharedString::from(locale.get().strings().fork);
     button()
         .variant(ButtonVariant::Ghost)
         .size(Size::Xs)
         .icon_only(true)
-        .disabled(disabled)
-        .accessibility_label(s.fork)
-        .tooltip(tooltip().delay(Some(200.0)).child(text(s.fork)))
+        .disabled(move || target.get().is_none_or(|(_, disabled)| disabled))
+        .accessibility_label(move || Some(label()))
+        .tooltip(tooltip().delay(Some(200.0)).child(text(label)))
         .text_color(move || t.color(MUTED_FOREGROUND))
         .on_press(move |_: &_| {
-            dispatch(Action::Session(
-                session_id.clone(),
-                Command::Fork {
-                    index: Some(msg_idx),
-                    project: None,
-                },
-            ))
+            if let Some((index, false)) = target.get_untracked() {
+                dispatch(Action::Session(
+                    session.get(),
+                    Command::Fork {
+                        index: Some(index),
+                        project: None,
+                    },
+                ));
+            }
         })
         .child(fork_icon(13.))
         .into_element()
 }
 
-fn assistant_block(
-    body: &str,
-    scope_key: &str,
-    idx: usize,
-    locale: Locale,
-    copied: CopiedMessage,
-    show_actions: bool,
-    fork: Option<(String, usize, bool)>,
-) -> AnyElement {
-    let content = render_markdown(body, locale);
-    if !show_actions {
-        return content;
-    }
-    let mut actions = view()
-        .flex_row()
-        .items_center()
-        .gap(px(2.))
-        .selectable(false)
-        .child(copy_button(scope_key, idx, body.to_owned(), locale, copied));
-    if let Some((sid, msg_idx, disabled)) = fork {
-        actions = actions.child(fork_button(sid, msg_idx, disabled, locale));
-    }
-    view()
-        .flex_col()
-        .w_full()
-        .gap(px(4.))
-        .child(content)
-        .child(actions)
-        .into_element()
-}
-
-fn user_block(
-    body: &str,
-    scope_key: &str,
-    idx: usize,
-    locale: Locale,
-    copied: CopiedMessage,
-) -> AnyElement {
+fn user_block(body: &str) -> AnyElement {
     let t = theme();
-    let bubble = view()
-        .max_w(px(560.))
-        .min_w(px(0.))
-        .rounded(px(10.))
-        .border(px(1.))
-        .border_color(move || t.color(BORDER))
-        .bg(move || t.color(MUTED))
-        .px(px(15.))
-        .py(px(10.))
-        .child(
-            text(body.to_owned())
-                .min_w(px(0.))
-                .text_size(px(15.))
-                .line_height(px(23.))
-                .text_color(move || t.color(FOREGROUND))
-                .selectable(true),
-        );
     view()
-        .w_full()
+        .self_end()
+        .max_w(relative(0.92))
         .min_w(px(0.))
-        .flex_col()
-        .items_end()
-        .gap(px(4.))
-        .child(view().max_w(relative(0.92)).min_w(px(0.)).child(bubble))
         .child(
             view()
-                .flex_row()
-                .items_center()
-                .justify_end()
-                .selectable(false)
-                .child(copy_button(scope_key, idx, body.to_owned(), locale, copied)),
+                .max_w(px(560.))
+                .min_w(px(0.))
+                .rounded(px(10.))
+                .border(px(1.))
+                .border_color(move || t.color(BORDER))
+                .bg(move || t.color(MUTED))
+                .px(px(15.))
+                .py(px(10.))
+                .child(
+                    text(body.to_owned())
+                        .min_w(px(0.))
+                        .text_size(px(15.))
+                        .line_height(px(23.))
+                        .text_color(move || t.color(FOREGROUND))
+                        .selectable(true),
+                ),
         )
         .into_element()
 }

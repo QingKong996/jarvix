@@ -15,6 +15,122 @@ use std::collections::HashSet;
 pub(super) const SIDEBAR_WIDTH: f32 = 284.0;
 const DEFAULT_VISIBLE_SESSIONS: usize = 6;
 
+#[derive(Clone, PartialEq)]
+struct SessionItem {
+    id: String,
+    title: String,
+    open: bool,
+    waiting: bool,
+    running: bool,
+    unread: bool,
+    locked: bool,
+}
+
+impl SessionItem {
+    fn open(session: &Session, locale: Locale) -> Self {
+        let busy = session.busy();
+        let title = if session.generating && session.title.is_none() {
+            locale.strings().generating.to_owned()
+        } else {
+            truncate_line(session.display_title_for(locale), 64)
+        };
+        Self {
+            id: session.id.clone(),
+            title,
+            open: true,
+            waiting: session.ask().is_some(),
+            running: busy || session.generating,
+            unread: session.unread,
+            locked: busy || session.syncing,
+        }
+    }
+
+    fn indexed(item: &jarvix_transport::directory::IndexedSession, locale: Locale) -> Self {
+        let summary = &item.summary;
+        let title = if summary.title_generating && summary.title.is_none() {
+            locale.strings().generating.to_owned()
+        } else {
+            let raw = summary
+                .title
+                .as_deref()
+                .filter(|t| !t.trim().is_empty())
+                .or_else(|| {
+                    (!summary.preview.trim().is_empty()).then_some(summary.preview.as_str())
+                })
+                .unwrap_or(locale.strings().new_session);
+            truncate_line(raw, 64)
+        };
+        Self {
+            id: summary.id.clone(),
+            title,
+            open: false,
+            waiting: false,
+            running: summary.title_generating,
+            unread: false,
+            locked: false,
+        }
+    }
+}
+
+#[derive(PartialEq)]
+struct ProjectItem {
+    id: String,
+    name: String,
+    primary: PathBuf,
+    read_only: bool,
+    sessions: Vec<SessionItem>,
+    hidden: bool,
+    has_more: bool,
+}
+
+fn project_item(
+    state: &State,
+    project: &ProjectRow,
+    expanded: bool,
+    focus: Option<&str>,
+) -> ProjectItem {
+    let info = &project.info;
+    let id = info.project.id.as_str();
+    let indexed: HashSet<_> = project
+        .rows
+        .iter()
+        .map(|row| row.summary.id.as_str())
+        .collect();
+    let live = state
+        .sessions
+        .values()
+        .filter(|s| s.project == id && !indexed.contains(s.id.as_str()));
+    let visible =
+        |i: usize, sid: &str| expanded || i < DEFAULT_VISIBLE_SESSIONS || focus == Some(sid);
+    let mut sessions = Vec::new();
+    let mut total = 0;
+    for session in live {
+        if visible(total, &session.id) {
+            sessions.push(SessionItem::open(session, state.locale));
+        }
+        total += 1;
+    }
+    for row in project.rows.iter() {
+        if visible(total, &row.summary.id) {
+            let item = match state.sessions.get(&row.summary.id) {
+                Some(s) => SessionItem::open(s, state.locale),
+                None => SessionItem::indexed(row, state.locale),
+            };
+            sessions.push(item);
+        }
+        total += 1;
+    }
+    ProjectItem {
+        id: id.to_owned(),
+        name: info.project.name.clone(),
+        primary: info.primary().to_path_buf(),
+        read_only: project.read_only_reason.is_some(),
+        sessions,
+        hidden: !expanded && total > DEFAULT_VISIBLE_SESSIONS,
+        has_more: project.has_more,
+    }
+}
+
 pub(super) fn pane(
     state: Snapshot,
     pending_delete: PendingDelete,
@@ -25,6 +141,29 @@ pub(super) fn pane(
 ) -> impl IntoElement {
     let t = theme();
     let win = desktop::current_window();
+    let locale = computed(move || state.with(|st| st.locale));
+    let focus = computed(move || {
+        optimistic_focus
+            .get()
+            .or_else(|| state.with(|st| st.focused.clone()))
+    });
+    let projects = computed(move || {
+        let st = state.get();
+        let focus = focus.get();
+        expanded_lists.with(|expanded| {
+            st.projects
+                .iter()
+                .map(|p| {
+                    project_item(
+                        &st,
+                        p,
+                        expanded.contains(p.info.project.id.as_str()),
+                        focus.as_deref(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+    });
     view()
         .w(px(SIDEBAR_WIDTH))
         .flex_shrink_0()
@@ -50,7 +189,7 @@ pub(super) fn pane(
                         .text_color(move || t.color(SIDEBAR_FOREGROUND)),
                 )
                 .child(view().window_drag(false).child(dynamic(move || {
-                    let s = state.get().strings();
+                    let s = locale.get().strings();
                     button()
                         .variant(ButtonVariant::Ghost)
                         .size(Size::Sm)
@@ -61,7 +200,7 @@ pub(super) fn pane(
                 }))),
         )
         .child(dynamic(move || {
-            let s = state.get().strings();
+            let s = locale.get().strings();
             let add_title = s.choose_folder;
             view()
                 .px(px(16.))
@@ -93,16 +232,20 @@ pub(super) fn pane(
                 )
         }))
         .child(scroll_area().flex_1().min_h(px(0.)).child(dynamic(move || {
-            tree(
-                &state.get(),
-                pending_delete,
-                toggled_projects,
-                expanded_lists,
-                optimistic_focus,
-            )
+            projects.with(|items| {
+                tree(
+                    items,
+                    locale.get(),
+                    focus,
+                    pending_delete,
+                    toggled_projects,
+                    expanded_lists,
+                    optimistic_focus,
+                )
+            })
         })))
         .child(dynamic(move || {
-            let s = state.get().strings();
+            let s = locale.get().strings();
             view()
                 .w_full()
                 .px(px(12.))
@@ -132,18 +275,18 @@ pub(super) fn pane(
                 ))
         }))
 }
-
 fn tree(
-    state: &State,
+    projects: &[ProjectItem],
+    locale: Locale,
+    focus: Memo<Option<String>>,
     pending_delete: PendingDelete,
     toggled_projects: ProjectSet,
     expanded_lists: ProjectSet,
     optimistic_focus: OptimisticFocus,
 ) -> AnyElement {
     let t = theme();
-    let locale = state.locale;
     let s = locale.strings();
-    if state.projects.is_empty() {
+    if projects.is_empty() {
         let title = s.choose_folder;
         return empty()
             .child(empty_header().child(empty_title().child(text(s.no_projects))))
@@ -166,20 +309,15 @@ fn tree(
             )
             .into_element();
     }
-
-    let expanded_set = expanded_lists.get();
-    let current_focus = optimistic_focus.get().or_else(|| state.focused.clone());
-    let mut ordered: Vec<&ProjectRow> = state.projects.iter().collect();
-    ordered.sort_by_key(|p| p.read_only_reason.is_some());
+    let mut ordered: Vec<_> = projects.iter().collect();
+    ordered.sort_by_key(|p| p.read_only);
 
     let mut list = view().flex_col().px(px(12.)).py(px(4.)).gap(px(10.));
     for project in ordered {
-        let info = &project.info;
-        let project_id = info.project.id.to_string();
-        let name = info.project.name.clone();
-        let primary_path = info.primary().to_path_buf();
-        let read_only = project.read_only_reason.is_some();
-
+        let project_id = project.id.clone();
+        let name = project.name.clone();
+        let primary_path = project.primary.clone();
+        let read_only = project.read_only;
         let open_check_id = project_id.clone();
         let is_open = computed(move || {
             !(read_only ^ toggled_projects.with(|set| set.contains(&open_check_id)))
@@ -298,107 +436,40 @@ fn tree(
                     .child(text(s.delete_project)),
             );
 
-        let indexed_ids: HashSet<&str> =
-            project.rows.iter().map(|r| r.summary.id.as_str()).collect();
-        let live_sessions: Vec<Session> = state
-            .sessions
-            .values()
-            .filter(|sess| sess.project == project_id && !indexed_ids.contains(sess.id.as_str()))
-            .cloned()
-            .collect();
-        let indexed_rows = project.rows.clone();
-        let active_sessions: Vec<(String, Session)> = project
-            .rows
-            .iter()
-            .filter_map(|item| {
-                state
-                    .sessions
-                    .get(&item.summary.id)
-                    .map(|s| (item.summary.id.clone(), s.clone()))
-            })
-            .collect();
-        let is_expanded = expanded_set.contains(&project_id);
+        let sessions = project.sessions.clone();
+        let hidden = project.hidden;
         let has_more = project.has_more;
-        let focus_owned = current_focus.clone();
-        let pid_owned = project_id.clone();
-
         let body = motion::disclosure_panel(is_open, move || {
-            let mut entries: Vec<(String, AnyElement)> = Vec::new();
-            for session in &live_sessions {
-                entries.push((
-                    session.id.clone(),
-                    active_session_row(
-                        session,
-                        focus_owned.as_deref() == Some(session.id.as_str()),
-                        locale,
-                        pending_delete,
-                        optimistic_focus,
-                    ),
-                ));
-            }
-            for item in indexed_rows.iter() {
-                let summary = &item.summary;
-                let row = if let Some((_, session)) =
-                    active_sessions.iter().find(|(id, _)| id == &summary.id)
-                {
-                    active_session_row(
-                        session,
-                        focus_owned.as_deref() == Some(session.id.as_str()),
-                        locale,
-                        pending_delete,
-                        optimistic_focus,
-                    )
-                } else {
-                    indexed_session_row(
-                        &pid_owned,
-                        item,
-                        focus_owned.as_deref() == Some(summary.id.as_str()),
-                        locale,
-                        pending_delete,
-                        optimistic_focus,
-                    )
-                };
-                entries.push((summary.id.clone(), row));
-            }
-
-            let mut rows_col = view()
+            let mut rows = view()
                 .flex_col()
                 .w_full()
                 .pl(px(16.))
                 .pt(px(2.))
                 .gap(px(2.));
-            let total_entries = entries.len();
-            let hidden_local = !is_expanded && total_entries > DEFAULT_VISIBLE_SESSIONS;
-
-            if hidden_local {
-                let focused_pos = focus_owned
-                    .as_deref()
-                    .and_then(|fid| entries.iter().position(|(id, _)| id == fid));
-                for (idx, (_, row)) in entries.into_iter().enumerate() {
-                    if idx < DEFAULT_VISIBLE_SESSIONS || focused_pos == Some(idx) {
-                        rows_col = rows_col.child(row);
-                    }
-                }
-                let expand_pid = pid_owned.clone();
-                rows_col = rows_col.child(show_more_row(s.show_more, move || {
+            for item in &sessions {
+                rows = rows.child(session_row(
+                    &project_id,
+                    item,
+                    focus,
+                    locale,
+                    pending_delete,
+                    optimistic_focus,
+                ));
+            }
+            let pid = project_id.clone();
+            if hidden {
+                rows = rows.child(show_more_row(s.show_more, move || {
                     expanded_lists.update(|set| {
-                        set.insert(expand_pid.clone());
+                        set.insert(pid.clone());
                     });
                 }));
-            } else {
-                for (_, row) in entries {
-                    rows_col = rows_col.child(row);
-                }
-                if has_more {
-                    let pid = pid_owned.clone();
-                    rows_col = rows_col.child(show_more_row(s.show_more, move || {
-                        dispatch(Action::More(pid.clone()))
-                    }));
-                }
+            } else if has_more {
+                rows = rows.child(show_more_row(s.show_more, move || {
+                    dispatch(Action::More(pid.clone()))
+                }));
             }
-            rows_col.into_element()
+            rows.into_element()
         });
-
         let group = view()
             .flex_col()
             .w_full()
@@ -428,36 +499,30 @@ fn show_more_row(label: &'static str, on_press: impl Fn() + 'static) -> AnyEleme
     .into_element()
 }
 
-fn active_session_row(
-    session: &Session,
-    active: bool,
+fn session_row(
+    project_id: &str,
+    session: &SessionItem,
+    focus: Memo<Option<String>>,
     locale: Locale,
     pending_delete: PendingDelete,
     optimistic_focus: OptimisticFocus,
 ) -> AnyElement {
     let t = theme();
     let s = locale.strings();
-    let ask_waiting = session.ask().is_some();
-    let busy = session.busy();
-    let unread = session.unread;
-    let locked = busy || session.syncing;
-    let title = if session.generating && session.title.is_none() {
-        s.generating.to_owned()
-    } else {
-        truncate_line(session.display_title_for(locale), 64)
-    };
-
+    let sid = session.id.clone();
+    let active = computed(move || focus.with(|id| id.as_ref() == Some(&sid)));
+    let locked = session.locked;
     let open_id = session.id.clone();
     let title_id = session.id.clone();
     let fork_id = session.id.clone();
     let rewind_id = session.id.clone();
     let compact_id = session.id.clone();
-    let archive_project = session.project.clone();
+    let archive_project = project_id.to_owned();
     let archive_id = session.id.clone();
     let del_confirm = DeleteConfirm::Session {
-        project: session.project.clone(),
+        project: project_id.to_owned(),
         session: session.id.clone(),
-        title: title.clone(),
+        title: session.title.clone(),
         archived: false,
     };
 
@@ -467,15 +532,15 @@ fn active_session_row(
         .gap(px(6.))
         .w_full()
         .min_w(px(0.));
-    if ask_waiting {
+    if session.waiting {
         lead = lead.child(
             text("?")
                 .text_size(px(12.))
                 .text_color(move || t.color(WARNING)),
         );
-    } else if busy || session.generating {
+    } else if session.running {
         lead = lead.child(spinner().size(Some(Size::Xs)));
-    } else if unread {
+    } else if session.unread {
         lead = lead.child(
             view()
                 .w(px(6.))
@@ -486,7 +551,7 @@ fn active_session_row(
         );
     }
     lead = lead.child(
-        text(title)
+        text(session.title.clone())
             .text_size(px(14.))
             .truncate()
             .flex_1()
@@ -501,19 +566,25 @@ fn active_session_row(
             .rounded(px(6.))
             .border(px(1.))
             .border_color(move || {
-                if active {
+                if active.get() {
                     t.color(SIDEBAR_BORDER)
                 } else {
                     t.color(SIDEBAR).opacity(0.0)
                 }
             })
             .cursor_pointer()
-            .when(active, |v| {
-                v.bg(move || t.color(SIDEBAR_ACCENT))
-                    .text_color(move || t.color(SIDEBAR_ACCENT_FOREGROUND))
-            })
-            .when(!active, |v| {
-                v.hover(move |st| st.bg(move || t.color(SIDEBAR_ACCENT).opacity(0.55)))
+            .style_when(
+                move || active.get(),
+                |st| {
+                    st.bg(move || t.color(SIDEBAR_ACCENT))
+                        .text_color(move || t.color(SIDEBAR_ACCENT_FOREGROUND))
+                },
+            )
+            .hover(move |st| {
+                st.bg(move || {
+                    t.color(SIDEBAR_ACCENT)
+                        .opacity(if active.get() { 1.0 } else { 0.55 })
+                })
             })
             .on_press(move || {
                 optimistic_focus.set(Some(open_id.clone()));
@@ -524,39 +595,41 @@ fn active_session_row(
 
     let main_row = context_menu()
         .trigger(row_trigger)
-        .child(
-            dropdown_menu_item()
-                .on_select(move || dispatch(Action::Session(title_id.clone(), Command::Title)))
-                .child(text(s.regenerate_title)),
-        )
-        .child(
-            dropdown_menu_item()
-                .on_select(move || {
-                    dispatch(Action::Session(
-                        fork_id.clone(),
-                        Command::Slash(Slash::Fork),
-                    ))
-                })
-                .child(text(s.fork_ellipsis)),
-        )
-        .child(
-            dropdown_menu_item()
-                .on_select(move || {
-                    dispatch(Action::Session(
-                        rewind_id.clone(),
-                        Command::Slash(Slash::Rewind),
-                    ))
-                })
-                .child(text(s.rewind_ellipsis)),
-        )
-        .child(
-            dropdown_menu_item()
-                .on_select(move || {
-                    dispatch(Action::Overlay(Some(Overlay::Compact(compact_id.clone()))))
-                })
-                .child(text(s.compact_ellipsis)),
-        )
-        .child(dropdown_menu_separator())
+        .when(session.open, |menu| {
+            menu.child(
+                dropdown_menu_item()
+                    .on_select(move || dispatch(Action::Session(title_id.clone(), Command::Title)))
+                    .child(text(s.regenerate_title)),
+            )
+            .child(
+                dropdown_menu_item()
+                    .on_select(move || {
+                        dispatch(Action::Session(
+                            fork_id.clone(),
+                            Command::Slash(Slash::Fork),
+                        ))
+                    })
+                    .child(text(s.fork_ellipsis)),
+            )
+            .child(
+                dropdown_menu_item()
+                    .on_select(move || {
+                        dispatch(Action::Session(
+                            rewind_id.clone(),
+                            Command::Slash(Slash::Rewind),
+                        ))
+                    })
+                    .child(text(s.rewind_ellipsis)),
+            )
+            .child(
+                dropdown_menu_item()
+                    .on_select(move || {
+                        dispatch(Action::Overlay(Some(Overlay::Compact(compact_id.clone()))))
+                    })
+                    .child(text(s.compact_ellipsis)),
+            )
+            .child(dropdown_menu_separator())
+        })
         .child(
             dropdown_menu_item()
                 .icon(Some(IconName::Archive))
@@ -578,108 +651,5 @@ fn active_session_row(
                 .on_select(move || pending_delete.set(Some(del_confirm.clone())))
                 .child(text(s.delete)),
         );
-
     main_row.into_element()
-}
-
-fn indexed_session_row(
-    project_id: &str,
-    item: &jarvix_transport::directory::IndexedSession,
-    active: bool,
-    locale: Locale,
-    pending_delete: PendingDelete,
-    optimistic_focus: OptimisticFocus,
-) -> AnyElement {
-    let summary = &item.summary;
-    let t = theme();
-    let s = locale.strings();
-    let label = if summary.title_generating && summary.title.is_none() {
-        s.generating.to_owned()
-    } else {
-        let raw = summary
-            .title
-            .as_deref()
-            .filter(|t| !t.trim().is_empty())
-            .or_else(|| (!summary.preview.trim().is_empty()).then_some(summary.preview.as_str()))
-            .unwrap_or(s.new_session);
-        truncate_line(raw, 64)
-    };
-    let open_id = summary.id.clone();
-    let archive_project = project_id.to_owned();
-    let archive_id = summary.id.clone();
-    let del_confirm = DeleteConfirm::Session {
-        project: project_id.to_owned(),
-        session: summary.id.clone(),
-        title: label.clone(),
-        archived: false,
-    };
-
-    let mut lead = view()
-        .flex_row()
-        .items_center()
-        .gap(px(6.))
-        .w_full()
-        .min_w(px(0.));
-    if summary.title_generating {
-        lead = lead.child(spinner().size(Some(Size::Xs)));
-    }
-    lead = lead.child(
-        text(label)
-            .text_size(px(14.))
-            .truncate()
-            .flex_1()
-            .min_w(px(0.)),
-    );
-
-    let row_trigger = motion::color_transition(
-        view()
-            .w_full()
-            .px(px(12.))
-            .py(px(7.))
-            .rounded(px(6.))
-            .border(px(1.))
-            .border_color(move || {
-                if active {
-                    t.color(SIDEBAR_BORDER)
-                } else {
-                    t.color(SIDEBAR).opacity(0.0)
-                }
-            })
-            .cursor_pointer()
-            .when(active, |v| {
-                v.bg(move || t.color(SIDEBAR_ACCENT))
-                    .text_color(move || t.color(SIDEBAR_ACCENT_FOREGROUND))
-            })
-            .when(!active, |v| {
-                v.hover(move |st| st.bg(move || t.color(SIDEBAR_ACCENT).opacity(0.55)))
-            })
-            .on_press(move || {
-                optimistic_focus.set(Some(open_id.clone()));
-                dispatch(Action::Open(open_id.clone()));
-            })
-            .child(lead),
-    );
-
-    context_menu()
-        .trigger(row_trigger)
-        .child(
-            dropdown_menu_item()
-                .icon(Some(IconName::Archive))
-                .on_select(move || {
-                    dispatch(Action::Library {
-                        project: archive_project.clone(),
-                        session: archive_id.clone(),
-                        operation: LibraryAction::Archive,
-                    })
-                })
-                .child(text(s.archive)),
-        )
-        .child(
-            dropdown_menu_item()
-                .variant(MenuItemVariant::Destructive)
-                .icon(Some(IconName::Trash2))
-                .on_select(move || pending_delete.set(Some(del_confirm.clone())))
-                .child(text(s.delete)),
-        )
-        .into_element()
 }

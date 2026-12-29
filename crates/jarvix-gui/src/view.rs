@@ -28,6 +28,8 @@ mod subagents;
 mod subagents_tests;
 mod theme;
 mod transcript;
+#[cfg(test)]
+mod transcript_tests;
 
 use self::theme::*;
 use icons::*;

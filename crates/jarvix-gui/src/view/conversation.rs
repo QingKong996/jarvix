@@ -3,10 +3,9 @@ use super::{
     transcript, *,
 };
 use nsh_ui::{
-    AlertVariant, IconName, alert, alert_title, empty, empty_content, empty_header, empty_title,
-    spinner,
+    IconName, empty, empty_content, empty_header, empty_title, spinner,
     theme::{
-        semantic::{BORDER, CARD, FOREGROUND, INFO, MUTED_FOREGROUND},
+        semantic::{BORDER, CARD, INFO, MUTED_FOREGROUND},
         theme,
     },
 };
@@ -34,12 +33,7 @@ pub(super) fn pane(
     workbench: RightWorkbench,
 ) -> impl IntoElement {
     let win = desktop::current_window();
-    let scroll_ref = element_ref();
-    let pinned = signal(true);
-    let copied: transcript::CopiedMessage = signal(None);
-    let last_session = signal(None::<String>);
-    let last_user_count = signal(0usize);
-
+    let copied = signal(None);
     let mode = computed(move || {
         state.with(|st| {
             let Some(s) = st.active() else {
@@ -70,43 +64,6 @@ pub(super) fn pane(
                 }
             }
         })
-    });
-
-    let scroll_key = computed(move || {
-        state.with(|st| {
-            let s = st.active()?;
-            let active_filter = active_filter(s, optimistic_filter);
-            let log = s.transcript(&active_filter);
-            let total_blocks = log.map_or(0, |l| l.0.len());
-            let user_blocks = log.map_or(0, |l| {
-                l.0.iter()
-                    .filter(|b| matches!(b.as_ref(), Block::User(_)))
-                    .count()
-            });
-            let tail_len = log
-                .and_then(|l| l.0.last())
-                .map_or(0, |last| block_len(last));
-            Some((s.id.clone(), total_blocks, user_blocks, tail_len))
-        })
-    });
-
-    effect(move || {
-        let Some((sid, _total, users, _tail)) = scroll_key.get() else {
-            return;
-        };
-        let switched = last_session.get_untracked().as_deref() != Some(sid.as_str());
-        let new_user = !switched && users > last_user_count.get_untracked();
-        if switched || new_user {
-            last_session.set(Some(sid));
-            last_user_count.set(users);
-            pinned.set(true);
-            scroll_ref.scroll_to_end(false);
-        } else {
-            last_user_count.set(users);
-            if pinned.get_untracked() {
-                scroll_ref.scroll_to_end(false);
-            }
-        }
     });
 
     view()
@@ -176,43 +133,14 @@ pub(super) fn pane(
                 .min_h(px(0.))
                 .w_full()
                 .flex_col()
-                .child(
-                    view()
-                        .relative()
-                        .flex_1()
-                        .min_h(px(0.))
-                        .w_full()
-                        .flex_col()
-                        .child(
-                            platform_scroll()
-                                .flex_1()
-                                .min_h(px(0.))
-                                .scrollbar(true)
-                                .element_ref(&scroll_ref)
-                                .on_scroll(move |e: &ScrollEvent| {
-                                    let remaining =
-                                        e.content_size.height.0 - e.size.height.0 - e.offset.y.0;
-                                    let at_bottom = remaining <= 40.0;
-                                    if pinned.get_untracked() != at_bottom {
-                                        pinned.set(at_bottom);
-                                    }
-                                })
-                                .child(dynamic(move || {
-                                    let st = state.get();
-                                    st.active().map(|s| {
-                                        body(
-                                            s,
-                                            st.locale,
-                                            thinking,
-                                            expanded_tools,
-                                            optimistic_filter,
-                                            copied,
-                                        )
-                                    })
-                                })),
-                        )
-                        .child(scroll_to_bottom_button(pinned, scroll_ref, state)),
-                )
+                .child(body(
+                    state,
+                    session_id.clone(),
+                    thinking,
+                    expanded_tools,
+                    optimistic_filter,
+                    copied,
+                ))
                 .child(
                     view()
                         .w_full()
@@ -290,17 +218,6 @@ fn read_only_footer(
                 )
         }))
         .into_element()
-}
-
-pub(super) fn block_len(block: &Block) -> usize {
-    match block {
-        Block::User(s)
-        | Block::Markdown(s)
-        | Block::Thinking(s)
-        | Block::Notice(s)
-        | Block::Error(s) => s.len(),
-        Block::Tool(tool) => tool.output.len() + tool.result.as_ref().map_or(0, String::len),
-    }
 }
 
 fn landing_header(
@@ -513,26 +430,50 @@ fn landing_no_session(st: &State) -> AnyElement {
 }
 
 fn body(
-    s: &Session,
-    locale: Locale,
+    state: Snapshot,
+    session_id: String,
     thinking: ExpandedThinking,
     expanded_tools: ExpandedTools,
     optimistic_filter: OptimisticFilter,
     copied: transcript::CopiedMessage,
 ) -> AnyElement {
-    let t = theme();
-    let str_tbl = locale.strings();
-    let active_filter = active_filter(s, optimistic_filter);
-    let mut col = view()
-        .flex_col()
-        .w_full()
-        .max_w(px(740.))
-        .px(px(24.))
-        .py(px(16.))
-        .gap(px(16.));
+    let child = computed(move || {
+        state.with(|st| match active_filter(st.active()?, optimistic_filter) {
+            Filter::Child(id) => Some(id),
+            Filter::All | Filter::Main => None,
+        })
+    });
+    dynamic(move || {
+        let (source, header) = match child.get() {
+            Some(agent_id) => {
+                let header = agent_header(state, agent_id.clone(), optimistic_filter);
+                (transcript::Source::Child(agent_id), Some(header))
+            }
+            None => (transcript::Source::Main, None),
+        };
+        transcript::messages(
+            state,
+            session_id.clone(),
+            source,
+            thinking,
+            expanded_tools,
+            copied,
+            header,
+        )
+    })
+    .into_element()
+}
 
-    if let Filter::Child(agent_id) = &active_filter {
-        let agent = s.agents.get(agent_id);
+fn agent_header(
+    state: Snapshot,
+    agent_id: String,
+    optimistic_filter: OptimisticFilter,
+) -> AnyElement {
+    dynamic(move || {
+        let t = theme();
+        let st = state.get();
+        let s = st.active()?;
+        let agent = s.agents.get(&agent_id);
         let name = agent
             .map(|a| a.name.clone())
             .unwrap_or_else(|| agent_id.clone());
@@ -544,19 +485,20 @@ fn body(
         left = left.child(text(name).text_size(px(14.)).selectable(false));
         if let Some(live) = agent.and_then(|a| a.live.as_ref()) {
             left = left.child(
-                text(subagent_meta(live, locale))
+                text(subagent_meta(live, st.locale))
                     .text_size(px(12.))
                     .text_color(move || t.color(MUTED_FOREGROUND))
                     .selectable(false),
             );
         }
-        col = col.child(
+        Some(
             view()
                 .flex_row()
+                .w_full()
                 .items_center()
                 .justify_between()
                 .gap(px(8.))
-                .pb(px(4.))
+                .pb(px(20.))
                 .child(left)
                 .child(
                     button()
@@ -566,68 +508,9 @@ fn body(
                             optimistic_filter.set(Some((sid.clone(), Filter::All)));
                             dispatch(Action::Session(sid.clone(), Command::Filter(Filter::All)))
                         })
-                        .child(text(str_tbl.all).selectable(false)),
+                        .child(text(st.strings().all).selectable(false)),
                 ),
-        );
-    }
-
-    if let Some(log) = s.transcript(&active_filter) {
-        let scope = match &active_filter {
-            Filter::Child(aid) => format!("{}:agent:{aid}", s.id),
-            Filter::All | Filter::Main => format!("{}:main", s.id),
-        };
-        let streaming = match &active_filter {
-            Filter::Child(aid) => {
-                s.agents
-                    .get(aid)
-                    .and_then(|a| a.live.as_ref())
-                    .is_some_and(|l| {
-                        matches!(
-                            l.status,
-                            jarvix_transport::subagent::SubagentStatus::Running
-                                | jarvix_transport::subagent::SubagentStatus::Waiting
-                        )
-                    })
-            }
-            Filter::All | Filter::Main => s.main.turn.is_some(),
-        };
-        let (fork_session, fork_indices) = match &active_filter {
-            Filter::All | Filter::Main => (
-                Some(s.id.clone()),
-                assistant_fork_indices(&log.0, &s.fork_points),
-            ),
-            Filter::Child(_) => (None, BTreeMap::new()),
-        };
-        col = col.child(transcript::messages(
-            log,
-            &scope,
-            locale,
-            thinking,
-            expanded_tools,
-            transcript::TranscriptOptions {
-                copied,
-                streaming,
-                fork_session,
-                fork_disabled: s.busy() || s.syncing || s.read_only_reason.is_some(),
-                fork_indices,
-            },
-        ));
-    }
-
-    if let Some(retry) = &s.main.retry {
-        col = col.child(
-            alert()
-                .variant(AlertVariant::Info)
-                .icon(Some(IconName::Info))
-                .child(alert_title().child(text(retry.clone()))),
-        );
-    }
-
-    view()
-        .w_full()
-        .items_center()
-        .selectable(true)
-        .selection_color(move || resolve_color(t.color(FOREGROUND).opacity(0.16)))
-        .child(col)
-        .into_element()
+        )
+    })
+    .into_element()
 }

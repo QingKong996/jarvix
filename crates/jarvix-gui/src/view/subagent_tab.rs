@@ -1,8 +1,8 @@
-use super::{conversation::block_len, format::*, motion, subagents, transcript, *};
+use super::{format::*, motion, subagents, transcript, *};
 use nsh_ui::{
     ButtonShape, InputVariant, textarea,
     theme::{
-        semantic::{BORDER, BORDER_WIDTH, CARD, FOREGROUND, MUTED_FOREGROUND, PRIMARY},
+        semantic::{BORDER, BORDER_WIDTH, CARD, MUTED_FOREGROUND, PRIMARY},
         theme,
     },
 };
@@ -15,33 +15,13 @@ pub(super) fn body(
     expanded_tools: ExpandedTools,
 ) -> AnyElement {
     let t = theme();
-    let scroll_ref = element_ref();
-    let pinned = signal(true);
-    let copied: transcript::CopiedMessage = signal(None);
+    let copied = signal(None);
     let focused = signal(false);
     let draft_session = stored(sid.clone());
     let draft_agent = stored(agent_id.clone());
 
-    let scroll_sid = sid.clone();
-    let scroll_aid = agent_id.clone();
-    let scroll_key = computed(move || {
-        state.with(|st| {
-            let agent = st.sessions.get(&scroll_sid)?.agents.get(&scroll_aid)?;
-            let len = agent.transcript.0.len();
-            let tail = agent.transcript.0.last().map_or(0, |b| block_len(b));
-            Some((len, tail))
-        })
-    });
-    effect(move || {
-        if scroll_key.get().is_some() && pinned.get_untracked() {
-            scroll_ref.scroll_to_end(false);
-        }
-    });
-
     let header_sid = sid.clone();
     let header_aid = agent_id.clone();
-    let msg_sid = sid.clone();
-    let msg_aid = agent_id.clone();
     let read_only = computed({
         let sid = sid.clone();
         move || {
@@ -145,67 +125,15 @@ pub(super) fn body(
                         ),
                 )
             }))
-            .child(
-                view()
-                    .relative()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .w_full()
-                    .flex_col()
-                    .child(
-                        platform_scroll()
-                            .flex_1()
-                            .min_h(px(0.))
-                            .scrollbar(true)
-                            .element_ref(&scroll_ref)
-                            .on_scroll(move |e: &ScrollEvent| {
-                                let remaining =
-                                    e.content_size.height.0 - e.size.height.0 - e.offset.y.0;
-                                let at_bottom = remaining <= 40.0;
-                                if pinned.get_untracked() != at_bottom {
-                                    pinned.set(at_bottom);
-                                }
-                            })
-                            .child(dynamic(move || {
-                                let st = state.get();
-                                let s = st.sessions.get(&msg_sid)?;
-                                let agent = s.agents.get(&msg_aid)?;
-                                let scope = format!("{msg_sid}:tab:{msg_aid}");
-                                Some(
-                                    view()
-                                        .flex_col()
-                                        .w_full()
-                                        .p(px(16.))
-                                        .gap(px(12.))
-                                        .selectable(true)
-                                        .selection_color(move || {
-                                            resolve_color(t.color(FOREGROUND).opacity(0.16))
-                                        })
-                                        .child(transcript::messages(
-                                            &agent.transcript,
-                                            &scope,
-                                            st.locale,
-                                            thinking,
-                                            expanded_tools,
-                                            transcript::TranscriptOptions {
-                                                copied,
-                                                streaming: agent.live.as_ref().is_some_and(|l| {
-                                                    matches!(
-                                                        l.status,
-                                                        jarvix_transport::subagent::SubagentStatus::Running
-                                                            | jarvix_transport::subagent::SubagentStatus::Waiting
-                                                    )
-                                                }),
-                                                fork_session: None,
-                                                fork_disabled: true,
-                                                fork_indices: BTreeMap::new(),
-                                            },
-                                        )),
-                                )
-                            })),
-                    )
-                    .child(scroll_to_bottom_button(pinned, scroll_ref, state)),
-            )
+            .child(transcript::messages(
+                state,
+                sid,
+                transcript::Source::Tab(agent_id),
+                thinking,
+                expanded_tools,
+                copied,
+                None,
+            ))
             .child(
                 view()
                     .px(px(14.))
