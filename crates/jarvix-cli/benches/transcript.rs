@@ -84,10 +84,18 @@ mod tui {
 
     pub(super) fn stream_update(c: &mut Criterion) {
         let mut group = c.benchmark_group("stream_update");
-        for (name, paragraphs) in [("short", 1), ("long", 256)] {
-            let prefix = PARAGRAPH.repeat(paragraphs);
+        let guide = include_str!("../../../CONTRIBUTING.zh-CN.md");
+        let mut current = Reply::new(guide);
+        current.render();
+        group.bench_function("redraw_guide", |b| b.iter(|| current.render()));
+        let long = PARAGRAPH.repeat(256);
+        for (name, prefix) in [
+            ("short", PARAGRAPH),
+            ("guide", guide),
+            ("long", long.as_str()),
+        ] {
             let setup = || {
-                let mut reply = Reply::new(&prefix);
+                let mut reply = Reply::new(prefix);
                 reply.render();
                 reply
             };
