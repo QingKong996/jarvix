@@ -1,20 +1,35 @@
 name: Clear closed PR caches
 
 on:
-  pull_request_target:
+  pull_request:
     types: [closed]
+  # Fork pull requests have a read-only token. Sweep their caches and late writes daily.
+  schedule:
+    - cron: '23 3 * * *'
 
 permissions:
   actions: write
+  pull-requests: read
+
+concurrency: closed-pr-caches
 
 jobs:
   cleanup:
+    if: github.event_name == 'schedule' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
-      - name: Clear caches for the closed pull request
+      - name: Clear caches belonging to closed pull requests
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.number }}
-        run: gh cache delete --all --ref "refs/pull/$PR_NUMBER/merge" --succeed-on-no-caches
+        shell: bash
+        run: |
+          gh api --paginate "repos/$GH_REPO/actions/caches?per_page=100" --jq '.actions_caches[].ref' |
+            sort -u | while read -r ref; do
+              [[ "$ref" =~ ^refs/pull/([0-9]+)/merge$ ]] || continue
+              state=$(gh api "repos/$GH_REPO/pulls/${BASH_REMATCH[1]}" --jq .state)
+              if [[ "$state" == closed ]]; then
+                gh cache delete --all --ref "$ref" --succeed-on-no-caches
+              fi
+            done
