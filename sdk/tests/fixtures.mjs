@@ -25,6 +25,11 @@ export function workspace(t) {
     return { cwd, env, executable, cleanup };
 }
 
+export function assistantTexts(history) {
+    return history.filter(message => message.role === 'assistant')
+        .flatMap(message => message.content.filter(part => part.type === 'text').map(part => part.text));
+}
+
 export function followingRoles(spec, effort = null) {
     const main = { spec, effort, inherited: false };
     const following = { ...main, inherited: true };
