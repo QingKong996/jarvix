@@ -304,11 +304,11 @@ impl Controller {
         self.sync_chat_skills(chat);
     }
     pub(crate) fn sync_chat_skills(&self, chat: &mut Chat) {
-        chat.set_skills(self.client.list_skills());
+        chat.set_skills(self.client.refresh_skills());
     }
 
     pub(crate) fn open_skills(&self, chat: &mut Chat) {
-        chat.open_skills(self.client.list_skills());
+        chat.open_skills(self.client.refresh_skills());
     }
 
     pub(crate) fn apply_skills(&mut self, chat: &mut Chat, entries: &[SkillEntry]) {

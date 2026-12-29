@@ -136,9 +136,13 @@ impl RuntimeState {
         }
     }
 
-    pub(crate) fn sync_instructions(&mut self, core: &Core) {
+    fn sync_agents(&mut self, core: &Core) {
         self.agents.sync_changes(core);
         self.sync_subagent_agents_prompt();
+    }
+
+    pub(crate) fn sync_instructions(&mut self, core: &Core) {
+        self.sync_agents(core);
         self.skills.sync_changes(core);
     }
 
@@ -200,9 +204,8 @@ impl RuntimeState {
     }
 
     pub fn prepare_steer(&mut self, core: &Core, prompt: &str) -> Result<(), String> {
-        self.sync_instructions(core);
-        self.skills.inject_prompt_invocations(core, prompt)?;
-        Ok(())
+        self.sync_agents(core);
+        self.skills.prepare_prompt(core, prompt)
     }
 
     pub fn observe_turn_event(&mut self, core: &Core, kind: &TurnEventKind) {

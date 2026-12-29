@@ -7,15 +7,16 @@ use std::{
     collections::{BTreeMap, HashSet},
     env,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use jarvix_core::{Core, Message, SystemMessage};
 use serde_json::Value;
 
 use self::io::{
-    SkillInvocationPayload, clean_path, descendant_components, extract_dollar_mentions,
-    format_skills_invoked, format_skills_update, load_disabled, parse_skills_update, path_key,
-    read_skill_body, save_disabled, scan_skills_root,
+    DollarMention, SkillInvocationPayload, clean_path, descendant_components,
+    extract_dollar_mentions, format_skills_invoked, format_skills_update, load_disabled,
+    parse_skills_update, path_key, resolved_path_key, save_disabled, scan_skills_root,
 };
 use crate::{
     apply_patch::{APPLY_PATCH_TOOL, patch_target_paths},
@@ -112,7 +113,7 @@ pub(super) struct DiscoveredSkill {
     pub(super) description: String,
     pub(super) argument_hint: Option<String>,
     pub(super) invocation: SkillInvocation,
-    pub(super) content_key: String,
+    pub(super) body: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,6 +172,7 @@ pub struct SkillsTracker {
     lazy_dirs: Vec<PathBuf>,
     disabled: HashSet<String>,
     tracked: BTreeMap<String, TrackedSkill>,
+    synced_entries: Option<Arc<[SkillEntry]>>,
 }
 
 impl SkillsTracker {
@@ -184,10 +186,12 @@ impl SkillsTracker {
             lazy_dirs: Vec::new(),
             disabled,
             tracked: BTreeMap::new(),
+            synced_entries: None,
         }
     }
 
     pub fn set_roots(&mut self, roots: Vec<PathBuf>) {
+        self.synced_entries = None;
         self.roots = roots;
         self.lazy_dirs.clear();
         let paths: Vec<_> = self.tracked.values().map(|s| s.path.clone()).collect();
@@ -242,6 +246,7 @@ impl SkillsTracker {
     }
 
     pub fn snapshot_messages(&mut self) -> Vec<SystemMessage> {
+        self.synced_entries = None;
         let discovered = self.discover_skills();
         let mut desired: BTreeMap<String, TrackedSkill> = BTreeMap::new();
         let mut changes = Vec::new();
@@ -272,7 +277,31 @@ impl SkillsTracker {
     }
 
     pub fn list_entries(&self) -> Vec<SkillEntry> {
-        self.discover_skills()
+        self.entries(self.discover_skills())
+    }
+
+    pub(crate) fn refresh_entries(&mut self) -> Arc<[SkillEntry]> {
+        self.update_entries(self.discover_skills()).clone()
+    }
+
+    fn update_entries(
+        &mut self,
+        discovered: BTreeMap<String, DiscoveredSkill>,
+    ) -> &Arc<[SkillEntry]> {
+        let entries = self.entries(discovered);
+        let current = self.synced_entries.get_or_insert_default();
+        if current.as_ref() != entries {
+            *current = entries.into();
+        }
+        current
+    }
+
+    pub(crate) fn synced_entries(&self) -> Option<Arc<[SkillEntry]>> {
+        self.synced_entries.clone()
+    }
+
+    fn entries(&self, discovered: BTreeMap<String, DiscoveredSkill>) -> Vec<SkillEntry> {
+        discovered
             .into_values()
             .map(|skill| SkillEntry {
                 enabled: !self.disabled.contains(&skill.name),
@@ -289,7 +318,24 @@ impl SkillsTracker {
         if mentions.is_empty() {
             return Ok(());
         }
+        self.inject_mentions(core, prompt, mentions, &self.discover_skills())
+    }
+
+    pub(crate) fn prepare_prompt(&mut self, core: &Core, prompt: &str) -> Result<(), String> {
         let discovered = self.discover_skills();
+        self.sync_discovered(core, &discovered);
+        self.inject_mentions(core, prompt, extract_dollar_mentions(prompt), &discovered)?;
+        self.update_entries(discovered);
+        Ok(())
+    }
+
+    fn inject_mentions(
+        &self,
+        core: &Core,
+        prompt: &str,
+        mentions: Vec<DollarMention<'_>>,
+        discovered: &BTreeMap<String, DiscoveredSkill>,
+    ) -> Result<(), String> {
         let mut seen = HashSet::new();
         let mut matched = Vec::new();
         for mention in mentions {
@@ -314,23 +360,17 @@ impl SkillsTracker {
             return Ok(());
         }
         let full_prompt = prompt.trim();
-        let mut bodies = Vec::with_capacity(matched.len());
-        for (skill, mention) in &matched {
-            let body = read_skill_body(&skill.path)?;
-            let args = if matched.len() == 1 && mention.is_leading {
-                mention.trailing
-            } else {
-                full_prompt
-            };
-            bodies.push((skill.name.as_str(), skill.path.as_path(), body, args));
-        }
-        let payloads: Vec<SkillInvocationPayload<'_>> = bodies
+        let payloads: Vec<_> = matched
             .iter()
-            .map(|(name, path, body, args)| SkillInvocationPayload {
-                name,
-                path,
-                body,
-                args,
+            .map(|(skill, mention)| SkillInvocationPayload {
+                name: &skill.name,
+                path: &skill.path,
+                body: &skill.body,
+                args: if matched.len() == 1 && mention.is_leading {
+                    mention.trailing
+                } else {
+                    full_prompt
+                },
             })
             .collect();
         let message = format_skills_invoked(&payloads);
@@ -355,6 +395,7 @@ impl SkillsTracker {
         if !changed {
             return;
         }
+        self.synced_entries = None;
         save_disabled(&self.dirs, &self.disabled);
         let session_started = !self.tracked.is_empty()
             || core
@@ -368,8 +409,13 @@ impl SkillsTracker {
 
     pub fn sync_changes(&mut self, core: &Core) {
         let discovered = self.discover_skills();
+        self.sync_discovered(core, &discovered);
+        self.update_entries(discovered);
+    }
+
+    fn sync_discovered(&mut self, core: &Core, discovered: &BTreeMap<String, DiscoveredSkill>) {
         let mut desired: BTreeMap<String, &DiscoveredSkill> = BTreeMap::new();
-        for (name, skill) in &discovered {
+        for (name, skill) in discovered {
             if !self.disabled.contains(name) && skill.invocation.allows_model() {
                 desired.insert(name.clone(), skill);
             }
@@ -527,27 +573,9 @@ impl SkillsTracker {
     }
 
     fn discover_skills(&self) -> BTreeMap<String, DiscoveredSkill> {
-        let mut roots = self.base_skill_roots();
-        let mut seen_roots: HashSet<String> = roots.iter().map(|dir| path_key(dir)).collect();
-        for dir in &self.lazy_dirs {
-            if seen_roots.insert(path_key(dir)) {
-                roots.push(dir.clone());
-            }
-        }
-
         let mut by_name: BTreeMap<String, DiscoveredSkill> = BTreeMap::new();
         let mut seen_paths: HashSet<String> = HashSet::new();
-        for root in roots {
-            let global = [
-                self.dirs.agents_home.as_ref(),
-                self.dirs.jarvix_home.as_ref(),
-            ]
-            .into_iter()
-            .flatten()
-            .any(|dir| clean_path(dir).join(SKILLS_SUBDIR) == root);
-            if !global && crate::project::resolve_path(&self.roots, &root).is_err() {
-                continue;
-            }
+        for root in self.skill_roots() {
             for skill in scan_skills_root(&root) {
                 if !seen_paths.insert(skill.path_key.clone()) {
                     continue;
@@ -557,49 +585,54 @@ impl SkillsTracker {
         }
 
         let mut reserved_contents = HashSet::new();
-        let mut kept_unchanged = HashSet::new();
+        let mut kept = HashSet::new();
         for (name, skill) in &by_name {
             let unchanged = self.tracked.get(name).is_some_and(|prev| {
                 skill.invocation.allows_model()
                     && prev.path_key == skill.path_key
                     && prev.description == skill.description
             });
-            if unchanged && reserved_contents.insert(skill.content_key.clone()) {
-                kept_unchanged.insert(name.clone());
+            if unchanged && reserved_contents.insert((&skill.description, &skill.body)) {
+                kept.insert(name.clone());
             }
         }
-
-        let mut deduped = BTreeMap::new();
-        for (name, skill) in by_name {
-            if kept_unchanged.contains(&name) || reserved_contents.insert(skill.content_key.clone())
-            {
-                deduped.insert(name, skill);
+        for (name, skill) in &by_name {
+            if reserved_contents.insert((&skill.description, &skill.body)) {
+                kept.insert(name.clone());
             }
         }
-        deduped
+        by_name.retain(|name, _| kept.contains(name));
+        by_name
     }
 
-    fn base_skill_roots(&self) -> Vec<PathBuf> {
-        let mut raw = Vec::new();
-        if let Some(dir) = &self.dirs.agents_home {
-            raw.push(clean_path(dir).join(SKILLS_SUBDIR));
-        }
-        if let Some(dir) = &self.dirs.jarvix_home {
-            raw.push(clean_path(dir).join(SKILLS_SUBDIR));
-        }
-        for root in self.roots.iter().rev() {
-            raw.push(root.join(AGENTS_DIR).join(SKILLS_SUBDIR));
-            raw.push(root.join(JARVIX_DIR).join(SKILLS_SUBDIR));
-        }
-
-        let mut deduped = Vec::new();
+    fn skill_roots(&self) -> Vec<PathBuf> {
+        let global = [
+            self.dirs.agents_home.as_ref(),
+            self.dirs.jarvix_home.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|home| home.join(SKILLS_SUBDIR))
+        .filter(|dir| dir.is_dir())
+        .map(|dir| clean_path(&dir));
+        let local = self
+            .roots
+            .iter()
+            .rev()
+            .flat_map(|root| {
+                [
+                    root.join(AGENTS_DIR).join(SKILLS_SUBDIR),
+                    root.join(JARVIX_DIR).join(SKILLS_SUBDIR),
+                ]
+            })
+            .chain(self.lazy_dirs.iter().cloned())
+            .filter(|dir| dir.is_dir())
+            .filter_map(|dir| crate::project::resolve_path(&self.roots, &dir).ok());
         let mut seen = HashSet::new();
-        for dir in raw {
-            if seen.insert(path_key(&dir)) {
-                deduped.push(dir);
-            }
-        }
-        deduped
+        global
+            .chain(local)
+            .filter(|dir| seen.insert(resolved_path_key(dir)))
+            .collect()
     }
 }
 

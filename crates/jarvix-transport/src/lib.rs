@@ -288,6 +288,12 @@ impl Client {
     pub fn list_skills(&self) -> Vec<SkillEntry> {
         self.runtime.list_skills()
     }
+    pub fn refresh_skills(&self) -> Arc<[SkillEntry]> {
+        self.runtime.refresh_skills()
+    }
+    pub fn synced_skills(&self) -> Option<Arc<[SkillEntry]>> {
+        self.runtime.synced_skills()
+    }
     pub fn apply_skills(&self, entries: &[SkillEntry]) -> Result<(), String> {
         self.runtime.apply_skills(entries)
     }
