@@ -14,6 +14,9 @@ const UPDATED_SUFFIX: &str = " status=\"updated\">\n";
 pub trait InstructionSource {
     fn global_dirs(&self) -> Vec<&Path>;
     fn resolve(&self, path: &Path) -> PathBuf;
+    fn resolve_file(&self, path: &Path) -> Option<PathBuf> {
+        Some(self.resolve(path))
+    }
     fn is_dir(&self, path: &Path) -> bool;
     fn read(&self, path: &Path) -> Option<String>;
     fn tool_paths(&self, name: &str, arguments: &Value) -> Vec<(PathBuf, bool)>;
@@ -59,7 +62,7 @@ impl<S: InstructionSource> AgentsTracker<S> {
             match parse_injected_prompt(&tracker.source, &system.text) {
                 Some(ParsedPrompt::Loaded { path, content })
                 | Some(ParsedPrompt::Updated { path, content }) => {
-                    let key = path_key(&tracker.source, &path);
+                    let key = path_key(&path);
                     if let Some(existing) = tracker.tracked.iter_mut().find(|item| item.key == key)
                     {
                         existing.content = content;
@@ -68,7 +71,7 @@ impl<S: InstructionSource> AgentsTracker<S> {
                     }
                 }
                 Some(ParsedPrompt::Removed { path }) => {
-                    let key = path_key(&tracker.source, &path);
+                    let key = path_key(&path);
                     tracker.tracked.retain(|item| item.key != key);
                 }
                 None => {}
@@ -81,58 +84,43 @@ impl<S: InstructionSource> AgentsTracker<S> {
         &self.source
     }
 
-    fn allowed(&self, path: &Path) -> bool {
-        let resolved = self.source.resolve(path);
+    fn global_files(&self) -> Vec<PathBuf> {
+        self.source
+            .global_dirs()
+            .into_iter()
+            .map(|dir| self.source.resolve(dir).join(AGENTS_FILENAME))
+            .collect()
+    }
+
+    fn in_workspace(&self, resolved: &Path) -> bool {
         self.roots
             .iter()
-            .any(|root| crate::within_workspace(&resolved, root))
-            || self
-                .source
-                .global_dirs()
-                .into_iter()
-                .any(|dir| self.source.resolve(dir).join(AGENTS_FILENAME) == resolved)
+            .any(|root| crate::within_workspace(resolved, root))
     }
 
     pub fn current_instructions(&self) -> Option<String> {
-        if !self.tracked.iter().any(|item| self.allowed(&item.path)) {
-            return None;
-        }
-        Some(
-            self.tracked
-                .iter()
-                .filter(|item| self.allowed(&item.path))
-                .map(|item| format_loaded(&item.path, &item.content))
-                .collect::<Vec<_>>()
-                .join("\n\n"),
-        )
+        let globals = std::cell::LazyCell::new(|| self.global_files());
+        let instructions: Vec<_> = self
+            .tracked
+            .iter()
+            .filter(|item| {
+                let resolved = self.source.resolve(&item.path);
+                self.in_workspace(&resolved) || globals.contains(&resolved)
+            })
+            .map(|item| format_loaded(&item.path, &item.content))
+            .collect();
+        (!instructions.is_empty()).then(|| instructions.join("\n\n"))
     }
 
     pub fn snapshot_messages(&mut self) -> Vec<SystemMessage> {
-        let mut candidates = self.base_candidates();
-        let mut seen: HashSet<String> = candidates
-            .iter()
-            .map(|path| path_key(&self.source, path))
-            .collect();
-        for tracked in &self.tracked {
-            if seen.insert(tracked.key.clone()) {
-                candidates.push(tracked.path.clone());
-            }
-        }
         let mut reserved_contents = HashSet::new();
         let mut desired = Vec::new();
-        for path in candidates {
-            if !self.allowed(&path) {
-                continue;
-            }
-            let Some(content) = self.source.read(&path) else {
-                continue;
-            };
-            let normalized = normalize_content(&content);
-            if reserved_contents.insert(normalized) {
+        for candidate in self.candidates() {
+            if reserved_contents.insert(candidate.normalized) {
                 desired.push(TrackedAgent {
-                    key: path_key(&self.source, &path),
-                    path,
-                    content,
+                    key: candidate.key,
+                    path: candidate.path,
+                    content: candidate.content,
                 });
             }
         }
@@ -145,31 +133,7 @@ impl<S: InstructionSource> AgentsTracker<S> {
     }
 
     pub fn sync_changes(&mut self, core: &Core) {
-        let mut candidates = self.base_candidates();
-        let mut seen: HashSet<String> = candidates
-            .iter()
-            .map(|path| path_key(&self.source, path))
-            .collect();
-        for tracked in &self.tracked {
-            if seen.insert(tracked.key.clone()) {
-                candidates.push(tracked.path.clone());
-            }
-        }
-
-        let disk_present: Vec<InstructionCandidate> = candidates
-            .into_iter()
-            .filter(|path| self.allowed(path))
-            .filter_map(|path| {
-                let content = self.source.read(&path)?;
-                let normalized = normalize_content(&content);
-                Some(InstructionCandidate {
-                    key: path_key(&self.source, &path),
-                    path,
-                    content,
-                    normalized,
-                })
-            })
-            .collect();
+        let disk_present = self.candidates();
 
         let mut reserved_contents = HashSet::new();
         let mut kept_unchanged = HashSet::new();
@@ -265,11 +229,14 @@ impl<S: InstructionSource> AgentsTracker<S> {
         for component in children {
             cursor.push(component);
             let candidate = cursor.join(AGENTS_FILENAME);
-            let key = path_key(&self.source, &candidate);
+            let Some(resolved) = self.source.resolve_file(&candidate) else {
+                continue;
+            };
+            let key = path_key(&resolved);
             if self.tracked.iter().any(|item| item.key == key) {
                 continue;
             }
-            if self.allowed(&candidate)
+            if (self.in_workspace(&resolved) || self.global_files().contains(&resolved))
                 && let Some(content) = self.source.read(&candidate)
             {
                 let normalized = normalize_content(&content);
@@ -292,23 +259,42 @@ impl<S: InstructionSource> AgentsTracker<S> {
         }
     }
 
-    fn base_candidates(&self) -> Vec<PathBuf> {
-        let mut raw: Vec<_> = self
-            .source
-            .global_dirs()
-            .into_iter()
-            .map(|dir| self.source.resolve(dir).join(AGENTS_FILENAME))
-            .collect();
-        raw.extend(self.roots.iter().map(|root| root.join(AGENTS_FILENAME)));
-
-        let mut deduped = Vec::new();
+    fn candidates(&self) -> Vec<InstructionCandidate> {
+        let globals = self.global_files();
+        let base = globals
+            .iter()
+            .cloned()
+            .chain(self.roots.iter().map(|root| root.join(AGENTS_FILENAME)));
+        let mut candidates = Vec::new();
         let mut seen = HashSet::new();
-        for path in raw {
-            if seen.insert(path_key(&self.source, &path)) {
-                deduped.push(path);
+        let tracked = self
+            .tracked
+            .iter()
+            .map(|item| (item.path.clone(), Some(&item.key)));
+        for (path, previous_key) in base.map(|path| (path, None)).chain(tracked) {
+            if previous_key.is_some_and(|key| seen.contains(key)) {
+                continue;
             }
+            let Some(resolved) = self.source.resolve_file(&path) else {
+                continue;
+            };
+            let key = path_key(&resolved);
+            if !seen.insert(key.clone())
+                || !(self.in_workspace(&resolved) || globals.contains(&resolved))
+            {
+                continue;
+            }
+            let Some(content) = self.source.read(&path) else {
+                continue;
+            };
+            candidates.push(InstructionCandidate {
+                key,
+                path,
+                normalized: normalize_content(&content),
+                content,
+            });
         }
-        deduped
+        candidates
     }
 }
 
@@ -377,17 +363,17 @@ fn parse_injected_prompt(source: &impl InstructionSource, text: &str) -> Option<
 }
 
 fn normalize_content(content: &str) -> String {
-    content
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .trim()
-        .to_owned()
+    let content = content.trim();
+    if content.contains('\r') {
+        content.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        content.to_owned()
+    }
 }
 
 use crate::descendant_components;
 
-fn path_key(source: &impl InstructionSource, path: &Path) -> String {
-    let cleaned = source.resolve(path);
+fn path_key(cleaned: &Path) -> String {
     let text = cleaned.to_string_lossy();
     #[cfg(windows)]
     {

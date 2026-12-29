@@ -59,6 +59,13 @@ impl InstructionSource for AgentsDirs {
         clean_path(path)
     }
 
+    fn resolve_file(&self, path: &Path) -> Option<PathBuf> {
+        if !path.is_file() {
+            return None;
+        }
+        dunce::canonicalize(path).ok()
+    }
+
     fn is_dir(&self, path: &Path) -> bool {
         path.is_dir()
     }
