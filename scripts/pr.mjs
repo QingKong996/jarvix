@@ -13,7 +13,7 @@ Automate local checks, branch/commit, PR creation, CI wait, squash merge, and cl
 
 Options:
   --title <title>      Scoped Conventional Commit PR title in English
-  --body <markdown>    PR body in English (Why, What, How, Tests, Breaking Changes)
+  --body <markdown>    PR body in English (Why, What, How, Tests, Performance, Breaking Changes)
   --body-file <path>   Read PR body from a file
   --branch <name>      Feature branch name (auto-derived from --title when on base branch)
   --base <branch>      Target base branch (default: master)

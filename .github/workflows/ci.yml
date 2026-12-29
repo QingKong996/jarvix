@@ -254,6 +254,12 @@ jobs:
           cargo nextest run --workspace --locked
           cargo test --workspace --locked --doc
 
+      - name: Run benchmark smoke tests
+        if: runner.os == 'Linux'
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: cargo test --workspace --locked --bench '*'
+
       - name: Run SDK tests
         env:
           TMPDIR: ${{ runner.temp }}

@@ -17,6 +17,8 @@ Restore the cursor.
 Exit the app and check the cursor.
 ## Tests
 None
+## Performance
+None
 ## Breaking Changes
 None`;
 
@@ -28,14 +30,15 @@ test('commit and PR titles require an allowed type, scope and subject', () => {
     validateTitle(title.repeat(100));
 });
 
-test('template comments are empty and both default None values are valid', () => {
+test('template comments are empty and Performance requires an explicit entry', () => {
     assert.throws(() => validatePullRequest(title, template), /Why/);
     const filled = template
         .replace('## Why', '## Why\nA bug.')
         .replace('## What', '## What\nA fix.')
         .replace('## How', '## How\nRun the app.');
-    validatePullRequest(title, filled);
-    for (const section of ['Why', 'What', 'How', 'Tests', 'Breaking Changes']) {
+    assert.throws(() => validatePullRequest(title, filled), /Performance/);
+    validatePullRequest(title, filled.replace('## Performance', '## Performance\nNone'));
+    for (const section of ['Why', 'What', 'How', 'Tests', 'Performance', 'Breaking Changes']) {
         const empty = body.replace(new RegExp(`## ${section}\\n[^\\n]+`), `## ${section}\n  <!-- hint --> \n`);
         assert.throws(() => validatePullRequest(title, empty), new RegExp(section));
     }
@@ -45,8 +48,21 @@ test('template comments are empty and both default None values are valid', () =>
     }
 });
 
+test('perf PRs reject None in Performance', () => {
+    const perf = 'perf(cli): speed up rendering long sessions';
+    assert.throws(() => validatePullRequest(perf, body), /Performance/);
+    const measured = body.replace(
+        '## Performance\nNone',
+        '## Performance\nRendering 1,000 lines took 12 ms before and 8 ms after.',
+    );
+    validatePullRequest(perf, measured);
+});
+
 test('sections can be reordered, use any heading level and omit screenshots', () => {
     const reordered = `###### Tests
+None
+
+### Performance
 None
 
 What

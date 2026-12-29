@@ -5,7 +5,7 @@ import { marked } from '../sdk/node_modules/marked/lib/marked.esm.js';
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const conventionalTitle =
     /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)\([a-z0-9._/-]+\)(!?): \S.*$/;
-const requiredSections = ['Why', 'What', 'How', 'Tests', 'Breaking Changes'];
+const requiredSections = ['Why', 'What', 'How', 'Tests', 'Performance', 'Breaking Changes'];
 const issueReference = /(?:^|[\s(\[,{])(?:(?:[\w-]+\/[\w.-]+)?#|GH-)[1-9]\d*\b/i;
 const issueUrl = /^https?:\/\/github\.com\/[\w-]+\/[\w.-]+\/issues\/[1-9]\d*\/?(?:[?#].*)?$/i;
 const cjkPattern = /[\u3400-\u9fff]/;
@@ -34,7 +34,7 @@ function hasIssueReference(tokens) {
     return found;
 }
 
-function readSections(tokens) {
+function readSections(tokens, type) {
     const sections = new Map();
     let section;
     for (const token of tokens) {
@@ -49,8 +49,9 @@ function readSections(tokens) {
         if (!content) {
             throw new Error(`PR body must include a non-empty "${name}" section.`);
         }
-        const none = /^none$/i.test(content);
-        if (none && name !== 'Tests' && name !== 'Breaking Changes') {
+        const allowsNone = name === 'Tests' || name === 'Breaking Changes' ||
+            (name === 'Performance' && type !== 'perf');
+        if (!allowsNone && /^none$/i.test(content)) {
             throw new Error(`The "${name}" section must describe the change instead of "None".`);
         }
     }
@@ -67,7 +68,7 @@ export function validatePullRequest(title, body) {
         throw new Error('PR body must be written in English.');
     }
     const tokens = marked.lexer(description);
-    const sections = readSections(tokens);
+    const sections = readSections(tokens, type);
     if (type === 'feat' && !hasIssueReference(tokens)) {
         throw new Error('A feat PR must reference the approved GitHub issue, e.g. "Closes #123".');
     }

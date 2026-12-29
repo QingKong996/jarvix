@@ -22,6 +22,32 @@ See **Quick Start** in `README.md` for setup. Keep each PR focused on one change
 
 Before opening a PR, run `node scripts/check.mjs` from the repository root. All checks must pass. Clippy warnings count as errors.
 
+## Benchmarks
+
+Run the Criterion group that covers your change. The full suite has 20 cases across four Cargo targets.
+
+| Crate | Target | Groups and inputs |
+| --- | --- | --- |
+| `jarvix-core` | `conversation` | `context_tokens` (10, 1,000 or 10,000 messages), `single_turn` (10 or 10,000 messages with a fixed model reply) |
+| `jarvix-session` | `history` | `history_read` (10, 1,000 or 10,000 messages of 256 bytes each), `history_append` (first append after loading 10 or 10,000 messages, including any vector growth) |
+| `jarvix-runtime` | `session_store` | `session_restore` (1, 10 or 100 MB JSONL files with a warm file cache), `session_list` (100 or 1,000 indexed sessions) |
+| `jarvix-cli` | `transcript` | `markdown_render` (plain text, code block, long text), `stream_update` (append one delta and redraw after 1 or 256 paragraphs). Both use a 100 × 30 in-memory terminal. |
+
+From the repository root, run all groups with the following command. Append `-- --test` to run each case once as a smoke check.
+
+```sh
+cargo bench --workspace --locked --bench conversation --bench history --bench session_store --bench transcript
+```
+
+To compare one group, run the first command on the base revision and the second on the proposed change. Use the same benchmark code, machine, Rust toolchain and Cargo target directory for both runs.
+
+```sh
+cargo bench --locked -p jarvix-session --bench history -- history_read --save-baseline before
+cargo bench --locked -p jarvix-session --bench history -- history_read --baseline before
+```
+
+Reuse an existing case when possible. Add a case under the crate's `benches/` directory for a new performance-sensitive path or a reproducible regression that lacks coverage. Use fixed inputs, verify the result outside the timing loop and reset mutable state before each iteration.
+
 ## Commit and PR titles
 
 Write commits and PRs in English. Use Conventional Commits with a **required scope** for every commit and PR title. Automatically generated merge commits are exempt. Commit bodies are optional. Titles have no length limit. Mark breaking changes with `!` after the scope.
@@ -44,6 +70,9 @@ Use the headings in the [PR template](.github/PULL_REQUEST_TEMPLATE.md) in any o
 | **Screenshots** (optional) | Images showing the change. |
 | **How** | Verification steps and expected results. |
 | **Tests** | Tests added or updated, or `None`. |
+| **Performance** | Use `None` only for changes outside performance-sensitive paths. All `perf` PRs require measurements. |
 | **Breaking Changes** | If the PR title includes `!`, describe the impact and how to migrate. Otherwise, write `None`. |
+
+In **Performance**, include the workload, command or manual steps, and before/after results under the same conditions. Include units such as ms for latency or MiB for peak memory. For a new path, report an initial baseline. A reproducible manual measurement is sufficient when the benchmarks do not cover the change.
 
 Jarvix uses the PR title for the squash commit. A breaking change increments the major version and resets minor and patch to zero. All other merges increment the patch version.
