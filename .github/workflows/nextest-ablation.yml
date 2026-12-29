@@ -1,0 +1,70 @@
+name: Nextest ablation
+
+on:
+  push:
+    branches: [experiment/nextest]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Compare runners (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    env:
+      RUSTUP_TOOLCHAIN: 1.97.0
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install native desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libgtk-4-dev clang pkg-config
+
+      - name: Install fast linker
+        if: runner.os == 'Linux'
+        run: |
+          for linker in mold lld; do
+            if sudo apt-get install -y -qq "$linker" && printf 'int main(){return 0;}\n' | cc -fuse-ld="$linker" -x c - -o /tmp/ld-check 2>/dev/null; then
+              rm -f /tmp/ld-check
+              echo "RUSTFLAGS=-C link-arg=-fuse-ld=$linker" >> "$GITHUB_ENV"
+              break
+            fi
+          done
+
+      - name: Install Rust
+        shell: bash
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: 'false'
+
+      - name: Install nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.154
+
+      - name: Compile workspace tests once
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: cargo test --workspace --locked --no-run
+
+      - name: Compare cargo test and nextest with doctests
+        env:
+          TMPDIR: ${{ runner.temp }}
+          CARGO_TERM_COLOR: never
+        run: node scripts/compare-test-runners.mjs
