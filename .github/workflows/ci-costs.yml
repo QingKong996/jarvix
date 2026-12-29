@@ -1,0 +1,89 @@
+name: Windows CI cost comparison
+
+on:
+  push:
+    branches: [experiment/ci-costs]
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: 1.97.0
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+
+jobs:
+  test:
+    name: Shared cache and baseline
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - &rust
+        name: Install Rust
+        run: rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: 'false'
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.154
+      - name: Build the test graph
+        shell: bash
+        run: cargo test --workspace --locked --no-run --message-format=json-render-diagnostics > tests.jsonl
+      - name: Time the current workspace
+        run: cargo nextest run --workspace --locked
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Build the standalone CLI and compare its graph
+        shell: bash
+        run: |
+          cargo build --locked -p jarvix-cli --bin jarvix --message-format=json-render-diagnostics > cli.jsonl
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          function artifacts(file) {
+              return readFileSync(file, 'utf8').trim().split('\n').map(s => JSON.parse(s))
+                  .filter(a => a.reason === 'compiler-artifact' && !a.profile.test);
+          }
+          const tests = artifacts('tests.jsonl');
+          const cli = artifacts('cli.jsonl');
+          for (const a of cli) {
+              const others = tests.filter(t => t.package_id === a.package_id && t.target.name === a.target.name);
+              if (!others.some(t => String(t.features) === String(a.features))) {
+                  console.log('Feature mismatch:', a.target.name, a.features.join(','), 'vs', others.map(t => t.features.join(',')));
+              }
+          }
+          for (const graph of [tests, cli]) {
+              const target = graph.find(a => a.target.name === 'jarvix' && a.executable);
+              console.log('CLI:', target?.executable, target?.profile);
+          }
+          JS
+      - name: Baseline SDK
+        run: node scripts/test-sdk.mjs
+
+  cold:
+    name: Build a dedicated test cache
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - *rust
+      - &dedicated
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-tests-only
+      - &build
+        name: Build the test graph
+        run: cargo test --workspace --locked --no-run --quiet
+
+  warm:
+    name: Restore the dedicated test cache
+    needs: cold
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - *rust
+      - *dedicated
+      - *build
