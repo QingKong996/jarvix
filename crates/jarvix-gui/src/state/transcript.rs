@@ -21,7 +21,7 @@ pub struct Chat {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Transcript(pub Arc<Vec<Arc<Block>>>);
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
     User(String),
     Thinking(String),
@@ -31,7 +31,7 @@ pub enum Block {
     Error(String),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCard {
     pub id: String,
     pub name: String,

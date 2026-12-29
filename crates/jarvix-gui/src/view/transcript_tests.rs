@@ -1,0 +1,474 @@
+use super::*;
+use jarvix_transport::ForkPoint;
+use nsh_core::{
+    ApproxTextEngine, Core, EventKind, EventPayload, MountBatch, MountItem, PayloadValue,
+    TextEngine,
+};
+use std::{cell::RefCell, time::Instant};
+
+thread_local! {
+    static NEXT: RefCell<Arc<State>> = RefCell::default();
+}
+
+struct TestPane;
+
+impl Component for TestPane {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view(_: (), _: Scope<NoEvent>) -> impl IntoElement {
+        let _ = provide_theme_scope_with(GITHUB_THEME.clone(), || {
+            theme_appearance(ThemePreference::default())
+        });
+        let state = signal_with(NEXT.with_borrow(Arc::clone), SignalEquals::Never);
+        view()
+            .flex_col()
+            .w_full()
+            .h_full()
+            .child(text("change").on_press(move || state.set(NEXT.with_borrow(Arc::clone))))
+            .child(conversation::pane(
+                state,
+                signal(BTreeSet::new()),
+                signal(BTreeSet::new()),
+                signal(None),
+                signal(true),
+                signal(BTreeMap::new()),
+            ))
+    }
+}
+
+fn fixture(id: &str, turns: usize) -> Arc<State> {
+    let mut state = State::default();
+    let mut session = Session::default();
+    session.id = id.to_owned();
+    let mut blocks = Vec::new();
+    let mut points = Vec::new();
+    for n in 0..turns {
+        blocks.push(Arc::new(Block::User(format!("{id} question {n}"))));
+        blocks.push(Arc::new(Block::Thinking(format!("Working on {n}"))));
+        blocks.push(Arc::new(Block::Tool(ToolCard {
+            id: format!("tool-{n}"),
+            name: "shell".into(),
+            arguments: serde_json::json!({"command": "cargo check"}),
+            diff: None,
+            output: String::new(),
+            result: Some("Build completed successfully".into()),
+            error: false,
+        })));
+        let preview = format!("{id} reply {n}");
+        blocks.push(Arc::new(Block::Markdown(preview.clone())));
+        points.push(ForkPoint {
+            message_index: Some(n * 4 + 3),
+            turn_number: Some(n + 1),
+            preview,
+            is_latest: n + 1 == turns,
+        });
+    }
+    session.main.transcript = Transcript(Arc::new(blocks));
+    session.fork_points = Arc::new(points);
+    state.sessions.insert(id.to_owned(), session);
+    state.focused = Some(id.to_owned());
+    Arc::new(state)
+}
+
+fn find_text(batch: &MountBatch, expected: &str) -> Option<u32> {
+    batch.items.iter().find_map(|item| match item {
+        MountItem::Text { id, text, .. } if text.text == expected => Some(*id),
+        _ => None,
+    })
+}
+
+fn mount() -> (Core<ApproxTextEngine>, u32) {
+    mount_with(ApproxTextEngine)
+}
+
+fn mount_with<M: TextEngine + 'static>(engine: M) -> (Core<M>, u32) {
+    let mut core = Core::new(engine, size(px(956.), px(800.)));
+    NEXT.set(fixture("previous", 2));
+    let mut tokens = Tokens::default();
+    tokens.set_font(FONT_SANS, UI_FONT);
+    tokens.set_font(FONT_MONO, MONO_FONT);
+    core.mount_root(&Root::of::<TestPane>().tokens(tokens));
+    let trigger = find_text(&core.commit().unwrap(), "change").unwrap();
+    (core, trigger)
+}
+
+fn update(core: &mut Core<impl TextEngine>, trigger: u32, next: &Arc<State>) -> MountBatch {
+    NEXT.set(next.clone());
+    assert!(core.component_event(trigger, EventKind::Press, &EventPayload::None));
+    core.commit().unwrap_or_default()
+}
+
+fn list_id(core: &Core<impl TextEngine>, batch: &MountBatch) -> u32 {
+    batch
+        .items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ScrollContent { id, .. }
+                if core.list_scroll_position(*id).is_some()
+                    && core.scroll_listener(*id).is_some() =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn long_sessions_open_at_the_end_and_recycle_rows_when_scrolling() {
+    let (mut core, trigger) = mount();
+    let mut state = fixture("next", 250);
+    let batch = update(&mut core, trigger, &state);
+    let list = list_id(&core, &batch);
+    let last = find_text(&batch, "next reply 249").unwrap();
+    assert!(find_text(&batch, "next question 0").is_none());
+    assert!(core.node_count() < 1_000);
+
+    Arc::make_mut(&mut state)
+        .sessions
+        .get_mut("next")
+        .unwrap()
+        .main
+        .composer
+        .text = "draft".into();
+    let edit = update(&mut core, trigger, &state);
+    assert!(find_text(&edit, "next reply 249").is_none());
+    assert!(core.measure(last).is_some());
+
+    core.set_scroll_offset(list, point(px(0.), px(0.)), u32::MAX);
+    let first = core.commit().unwrap();
+    assert!(find_text(&first, "next question 0").is_some());
+    let chat = &mut Arc::make_mut(&mut state)
+        .sessions
+        .get_mut("next")
+        .unwrap()
+        .main;
+    Arc::make_mut(&mut chat.transcript.0)
+        .push(Arc::new(Block::Markdown("background reply".into())));
+    update(&mut core, trigger, &state);
+    assert_eq!(core.list_scroll_position(list).unwrap().index, 0);
+
+    let chat = &mut Arc::make_mut(&mut state)
+        .sessions
+        .get_mut("next")
+        .unwrap()
+        .main;
+    Arc::make_mut(&mut chat.transcript.0).push(Arc::new(Block::User("new question".into())));
+    let sent = update(&mut core, trigger, &state);
+    assert!(find_text(&sent, "new question").is_some());
+    assert!(find_text(&sent, "background reply").is_some());
+}
+
+#[test]
+fn switching_equal_length_sessions_and_replacing_the_tail_refreshes_visible_text() {
+    let (mut core, trigger) = mount();
+    let first = update(&mut core, trigger, &fixture("first", 250));
+    let list = list_id(&core, &first);
+    core.set_scroll_offset(list, point(px(0.), px(0.)), u32::MAX);
+    core.commit();
+    let mut next = fixture("second", 250);
+    let switched = update(&mut core, trigger, &next);
+    assert!(find_text(&switched, "second reply 249").is_some());
+    let log = &mut Arc::make_mut(&mut next)
+        .sessions
+        .get_mut("second")
+        .unwrap()
+        .main
+        .transcript
+        .0;
+    *Arc::make_mut(log).last_mut().unwrap() = Arc::new(Block::Markdown("updated response".into()));
+    let delta = update(&mut core, trigger, &next);
+    assert!(find_text(&delta, "updated response").is_some());
+    assert!(find_text(&delta, "second question 249").is_none());
+}
+
+#[test]
+#[ignore = "manual release timing"]
+fn measure_conversation_pane() {
+    let _ = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .try_init();
+    for turns in [3, 25, 250, 1000] {
+        let target = fixture("next", turns);
+        let mut draft = target.clone();
+        Arc::make_mut(&mut draft)
+            .sessions
+            .get_mut("next")
+            .unwrap()
+            .main
+            .composer
+            .text = "hello".into();
+        let mut delta = draft.clone();
+        let log = &mut Arc::make_mut(&mut delta)
+            .sessions
+            .get_mut("next")
+            .unwrap()
+            .main
+            .transcript
+            .0;
+        *Arc::make_mut(log).last_mut().unwrap() =
+            Arc::new(Block::Markdown("streamed update".into()));
+        for _ in 0..5 {
+            let (mut core, trigger) = mount();
+            let mut measure = |next| {
+                let start = Instant::now();
+                let batch = update(&mut core, trigger, next);
+                (start.elapsed().as_micros(), batch)
+            };
+            let (switch_us, batch) = measure(&target);
+            assert!(find_text(&batch, &format!("next reply {}", turns - 1)).is_some());
+            let (edit_us, _) = measure(&draft);
+            let (tail_us, batch) = measure(&delta);
+            assert!(find_text(&batch, "streamed update").is_some());
+            tracing::info!(
+                turns,
+                switch_us,
+                edit_us,
+                tail_us,
+                nodes = core.node_count()
+            );
+        }
+    }
+}
+
+fn markdown_fixture(turns: usize, long_blocks: bool) -> Arc<State> {
+    let mut state = fixture("markdown", 0);
+    let session = Arc::make_mut(&mut state)
+        .sessions
+        .get_mut("markdown")
+        .unwrap();
+    let blocks = Arc::make_mut(&mut session.main.transcript.0);
+    let points = Arc::make_mut(&mut session.fork_points);
+    for n in 0..turns {
+        blocks.push(Arc::new(Block::User(format!("请检查第 {n} 组构建结果。"))));
+        let mut reply = format!(
+            "### 检查结果 {n}\n\n**构建完成**，运行 `cargo test` 查看详细结果。\
+             关于编译参数，请参阅 [Rust](https://www.rust-lang.org/)。\n\n\
+             - 检查 _工作区_ 和所有依赖\n- 读取 `src/lib.rs` 中的配置\n"
+        );
+        if n % 3 == 0 {
+            reply.push_str(&format!(
+                "\n```rust\nfn count() -> usize {{\n    {n}\n}}\n```\n"
+            ));
+        }
+        if n % 6 == 0 {
+            reply.push_str("\n| 任务 | 状态 | 耗时 |\n|---|---|---|\n| 构建 | 成功 | 3 s |\n| 测试 | 成功 | 2 s |\n");
+        }
+        if long_blocks && n % 72 == 0 {
+            for i in 0..100 {
+                reply.push_str(&format!("| 任务 {i} | **通过** | {i} ms |\n"));
+            }
+        }
+        if long_blocks && n % 72 == 36 {
+            reply.push('\n');
+            for i in 0..200 {
+                reply.push_str(&format!("- 文件 {i} 通过了 **检查**\n"));
+            }
+        }
+        points.push(ForkPoint {
+            message_index: Some(blocks.len()),
+            turn_number: Some(n + 1),
+            preview: reply.split_whitespace().collect::<Vec<_>>().join(" "),
+            is_latest: n + 1 == turns,
+        });
+        blocks.push(Arc::new(Block::Markdown(reply)));
+    }
+    state
+}
+
+fn scroll_step(core: &mut Core<impl TextEngine>, list: u32, y: &mut f32, step: f32) -> MountBatch {
+    let (_, content, viewport, _) = core.scroll_listener(list).unwrap();
+    let mut end = (content.height.0 - viewport.height.0).max(0.);
+    *y = (*y + step).clamp(0., end);
+    let offset = point(px(0.), px(*y));
+    core.set_scroll_offset(list, offset, u32::MAX);
+    core.component_event(
+        list,
+        EventKind::Scroll,
+        &EventPayload::Map(vec![
+            ("offset", PayloadValue::Point(offset)),
+            ("contentSize", PayloadValue::Size(content)),
+            ("size", PayloadValue::Size(viewport)),
+        ]),
+    );
+    let batch = core.commit().unwrap_or_default();
+    for item in &batch.items {
+        match item {
+            MountItem::ScrollContent { id, size } if *id == list => {
+                end = (size.height.0 - viewport.height.0).max(0.);
+                *y = y.min(end);
+            }
+            MountItem::Command {
+                id,
+                command: nsh_core::Command::ScrollTo { y: target, .. },
+            } if *id == list => *y = target.0.clamp(0., end),
+            MountItem::ScrollBy { id, dy, .. } if *id == list => *y = (*y + dy.0).clamp(0., end),
+            _ => {}
+        }
+    }
+    batch
+}
+
+#[test]
+fn long_markdown_sections_follow_the_conversation_viewport_in_both_directions() {
+    for (heading, line) in [
+        ("", "1. item **{}**\n"),
+        ("| Key | Status |\n|---|---|\n", "| item **{}** | done |\n"),
+        ("", "item **{}**\n\n"),
+    ] {
+        let (mut core, trigger) = mount();
+        let mut state = fixture("scroll", 0);
+        let mut body = heading.to_owned();
+        for i in 0..400 {
+            body.push_str(&line.replace("{}", &i.to_string()));
+        }
+        let chat = &mut Arc::make_mut(&mut state)
+            .sessions
+            .get_mut("scroll")
+            .unwrap()
+            .main;
+        chat.transcript = Transcript(Arc::new(vec![Arc::new(Block::Markdown(body))]));
+        let first = update(&mut core, trigger, &state);
+        let list = list_id(&core, &first);
+        let mut labels = BTreeMap::new();
+        let mut record = |batch: MountBatch| {
+            for item in batch.items {
+                match item {
+                    MountItem::Text { id, text, .. } => {
+                        labels.remove(&id);
+                        if let Some(i) = text.text.strip_prefix("item ") {
+                            labels.insert(id, i.parse::<usize>().unwrap());
+                        }
+                    }
+                    MountItem::Delete { id } => {
+                        labels.remove(&id);
+                    }
+                    _ => {}
+                }
+            }
+            labels.clone()
+        };
+        let initial = record(first);
+        assert!(
+            initial.len() < 120,
+            "{line:?} mounted {} rows",
+            initial.len()
+        );
+        let (_, content, viewport, _) = core.scroll_listener(list).unwrap();
+        let mut y = content.height.0 - viewport.height.0;
+        let middle = y / 2.;
+        for step in [0., -middle, f32::NEG_INFINITY, middle, f32::INFINITY] {
+            let batch = scroll_step(&mut core, list, &mut y, step);
+            let bounds = core.measure(list).unwrap();
+            let top = bounds.page.y.0;
+            let bottom = top + bounds.frame.size.height.0;
+            let mut visible: Vec<_> = record(batch)
+                .into_iter()
+                .filter_map(|(id, i)| {
+                    let m = core.measure(id)?;
+                    (m.page.y.0 >= top && m.page.y.0 < bottom && m.frame.size.width.0 > 0.)
+                        .then_some(i)
+                })
+                .collect();
+            visible.sort_unstable();
+            assert!(visible.len() >= 12, "{line:?} at {step}: {visible:?}");
+            assert!(
+                visible.windows(2).all(|w| w[1] == w[0] + 1),
+                "{line:?} at {step}: {visible:?}"
+            );
+            if step == f32::NEG_INFINITY {
+                assert_eq!(visible[0], 0);
+            } else if step == 0. || step == f32::INFINITY {
+                assert_eq!(visible.last(), Some(&399), "{line:?} at {step}");
+            } else {
+                assert!(visible[0] > 0 && visible.last() < Some(&399));
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "manual release timing"]
+fn measure_markdown_scroll() {
+    let _ = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .try_init();
+    for (distance, long_blocks, full) in [
+        (100., false, false),
+        (600., false, false),
+        (600., true, false),
+        (600., true, true),
+    ] {
+        let state = markdown_fixture(12_000, long_blocks);
+        #[cfg(windows)]
+        let (mut core, trigger) = mount_with(nsh_platform_windows::DWriteTextEngine::default());
+        #[cfg(not(windows))]
+        let (mut core, trigger) = mount();
+        let start = Instant::now();
+        let first = update(&mut core, trigger, &state);
+        let list = list_id(&core, &first);
+        let (_, content, viewport, _) = core.scroll_listener(list).unwrap();
+        let mut y = content.height.0 - viewport.height.0;
+        tracing::info!(
+            open_us = start.elapsed().as_micros(),
+            y,
+            viewport = viewport.height.0,
+            nodes = core.node_count(),
+            long_blocks,
+            full
+        );
+        assert!(find_text(&first, "检查结果 11999").is_some());
+        for step in [-distance, distance] {
+            let before = core.work_counts();
+            let mut frames = Vec::new();
+            let mut peak = 0;
+            let from = core.list_scroll_position(list).unwrap().index;
+            let limit = if full { 20_000 } else { 600 };
+            for _ in 0..limit {
+                let start = Instant::now();
+                let batch = scroll_step(&mut core, list, &mut y, step);
+                frames.push(start.elapsed().as_micros());
+                peak = peak.max(core.node_count());
+                drop(batch);
+                if full {
+                    let (_, content, viewport, _) = core.scroll_listener(list).unwrap();
+                    if (step < 0. && y <= 0.)
+                        || (step > 0. && y >= content.height.0 - viewport.height.0)
+                    {
+                        break;
+                    }
+                }
+            }
+            let to = core.list_scroll_position(list).unwrap().index;
+            assert!(from.abs_diff(to) > 200, "{from} -> {to}");
+            if full && step < 0. {
+                assert_eq!(to, 0);
+            }
+            if full && step > 0. {
+                assert!(to > 23_980);
+            }
+            let work = core.work_counts().since(before);
+            frames.sort_unstable();
+            tracing::info!(
+                step,
+                from,
+                to,
+                peak,
+                binds = work.list_binds,
+                items = work.mount_items,
+                layouts = work.layouts,
+                prepares = work.text_prepares,
+                measures = work.text_measures,
+                frames = frames.len(),
+                p50_us = frames[frames.len() / 2 - 1],
+                p95_us = frames[frames.len() * 95 / 100 - 1],
+                p99_us = frames[frames.len() * 99 / 100 - 1],
+                max_us = frames.last(),
+                over_60hz = frames.iter().filter(|v| **v > 16_666).count()
+            );
+        }
+    }
+}

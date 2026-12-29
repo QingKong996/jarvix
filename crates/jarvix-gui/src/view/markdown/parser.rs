@@ -199,11 +199,18 @@ fn is_fence_close(trimmed: &str, ch: char, min_len: usize) -> bool {
 }
 
 fn is_rule(trimmed: &str) -> bool {
-    let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
-    compact.len() >= 3
-        && (compact.chars().all(|c| c == '-')
-            || compact.chars().all(|c| c == '*')
-            || compact.chars().all(|c| c == '_'))
+    let Some(marker @ ('-' | '*' | '_')) = trimmed.chars().next() else {
+        return false;
+    };
+    let mut count = 0;
+    for c in trimmed.chars() {
+        if c == marker {
+            count += 1;
+        } else if !c.is_whitespace() {
+            return false;
+        }
+    }
+    count >= 3
 }
 
 fn parse_heading(trimmed: &str) -> Option<(u8, &str)> {
@@ -314,6 +321,9 @@ pub(super) fn parse_inlines(src: &str) -> Vec<MdSpan> {
 }
 
 fn parse_table_row(trimmed: &str) -> Option<Vec<String>> {
+    if !trimmed.contains('|') {
+        return None;
+    }
     let mut cells = Vec::new();
     let mut current = String::new();
     let mut saw_pipe = false;
