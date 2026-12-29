@@ -425,6 +425,7 @@ async fn sidebar_restores_only_children_of_active_session() {
         models::ModelManager,
         skills::{SkillsDirs, SkillsTracker},
     };
+    let checkpoints = tempfile::tempdir().unwrap();
     let path = home.path();
     let parent = Arc::new(parent);
     let workspace = jarvix_runtime::RuntimeState::new(
@@ -436,7 +437,7 @@ async fn sidebar_restores_only_children_of_active_session() {
         ModelManager::load(path, ConfigPaths::default()),
         Arc::new(std::sync::Mutex::new(CheckpointManager::with_roots(
             path.to_owned(),
-            path.join("checkpoints"),
+            checkpoints.path().to_owned(),
         ))),
     )
     .with_subagents(manager.clone(), events);

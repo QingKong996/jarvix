@@ -85,11 +85,13 @@ fn build_runtime(
     existing: Option<&str>,
     config_toml: Option<&str>,
 ) -> (Arc<Runtime>, String, Arc<Mutex<Vec<Event>>>) {
+    let cwd = dir.join("workspace");
+    fs::create_dir_all(&cwd).unwrap();
     let store = SessionStore::new(dir.join("sessions"), dir.join("archive"));
     let session = Arc::new(match existing {
         Some(id) => store.open(id).unwrap(),
         None => store.create(
-            &store.registry().resolve(dir).unwrap().project.id,
+            &store.registry().resolve(&cwd).unwrap().project.id,
             "mock::m1",
         ),
     });
@@ -107,13 +109,13 @@ fn build_runtime(
     };
     let workspace = RuntimeState::new(
         store,
-        dir.to_owned(),
+        cwd.clone(),
         Arc::clone(&session),
-        AgentsTracker::new(dir.to_owned(), AgentsDirs::default()),
-        SkillsTracker::new(dir.to_owned(), SkillsDirs::default()),
-        ModelManager::load(dir, cfg_paths),
+        AgentsTracker::new(cwd.clone(), AgentsDirs::default()),
+        SkillsTracker::new(cwd.clone(), SkillsDirs::default()),
+        ModelManager::load(&cwd, cfg_paths),
         Arc::new(Mutex::new(CheckpointManager::with_roots(
-            dir.to_owned(),
+            cwd,
             dir.join("checkpoints"),
         ))),
     );

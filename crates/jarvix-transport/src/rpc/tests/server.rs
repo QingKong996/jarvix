@@ -32,9 +32,11 @@ fn client(dir: &Path) -> Client {
 }
 
 fn client_with_adapter(dir: &Path, adapter: impl ModelAdapter + 'static) -> Client {
+    let cwd = dir.join("workspace");
+    std::fs::create_dir(&cwd).unwrap();
     let store = SessionStore::new(dir.join("sessions"), dir.join("archive"));
     let session = Arc::new(store.create(
-        &store.registry().resolve(dir).unwrap().project.id,
+        &store.registry().resolve(&cwd).unwrap().project.id,
         "mock::m1",
     ));
     session
@@ -42,19 +44,19 @@ fn client_with_adapter(dir: &Path, adapter: impl ModelAdapter + 'static) -> Clie
         .unwrap();
     let workspace = RuntimeState::new(
         store,
-        dir.to_owned(),
+        cwd.clone(),
         session.clone(),
-        AgentsTracker::new(dir.to_owned(), AgentsDirs::default()),
-        SkillsTracker::new(dir.to_owned(), SkillsDirs::default()),
+        AgentsTracker::new(cwd.clone(), AgentsDirs::default()),
+        SkillsTracker::new(cwd.clone(), SkillsDirs::default()),
         ModelManager::load(
-            dir,
+            &cwd,
             ConfigPaths {
                 jarvix_home: Some(dir.join("cfg")),
                 models_dev_url: None,
             },
         ),
         Arc::new(Mutex::new(CheckpointManager::with_roots(
-            dir.to_owned(),
+            cwd,
             dir.join("checkpoints"),
         ))),
     );
@@ -75,7 +77,7 @@ async fn archive_restore_and_delete_preserve_session_identity_and_side_chat_owne
     assert!(!client.generate_session_title(&id, false).unwrap());
     assert!(client.generate_session_title("missing", false).is_err());
     let side = dir.path().join("btw").join(format!("{id}.json"));
-    assert_eq!(client.cwd(), dir.path());
+    assert_eq!(client.cwd(), dir.path().join("workspace"));
     assert_eq!(client.list_sessions().unwrap()[0].id, id);
     assert!(client.context_tokens() > 1);
     assert_eq!(client.list_fork_points().len(), 1);
@@ -125,7 +127,7 @@ async fn child_listing_requires_matching_header_and_rejects_direct_resume() {
     let parent = client.session_id();
     let child = store
         .create_subagent(
-            &store.registry().resolve(dir.path()).unwrap().project.id,
+            &store.registry().resolve(&client.cwd()).unwrap().project.id,
             "mock::m1",
             &parent,
             "sa-1",
@@ -303,7 +305,7 @@ async fn server_sequences_gaps_and_session_changes_and_stops_at_shutdown() {
         ))
         .unwrap();
     assert_eq!(init["result"]["sessionId"], server.client.session_id());
-    let skill_dir = dir.path().join(".agents/skills/review");
+    let skill_dir = server.client.cwd().join(".agents/skills/review");
     std::fs::create_dir_all(&skill_dir).unwrap();
     std::fs::write(
         skill_dir.join("SKILL.md"),

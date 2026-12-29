@@ -57,9 +57,11 @@ struct Fixture {
 
 impl Fixture {
     fn new(root: &Path) -> Self {
+        let cwd = root.join("workspace");
+        std::fs::create_dir(&cwd).unwrap();
         let store = SessionStore::new(root.join("sessions"), root.join("archive"));
         let session = Arc::new(store.create(
-            &store.registry().resolve(root).unwrap().project.id,
+            &store.registry().resolve(&cwd).unwrap().project.id,
             "mock::selected",
         ));
         let (tx, requests) = mpsc::unbounded_channel();
@@ -68,13 +70,13 @@ impl Fixture {
             .with_system("workspace AGENTS and skills");
         let workspace = RuntimeState::new(
             store,
-            root.into(),
+            cwd.clone(),
             session,
-            AgentsTracker::new(root.into(), AgentsDirs::default()),
-            SkillsTracker::new(root.into(), SkillsDirs::default()),
-            ModelManager::load(root, ConfigPaths::default()),
+            AgentsTracker::new(cwd.clone(), AgentsDirs::default()),
+            SkillsTracker::new(cwd.clone(), SkillsDirs::default()),
+            ModelManager::load(&cwd, ConfigPaths::default()),
             Arc::new(Mutex::new(CheckpointManager::with_roots(
-                root.into(),
+                cwd,
                 root.join("checkpoints"),
             ))),
         );

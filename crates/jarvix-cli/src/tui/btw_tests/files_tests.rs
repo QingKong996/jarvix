@@ -27,15 +27,15 @@ async fn menu(chat: &Chat) -> Option<CompletionMenu> {
 #[tokio::test]
 async fn both_editors_complete_files_drill_into_quoted_directories_and_dismiss() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
+    let (controller, _) = build_controller(dir.path(), PendingAdapter, None);
+    let root = controller.client.cwd();
     fs::create_dir_all(root.join("my docs/sub dir")).unwrap();
     fs::write(root.join("my docs/sub dir/photo 1.png"), b"").unwrap();
     fs::write(root.join("my docs/sub dir/other.txt"), b"").unwrap();
     fs::write(root.join("unique.rs"), b"").unwrap();
-    let (controller, _) = build_controller(root, PendingAdapter, None);
     for side in [false, true] {
         let mut chat = Chat::new("mock::m1".into());
-        chat.set_cwd(root.to_owned());
+        chat.set_cwd(root.clone());
         if side {
             controller.open_btw(&mut chat, None);
         }
@@ -181,9 +181,6 @@ input_modalities = ["text", "image"]
 "#,
     )
     .unwrap();
-    image::RgbImage::new(16, 12)
-        .save(root.join("pic.png"))
-        .unwrap();
     let requests = Arc::default();
     let (controller, session_id) = build_controller(
         root,
@@ -192,8 +189,12 @@ input_modalities = ["text", "image"]
         },
         None,
     );
+    let cwd = controller.client.cwd();
+    image::RgbImage::new(16, 12)
+        .save(cwd.join("pic.png"))
+        .unwrap();
     let mut chat = Chat::new("mock::m1".into());
-    chat.set_cwd(root.to_owned());
+    chat.set_cwd(cwd);
     let mut events = controller.client.subscribe_btw();
     controller.open_btw(&mut chat, None);
     chat.view.paste("@pic.png ");
@@ -436,14 +437,14 @@ impl ClipboardReader for FilesClipboard {
 #[test]
 fn both_editors_preserve_text_and_insert_mentions_for_file_lists() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("project");
+    let (controller, _) = build_controller(dir.path(), PendingAdapter, None);
+    let root = controller.client.cwd();
     let folder = root.join("my docs");
     fs::create_dir_all(&folder).unwrap();
     let outside = dir.path().join("outside file.txt");
     let image = root.join("my docs/pic.png");
     fs::write(&outside, "").unwrap();
     fs::write(&image, "not decoded").unwrap();
-    let (controller, _) = build_controller(&root, PendingAdapter, None);
     for side in [false, true] {
         let mut chat = Chat::new("test".into());
         chat.set_cwd(root.clone());
