@@ -291,6 +291,7 @@ impl Controller {
         }
         self.load_session(chat, &self.client.history());
         self.restore_children(chat);
+        chat.request_prediction(&self.client);
     }
 
     fn load_session(&self, chat: &mut Chat, history: &[jarvix_transport::Message]) {

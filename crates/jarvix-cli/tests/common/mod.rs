@@ -147,14 +147,17 @@ pub fn accept_request(listener: &TcpListener) -> (TcpStream, String) {
         if raw.is_empty() {
             continue;
         }
-        if !raw.contains("single-line title") {
+        let reply = if raw.contains("single-line title") {
+            sse_reply("Session title")
+        } else if raw.contains("Predict the next message the user is most likely to type") {
+            sse_reply("Run the tests")
+        } else {
             return (stream, raw);
-        }
-        let title = sse_reply("Session title");
+        };
         let _ = write!(
             stream,
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{title}",
-            title.len()
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+            reply.len()
         );
     }
 }

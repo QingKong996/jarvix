@@ -8,9 +8,10 @@ pub use jarvix_runtime::{
     AssistantContent, BtwSnapshot, CompactError, CompactionConfig, CompactionKind,
     CompactionOutcome, Conversation, Event, ForkPoint, ForkResult, GoalSnapshot, GoalState,
     GoalStatus, GoalVerdict, IdentifiedEvent, ImageContent, Message, ModelOptions, ModelSettings,
-    ProviderProtocol, ReasoningEffort, RewindEntry, RewindMode, RewindResult, SessionStart,
-    SteerError, TURN_CANCELLED_NOTICE, TextContent, TurnEvent, TurnEventKind, TurnExitReason,
-    TurnId, UserContent, UserMessage, ask_user, is_compaction_summary, is_final_turn_reply,
+    PromptPrediction, ProviderProtocol, ReasoningEffort, RewindEntry, RewindMode, RewindResult,
+    SessionStart, SteerError, TURN_CANCELLED_NOTICE, TextContent, TurnEvent, TurnEventKind,
+    TurnExitReason, TurnId, UserContent, UserMessage, ask_user, is_compaction_summary,
+    is_final_turn_reply,
 };
 #[cfg(feature = "codegen")]
 pub use rpc::protocol;
@@ -67,6 +68,8 @@ use models::{ModelChoice, ModelRole, ModelsSnapshot, ProviderDraft};
 use session_store::{ArchivedSessionSummary, SessionSummary};
 use skills::SkillEntry;
 use subagent::SubagentListItem;
+
+pub type PendingPrediction = std::pin::Pin<Box<dyn Future<Output = PromptPrediction> + Send>>;
 
 #[derive(Clone)]
 pub struct BtwEvent {
@@ -161,6 +164,16 @@ impl Client {
     }
     pub fn active_turn(&self) -> Option<TurnId> {
         self.runtime.active_turn()
+    }
+    pub fn prompt_prediction_enabled(&self) -> bool {
+        self.runtime.prompt_prediction_enabled()
+    }
+    pub fn save_prompt_prediction(&self, enabled: bool) -> Result<(), String> {
+        self.runtime.save_prompt_prediction(enabled)
+    }
+    pub fn predict_prompt(&self) -> PendingPrediction {
+        let runtime = self.runtime.clone();
+        Box::pin(async move { runtime.predict_prompt().await })
     }
     pub fn respond_ask_user(
         &self,

@@ -23,7 +23,7 @@ use std::{
 use arboard::Clipboard;
 use futures_util::StreamExt;
 use jarvix_transport::{
-    Client, CompactError, CompactionOutcome, Event as ClientEvent, TurnEventKind,
+    Client, CompactError, CompactionOutcome, Event as ClientEvent, TurnEventKind, TurnExitReason,
 };
 use ratatui::{Terminal, backend::TerminaBackend};
 use termina::{
@@ -146,11 +146,23 @@ async fn event_loop(
     let files_ready = chat.view.file_search.ready.clone();
     let mut was_animating = false;
     let mut last_frame = Instant::now();
+    chat.request_prediction(&controller.client);
 
     loop {
+        if chat.view.has_prediction() && !chat.can_predict() {
+            chat.view.clear_prediction();
+        }
         let status_deadline = chat.view.status_deadline();
         let animating = chat.view.animating();
         tokio::select! {
+            result = async { chat.view.prediction.as_mut().unwrap().await }, if chat.view.prediction.is_some() => {
+                chat.view.prediction = None;
+                if let Some(text) = result.text && chat.can_predict() {
+                    chat.view.input.set_placeholder_style(theme::muted());
+                    chat.view.input.set_placeholder_text(text);
+                    redraw = true;
+                }
+            }
             _ = files_ready.notified() => {
                 if let Some(key) = chat.view.take_pending_completion() {
                     let action = chat.on_key(key, &controller.client);
@@ -253,7 +265,10 @@ async fn event_loop(
                     Ok(ClientEvent::SubagentsChanged) => controller.sync_subagents(chat),
                     Ok(ClientEvent::BtwTurn { .. }) => {}
                     Ok(ClientEvent::Wakeup { id, prompt }) => chat.show_wakeup(id, prompt),
-                    Ok(ClientEvent::Idle(_)) => {},
+                    Ok(ClientEvent::Idle(TurnExitReason::Completed)) => {
+                        chat.request_prediction(&controller.client);
+                    }
+                    Ok(ClientEvent::Idle(_)) => chat.view.clear_prediction(),
                     Ok(ClientEvent::Turn(event)) => {
                         let exited = matches!(event.kind, TurnEventKind::Exited(_));
                         let tool_finished = matches!(event.kind, TurnEventKind::ToolCallFinished { .. });

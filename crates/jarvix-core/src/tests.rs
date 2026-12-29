@@ -2,6 +2,7 @@ mod agents;
 mod btw;
 mod history;
 mod images;
+mod prediction;
 mod retry;
 mod session;
 mod steer;

@@ -119,6 +119,22 @@ pub(super) fn files(roots: &[PathBuf], query: &str, cancelled: impl Fn() -> bool
 }
 
 impl Hub {
+    pub(super) fn request_prediction(&mut self) {
+        if self.state.settings.prompt_prediction
+            && let Some(session) = self.state.active()
+            && session.can_predict()
+        {
+            self.prediction = Some(self.clients[&session.id].client.predict_prompt());
+        }
+    }
+
+    pub(super) fn clear_prediction(&mut self, id: Option<&str>) {
+        self.prediction = None;
+        if let Some(session) = id.and_then(|id| self.state.sessions.get_mut(id)) {
+            session.main.composer.prediction = None;
+        }
+    }
+
     pub(super) fn remember(&mut self, text: &str) {
         if text.trim().is_empty() || text.len() > 8192 {
             return;

@@ -278,6 +278,28 @@ fn general_tab(state: Snapshot) -> AnyElement {
                     .items_center()
                     .justify_between()
                     .gap(px(16.))
+                    .child(label().child(text(s.prompt_prediction)))
+                    .child(
+                        switch()
+                            .checked(st.settings.prompt_prediction)
+                            .size(Size::Sm)
+                            .accessibility_label(SharedString::from(s.prompt_prediction))
+                            .on_change(move |enabled: &bool| {
+                                dispatch(Action::GlobalSettings(
+                                    SettingsAction::SetPromptPrediction(*enabled),
+                                ));
+                            }),
+                    ),
+            )
+            .child(
+                card_surface(view())
+                    .w_full()
+                    .px(px(16.))
+                    .py(px(14.))
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.))
                     .child(label().child(text(s.desktop_notifications)))
                     .child(
                         switch()

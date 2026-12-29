@@ -209,6 +209,27 @@ pub(crate) struct Turn {
     events: EventSender,
 }
 
+impl ModelOptions {
+    pub(crate) fn use_session_cache(&mut self, session: &dyn ConversationSession) {
+        if self.prompt_cache_key.is_none() {
+            self.prompt_cache_key = session.id().map(str::to_owned);
+        }
+    }
+}
+
+pub(crate) fn turn_tools(
+    tools: &[Arc<dyn Tool>],
+    options: &ModelOptions,
+) -> (Vec<Arc<dyn Tool>>, Vec<ToolDefinition>) {
+    let available: Vec<_> = tools
+        .iter()
+        .filter(|tool| options.supports_images || !tool.requires_image_input())
+        .cloned()
+        .collect();
+    let definitions = available.iter().map(|tool| tool.definition()).collect();
+    (available, definitions)
+}
+
 impl Turn {
     pub(crate) fn new(id: TurnId, events: EventSender) -> Self {
         Self {
@@ -242,15 +263,7 @@ impl Turn {
             tool_policy,
         } = run;
 
-        let available_tools: Vec<Arc<dyn Tool>> = tools
-            .iter()
-            .filter(|tool| options.supports_images || !tool.requires_image_input())
-            .cloned()
-            .collect();
-        let definitions: Vec<ToolDefinition> = available_tools
-            .iter()
-            .map(|tool| tool.definition())
-            .collect();
+        let (available_tools, definitions) = turn_tools(tools, &options);
         let thresholds = compaction.and_then(|config| config.thresholds());
         let mut pending_user = Some(user_message);
         let mut unrecorded_systems: Vec<Message> = Vec::new();

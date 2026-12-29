@@ -868,6 +868,7 @@ fn runtime_new_and_clear_commands_save_current_and_start_fresh_session() {
 
     runtime.resume_session(&mut chat, &first_id);
     assert_eq!(runtime.client.session_id(), first_id);
+    assert!(chat.view.prediction.is_some());
     assert_eq!(core.history(), history);
     runtime.select_model(
         &mut chat,

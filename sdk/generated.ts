@@ -32,6 +32,8 @@ export type Prompt = { text: string, images: Array<Image>, };
 export type Steer = { turnId: string, text: string, images: Array<Image>, };
 export type Compact = { focus?: string | null, };
 export type SessionId = { sessionId: string, };
+export type PromptPrediction = { text: string | null, usage: PredictionUsage | null, };
+export type PredictionUsage = { inputTokens: string, outputTokens: string, totalTokens: string, cachedTokens: string | null, };
 export type GenerateSessionTitle = { sessionId: string, force?: boolean | null, };
 export type SessionSnapshot = { sessionId: string, goal?: GoalState, };
 export type SessionTitle = { sessionId: string, title: string | null, titleGenerating: boolean, };
@@ -270,6 +272,9 @@ export class Client extends Connection<Events> {
     }
     applySkills(params: ApplySkills, options?: RequestOptions): Promise<null> {
         return this.request("skill/apply", params, options);
+    }
+    predictPrompt(params: SessionId, options?: RequestOptions): Promise<PromptPrediction> {
+        return this.request("session/predictPrompt", params, options);
     }
     syncProvider(params: ProviderId, options?: RequestOptions): Promise<number> {
         return this.request("provider/sync", params, options);

@@ -108,6 +108,49 @@ fn list_id(core: &Core<impl TextEngine>, batch: &MountBatch) -> u32 {
 }
 
 #[test]
+fn prediction_shows_as_a_placeholder_and_only_captures_tab_while_focused() {
+    use nsh_core::keymap::{KeyMatch, Keystroke};
+
+    let (mut core, trigger) = mount();
+    let mut state = fixture("previous", 2);
+    Arc::make_mut(&mut state)
+        .sessions
+        .get_mut("previous")
+        .unwrap()
+        .main
+        .composer
+        .prediction = Some("运行测试".into());
+    let batch = update(&mut core, trigger, &state);
+    let editor = batch
+        .items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Input { id, config } if config.placeholder == "运行测试" => Some(*id),
+            _ => None,
+        })
+        .unwrap();
+    assert!(!batch.items.iter().any(|item| matches!(item,
+        MountItem::InputValue { id, text, .. } if *id == editor && !text.is_empty()
+    )));
+
+    let tab = Keystroke::parse_with("tab", false).unwrap();
+    let tab_binding = |batch: &MountBatch| {
+        batch.items.iter().rev().find_map(|item| match item {
+            MountItem::Keymap(keys) => Some(keys.find(tab, true, false)),
+            _ => None,
+        })
+    };
+    assert!(!matches!(tab_binding(&batch), Some(KeyMatch::Fire(_))));
+    assert!(core.component_event(editor, EventKind::Focus, &EventPayload::None));
+    assert!(matches!(
+        tab_binding(&core.commit().unwrap()),
+        Some(KeyMatch::Fire(_))
+    ));
+    assert!(core.component_event(editor, EventKind::Blur, &EventPayload::None));
+    assert_eq!(tab_binding(&core.commit().unwrap()), Some(KeyMatch::None));
+}
+
+#[test]
 fn long_sessions_open_at_the_end_and_recycle_rows_when_scrolling() {
     let (mut core, trigger) = mount();
     let mut state = fixture("next", 250);

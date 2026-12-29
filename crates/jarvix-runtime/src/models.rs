@@ -190,6 +190,15 @@ impl ModelManager {
         self.config.effective().permission_mode.unwrap_or_default()
     }
 
+    pub(crate) fn prompt_prediction_enabled(&self) -> bool {
+        self.config.effective().prompt_prediction.unwrap_or(true)
+    }
+
+    pub(crate) fn save_prompt_prediction(&mut self, enabled: bool) -> Result<(), String> {
+        self.config
+            .update_global(|config| config.prompt_prediction = Some(enabled))
+    }
+
     pub(crate) fn save_permission_mode(&mut self, mode: PermissionMode) -> Result<(), String> {
         self.config
             .update_global(|config| config.permission_mode = Some(mode))

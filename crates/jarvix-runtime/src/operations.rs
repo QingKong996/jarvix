@@ -17,6 +17,14 @@ pub struct ModelSettings {
 }
 
 impl Runtime {
+    pub fn prompt_prediction_enabled(&self) -> bool {
+        self.state().models.prompt_prediction_enabled()
+    }
+
+    pub fn save_prompt_prediction(&self, enabled: bool) -> Result<(), String> {
+        self.state().models.save_prompt_prediction(enabled)
+    }
+
     pub fn permission_mode(&self) -> PermissionMode {
         self.state().permission_mode()
     }

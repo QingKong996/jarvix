@@ -35,6 +35,14 @@ impl Hub {
 
     pub(super) fn command(&mut self, id: &str, command: Command) -> Result {
         use Command::*;
+        if self.state.focused.as_deref() == Some(id)
+            && matches!(
+                command,
+                DismissCompletion(Pane::Main) | SwitchModel(..) | Rewind(..)
+            )
+        {
+            self.clear_prediction(Some(id));
+        }
         let client = self.client(id)?;
         let session = self.session(id)?;
         match command {

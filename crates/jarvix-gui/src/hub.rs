@@ -91,6 +91,7 @@ pub struct Hub {
     notify: notify::NotifyTracker,
     state: State,
     jobs: tokio::task::JoinSet<()>,
+    prediction: Option<jarvix_transport::PendingPrediction>,
     searches: HashMap<(String, Pane), tokio::sync::oneshot::Receiver<()>>,
 }
 
@@ -131,6 +132,7 @@ impl Hub {
             snapshots: None,
             notify: notify::NotifyTracker::new(),
             jobs: Default::default(),
+            prediction: None,
             searches: Default::default(),
         };
         hub.refresh(false)?;
@@ -162,6 +164,8 @@ impl Hub {
         snapshots: watch::Sender<Arc<State>>,
     ) {
         self.snapshots = Some(snapshots);
+        let mut focused = self.state.focused.clone();
+        self.request_prediction();
         loop {
             let result = tokio::select! {
                 action = actions.recv() => match action {
@@ -172,6 +176,16 @@ impl Hub {
                     Some(update) => self.update(update),
                     None => break,
                 },
+                result = async { self.prediction.as_mut().unwrap().await }, if self.prediction.is_some() => {
+                    self.prediction = None;
+                    if let Some(id) = focused.as_deref()
+                        && let Some(session) = self.state.sessions.get_mut(id)
+                        && session.can_predict()
+                    {
+                        session.main.composer.prediction = result.text;
+                    }
+                    Ok(())
+                }
                 Some(result) = self.jobs.join_next(), if !self.jobs.is_empty() => {
                     if let Err(e) = result && !e.is_cancelled() {
                         self.state.error = Some(e.to_string());
@@ -191,11 +205,21 @@ impl Hub {
                     self.state.error = Some(error);
                 }
             }
+            if self.state.focused != focused {
+                self.clear_prediction(focused.as_deref());
+                focused.clone_from(&self.state.focused);
+                self.request_prediction();
+            } else if !self.state.settings.prompt_prediction
+                || !self.state.active().is_some_and(Session::can_predict)
+            {
+                self.clear_prediction(focused.as_deref());
+            }
             self.publish();
             if self.state.quitting {
                 break;
             }
         }
+        self.prediction = None;
         self.searches.clear();
         self.jobs.abort_all();
         let shutdown = async {
@@ -324,6 +348,7 @@ impl Hub {
                 }
                 let agents = matches!(item.event, Event::SubagentsChanged);
                 let idle = matches!(item.event, Event::Idle(_));
+                let completed = matches!(item.event, Event::Idle(TurnExitReason::Completed));
                 let drawer_finished = matches!(&item.event, Event::BtwTurn { event, btw_id }
                     if matches!(event.kind, jarvix_transport::TurnEventKind::Exited(_))
                         && self.state.sessions[&id].drawer.as_ref().is_some_and(|d| d.id == *btw_id));
@@ -351,6 +376,9 @@ impl Hub {
                         library::rebind(session, &client)?;
                     }
                     self.run_queue(&id)?;
+                    if completed && self.state.focused.as_deref() == Some(&id) {
+                        self.request_prediction();
+                    }
                 }
             }
             Update::Recover(id) => {
