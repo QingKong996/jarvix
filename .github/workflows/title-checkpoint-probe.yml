@@ -56,3 +56,4 @@ jobs:
             }
             $adds = $commands | Where-Object name -eq 'add'
             if ($adds.Count -ne 6) { throw "Expected 6 git add invocations, got $($adds.Count)" }
+          }
