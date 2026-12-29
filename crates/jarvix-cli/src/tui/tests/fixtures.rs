@@ -92,20 +92,22 @@ pub(super) fn test_client(
         skills::{SkillsDirs, SkillsTracker},
     };
     use std::sync::Mutex;
+    let cwd = path.join("workspace");
+    std::fs::create_dir(&cwd).unwrap();
     let store = SessionStore::new(path.join("sessions"), path.join("archive"));
     let session = Arc::new(store.create(
-        &store.registry().resolve(path).unwrap().project.id,
+        &store.registry().resolve(&cwd).unwrap().project.id,
         "mock::m1",
     ));
     let workspace = RuntimeState::new(
         store,
-        path.to_owned(),
+        cwd.clone(),
         session.clone(),
-        AgentsTracker::new(path.to_owned(), AgentsDirs::default()),
-        SkillsTracker::new(path.to_owned(), SkillsDirs::default()),
-        ModelManager::load(path, ConfigPaths::default()),
+        AgentsTracker::new(cwd.clone(), AgentsDirs::default()),
+        SkillsTracker::new(cwd.clone(), SkillsDirs::default()),
+        ModelManager::load(&cwd, ConfigPaths::default()),
         Arc::new(Mutex::new(CheckpointManager::with_roots(
-            path.to_owned(),
+            cwd,
             path.join("checkpoints"),
         ))),
     );
