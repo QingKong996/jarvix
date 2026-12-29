@@ -111,7 +111,7 @@ enum StepStreamOutcome {
 
 pub(crate) async fn stream_step_with_retry(
     adapter: &dyn ModelAdapter,
-    request: ModelRequest,
+    mut build_request: impl FnMut() -> ModelRequest,
     retry_policy: RetryPolicy,
     cancellation: &CancellationToken,
     mut emit: impl FnMut(TurnEventKind),
@@ -121,7 +121,7 @@ pub(crate) async fn stream_step_with_retry(
         let outcome = tokio::select! {
             biased;
             _ = cancellation.cancelled() => StepStreamOutcome::Cancelled,
-            outcome = consume_model_stream(adapter, request.clone(), cancellation, &mut emit) => outcome,
+            outcome = consume_model_stream(adapter, build_request(), cancellation, &mut emit) => outcome,
         };
         match outcome {
             StepStreamOutcome::Completed(assistant, usage) => {

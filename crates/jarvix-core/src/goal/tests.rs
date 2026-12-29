@@ -13,14 +13,14 @@ use crate::{
 fn goal_instructions_and_wakeups_only_apply_to_active_goals() {
     let active = GoalState::active("build".into());
     assert_eq!(
-        anchored_system(Some("system"), Some(active.clone())).as_deref(),
+        anchored_system(Some("system"), Some(&active)).as_deref(),
         Some("system\n\nActive user goal:\nbuild")
     );
     let paused = active.paused("blocked".into());
     assert_eq!(paused.status, GoalStatus::Paused);
     assert_eq!(paused.reason.as_deref(), Some("blocked"));
     assert_eq!(
-        anchored_system(Some("system"), Some(paused)).as_deref(),
+        anchored_system(Some("system"), Some(&paused)).as_deref(),
         Some("system")
     );
     let label = crate::subagent::summarize_main_wakeup_notice;

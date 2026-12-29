@@ -20,6 +20,51 @@ use crate::{
 
 type ScriptStep = Vec<Result<ModelEvent, ModelError>>;
 
+#[tokio::test]
+async fn retry_uses_the_original_snapshot_even_if_history_changes() {
+    use crate::{ConversationSession, MemorySession, SystemMessage, UserMessage};
+
+    struct ChangingHistory(Arc<MemorySession>, Mutex<Vec<Vec<Message>>>);
+
+    impl ModelAdapter for ChangingHistory {
+        fn stream(&self, request: ModelRequest) -> ModelStream<'_> {
+            let mut requests = self.1.lock().unwrap();
+            requests.push(request.messages);
+            let events = if requests.len() == 1 {
+                self.0.replace(Vec::new());
+                vec![Err(ModelError::retryable("transient"))]
+            } else {
+                text_complete("ok")
+            };
+            Box::pin(futures_util::stream::iter(events))
+        }
+    }
+
+    let session = Arc::new(MemorySession::default());
+    let seed = Message::User(UserMessage::text("seed"));
+    session.append(std::slice::from_ref(&seed));
+    let adapter = Arc::new(ChangingHistory(Arc::clone(&session), Mutex::default()));
+    let core = Core::new(Arc::clone(&adapter))
+        .with_session(session)
+        .with_retry_policy(fast_policy(1));
+    core.inject_system("note").unwrap();
+    let mut events = core.subscribe();
+    core.take_turn(TurnRequest::new("model", "question"))
+        .unwrap();
+    loop {
+        if let TurnEventKind::Exited(reason) = events.recv().await.unwrap().kind {
+            assert_eq!(reason, TurnExitReason::Completed);
+            break;
+        }
+    }
+    let expected = vec![
+        seed,
+        Message::System(SystemMessage::text("note")),
+        Message::User(UserMessage::text("question")),
+    ];
+    assert_eq!(*adapter.1.lock().unwrap(), [expected.clone(), expected]);
+}
+
 struct RetryScriptAdapter {
     calls: Arc<AtomicUsize>,
     steps: Mutex<VecDeque<ScriptStep>>,

@@ -41,9 +41,7 @@ pub use tool::{Tool, ToolContext, ToolDefinition, ToolExecution, ask_user};
 pub use turn::{TurnEvent, TurnEventKind, TurnExitReason, TurnId, TurnRequest};
 
 use crate::{
-    compact::{
-        ManualCompactionContext, estimate_context_tokens_with_pending, run_manual_compaction,
-    },
+    compact::{ManualCompactionContext, estimate_context_tokens, run_manual_compaction},
     session::MemorySession,
     turn::{ToolPolicy, Turn, TurnRun},
 };
@@ -427,15 +425,14 @@ impl Core {
             let state = self.state.lock().expect("core state lock poisoned");
             (Arc::clone(&state.session), state.usage_baseline())
         };
-        let messages = session.messages();
-        estimate_context_tokens_with_pending(
+        let messages = session.message_snapshot();
+        estimate_context_tokens(
             self.adapter.as_ref(),
             model,
             options,
-            goal::anchored_system(self.system.as_deref(), session.goal()).as_deref(),
+            goal::anchored_system(self.system.as_deref(), session.goal().as_ref()).as_deref(),
             &messages,
             baseline,
-            &[],
         )
     }
 
@@ -501,7 +498,7 @@ impl Core {
         }
         let session = Arc::clone(&state.session);
         if !session
-            .messages()
+            .message_snapshot()
             .iter()
             .any(|message| matches!(message, Message::User(_)))
         {
@@ -589,7 +586,7 @@ impl Core {
             compaction: request.compaction,
             retry_policy: self.retry_policy,
             system: self.system.clone(),
-            user_message: user_message.clone(),
+            user_message,
             max_steps: request.max_steps,
             tool_policy: self.tool_policy,
         };
@@ -632,8 +629,8 @@ impl Core {
                 outcome.reason
             };
             let mut trailing = Vec::new();
-            if reason == TurnExitReason::Cancelled && !outcome.user_committed {
-                trailing.push(user_message);
+            if reason == TurnExitReason::Cancelled {
+                trailing.extend(outcome.pending_user);
             }
             trailing.extend(outcome.unrecorded_systems);
             {
@@ -651,7 +648,7 @@ impl Core {
                 trailing.push(Message::System(SystemMessage::text(TURN_CANCELLED_NOTICE)));
             }
             if !trailing.is_empty() {
-                session.append(&trailing);
+                session.append_owned(trailing);
             }
             loop {
                 let extra: Vec<Message> = {
@@ -671,7 +668,7 @@ impl Core {
                     }
                     next.into_iter().map(Message::System).collect()
                 };
-                session.append(&extra);
+                session.append_owned(extra);
             }
             turn.finish(reason);
         });
@@ -750,22 +747,21 @@ async fn run_compact_inner(
     request: CompactRequest,
     retry_policy: RetryPolicy,
 ) -> Result<CompactionOutcome, CompactError> {
-    let snapshot = session.messages();
+    let snapshot = session.message_snapshot();
     let baseline = state
         .lock()
         .expect("core state lock poisoned")
         .usage_baseline();
-    let before_tokens = estimate_context_tokens_with_pending(
+    let before_tokens = estimate_context_tokens(
         adapter,
         request.model.trim(),
         &request.options,
         system,
         &snapshot,
         baseline,
-        &[],
     );
     let (compacted, outcome) = run_manual_compaction(
-        snapshot,
+        &snapshot,
         before_tokens,
         ManualCompactionContext {
             adapter,

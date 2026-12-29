@@ -142,7 +142,7 @@ pub trait SessionPersistence: Send + Sync {
 struct SessionState {
     meta: SessionMeta,
     model: String,
-    messages: Vec<Message>,
+    messages: Arc<Vec<Message>>,
     checkpoints: Vec<SessionCheckpoint>,
     active_turn_seq: Option<u64>,
     title_capture: Option<TitleContext>,
@@ -209,7 +209,7 @@ impl Session {
             state: Mutex::new(SessionState {
                 meta,
                 model,
-                messages,
+                messages: Arc::new(messages),
                 checkpoints,
                 active_turn_seq: None,
                 title_capture: None,
@@ -318,29 +318,40 @@ impl Session {
     }
 
     pub fn messages(&self) -> Vec<Message> {
-        self.state
-            .lock()
-            .expect("session state lock poisoned")
-            .messages
-            .clone()
+        self.message_snapshot().as_ref().clone()
     }
 
     pub fn push(&self, message: Message) -> Result<(), SessionError> {
-        self.append(&[message])
+        self.append_messages(std::iter::once(message))
     }
 
     pub fn append(&self, messages: &[Message]) -> Result<(), SessionError> {
-        if messages.is_empty() {
+        self.append_messages(messages.iter().cloned())
+    }
+
+    fn append_messages(
+        &self,
+        batch: impl ExactSizeIterator<Item = Message>,
+    ) -> Result<(), SessionError> {
+        if batch.len() == 0 {
             return Ok(());
         }
         let mut state = self.state.lock().expect("session state lock poisoned");
-        if let Some(context) = &mut state.title_capture {
-            context.observe(messages);
+        let SessionState {
+            messages,
+            title_capture,
+            meta,
+            ..
+        } = &mut *state;
+        let start = messages.len();
+        Arc::make_mut(messages).extend(batch);
+        let appended = &messages[start..];
+        if let Some(context) = title_capture {
+            context.observe(appended);
         }
-        state.messages.extend_from_slice(messages);
         if let Some(persistence) = &self.persistence {
             persistence
-                .on_append(&state.meta, &state.messages, messages)
+                .on_append(meta, messages, appended)
                 .map_err(SessionError::Persistence)?;
         }
         Ok(())
@@ -348,7 +359,7 @@ impl Session {
 
     pub fn replace(&self, messages: Vec<Message>) -> Result<(), SessionError> {
         let mut state = self.state.lock().expect("session state lock poisoned");
-        state.messages = messages;
+        state.messages = Arc::new(messages);
         if let Some(persistence) = &self.persistence {
             persistence
                 .on_replace(&state.meta, &state.messages)
@@ -488,8 +499,22 @@ impl ConversationSession for Session {
         Session::messages(self)
     }
 
+    fn message_snapshot(&self) -> Arc<Vec<Message>> {
+        self.state
+            .lock()
+            .expect("session state lock poisoned")
+            .messages
+            .clone()
+    }
+
     fn append(&self, messages: &[Message]) {
         if let Err(error) = Session::append(self, messages) {
+            warn!("failed to persist appended session messages: {error}");
+        }
+    }
+
+    fn append_owned(&self, messages: Vec<Message>) {
+        if let Err(error) = self.append_messages(messages.into_iter()) {
             warn!("failed to persist appended session messages: {error}");
         }
     }

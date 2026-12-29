@@ -58,7 +58,7 @@ struct BtwRecord {
 struct BtwSessionState {
     revision: u64,
     prefix_len: usize,
-    messages: Vec<Message>,
+    messages: Arc<Vec<Message>>,
     display_messages: Vec<Message>,
     retired: bool,
     persist_error: Option<String>,
@@ -108,7 +108,7 @@ impl BtwSession {
             state: Mutex::new(BtwSessionState {
                 revision: 1,
                 prefix_len,
-                messages,
+                messages: Arc::new(messages),
                 display_messages: Vec::new(),
                 retired: false,
                 persist_error: None,
@@ -178,7 +178,7 @@ impl BtwSession {
             state: Mutex::new(BtwSessionState {
                 revision: record.revision,
                 prefix_len,
-                messages,
+                messages: Arc::new(messages),
                 display_messages,
                 retired: false,
                 persist_error: None,
@@ -286,7 +286,7 @@ impl BtwSession {
             model: self.model.clone(),
             effort: self.effort,
             prefix_len: state.prefix_len,
-            messages: state.messages.clone(),
+            messages: state.messages.as_ref().clone(),
             display_messages: Some(state.display_messages.clone()),
         };
         if let Err(error) = write_record_atomic(&self.path, &self.session_id, &record) {
@@ -313,6 +313,10 @@ impl ConversationSession for BtwSession {
     }
 
     fn messages(&self) -> Vec<Message> {
+        self.message_snapshot().as_ref().clone()
+    }
+
+    fn message_snapshot(&self) -> Arc<Vec<Message>> {
         self.state
             .lock()
             .expect("btw session lock poisoned")
@@ -330,12 +334,12 @@ impl ConversationSession for BtwSession {
         }
         let prev_messages = state.messages.len();
         let prev_display = state.display_messages.len();
-        state.messages.extend_from_slice(messages);
+        Arc::make_mut(&mut state.messages).extend_from_slice(messages);
         state
             .display_messages
             .extend(messages.iter().filter_map(strip_blocked_tool_artifacts));
         if let Err(error) = self.persist_locked(&mut state) {
-            state.messages.truncate(prev_messages);
+            Arc::make_mut(&mut state.messages).truncate(prev_messages);
             state.display_messages.truncate(prev_display);
             warn!("failed to persist btw session {}: {error}", self.session_id);
         }
@@ -346,7 +350,7 @@ impl ConversationSession for BtwSession {
         if state.retired {
             return;
         }
-        let prev = std::mem::replace(&mut state.messages, messages);
+        let prev = std::mem::replace(&mut state.messages, Arc::new(messages));
         if let Err(error) = self.persist_locked(&mut state) {
             state.messages = prev;
             warn!("failed to persist btw session {}: {error}", self.session_id);

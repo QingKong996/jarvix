@@ -303,6 +303,68 @@ impl ModelAdapter for ScriptedAdapter {
 }
 
 #[tokio::test]
+async fn below_threshold_turns_only_estimate_history_without_valid_usage() {
+    #[derive(Default)]
+    struct Estimates(Mutex<Vec<Vec<Message>>>);
+
+    impl ModelAdapter for Estimates {
+        fn estimate_tokens(
+            &self,
+            _: &str,
+            _: &ModelOptions,
+            _: Option<&str>,
+            messages: &[Message],
+        ) -> u64 {
+            self.0.lock().unwrap().push(messages.to_vec());
+            estimate_tokens(None, messages)
+        }
+
+        fn stream(&self, _: ModelRequest) -> ModelStream<'_> {
+            let mut events = text_reply("ok");
+            events.insert(
+                0,
+                Ok(ModelEvent::Usage(TokenUsage {
+                    input_tokens: 20,
+                    output_tokens: 1,
+                    total_tokens: 21,
+                    cached_tokens: None,
+                })),
+            );
+            Box::pin(futures_util::stream::iter(events))
+        }
+    }
+
+    let estimates = Arc::new(Estimates::default());
+    let session = Arc::new(RecordingSession::new("test", Vec::new()));
+    let core = Core::new(Arc::clone(&estimates)).with_session(Arc::clone(&session));
+    let mut events = core.subscribe();
+    for prompt in ["first", "second", "third"] {
+        if prompt == "third" {
+            // The pending prompt brings the request back to the old baseline length.
+            session.messages.lock().unwrap().truncate(3);
+        }
+        core.take_turn(
+            TurnRequest::new("model", prompt).with_compaction(CompactionConfig {
+                context_window: Some(32_000),
+                max_output_tokens: None,
+            }),
+        )
+        .unwrap();
+        loop {
+            if let TurnEventKind::Exited(reason) = next_event(&mut events).await.kind {
+                assert_eq!(reason, TurnExitReason::Completed);
+                break;
+            }
+        }
+    }
+    let history = core.history();
+    let full = estimates.0.lock().unwrap();
+    assert_eq!(full.len(), 2);
+    assert_eq!(full[0], history[..1]);
+    assert_eq!(full[1], history[..4]);
+}
+
+#[tokio::test]
 async fn core_delegates_incremental_storage_compaction_rewind_cache_key_and_switch() {
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());

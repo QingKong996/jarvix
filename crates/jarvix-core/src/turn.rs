@@ -12,7 +12,7 @@ use crate::{
     CoreState,
     compact::{
         CompactionConfig, CompactionOutcome, StepCompactionContext, StepCompactionExit,
-        estimate_context_tokens_with_pending, run_step_compaction,
+        run_step_compaction,
     },
     model::{
         ImageContent, Message, ModelAdapter, ModelOptions, ModelRequest, TokenUsage,
@@ -189,7 +189,7 @@ pub(crate) struct TurnRun {
 
 pub(crate) struct TurnOutcome {
     pub(crate) reason: TurnExitReason,
-    pub(crate) user_committed: bool,
+    pub(crate) pending_user: Option<Message>,
     pub(crate) unrecorded_systems: Vec<Message>,
 }
 
@@ -251,7 +251,8 @@ impl Turn {
             .iter()
             .map(|tool| tool.definition())
             .collect();
-        let mut user_committed = false;
+        let thresholds = compaction.and_then(|config| config.thresholds());
+        let mut pending_user = Some(user_message);
         let mut unrecorded_systems: Vec<Message> = Vec::new();
         let mut blocked_tool_steps = 0_usize;
         let mut steps = 0;
@@ -260,14 +261,14 @@ impl Turn {
             if max_steps.is_some_and(|limit| steps >= limit) {
                 return TurnOutcome {
                     reason: TurnExitReason::Completed,
-                    user_committed,
+                    pending_user,
                     unrecorded_systems,
                 };
             }
             if self.cancellation.is_cancelled() {
                 return TurnOutcome {
                     reason: TurnExitReason::Cancelled,
-                    user_committed,
+                    pending_user,
                     unrecorded_systems,
                 };
             }
@@ -276,11 +277,11 @@ impl Turn {
                 .lock()
                 .expect("core state lock poisoned")
                 .drain_pending_systems();
-            if user_committed {
+            if pending_user.is_none() {
                 if !drained_systems.is_empty() {
                     let msgs: Vec<Message> =
                         drained_systems.into_iter().map(Message::System).collect();
-                    session.append(&msgs);
+                    session.append_owned(msgs);
                 }
                 let (steered, wakeups) = state
                     .lock()
@@ -293,7 +294,7 @@ impl Turn {
                         .cloned()
                         .map(Message::User)
                         .collect();
-                    session.append(&msgs);
+                    session.append_owned(msgs);
                     for user in steered {
                         self.emit(TurnEventKind::UserSteered(user));
                     }
@@ -305,53 +306,50 @@ impl Turn {
                 unrecorded_systems.extend(drained_systems.into_iter().map(Message::System));
             }
 
-            let pending_messages = if user_committed {
-                Vec::new()
-            } else {
-                let mut pending = Vec::with_capacity(1 + unrecorded_systems.len());
-                pending.push(user_message.clone());
-                pending.extend(unrecorded_systems.iter().cloned());
-                pending
+            let system = crate::goal::anchored_system(system.as_deref(), session.goal().as_ref());
+            let mut history = session.message_snapshot();
+            let build_messages = |history: &[Message]| {
+                let Some(user_message) = &pending_user else {
+                    return history.to_vec();
+                };
+                let mut messages = Vec::with_capacity(history.len() + 1 + unrecorded_systems.len());
+                messages.extend_from_slice(history);
+                messages.push(user_message.clone());
+                messages.extend_from_slice(&unrecorded_systems);
+                messages
             };
-
-            let system = crate::goal::anchored_system(system.as_deref(), session.goal());
-            if let Some(config) = compaction {
-                let work = session.messages();
-                let baseline = state
+            let mut prepared = None;
+            if let Some(thresholds) = thresholds {
+                let request_messages = build_messages(&history);
+                let last_usage = state
                     .lock()
                     .expect("core state lock poisoned")
                     .usage_baseline();
-                let current_tokens = estimate_context_tokens_with_pending(
-                    adapter,
-                    &model,
-                    &options,
-                    system.as_deref(),
-                    &work,
-                    baseline,
-                    &pending_messages,
-                );
                 let compacted = run_step_compaction(
-                    work,
-                    current_tokens,
+                    &request_messages,
+                    history.len(),
                     StepCompactionContext {
                         adapter,
                         model: &model,
                         options: &options,
                         system: system.as_deref(),
-                        config,
+                        thresholds,
                         retry_policy,
                         cancellation: &self.cancellation,
-                        user_committed,
-                        pending_messages: &pending_messages,
+                        user_committed: pending_user.is_none(),
+                        last_usage,
                     },
                 )
                 .await;
                 if let Some(updated) = compacted.updated {
                     session.replace(updated);
+                    history = session.message_snapshot();
                     state
                         .lock()
                         .expect("core state lock poisoned")
                         .clear_usage();
+                } else {
+                    prepared = Some(request_messages);
                 }
                 match compacted.exit {
                     StepCompactionExit::Done(outcomes) => {
@@ -362,28 +360,25 @@ impl Turn {
                     StepCompactionExit::Cancelled => {
                         return TurnOutcome {
                             reason: TurnExitReason::Cancelled,
-                            user_committed,
+                            pending_user,
                             unrecorded_systems,
                         };
                     }
                     StepCompactionExit::Failed(error) => {
                         return TurnOutcome {
                             reason: TurnExitReason::Failed(error),
-                            user_committed,
+                            pending_user,
                             unrecorded_systems,
                         };
                     }
                 }
             }
 
-            let mut request_messages = session.messages();
-            request_messages.extend(pending_messages);
-
-            let request = ModelRequest {
+            let request = || ModelRequest {
                 model: model.clone(),
                 options: options.clone(),
-                system: system.map(|text| text.into_owned()),
-                messages: request_messages,
+                system: system.as_deref().map(str::to_owned),
+                messages: prepared.take().unwrap_or_else(|| build_messages(&history)),
                 tools: definitions.clone(),
             };
             let (mut assistant, step_usage) = match stream_step_with_retry(
@@ -399,18 +394,19 @@ impl Turn {
                 Err(reason) => {
                     return TurnOutcome {
                         reason,
-                        user_committed,
+                        pending_user,
                         unrecorded_systems,
                     };
                 }
             };
 
+            drop(history);
             steps += 1;
             match tool_policy {
                 ToolPolicy::RejectCalls if assistant.has_tool_calls() => {
                     return TurnOutcome {
                         reason: TurnExitReason::Failed("Unexpected tool call".into()),
-                        user_committed,
+                        pending_user,
                         unrecorded_systems,
                     };
                 }
@@ -426,23 +422,19 @@ impl Turn {
                     .drain_pending_steers_and_wakeups(true);
                 let has_follow_up = !steered.is_empty() || !wakeups.is_empty();
                 let mut batch = Vec::new();
-                if assistant.has_text() || has_follow_up {
-                    if !user_committed {
-                        batch.push(user_message.clone());
-                        user_committed = true;
-                    }
-                    batch.append(&mut unrecorded_systems);
-                    if assistant.has_text() {
-                        batch.push(Message::Assistant(assistant));
-                    }
-                } else {
-                    batch.append(&mut unrecorded_systems);
+                let has_text = assistant.has_text();
+                if has_text || has_follow_up {
+                    batch.extend(pending_user.take());
+                }
+                batch.append(&mut unrecorded_systems);
+                if has_text {
+                    batch.push(Message::Assistant(assistant));
                 }
                 if !batch.is_empty() {
-                    session.append(&batch);
+                    session.append_owned(batch);
                 }
                 if let Some(usage) = step_usage {
-                    let history_len = session.messages().len();
+                    let history_len = session.message_count();
                     state
                         .lock()
                         .expect("core state lock poisoned")
@@ -451,7 +443,7 @@ impl Turn {
                 if !has_follow_up {
                     return TurnOutcome {
                         reason: TurnExitReason::Completed,
-                        user_committed,
+                        pending_user,
                         unrecorded_systems,
                     };
                 }
@@ -469,7 +461,7 @@ impl Turn {
                         .cloned()
                         .map(Message::User),
                 );
-                session.append(&follow_up);
+                session.append_owned(follow_up);
                 for user in steered {
                     self.emit(TurnEventKind::UserSteered(user));
                 }
@@ -528,7 +520,7 @@ impl Turn {
                     let Some((result, summary)) = outcome else {
                         return TurnOutcome {
                             reason: TurnExitReason::Cancelled,
-                            user_committed,
+                            pending_user,
                             unrecorded_systems,
                         };
                     };
@@ -540,22 +532,19 @@ impl Turn {
             if self.cancellation.is_cancelled() {
                 return TurnOutcome {
                     reason: TurnExitReason::Cancelled,
-                    user_committed,
+                    pending_user,
                     unrecorded_systems,
                 };
             }
 
             let results_len = results.len();
             let mut batch = Vec::with_capacity(2 + unrecorded_systems.len() + results_len);
-            if !user_committed {
-                batch.push(user_message.clone());
-                user_committed = true;
-            }
+            batch.extend(pending_user.take());
             batch.append(&mut unrecorded_systems);
             batch.push(Message::Assistant(assistant));
             batch.extend(results);
-            session.append(&batch);
-            let history_len = session.messages().len();
+            session.append_owned(batch);
+            let history_len = session.message_count();
             if let Some(usage) = step_usage {
                 state
                     .lock()
@@ -568,7 +557,7 @@ impl Turn {
                 if blocked_tool_steps > MAX_BLOCKED_TOOL_RETRIES {
                     return TurnOutcome {
                         reason: TurnExitReason::Failed(error.into()),
-                        user_committed,
+                        pending_user,
                         unrecorded_systems,
                     };
                 }

@@ -22,11 +22,11 @@ pub(crate) struct StepCompactionContext<'a> {
     pub(crate) model: &'a str,
     pub(crate) options: &'a ModelOptions,
     pub(crate) system: Option<&'a str>,
-    pub(crate) config: CompactionConfig,
+    pub(crate) thresholds: CompactionThresholds,
     pub(crate) retry_policy: RetryPolicy,
     pub(crate) cancellation: &'a CancellationToken,
     pub(crate) user_committed: bool,
-    pub(crate) pending_messages: &'a [Message],
+    pub(crate) last_usage: Option<(TokenUsage, usize)>,
 }
 
 pub(crate) enum StepCompactionExit {
@@ -227,37 +227,25 @@ pub fn estimate_tokens(system: Option<&str>, messages: &[Message]) -> u64 {
     base + messages.iter().map(estimate_message_tokens).sum::<u64>()
 }
 
-pub(crate) fn estimate_context_tokens_with_pending(
+pub(crate) fn estimate_context_tokens(
     adapter: &dyn ModelAdapter,
     model: &str,
     options: &ModelOptions,
     system: Option<&str>,
     messages: &[Message],
     last_usage: Option<(TokenUsage, usize)>,
-    pending: &[Message],
 ) -> u64 {
     if let Some((usage, covered)) = last_usage
         && covered <= messages.len()
     {
-        let extra_in_session: u64 = messages[covered..]
+        messages[covered..]
             .iter()
             .map(|msg| adapter.estimate_message_tokens(model, options, msg))
-            .sum();
-        let extra_pending: u64 = pending
-            .iter()
-            .map(|msg| adapter.estimate_message_tokens(model, options, msg))
-            .sum();
-        usage
-            .input_tokens
-            .saturating_add(usage.output_tokens)
-            .saturating_add(extra_in_session)
-            .saturating_add(extra_pending)
-    } else if pending.is_empty() {
-        adapter.estimate_tokens(model, options, system, messages)
+            .fold(
+                usage.input_tokens.saturating_add(usage.output_tokens),
+                u64::saturating_add,
+            )
     } else {
-        let mut combined = Vec::with_capacity(messages.len() + pending.len());
-        combined.extend(messages.iter().cloned());
-        combined.extend(pending.iter().cloned());
-        adapter.estimate_tokens(model, options, system, &combined)
+        adapter.estimate_tokens(model, options, system, messages)
     }
 }

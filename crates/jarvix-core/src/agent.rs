@@ -185,10 +185,11 @@ impl AgentRunner {
                 }
             }
         }
-        let Some(Message::Assistant(reply)) = self.core.history().pop() else {
+        let history = self.core.current_session().message_snapshot();
+        let Some(Message::Assistant(reply)) = history.last() else {
             return Ok(None);
         };
-        Ok(Some(reply))
+        Ok(Some(reply.clone()))
     }
 }
 
