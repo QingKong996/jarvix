@@ -32,9 +32,10 @@ jobs:
       - name: Compile the workspace
         run: cargo test --workspace --locked --no-run
       - name: Default concurrency
-        run: cargo nextest run --workspace --locked
+        run: cargo nextest run --workspace --locked --no-fail-fast
       - name: Eight threads
-        run: cargo nextest run --workspace --locked --test-threads 8
+        if: success() || failure()
+        run: cargo nextest run --workspace --locked --test-threads 8 --no-fail-fast
       - name: Doctests
         run: cargo test --workspace --locked --doc
 
@@ -44,7 +45,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 3
+          fetch-depth: 0
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -56,7 +57,10 @@ jobs:
         shell: bash
         run: |
           mkdir before
-          git archive HEAD~2 scripts/test-sdk.mjs sdk | tar -x -C before
+          git archive a639621 scripts/test-sdk.mjs sdk | tar -x -C before
           sed -i 's|sdk/tests/|before/sdk/tests/|g' before/scripts/test-sdk.mjs
-          node before/scripts/test-sdk.mjs
           node scripts/test-sdk.mjs
+          node before/scripts/test-sdk.mjs
+          node --experimental-strip-types --test --test-concurrency=8 'sdk/tests/*.test.ts' 'sdk/tests/*.test.mjs'
+        env:
+          JARVIX_TEST_BIN: ${{ github.workspace }}\target\debug\jarvix.exe
