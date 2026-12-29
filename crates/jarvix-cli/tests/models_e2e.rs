@@ -358,14 +358,24 @@ fn cli_e2e_tui_models_fetches_gzipped_models_dev_and_syncs_openai_provider_via_s
         let view = pty.viewport();
         view.contains("Utility · relay::relay-pro") && view.contains("low")
     }));
-    pty.send(b"\x1b[B\r");
+    pty.send(b"\x1b[B");
     assert!(wait_until(Duration::from_secs(5), || {
-        let config = fs::read_to_string(&config_file).unwrap();
-        config.contains("[utility]")
-            && config.contains("model = \"relay::relay-pro\"")
-            && config.contains("reasoning_effort = \"low\"")
-            && pty.viewport().contains("(●) low")
+        pty.viewport()
+            .lines()
+            .any(|line| line.contains('▸') && line.contains("low"))
     }));
+    pty.send(b"\r");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let config = fs::read_to_string(&config_file).unwrap();
+            config.contains("[utility]")
+                && config.contains("model = \"relay::relay-pro\"")
+                && config.contains("reasoning_effort = \"low\"")
+                && pty.viewport().contains("(●) low")
+        }),
+        "expected low effort for the utility model; viewport={:?}",
+        pty.viewport()
+    );
     pty.send(b" ");
     assert!(wait_until(Duration::from_secs(5), || {
         pty.viewport().contains("Follow main")
