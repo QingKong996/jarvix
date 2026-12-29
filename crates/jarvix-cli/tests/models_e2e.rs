@@ -353,7 +353,12 @@ fn cli_e2e_tui_models_fetches_gzipped_models_dev_and_syncs_openai_provider_via_s
     assert!(wait_until(Duration::from_secs(5), || {
         pty.viewport().contains("Allowlist another")
     }));
-    pty.send(b"\x1b[D\r\x1b[B\r");
+    pty.send(b"\x1b[D\r");
+    assert!(wait_until(Duration::from_secs(5), || {
+        let view = pty.viewport();
+        view.contains("Utility · relay::relay-pro") && view.contains("low")
+    }));
+    pty.send(b"\x1b[B\r");
     assert!(wait_until(Duration::from_secs(5), || {
         let config = fs::read_to_string(&config_file).unwrap();
         config.contains("[utility]")
