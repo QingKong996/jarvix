@@ -4,7 +4,10 @@ mod tests;
 use std::{
     collections::HashMap,
     env, fmt,
-    sync::{Arc, RwLock},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use ::genai::{
@@ -86,6 +89,7 @@ pub struct ProviderRoute {
 #[derive(Clone, Default)]
 pub struct ProviderRouter {
     routes: Arc<RwLock<HashMap<String, ProviderRoute>>>,
+    revision: Arc<AtomicU64>,
 }
 
 impl ProviderRouter {
@@ -100,7 +104,13 @@ impl ProviderRouter {
             .into_iter()
             .map(|route| (route.id.to_ascii_lowercase(), route))
             .collect();
-        *self.routes.write().expect("provider router lock poisoned") = map;
+        let mut routes = self.routes.write().expect("provider router lock poisoned");
+        *routes = map;
+        self.revision.fetch_add(1, Ordering::Release);
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
     }
 
     pub fn get(&self, provider_id: &str) -> Option<ProviderRoute> {

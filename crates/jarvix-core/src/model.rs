@@ -10,6 +10,11 @@ use crate::tool::ToolDefinition;
 pub trait ModelAdapter: Send + Sync {
     fn stream(&self, request: ModelRequest) -> ModelStream<'_>;
 
+    /// Return a stable revision to cache estimates. Change it when estimation rules change.
+    fn token_estimate_revision(&self) -> Option<u64> {
+        None
+    }
+
     fn estimate_message_tokens(
         &self,
         _model: &str,
@@ -37,6 +42,10 @@ pub trait ModelAdapter: Send + Sync {
 impl<T: ModelAdapter + ?Sized> ModelAdapter for Arc<T> {
     fn stream(&self, request: ModelRequest) -> ModelStream<'_> {
         (**self).stream(request)
+    }
+
+    fn token_estimate_revision(&self) -> Option<u64> {
+        (**self).token_estimate_revision()
     }
 
     fn estimate_message_tokens(

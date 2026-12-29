@@ -120,6 +120,7 @@ impl EventSender {
 
 pub struct Core {
     adapter: Arc<dyn ModelAdapter>,
+    context_estimate: Mutex<Option<compact::ContextEstimate>>,
     system: Option<String>,
     tools: Arc<Vec<Arc<dyn Tool>>>,
     tool_policy: ToolPolicy,
@@ -248,6 +249,7 @@ impl Core {
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         Self {
             adapter: Arc::new(adapter),
+            context_estimate: Mutex::new(None),
             system: None,
             tools: Arc::new(Vec::new()),
             tool_policy: ToolPolicy::AllowAll,
@@ -305,6 +307,7 @@ impl Core {
     pub fn with_system(mut self, system: impl Into<String>) -> Self {
         let system = system.into();
         self.system = (!system.trim().is_empty()).then_some(system);
+        self.context_estimate = Mutex::new(None);
         self
     }
 
@@ -418,22 +421,6 @@ impl Core {
             .lock()
             .expect("core state lock poisoned")
             .last_usage
-    }
-
-    pub fn estimated_context_tokens(&self, model: &str, options: &ModelOptions) -> u64 {
-        let (session, baseline) = {
-            let state = self.state.lock().expect("core state lock poisoned");
-            (Arc::clone(&state.session), state.usage_baseline())
-        };
-        let messages = session.message_snapshot();
-        estimate_context_tokens(
-            self.adapter.as_ref(),
-            model,
-            options,
-            goal::anchored_system(self.system.as_deref(), session.goal().as_ref()).as_deref(),
-            &messages,
-            baseline,
-        )
     }
 
     pub async fn compact(

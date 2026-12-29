@@ -7,11 +7,18 @@ use tokio::sync::Notify;
 use super::*;
 
 #[derive(Default)]
-pub(crate) struct GoalSession(Mutex<Option<GoalState>>);
+pub(crate) struct GoalSession {
+    goal: Mutex<Option<GoalState>>,
+    messages: Arc<Vec<Message>>,
+}
 
 impl ConversationSession for GoalSession {
     fn messages(&self) -> Vec<Message> {
-        Vec::new()
+        self.messages.as_ref().clone()
+    }
+
+    fn message_snapshot(&self) -> Arc<Vec<Message>> {
+        Arc::clone(&self.messages)
     }
 
     fn append(&self, _: &[Message]) {}
@@ -19,13 +26,82 @@ impl ConversationSession for GoalSession {
     fn replace(&self, _: Vec<Message>) {}
 
     fn goal(&self) -> Option<GoalState> {
-        self.0.lock().unwrap().clone()
+        self.goal.lock().unwrap().clone()
     }
 
     fn set_goal(&self, goal: Option<GoalState>) -> Result<(), String> {
-        *self.0.lock().unwrap() = goal;
+        *self.goal.lock().unwrap() = goal;
         Ok(())
     }
+}
+
+#[test]
+fn context_estimates_follow_snapshot_model_options_and_goal_changes() {
+    #[derive(Default)]
+    struct Estimator(Mutex<usize>);
+
+    impl ModelAdapter for Estimator {
+        fn stream(&self, _: ModelRequest) -> ModelStream<'_> {
+            unreachable!()
+        }
+
+        fn token_estimate_revision(&self) -> Option<u64> {
+            Some(0)
+        }
+
+        fn estimate_tokens(
+            &self,
+            model: &str,
+            options: &ModelOptions,
+            system: Option<&str>,
+            messages: &[Message],
+        ) -> u64 {
+            *self.0.lock().unwrap() += 1;
+            estimate_tokens(system, messages)
+                + model.len() as u64
+                + u64::from(options.supports_images)
+        }
+    }
+
+    let adapter = Arc::new(Estimator::default());
+    let session = Arc::new(MemorySession::default());
+    let core = Core::new(Arc::clone(&adapter)).with_session(Arc::clone(&session));
+    let options = ModelOptions::default();
+    let estimate = || core.estimated_context_tokens("a", &options);
+    let first = Message::User(UserMessage::text("abcd"));
+    session.append(std::slice::from_ref(&first));
+    assert_eq!(estimate(), 6);
+    assert_eq!(estimate(), 6);
+    assert_eq!(*adapter.0.lock().unwrap(), 1);
+    session.append(std::slice::from_ref(&first));
+    assert_eq!(estimate(), 11);
+    let snapshot = session.message_snapshot();
+    session.append(std::slice::from_ref(&first));
+    assert_eq!(snapshot.len(), 2);
+    assert_eq!(estimate(), 16);
+    session.replace(vec![Message::User(UserMessage::text("longer")); 3]);
+    assert_eq!(estimate(), 19);
+    assert_eq!(core.estimated_context_tokens("ab", &options), 20);
+    let vision = ModelOptions {
+        supports_images: true,
+        ..ModelOptions::default()
+    };
+    assert_eq!(core.estimated_context_tokens("ab", &vision), 21);
+
+    let goals = Arc::new(GoalSession::default());
+    core.set_session(Arc::clone(&goals)).unwrap();
+    assert_eq!(estimate(), 1);
+    goals
+        .set_goal(Some(GoalState::active("verify".into())))
+        .unwrap();
+    assert_eq!(
+        estimate(),
+        1 + estimate_tokens(Some("Active user goal:\nverify"), &[])
+    );
+    goals.set_goal(None).unwrap();
+    assert_eq!(estimate(), 1);
+    let core = core.with_system("system");
+    assert_eq!(core.estimated_context_tokens("a", &options), 7);
 }
 
 #[tokio::test]

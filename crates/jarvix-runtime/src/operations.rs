@@ -76,7 +76,7 @@ impl Runtime {
     }
     pub fn context_tokens(&self) -> u64 {
         let state = self.state();
-        let model = state.session.model();
+        let model = state.session.model_snapshot();
         let options = state.models.model_options(&model, state.effort);
         self.core().estimated_context_tokens(&model, &options)
     }

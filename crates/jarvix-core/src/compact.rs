@@ -3,6 +3,8 @@ mod messages;
 #[cfg(test)]
 mod tests;
 
+use std::sync::{Arc, Weak};
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
@@ -10,9 +12,10 @@ use tokio_util::sync::CancellationToken;
 pub use self::engine::prune_tool_outputs;
 pub(crate) use self::engine::{run_manual_compaction, run_step_compaction};
 use crate::{
+    Core, GoalState, goal,
     model::{
         AssistantContent, ImageContent, Message, ModelAdapter, ModelOptions, SystemMessage,
-        TextContent, TokenUsage, UserContent,
+        TextContent, TokenUsage, ToolResultContent, UserContent,
     },
     retry::RetryPolicy,
 };
@@ -166,6 +169,9 @@ pub fn format_compaction_summary(summary: &str) -> String {
 }
 
 pub fn estimate_text_tokens(text: &str) -> u64 {
+    if text.is_ascii() {
+        return (text.len() as u64).div_ceil(4);
+    }
     let mut ascii = 0u64;
     let mut non_ascii = 0u64;
     for ch in text.chars() {
@@ -209,10 +215,11 @@ pub fn estimate_message_tokens_with_image(
             .sum(),
         Message::ToolResult(result) => {
             let image_tokens: u64 = result.images().map(&image_cost).sum();
-            estimate_text_tokens(&result.tool_name)
-                + estimate_text_tokens(&result.text_body())
-                + image_tokens
-                + 6
+            let text_tokens = match result.content.as_slice() {
+                [ToolResultContent::Text(text)] => estimate_text_tokens(&text.text),
+                _ => estimate_text_tokens(&result.text_body()),
+            };
+            estimate_text_tokens(&result.tool_name) + text_tokens + image_tokens + 6
         }
     };
     content + 4
@@ -225,6 +232,75 @@ pub fn estimate_message_tokens(message: &Message) -> u64 {
 pub fn estimate_tokens(system: Option<&str>, messages: &[Message]) -> u64 {
     let base = system.map_or(0, |text| estimate_text_tokens(text) + 4);
     base + messages.iter().map(estimate_message_tokens).sum::<u64>()
+}
+
+pub(super) struct ContextEstimate {
+    // A weak reference preserves allocation identity without forcing copies on append.
+    messages: Weak<Vec<Message>>,
+    model: String,
+    options: ModelOptions,
+    goal: Option<GoalState>,
+    baseline: Option<(TokenUsage, usize)>,
+    revision: u64,
+    tokens: u64,
+}
+
+impl Core {
+    pub fn estimated_context_tokens(&self, model: &str, options: &ModelOptions) -> u64 {
+        let (session, baseline) = {
+            let state = self.state.lock().expect("core state lock poisoned");
+            (Arc::clone(&state.session), state.usage_baseline())
+        };
+        let messages = session.message_snapshot();
+        if let Some((usage, covered)) = baseline
+            && covered == messages.len()
+        {
+            return usage.input_tokens.saturating_add(usage.output_tokens);
+        }
+        let goal = session.goal();
+        let revision = self.adapter.token_estimate_revision();
+        if let Some(revision) = revision
+            && let Some(cached) = self
+                .context_estimate
+                .lock()
+                .expect("estimate lock poisoned")
+                .as_ref()
+            && cached.messages.as_ptr() == Arc::as_ptr(&messages)
+            && cached.revision == revision
+            && cached.baseline == baseline
+            && cached.model == model
+            && cached.options == *options
+            && cached.goal == goal
+        {
+            return cached.tokens;
+        }
+        let system = goal::anchored_system(self.system.as_deref(), goal.as_ref());
+        let tokens = estimate_context_tokens(
+            self.adapter.as_ref(),
+            model,
+            options,
+            system.as_deref(),
+            &messages,
+            baseline,
+        );
+        if let Some(revision) = revision
+            && self.adapter.token_estimate_revision() == Some(revision)
+        {
+            *self
+                .context_estimate
+                .lock()
+                .expect("estimate lock poisoned") = Some(ContextEstimate {
+                messages: Arc::downgrade(&messages),
+                model: model.to_owned(),
+                options: options.clone(),
+                goal,
+                baseline,
+                revision,
+                tokens,
+            });
+        }
+        tokens
+    }
 }
 
 pub(crate) fn estimate_context_tokens(

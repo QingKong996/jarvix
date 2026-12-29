@@ -137,6 +137,10 @@ impl ModelAdapter for GenaiAdapter {
         .boxed()
     }
 
+    fn token_estimate_revision(&self) -> Option<u64> {
+        Some(self.router.revision())
+    }
+
     fn estimate_message_tokens(
         &self,
         model: &str,
@@ -146,9 +150,11 @@ impl ModelAdapter for GenaiAdapter {
         if !options.supports_images {
             return estimate_message_tokens_with_image(message, |_| 0);
         }
-        let adapter_kind = self.router.resolve_adapter_kind(&self.client, model.trim());
+        let adapter_kind = std::cell::LazyCell::new(|| {
+            self.router.resolve_adapter_kind(&self.client, model.trim())
+        });
         estimate_message_tokens_with_image(message, |image| {
-            estimate_image_tokens(adapter_kind, image)
+            estimate_image_tokens(*adapter_kind, image)
         })
     }
 }
