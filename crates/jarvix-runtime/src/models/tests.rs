@@ -260,17 +260,20 @@ async fn caches_models_dev_fetches_openai_models_and_updates_router() {
         jarvix_home: Some(jarvix_home.path().to_path_buf()),
         models_dev_url: Some(format!("http://{addr}/api.json")),
     };
-    let mut manager = ModelManager::load(repo.path(), paths.clone());
-
-    let catalog = manager.prepare_catalog_refresh().run().await.unwrap();
-    manager.apply_refreshed_catalog(catalog);
+    let store = crate::session_store::SessionStore::new(
+        jarvix_home.path().join("sessions"),
+        jarvix_home.path().join("archive"),
+    );
+    let runtime = crate::Runtime::open_settings(store).unwrap();
+    runtime.state().models = ModelManager::load(repo.path(), paths.clone());
+    assert_eq!(runtime.refresh_catalog().await.unwrap(), 2);
     let cache_file = paths.models_dev_cache_file().unwrap();
     assert!(cache_file.is_file());
     let (cached, stale) = load_cached_catalog(Some(&cache_file));
     assert!(!stale);
     assert!(cached.providers.contains_key("deepseek"));
 
-    let saved_id = manager
+    let saved_id = runtime
         .save_provider(ProviderDraft {
             id: "my-relay".into(),
             name: "My Relay".into(),
@@ -282,18 +285,18 @@ async fn caches_models_dev_fetches_openai_models_and_updates_router() {
         .unwrap();
     assert_eq!(saved_id, "my-relay");
 
-    let fetched = manager
-        .prepare_provider_sync("my-relay")
-        .unwrap()
-        .run()
-        .await
+    assert!(runtime.sync_provider("unknown").await.is_err());
+    assert_eq!(runtime.sync_provider("my-relay").await.unwrap(), 1);
+    runtime.switch_model("my-relay::relay-pro", None).unwrap();
+    runtime
+        .set_role_effort(ModelRole::Main, Some(ReasoningEffort::High))
         .unwrap();
-    let count = manager.apply_fetched_provider_models(fetched).unwrap();
-    assert_eq!(count, 1);
-
-    manager
-        .select_model("my-relay::relay-pro", Some(ReasoningEffort::High))
-        .unwrap();
+    assert_eq!(
+        runtime.model().options.reasoning_effort,
+        Some(ReasoningEffort::High)
+    );
+    let state = runtime.state();
+    let manager = &state.models;
     let options = manager.model_options("my-relay::relay-pro", Some(ReasoningEffort::High));
     assert_eq!(options.reasoning_effort, Some(ReasoningEffort::High));
     assert_eq!(options.max_output_tokens, Some(32_768));
@@ -641,6 +644,19 @@ fn subagent_allowlist_tracks_main_until_configured_and_protects_the_last_model()
         ..Default::default()
     };
     let mut manager = ModelManager::load(cwd.path(), paths.clone());
+    for (provider, model) in [(" ", "a"), ("a::b", "c"), ("a", " ")] {
+        assert!(manager.set_subagent_model(provider, model, true).is_err());
+    }
+    for (role, effort) in [
+        (ModelRole::Main, None),
+        (ModelRole::Utility, Some(ReasoningEffort::Low)),
+    ] {
+        assert!(
+            manager
+                .select_role_with(role, None, effort, || Ok(()))
+                .is_err()
+        );
+    }
     let main = "deepseek::deepseek-reasoner";
     assert_eq!(
         manager.subagent_models("other::manual")[0].model,

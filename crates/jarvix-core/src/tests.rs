@@ -1,3 +1,4 @@
+mod agents;
 mod btw;
 mod history;
 mod images;
@@ -6,6 +7,8 @@ mod session;
 mod steer;
 mod system_injection;
 mod wakeup;
+
+pub(crate) use session::GoalSession;
 
 use futures_util::future::BoxFuture;
 use proptest::prelude::*;
@@ -54,32 +57,11 @@ async fn publishes_model_deltas_without_keeping_failed_turns_in_history() {
     }
 }
 
-#[tokio::test]
-async fn owns_the_active_turn_until_cancellation_finishes() {
-    let core = Core::new(InterruptedAdapter);
-    let mut events = core.subscribe();
-    let request = TurnRequest::new("test-model", "hello");
-
-    let id = core.take_turn(request.clone()).unwrap();
-    assert!(matches!(core.take_turn(request), Err(TakeTurnError::Busy)));
-    assert!(core.cancel_turn(id));
-
-    let started = events.try_recv().unwrap();
-    assert_eq!(started.kind, TurnEventKind::Started);
-    let exited = events.recv().await.unwrap();
-    assert_eq!(exited.turn_id, id);
-    assert_eq!(
-        exited.kind,
-        TurnEventKind::Exited(TurnExitReason::Cancelled)
-    );
-    assert!(!core.cancel_turn(id));
-    assert_eq!(
-        core.history(),
-        vec![
-            Message::User(UserMessage::text("hello")),
-            Message::System(SystemMessage::text(TURN_CANCELLED_NOTICE)),
-        ],
-    );
+async fn next_event(events: &mut broadcast::Receiver<TurnEvent>) -> TurnEvent {
+    tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
+        .await
+        .expect("turn stopped emitting events")
+        .unwrap()
 }
 
 struct RecordingAdapter {
@@ -531,7 +513,7 @@ async fn cancelling_mid_tool_batch_keeps_prior_completed_steps_and_drops_unpaire
 
     let mut received = Vec::new();
     loop {
-        let event = events.recv().await.unwrap();
+        let event = next_event(&mut events).await;
         if event.turn_id == first_id {
             let done = matches!(event.kind, TurnEventKind::Exited(_));
             received.push(event.kind);
@@ -742,6 +724,7 @@ proptest! {
         }
 
         let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
             .build()
             .unwrap();
         let (final_history, expected_history) = runtime.block_on(async {
@@ -774,10 +757,12 @@ proptest! {
                     let event = tokio::select! {
                         _ = cancel_ready.notified(), if should_cancel && !cancelled => {
                             assert!(core.cancel_turn(id));
+                            let state = core.state.lock().unwrap();
+                            assert!(state.active_turn.as_ref().unwrap().is_cancelled());
                             cancelled = true;
                             continue;
                         }
-                        event = events.recv() => event.unwrap(),
+                        event = next_event(&mut events) => event,
                     };
                     if event.turn_id == id {
                         let done = matches!(event.kind, TurnEventKind::Exited(_));

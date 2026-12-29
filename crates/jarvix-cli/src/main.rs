@@ -230,18 +230,22 @@ fn init_logging() {
         .init();
 }
 
+fn prompt_session(prompt: Option<String>) -> (SessionStart, Option<String>) {
+    match prompt.filter(|text| !text.trim().is_empty()) {
+        Some(text) => (SessionStart::OneShot, Some(text)),
+        None => (SessionStart::New, None),
+    }
+}
+
 async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
     let cwd = env::current_dir()?;
     let app_server = matches!(args.command, Some(Command::AppServer { .. }));
     if app_server && !args.images.is_empty() {
         return Err("--image requires a prompt or interactive session".into());
     }
-    let prompt = args
-        .prompt
-        .filter(|p| args.command.is_none() && !p.trim().is_empty());
-    let start = match args.command {
-        Some(Command::Resume { session_id }) => SessionStart::Resume(session_id),
-        None if prompt.is_some() => SessionStart::OneShot,
+    let (start, prompt) = match args.command {
+        Some(Command::Resume { session_id }) => (SessionStart::Resume(session_id), None),
+        None => prompt_session(args.prompt),
         Some(Command::Project { action }) => return manage(action),
         Some(Command::Migrate { dry_run }) => {
             let report = Directory::open()?.migrate(dry_run)?;
@@ -268,8 +272,8 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
         }
         Some(Command::AppServer {
             project: Some(id), ..
-        }) => SessionStart::Project(id),
-        None | Some(Command::AppServer { .. }) => SessionStart::New,
+        }) => (SessionStart::Project(id), None),
+        Some(Command::AppServer { .. }) => (SessionStart::New, None),
     };
     let client = Client::open(cwd.clone(), start, args.model, args.reasoning_effort)?;
     if app_server {

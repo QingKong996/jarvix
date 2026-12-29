@@ -8,6 +8,14 @@ use jarvix_transport::{Client, SteerError};
 use std::sync::Arc;
 use termina::event::KeyEvent;
 
+pub(super) struct PendingAdapter;
+
+impl super::ModelAdapter for PendingAdapter {
+    fn stream(&self, _request: super::ModelRequest) -> super::ModelStream<'_> {
+        Box::pin(futures_util::stream::pending())
+    }
+}
+
 impl Controller {
     pub(crate) fn from_workspace(core: &Arc<Core>, workspace: RuntimeState) -> Controller {
         Controller {

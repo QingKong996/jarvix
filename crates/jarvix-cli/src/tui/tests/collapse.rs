@@ -58,6 +58,36 @@ fn finished_shell(id: &str, cmd: &str, output: &str, summary: &str, is_error: bo
 }
 
 #[test]
+fn expanded_question_cards_keep_the_question_visible_while_waiting_and_on_failure() {
+    let mut chat = Chat::new("mock".into());
+    let card = ToolCard::from_call(
+        "question".into(),
+        "ask_user",
+        &json!({"questions":[{"question":"Which color?"}]}),
+    );
+    chat.view.exchanges.push(Exchange {
+        prompt: "Choose".into(),
+        items: vec![ExchangeItem::ToolCall(card)],
+        ..Exchange::default()
+    });
+    let (_, waiting) = render_rows(&mut chat, 72, 16);
+    assert!(find_row(&waiting, "Which color?").is_some());
+    let ExchangeItem::ToolCall(card) = &mut chat.view.exchanges[0].items[0] else {
+        unreachable!()
+    };
+    card.output = "Reply unavailable".into();
+    card.status = ToolCardStatus::Finished {
+        summary: "error".into(),
+        is_error: true,
+    };
+    let (_, collapsed) = render_rows(&mut chat, 72, 16);
+    click_row(&mut chat, find_row(&collapsed, "▸ ? ask_user").unwrap());
+    let (_, expanded) = render_rows(&mut chat, 72, 16);
+    assert!(find_row(&expanded, "Which color?").is_some());
+    assert!(find_row(&expanded, "Reply unavailable").is_some());
+}
+
+#[test]
 fn duration_and_activity_group_labels_cover_all_scales_and_fallbacks() {
     let cases = [
         (

@@ -17,6 +17,14 @@ use jarvix_transport::{
 };
 
 impl super::ViewState {
+    pub(crate) fn animating(&self) -> bool {
+        self.motion.is_running()
+            || self
+                .sessions
+                .as_ref()
+                .is_some_and(|picker| picker.animating())
+    }
+
     pub(crate) fn has_overlay(&self) -> bool {
         self.sessions.is_some()
             || self.archive.is_some()
@@ -343,6 +351,9 @@ fn file_query(before: &str) -> Option<(usize, &str)> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests;
 
 fn replace_token(
     input: &mut TextArea<'static>,

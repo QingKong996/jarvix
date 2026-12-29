@@ -118,7 +118,7 @@ impl Fixture {
         .with_subagents(manager, changes);
         workspace.needs_title = false;
         let (tx, events) = mpsc::unbounded_channel();
-        let runtime = Runtime::new(Arc::new(core), workspace).connect(move |event| {
+        let runtime = Runtime::interactive(core, workspace).connect(move |event| {
             let _ = tx.send(event);
         });
         Self {
@@ -251,13 +251,96 @@ async fn invalid_or_failed_review_pauses_without_an_extra_turn() {
 }
 
 #[tokio::test]
+async fn review_reports_failure_if_the_goal_cannot_be_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = Fixture::new(dir.path());
+    f.runtime.set_goal(GOAL.into()).unwrap();
+    f.main().await.reply("done");
+    let review = f.review().await;
+    let id = f.runtime.session_id();
+    f.runtime.state().store.delete_active(&id).unwrap();
+    review.reply(YES);
+    assert!(matches!(f.idle().await, TurnExitReason::Failed(_)));
+    assert_eq!(f.runtime.goal().goal.unwrap().status, GoalStatus::Active);
+}
+
+#[tokio::test]
+async fn active_question_accepts_one_answer_and_stale_controls_are_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = Fixture::new(dir.path());
+    let rt = f.runtime.clone();
+    let id = rt.send_prompt("choose".into(), vec![]).unwrap();
+    assert_eq!(rt.active_turn(), Some(id));
+    let checkpoint = rt.list_checkpoints()[0].id.clone();
+    std::fs::write(rt.cwd().join("AGENTS.md"), "updated while asking").unwrap();
+    let question = ToolCallContent {
+        call_id: "q".into(),
+        name: "ask_user".into(),
+        arguments: serde_json::json!({"questions": [{
+            "question": "Choose",
+            "options": [{"label": "A"}, {"label": "B"}]
+        }]}),
+    };
+    f.call()
+        .await
+        .response
+        .send(Ok(ModelEvent::Completed(AssistantMessage {
+            content: vec![AssistantContent::ToolCall(question)],
+        })))
+        .unwrap();
+    let prompt = timeout(LIMIT, async {
+        loop {
+            if let Event::Turn(TurnEvent {
+                kind: TurnEventKind::AskUserChanged(Some(prompt)),
+                ..
+            }) = f.events.recv().await.unwrap()
+            {
+                break prompt;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(rt.pending_ask_user(), Some(prompt.clone()));
+    rt.respond_ask_user(prompt.request_id, None).unwrap();
+    assert!(rt.respond_ask_user(prompt.request_id, None).is_err());
+    assert!(rt.pending_ask_user().is_none());
+    f.call().await.reply("done");
+    assert_eq!(f.idle().await, TurnExitReason::Completed);
+    assert!(rt.history().iter().any(
+        |message| matches!(message, Message::System(s) if s.text.contains("updated while asking"))
+    ));
+    assert!(rt.state().session.take_active_turn_seq().is_none());
+    assert!(rt.steer(id, "late", UserMessage::text("late")).is_err());
+    assert!(
+        rt.send_to_subagent("missing", UserMessage::text("hello"))
+            .is_err()
+    );
+    assert!(!rt.interrupt_all());
+    assert!(rt.state().agents.current_instructions().is_some());
+    rt.rewind(&checkpoint, RewindMode::ChatOnly).unwrap();
+    assert!(rt.state().agents.current_instructions().is_none());
+}
+
+#[tokio::test]
 async fn interrupt_or_switch_aborts_an_inflight_reviewer_and_invalidates_the_callback() {
-    for action in ["interrupt", "all", "switch", "clear", "pause", "replace"] {
+    for action in [
+        "interrupt",
+        "all",
+        "goal",
+        "switch",
+        "clear",
+        "pause",
+        "replace",
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let mut f = Fixture::new(dir.path());
         let runtime = f.runtime.clone();
         let id = runtime.session_id();
         runtime.set_goal(GOAL.into()).unwrap();
+        assert!(
+            matches!(f.events.try_recv(), Ok(Event::GoalChanged(snapshot)) if snapshot.goal == runtime.goal().goal)
+        );
         f.main().await.reply("done");
         if action == "interrupt" {
             f.review().await.reply("invalid");
@@ -267,10 +350,15 @@ async fn interrupt_or_switch_aborts_an_inflight_reviewer_and_invalidates_the_cal
         match action {
             "interrupt" => assert!(runtime.interrupt(turn_id)),
             "all" => assert!(runtime.interrupt_all()),
+            "goal" => runtime.interrupt_goal(),
             "switch" => {
                 runtime.new_session().unwrap();
                 assert!(runtime.goal().goal.is_none());
+                assert_eq!(f.idle().await, TurnExitReason::Completed);
                 runtime.resume_session(&id).unwrap();
+                assert!(
+                    matches!(f.events.try_recv(), Ok(Event::GoalChanged(snapshot)) if snapshot == runtime.goal())
+                );
             }
             "pause" => {
                 runtime.pause_goal().unwrap();
@@ -289,11 +377,13 @@ async fn interrupt_or_switch_aborts_an_inflight_reviewer_and_invalidates_the_cal
         }
         timeout(LIMIT, review.response.closed()).await.unwrap();
         assert_eq!(runtime.goal().reviewing_turn, None);
-        let idle = f.idle().await;
-        if matches!(action, "interrupt" | "all" | "replace") {
-            assert_eq!(idle, TurnExitReason::Cancelled);
-        } else {
-            assert_eq!(idle, TurnExitReason::Completed);
+        if action != "switch" {
+            let idle = f.idle().await;
+            if matches!(action, "interrupt" | "all" | "goal" | "replace") {
+                assert_eq!(idle, TurnExitReason::Cancelled);
+            } else {
+                assert_eq!(idle, TurnExitReason::Completed);
+            }
         }
         if action == "clear" {
             assert_eq!(runtime.goal().goal, None);
@@ -302,6 +392,100 @@ async fn interrupt_or_switch_aborts_an_inflight_reviewer_and_invalidates_the_cal
         }
         assert!(f.requests.try_recv().is_err());
     }
+}
+
+#[tokio::test]
+async fn late_verdict_cannot_finish_a_replacement_goal_or_publish_an_idle_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = Fixture::new(dir.path());
+    let core = f.runtime.core();
+    core.set_goal(Some(GoalState::active(GOAL.into()))).unwrap();
+    let mut events = core.subscribe();
+    core.take_turn(TurnRequest::new("mock::main", "work"))
+        .unwrap();
+    f.main().await.reply("done");
+    timeout(LIMIT, async {
+        while !matches!(events.recv().await.unwrap().kind, TurnEventKind::Exited(_)) {}
+    })
+    .await
+    .unwrap();
+    let (sender, review) = oneshot::channel();
+    assert!(core.review_goal(
+        None,
+        "mock::main".into(),
+        Default::default(),
+        move |result| {
+            let _ = sender.send(result);
+        }
+    ));
+    f.review().await.reply(YES);
+    let review = timeout(LIMIT, review).await.unwrap().unwrap();
+    let replacement = GoalState::active("new".into());
+    core.set_goal(Some(replacement.clone())).unwrap();
+    f.runtime.finish_review(review);
+    assert_eq!(f.runtime.goal().goal, Some(replacement));
+    assert!(f.events.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn verdict_waits_when_a_worker_starts_during_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = Fixture::new(dir.path());
+    f.runtime.set_goal(GOAL.into()).unwrap();
+    f.main().await.reply("done");
+    let review = f.review().await;
+    let manager = f.runtime.state().subagents.clone().unwrap();
+    manager
+        .spawn("check".into(), None, "mock::child", None)
+        .unwrap();
+    let worker = f.call().await;
+    review.reply(YES);
+    timeout(LIMIT, async {
+        while f.runtime.goal().reviewing_turn.is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(f.runtime.state().waiting_for_children);
+    assert!(f.runtime.goal().goal.is_some());
+    worker.reply("result");
+    f.main().await.reply("verified");
+    f.review().await.reply(YES);
+    assert_eq!(f.idle().await, TurnExitReason::Completed);
+    assert!(f.runtime.goal().goal.is_none());
+}
+
+#[tokio::test]
+async fn worker_messages_stay_queued_until_the_current_review_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = Fixture::new(dir.path());
+    f.runtime.set_goal(GOAL.into()).unwrap();
+    f.main().await.reply("done");
+    let review = f.review().await;
+    let manager = f.runtime.state().subagents.clone().unwrap();
+    manager
+        .spawn("check".into(), None, "mock::child", None)
+        .unwrap();
+    f.call().await.reply("worker report");
+    timeout(LIMIT, async {
+        while manager.has_running() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    f.runtime.flush_inbox(&mut f.runtime.state());
+    assert!(f.runtime.state().active.is_none());
+    assert_eq!(f.runtime.active_turn(), f.runtime.goal().reviewing_turn);
+    review.reply(YES);
+    let resumed = f.main().await;
+    assert!(
+        matches!(resumed.request.messages.last(), Some(Message::User(user)) if user.text_body().contains("worker report"))
+    );
+    resumed.reply("processed");
+    f.review().await.reply(YES);
+    assert_eq!(f.idle().await, TurnExitReason::Completed);
 }
 
 #[tokio::test]
@@ -315,6 +499,8 @@ async fn cancelled_and_failed_main_turns_skip_review() {
         .send(Err(ModelError::permanent("offline")))
         .unwrap();
     assert!(matches!(f.idle().await, TurnExitReason::Failed(_)));
+    assert!(!f.runtime.interrupt_all());
+    assert_eq!(f.runtime.goal().goal.unwrap().status, GoalStatus::Active);
     assert!(f.requests.try_recv().is_err());
     f.runtime.send_prompt("retry".into(), vec![]).unwrap();
     let _call = f.main().await;

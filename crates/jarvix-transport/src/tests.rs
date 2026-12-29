@@ -12,6 +12,10 @@ async fn two_clients_share_configuration_and_run_independent_turns() {
     };
     let first = open();
     let second = open();
+    let project = directory.registry().resolve(root.path()).unwrap();
+    assert_eq!(first.project_id(), project.project.id.as_str());
+    assert_eq!(first.roots(), project.live_paths());
+    assert_eq!(first.read_only_reason(), None);
     let spec = second.model().spec;
     first
         .save_provider(ProviderDraft {
@@ -31,6 +35,11 @@ async fn two_clients_share_configuration_and_run_independent_turns() {
     second.reload_models().unwrap();
     assert!(second.provider_models("custom")[0].subagent);
     assert_eq!(second.model().spec, spec);
+    second
+        .switch_session_model("custom::example", None)
+        .unwrap();
+    assert_eq!(second.model().spec, "custom::example");
+    assert_eq!(first.model().spec, spec);
     let mut streams = [first.subscribe_identified(), second.subscribe_identified()];
     for client in [&first, &second] {
         client.send_prompt("hello".into(), vec![]).unwrap();
@@ -39,8 +48,40 @@ async fn two_clients_share_configuration_and_run_independent_turns() {
     assert_eq!(first.project_id(), second.project_id());
     for (client, events) in [first, second].into_iter().zip(&mut streams) {
         client.interrupt_all();
-        let item = events.recv().await.unwrap();
+        let item = tokio::time::timeout(std::time::Duration::from_secs(3), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(item.project_id, client.project_id());
         assert_eq!(item.session_id, client.session_id());
     }
+}
+
+#[tokio::test]
+async fn client_reports_unavailable_roots_for_a_reopened_project() {
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let directory = Directory::at(home.path());
+    let project = directory.registry().resolve(root.path()).unwrap().project;
+    let session = directory.0.create(&project.id, "mock");
+    session
+        .push(Message::User(UserMessage::text("saved")))
+        .unwrap();
+    let id = project.id.to_string();
+    root.close().unwrap();
+    let client = directory
+        .client(
+            home.path().to_owned(),
+            SessionStart::Resume(Some(session.id().into())),
+        )
+        .unwrap();
+    assert_eq!(client.project_id(), id);
+    assert!(client.roots().is_empty());
+    let reason = directory
+        .registry()
+        .get(&id)
+        .unwrap()
+        .read_only_reason()
+        .unwrap();
+    assert_eq!(client.read_only_reason(), Some(reason));
 }

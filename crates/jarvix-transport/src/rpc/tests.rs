@@ -1,8 +1,21 @@
 mod server;
+mod stdio;
 
 use super::*;
 use proptest::prelude::*;
 use std::io::BufReader;
+
+#[cfg(feature = "codegen")]
+#[test]
+fn generated_protocol_contains_both_servers_and_their_error_codes() {
+    let schema = protocol();
+    assert_eq!(schema["version"], VERSION);
+    assert_eq!(schema["errors"]["VersionMismatch"], -32004);
+    let methods = schema["methods"].as_array().unwrap();
+    for method in ["project/list", "state/snapshot"] {
+        assert!(methods.iter().any(|entry| entry["method"] == method));
+    }
+}
 
 #[test]
 fn ask_user_replies_are_explicit_and_cleared_prompts_are_observable() {

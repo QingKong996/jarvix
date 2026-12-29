@@ -117,7 +117,7 @@ fn merges_multiple_toggle_changes_into_one_system_prompt_and_persists_state() {
 
     let skills_root = repo.path().join(".jarvix").join("skills");
     write_skill(
-        &skills_root,
+        &jarvix_home.path().join("skills"),
         "alpha",
         "---\nname: alpha\ndescription: alpha skill\n---\na\n",
     );
@@ -231,6 +231,11 @@ fn lazy_loads_child_skills_and_merges_disk_updates_and_removals() {
     assert!(texts[0].contains("name=\"s1\""));
     assert!(texts[0].contains("name=\"s2\""));
 
+    let restored =
+        SkillsTracker::from_history(repo.path().into(), SkillsDirs::default(), &core.history());
+    assert_eq!(restored.list_entries().len(), 2);
+    assert_eq!(restored.roots(), [crate::project::clean_path(repo.path())]);
+
     write_skill(
         &sub.join(".agents").join("skills"),
         "s1",
@@ -246,6 +251,39 @@ fn lazy_loads_child_skills_and_merges_disk_updates_and_removals() {
     assert!(texts[1].contains("updated sub skill"));
     assert!(texts[1].contains("name=\"s2\""));
     assert!(texts[1].contains("status=\"removed\""));
+}
+
+#[test]
+#[cfg(unix)]
+fn discovery_ignores_linked_skill_and_policy_files_outside_their_roots() {
+    use std::os::unix::fs::symlink;
+    let repo = tempdir().unwrap();
+    let outside = tempdir().unwrap();
+    let root = repo.path().join(".agents/skills");
+    write_skill(
+        outside.path(),
+        "hidden",
+        "---\nname: hidden\ndescription: external\n---\nhidden",
+    );
+    fs::create_dir_all(root.join("hidden")).unwrap();
+    symlink(
+        outside.path().join("hidden/SKILL.md"),
+        root.join("hidden/SKILL.md"),
+    )
+    .unwrap();
+    write_skill(
+        &root,
+        "local",
+        "---\nname: local\ndescription: local\n---\nlocal",
+    );
+    fs::create_dir_all(root.join("local/agents")).unwrap();
+    let policy = outside.path().join("policy.yaml");
+    fs::write(&policy, "policy:\n  allow_implicit_invocation: false\n").unwrap();
+    symlink(policy, root.join("local/agents/openai.yaml")).unwrap();
+    let entries = SkillsTracker::new(repo.path().into(), SkillsDirs::default()).list_entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].name, "local");
+    assert_eq!(entries[0].invocation, SkillInvocation::AutoAndManual);
 }
 
 #[test]

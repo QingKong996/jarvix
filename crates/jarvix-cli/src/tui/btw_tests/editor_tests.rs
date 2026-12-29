@@ -51,6 +51,16 @@ fn side_chat_shortcuts_and_close_confirmation_respect_focus() {
             matches!(chat.on_key(KeyEvent::new(KeyCode::Char('v'), modifier), &controller.client),KeyAction::PasteClipboard {allow_text_fallback} if allow_text_fallback == fallback)
         );
     }
+    chat.view.paste("first");
+    chat.on_key(
+        KeyEvent::new(KeyCode::Char('j'), Modifiers::CONTROL),
+        &controller.client,
+    );
+    chat.view.paste("second");
+    assert_eq!(
+        chat.view.btw.as_ref().unwrap().input.lines(),
+        &["first", "second"]
+    );
     let visible = chat.view.subagents.is_visible();
     chat.on_key(
         KeyEvent::new(KeyCode::Char('b'), Modifiers::CONTROL),
@@ -88,6 +98,40 @@ async fn side_turn_reconciliation_ignores_old_events_and_replaces_stale_panels()
     let turn = panel.active_turn.unwrap();
     assert!(panel.activity().is_some());
     assert!(panel.exchanges.last().unwrap().started_at.is_some());
+    let id = panel.id;
+    let activity = |chat: &mut Chat, kind| {
+        chat.handle_btw_turn_event(
+            id,
+            TurnEvent {
+                turn_id: turn,
+                kind,
+            },
+        );
+        chat.view.btw.as_ref().unwrap().activity()
+    };
+    let started = |name: &str| TurnEventKind::ToolCallStarted {
+        call_id: "image".into(),
+        name: name.into(),
+        arguments: json!({"path":"photo.png"}),
+    };
+    use crate::tui::state::Activity;
+    assert!(matches!(
+        activity(&mut chat, started("exec_command")),
+        Some(Activity::Waiting)
+    ));
+    assert!(matches!(
+        activity(&mut chat, started("view_image")),
+        Some(Activity::RunningTool)
+    ));
+    let finished = TurnEventKind::ToolCallFinished {
+        call_id: "image".into(),
+        summary: "ok".into(),
+        is_error: false,
+    };
+    assert!(matches!(
+        activity(&mut chat, finished),
+        Some(Activity::Waiting)
+    ));
     for (millis, expected) in [(1499, 1), (1500, 2)] {
         chat.handle_btw_turn_event(
             controller.client.btw_snapshot().unwrap().id,

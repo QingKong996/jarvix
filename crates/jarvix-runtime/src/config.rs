@@ -222,8 +222,11 @@ impl AppConfig {
         })
     }
 
-    fn loses_last_subagent(&self, updated: &Self) -> bool {
-        self.subagent_models().next().is_some() && updated.subagent_models().next().is_none()
+    fn validate_subagent_update(&self, updated: &Self) -> Result<(), String> {
+        if self.subagent_models().next().is_some() && updated.subagent_models().next().is_none() {
+            return Err(LAST_SUBAGENT_MODEL.into());
+        }
+        Ok(())
     }
 
     pub fn merge_from(&mut self, overlay: Self) {
@@ -426,13 +429,12 @@ impl ConfigStore {
         self.try_update_global(|config| {
             let before = config.clone();
             mutate(config);
-            if before.loses_last_subagent(config) {
-                return Err(LAST_SUBAGENT_MODEL.into());
-            }
-            if !project_files.is_empty() && before.subagent_models().ne(config.subagent_models()) {
-                let effective = compose_effective(&before, &project_files);
-                if effective.loses_last_subagent(&compose_effective(config, &project_files)) {
-                    return Err(LAST_SUBAGENT_MODEL.into());
+            if before.subagent_models().ne(config.subagent_models()) {
+                before.validate_subagent_update(config)?;
+                if !project_files.is_empty() {
+                    let effective = compose_effective(&before, &project_files);
+                    effective
+                        .validate_subagent_update(&compose_effective(config, &project_files))?;
                 }
             }
             previous = Some(before);

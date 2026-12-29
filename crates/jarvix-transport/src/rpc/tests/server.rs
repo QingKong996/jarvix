@@ -28,6 +28,10 @@ impl ModelAdapter for PendingAdapter {
 }
 
 fn client(dir: &Path) -> Client {
+    client_with_adapter(dir, PendingAdapter)
+}
+
+fn client_with_adapter(dir: &Path, adapter: impl ModelAdapter + 'static) -> Client {
     let store = SessionStore::new(dir.join("sessions"), dir.join("archive"));
     let session = Arc::new(store.create(
         &store.registry().resolve(dir).unwrap().project.id,
@@ -54,8 +58,8 @@ fn client(dir: &Path) -> Client {
             dir.join("checkpoints"),
         ))),
     );
-    let core = Core::new(PendingAdapter).with_session(session);
-    Client::connect(Runtime::new(Arc::new(core), workspace))
+    let core = Core::new(adapter).with_session(session);
+    Client::connect(Runtime::interactive(core, workspace))
 }
 
 #[tokio::test]
@@ -63,6 +67,13 @@ async fn archive_restore_and_delete_preserve_session_identity_and_side_chat_owne
     let dir = tempdir().unwrap();
     let client = client(dir.path());
     let id = client.session_id();
+    let rows = client
+        .directory()
+        .sessions(&client.project_id(), false, 10, 0)
+        .unwrap();
+    assert_eq!(rows[0].summary.id, id);
+    assert!(!client.generate_session_title(&id, false).unwrap());
+    assert!(client.generate_session_title("missing", false).is_err());
     let side = dir.path().join("btw").join(format!("{id}.json"));
     assert_eq!(client.cwd(), dir.path());
     assert_eq!(client.list_sessions().unwrap()[0].id, id);
@@ -180,6 +191,55 @@ async fn goal_rpc_validates_text_and_returns_session_scoped_state_and_notificati
     assert!(paused["goal"]["reason"].is_string());
     assert!(call("goal/clear", json!({}))["goal"].is_null());
     assert!(server.client.interrupt_all());
+}
+
+#[tokio::test]
+async fn interactive_client_answers_a_live_question_only_once_and_interrupts_the_goal() {
+    struct Question;
+    impl ModelAdapter for Question {
+        fn stream(&self, request: ModelRequest) -> ModelStream<'_> {
+            if matches!(request.messages.last(), Some(Message::ToolResult(_))) {
+                return Box::pin(futures_util::stream::pending());
+            }
+            let call = jarvix_core::ToolCallContent {
+                call_id: "ask".into(),
+                name: crate::ask_user::ASK_USER_TOOL.into(),
+                arguments: json!({"questions":[{"question":"Which?", "options":[{"label":"A"},{"label":"B"}]}]}),
+            };
+            let reply = jarvix_core::AssistantMessage {
+                content: vec![crate::AssistantContent::ToolCall(call)],
+            };
+            Box::pin(futures_util::stream::iter([Ok(
+                jarvix_core::ModelEvent::Completed(reply),
+            )]))
+        }
+    }
+    let dir = tempdir().unwrap();
+    let client = client_with_adapter(dir.path(), Question);
+    let mut events = client.subscribe();
+    client.set_goal("choose".into()).unwrap();
+    let prompt = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let crate::Event::Turn(crate::TurnEvent {
+                kind: crate::TurnEventKind::AskUserChanged(Some(prompt)),
+                ..
+            }) = events.recv().await.unwrap()
+            {
+                break prompt;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(client.pending_ask_user(), Some(prompt.clone()));
+    client.respond_ask_user(prompt.request_id, None).unwrap();
+    assert!(client.respond_ask_user(prompt.request_id, None).is_err());
+    assert!(client.pending_ask_user().is_none());
+    client.interrupt_goal();
+    assert_eq!(
+        client.goal().goal.unwrap().status,
+        crate::GoalStatus::Paused
+    );
 }
 
 #[tokio::test]

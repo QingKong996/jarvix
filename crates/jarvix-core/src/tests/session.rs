@@ -6,6 +6,57 @@ use tokio::sync::Notify;
 
 use super::*;
 
+#[derive(Default)]
+pub(crate) struct GoalSession(Mutex<Option<GoalState>>);
+
+impl ConversationSession for GoalSession {
+    fn messages(&self) -> Vec<Message> {
+        Vec::new()
+    }
+
+    fn append(&self, _: &[Message]) {}
+
+    fn replace(&self, _: Vec<Message>) {}
+
+    fn goal(&self) -> Option<GoalState> {
+        self.0.lock().unwrap().clone()
+    }
+
+    fn set_goal(&self, goal: Option<GoalState>) -> Result<(), String> {
+        *self.0.lock().unwrap() = goal;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn owns_the_active_turn_until_cancellation_finishes() {
+    let core = Core::new(InterruptedAdapter);
+    let mut events = core.subscribe();
+    let request = TurnRequest::new("test-model", "hello");
+
+    let id = core.take_turn(request.clone()).unwrap();
+    assert!(matches!(core.take_turn(request), Err(TakeTurnError::Busy)));
+    assert!(!core.cancel_turn(TurnId(id.0 + 1)));
+    assert!(core.cancel_turn(id));
+
+    let started = events.try_recv().unwrap();
+    assert_eq!(started.kind, TurnEventKind::Started);
+    let exited = next_event(&mut events).await;
+    assert_eq!(exited.turn_id, id);
+    assert_eq!(
+        exited.kind,
+        TurnEventKind::Exited(TurnExitReason::Cancelled)
+    );
+    assert!(!core.cancel_turn(id));
+    assert_eq!(
+        core.history(),
+        vec![
+            Message::User(UserMessage::text("hello")),
+            Message::System(SystemMessage::text(TURN_CANCELLED_NOTICE)),
+        ],
+    );
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SessionOp {
     Append(usize),

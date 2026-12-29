@@ -15,6 +15,13 @@ async fn list_and_spawn_use_only_current_models_and_supported_efforts() {
         })],
     )]);
     let manager = test_manager(adapter);
+    for model in ["::reasoner", "other:: "] {
+        let error = manager
+            .spawn("review".into(), None, model, None)
+            .err()
+            .unwrap();
+        assert!(error.contains("provider::model"));
+    }
     let tools = manager.main_tools();
     let find = |name: &str| {
         tools

@@ -106,6 +106,49 @@ fn tool_call_events(call_id: &str, name: &str) -> Vec<Result<ModelEvent, ModelEr
 }
 
 #[tokio::test]
+async fn side_chat_retries_blocked_calls_twice_and_can_still_use_allowed_tools() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let parent = Core::new(CapturedAdapter {
+        requests: requests.clone(),
+        responses: Mutex::new(vec![
+            tool_call_events("read", "read_file"),
+            tool_call_events("first", "write_file"),
+            tool_call_events("second", "write_file"),
+            tool_call_events("third", "write_file"),
+            text_events("too late"),
+        ]),
+    })
+    .with_tool(CountingTool {
+        calls: calls.clone(),
+    });
+    let side = parent.fork_with_tool_allowlist(
+        Arc::new(IdSession::new("side", vec![])),
+        &["read_file"],
+        "read only",
+    );
+    let mut events = side.subscribe();
+    side.take_turn(TurnRequest::new("model", "check")).unwrap();
+    loop {
+        if let TurnEventKind::Exited(reason) = next_event(&mut events).await.kind {
+            assert_eq!(reason, TurnExitReason::Failed("read only".into()));
+            break;
+        }
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(requests.lock().unwrap().len(), 4);
+    let history = side.history();
+    let failures: Vec<_> = history
+        .iter()
+        .filter_map(|message| match message {
+            Message::ToolResult(result) if result.is_error => Some(result.text_body()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(failures, ["read only"; 3]);
+}
+
+#[tokio::test]
 async fn fork_without_tool_execution_preserves_prefix_and_blocks_tool_calls() {
     let tool_calls = Arc::new(AtomicUsize::new(0));
     let requests = Arc::new(Mutex::new(Vec::new()));

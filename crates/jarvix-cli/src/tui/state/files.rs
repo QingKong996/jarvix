@@ -17,6 +17,9 @@ use tokio::sync::Notify;
 
 const MAX_RESULTS: usize = 100;
 
+#[cfg(test)]
+mod tests;
+
 pub(super) fn resolve_path(cwd: &Path, path: &Path) -> Option<PathBuf> {
     let path = if let Ok(rest) = path.strip_prefix("~") {
         std::env::home_dir()?.join(rest)
@@ -129,6 +132,14 @@ fn is_git(name: &OsStr) -> bool {
     name.as_encoded_bytes().eq_ignore_ascii_case(b".git")
 }
 
+fn is_directory(kind: std::fs::FileType, path: &Path) -> bool {
+    if kind.is_symlink() {
+        path.is_dir()
+    } else {
+        kind.is_dir()
+    }
+}
+
 fn workspace_walk(cwd: &Path) -> WalkBuilder {
     let mut walk = WalkBuilder::new(cwd);
     walk.hidden(false)
@@ -161,7 +172,7 @@ fn workspace_paths(
         }
     }
     for (i, entry) in walk.build().flatten().enumerate() {
-        if i % 256 == 0 {
+        if i.is_multiple_of(256) {
             match incoming.try_recv() {
                 Err(mpsc::TryRecvError::Disconnected) => return None,
                 Ok(next) => {
@@ -180,8 +191,9 @@ fn workspace_paths(
         {
             continue;
         }
-        let directory = entry.file_type().is_some_and(|kind| kind.is_dir())
-            || (entry.path_is_symlink() && entry.path().is_dir());
+        let directory = entry
+            .file_type()
+            .is_some_and(|kind| is_directory(kind, entry.path()));
         paths.push(display_path(cwd, entry.path(), directory));
     }
     Some(paths)
@@ -208,7 +220,7 @@ fn children(cwd: &Path, directory: &Path, needle: &str) -> Vec<String> {
         let Ok(kind) = entry.file_type() else {
             continue;
         };
-        let directory = kind.is_dir() || (kind.is_symlink() && path.is_dir());
+        let directory = is_directory(kind, &path);
         if respect_ignore
             && !explicit
             && let Ok(relative) = path.strip_prefix(cwd)
@@ -265,7 +277,6 @@ fn candidates(
     );
     let mut buf = Vec::new();
     let mut matches = Vec::new();
-    let overlap = !prefix.is_empty() && !local.is_empty() && !workspace.is_empty();
     let mut seen = HashSet::new();
     for path in local.iter().chain(workspace) {
         let name = if recursive {
@@ -277,7 +288,7 @@ fn candidates(
                 .unwrap_or(path)
         };
         if let Some(score) = pattern.score(Utf32Str::new(name, &mut buf), matcher)
-            && (!overlap || seen.insert(path))
+            && (prefix.is_empty() || seen.insert(path))
         {
             matches.push((Reverse(score), path.len(), path));
         }
