@@ -1,0 +1,58 @@
+name: Title checkpoint probe
+
+on:
+  push:
+    branches: [experiment/nextest-title]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: 1.97.0
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: 'false'
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.154
+      - name: Compile workspace tests once
+        run: cargo test --workspace --locked --no-run
+
+      - name: Compare the original fixture with checkpoints excluded from git add
+        env:
+          TMPDIR: ${{ runner.temp }}
+          TEST_NAME: execution::title::tests::waits_for_completed_turn_then_survives_other_turns_fork_and_archive
+        run: |
+          $env:GIT_CONFIG_COUNT = '1'
+          $env:GIT_CONFIG_KEY_0 = 'core.excludesFile'
+          $env:GIT_CONFIG_VALUE_0 = Join-Path $env:RUNNER_TEMP 'title.ignore'
+          $env:GIT_TRACE2_EVENT_NESTING = '10'
+          foreach ($variant in 'original', 'excluded', 'excluded', 'original') {
+            $pattern = if ($variant -eq 'excluded') { '/checkpoints/' } else { '' }
+            Set-Content -LiteralPath $env:GIT_CONFIG_VALUE_0 -Value $pattern -Encoding utf8NoBOM
+            $env:GIT_TRACE2_EVENT = Join-Path $env:RUNNER_TEMP "trace-$(New-Guid).jsonl"
+            Write-Host "Fixture $variant"
+            cargo nextest run --workspace --locked -E "test(=$env:TEST_NAME)"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $trace = Get-Content -LiteralPath $env:GIT_TRACE2_EVENT | ForEach-Object { $_ | ConvertFrom-Json }
+            $commands = $trace | Where-Object event -eq 'cmd_name'
+            foreach ($command in $commands) {
+              $events = $trace | Where-Object sid -eq $command.sid
+              $index = $events | Where-Object key -eq 'write/cache_nr'
+              $end = $events | Where-Object event -eq 'exit'
+              Write-Host "git $($command.name) entries=$($index.value) seconds=$($end.t_abs) exit=$($end.code)"
+            }
+            $adds = $commands | Where-Object name -eq 'add'
+            if ($adds.Count -ne 6) { throw "Expected 6 git add invocations, got $($adds.Count)" }
