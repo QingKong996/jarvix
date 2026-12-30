@@ -19,6 +19,7 @@ pub(super) fn pane(state: Snapshot, pending_delete: PendingDelete) -> AnyElement
     let t = theme();
     let win = desktop::current_window();
     let locale = computed(move || state.with(|st| st.locale));
+    let busy = computed(move || state.with(|st| st.settings.loading));
     let active_tab = computed(move || {
         state.with(|st| match st.overlay {
             Some(Overlay::Settings { tab }) => tab,
@@ -129,6 +130,9 @@ pub(super) fn pane(state: Snapshot, pending_delete: PendingDelete) -> AnyElement
                 .w_full()
                 .child(dynamic(move || {
                     let locale = locale.get();
+                    if busy.get() {
+                        return loading(locale);
+                    }
                     let s = locale.strings();
                     match active_tab.get() {
                         SettingsTab::General => page_scroll(s.tab_general, general_tab(state)),
@@ -363,13 +367,20 @@ fn general_tab(state: Snapshot) -> AnyElement {
 }
 
 fn models_tab(state: Snapshot) -> AnyElement {
+    let models = computed(move || {
+        state.with(|st| {
+            Some((
+                st.locale,
+                Shared(st.settings.models.clone()?),
+                st.settings.syncing,
+            ))
+        })
+    });
     dynamic(move || {
         let t = theme();
-        let st = state.get();
-        let locale = st.locale;
+        let (locale, Shared(snapshot), syncing) = models.get()?;
         let str_tbl = locale.strings();
-        let snapshot = st.settings.models.as_ref()?;
-        let items = model_select_items(snapshot);
+        let items = model_select_items(&snapshot);
 
         let main_role = &snapshot.roles.main;
         let main_choice = snapshot.models.iter().find(|m| m.spec == main_role.spec);
@@ -403,7 +414,7 @@ fn models_tab(state: Snapshot) -> AnyElement {
                 button()
                     .variant(ButtonVariant::Ghost)
                     .size(Size::Xs)
-                    .loading(st.settings.syncing)
+                    .loading(syncing)
                     .on_press(move |_: &_| {
                         dispatch(Action::GlobalSettings(SettingsAction::RefreshCatalog))
                     })

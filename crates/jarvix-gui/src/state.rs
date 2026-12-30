@@ -125,6 +125,7 @@ pub enum Overlay {
 
 #[derive(Clone, Default)]
 pub struct Settings {
+    pub loading: bool,
     pub prompt_prediction: bool,
     pub permission_mode: jarvix_transport::config::PermissionMode,
     pub models: Option<Arc<ModelsSnapshot>>,
