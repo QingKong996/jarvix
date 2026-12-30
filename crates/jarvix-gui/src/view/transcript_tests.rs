@@ -305,6 +305,46 @@ fn replace_reply(state: &mut Arc<State>, body: &str) {
 }
 
 #[test]
+fn list_text_aligns_across_markers_and_indents_nested_rows() {
+    check_list_layout(ApproxTextEngine);
+    #[cfg(windows)]
+    check_list_layout(nsh_platform_windows::DWriteTextEngine::default());
+}
+
+fn check_list_layout(engine: impl TextEngine + 'static) {
+    let (mut core, trigger) = mount_with(engine);
+    let mut state = fixture("next", 1);
+    let long = "列表中的长句会自动换行。".repeat(10);
+    replace_reply(
+        &mut state,
+        &format!("正文\n\n- {long}\n  - 子项\n\n9. 第一项\n10. 第二项"),
+    );
+    let batch = update(&mut core, trigger, &state);
+    let bounds = |label| {
+        let id = find_text(&batch, label).unwrap();
+        core.measure(id).unwrap()
+    };
+    let body = bounds("正文");
+    let bullet = bounds(&long);
+    assert!(bullet.page.x - body.page.x >= px(32.));
+    assert_eq!(bounds("第一项").page.x, bullet.page.x);
+    assert_eq!(bounds("第二项").page.x, bullet.page.x);
+    assert!(bounds("子项").page.x - bullet.page.x >= px(20.));
+    assert!(bullet.frame.size.height > body.frame.size.height);
+    for item in &batch.items {
+        if let MountItem::Text { text, .. } = item
+            && matches!(
+                text.text.as_str(),
+                "正文" | "第一项" | "子项" | "next question 0"
+            )
+        {
+            assert_eq!(text.spans[0].style.font_size, px(14.));
+            assert_eq!(text.spans[0].style.line_height, px(22.));
+        }
+    }
+}
+
+#[test]
 fn updating_markdown_keeps_unchanged_blocks_and_handles_reparsing() {
     let (mut core, trigger) = mount();
     let mut state = fixture("next", 1);
