@@ -45,6 +45,12 @@ fn preview_edit(
     (local, cursor)
 }
 
+fn selection_invalidates_completion(draft: &Composer, start: u32, end: u32) -> bool {
+    draft.completion.as_ref().is_some_and(|menu| {
+        start != end || utf16_to_byte_offset(&draft.text, end) != menu.range.end
+    })
+}
+
 fn can_submit(session: &Session, pane: Pane, text: &str) -> bool {
     if session.read_only_reason.is_some() {
         return false;
@@ -319,8 +325,11 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
             }
         })
         .on_selection_change(move |ev: &nsh_ui::TextareaEvent| {
-            if let nsh_ui::TextareaEvent::SelectionChange { end, .. } = ev {
+            if let nsh_ui::TextareaEvent::SelectionChange { start, end } = ev {
                 caret_utf16.set(Some(*end));
+                if draft.with_untracked(|d| selection_invalidates_completion(d, *start, *end)) {
+                    dismiss();
+                }
             }
         })
         .on_change(move |value: &String| {

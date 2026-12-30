@@ -326,6 +326,10 @@ fn editing_a_mention_preserves_images_and_uses_the_byte_offset_before_the_suffix
     assert_eq!(local.text, "😀 @fi end");
     assert_eq!(cursor, "😀 @fi".len());
     assert_eq!(local.attachments, previous.attachments);
+    assert!(!selection_invalidates_completion(&local, 6, 6));
+    assert!(selection_invalidates_completion(&local, 0, 0));
+    assert!(selection_invalidates_completion(&local, 5, 6));
+    assert!(selection_invalidates_completion(&local, 7, 7));
     let menu = local.completion.unwrap();
     assert_eq!(menu.query, "fi");
     assert_eq!(&local.text[menu.range], "@fi");
