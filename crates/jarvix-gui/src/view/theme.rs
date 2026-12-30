@@ -9,6 +9,8 @@ use std::sync::LazyLock;
 
 pub(super) const UI_FONT: &str = "Inter, SF Pro Text, Segoe UI Variable Text, Segoe UI, PingFang SC, Microsoft YaHei UI, Noto Sans SC, sans-serif";
 pub(super) const MONO_FONT: &str = "Hack, JetBrains Mono, Cascadia Mono, SF Mono, Menlo, Consolas, PingFang SC, Microsoft YaHei UI, Noto Sans SC, monospace";
+pub(super) const CHAT_FONT_SIZE: f32 = 14.;
+pub(super) const CHAT_LINE_HEIGHT: f32 = 22.;
 
 pub(super) fn nsh_appearance(pref: ThemePreference) -> Appearance {
     match pref {

@@ -1,7 +1,10 @@
 mod parser;
 #[cfg(test)]
 mod tests;
-use super::{INLINE_ROWS, MONO_FONT, Shared, dispatch_with_feedback, platform_scroll, scroll_rows};
+use super::{
+    CHAT_FONT_SIZE, CHAT_LINE_HEIGHT, INLINE_ROWS, MONO_FONT, Shared, dispatch_with_feedback,
+    platform_scroll, scroll_rows,
+};
 use crate::{
     hub::Action,
     state::{Block, Locale},
@@ -146,7 +149,7 @@ pub(super) fn render_tail(
             }
             TailBlock::List { ordered } => tail.rows(
                 index,
-                24.,
+                CHAT_LINE_HEIGHT,
                 4.,
                 |block| match block {
                     MdBlock::List { items, .. } => items,
@@ -197,8 +200,8 @@ pub(super) fn render_markdown(src: &str, locale: Locale) -> AnyElement {
     let blocks = parse_blocks(src);
     if blocks.is_empty() {
         return text(src.to_owned())
-            .text_size(px(15.))
-            .line_height(px(24.))
+            .text_size(px(CHAT_FONT_SIZE))
+            .line_height(px(CHAT_LINE_HEIGHT))
             .selectable(true)
             .into_element();
     }
@@ -373,16 +376,22 @@ fn render_block(block: MdBlock, muted: bool, locale: Locale) -> AnyElement {
     match block {
         MdBlock::Heading { level, text: body } => {
             let (size, lh) = match level {
-                1 => (20., 29.),
-                2 => (18., 27.),
-                3 => (16., 25.),
-                _ => (15., 24.),
+                1 => (19., 28.),
+                2 => (17., 26.),
+                3 => (15., 24.),
+                _ => (CHAT_FONT_SIZE, CHAT_LINE_HEIGHT),
             };
             render_inline_text(t, body, px(size), px(lh), true, muted).into_element()
         }
-        MdBlock::Paragraph(body) => {
-            render_inline_text(t, body, px(15.), px(24.), false, muted).into_element()
-        }
+        MdBlock::Paragraph(body) => render_inline_text(
+            t,
+            body,
+            px(CHAT_FONT_SIZE),
+            px(CHAT_LINE_HEIGHT),
+            false,
+            muted,
+        )
+        .into_element(),
         MdBlock::Rule => separator().into_element(),
         MdBlock::CodeBlock { lang, code } => {
             code_block(lang, computed(move || code.clone()), locale)
@@ -400,9 +409,11 @@ fn render_block(block: MdBlock, muted: bool, locale: Locale) -> AnyElement {
             .border_l_color(move || t.color(BORDER))
             .child(render_blocks(inner, true, locale))
             .into_element(),
-        MdBlock::List { ordered, items } => scroll_rows(items, 24., 4., move |idx, item| {
-            render_list_item(t, idx, item, ordered, muted)
-        }),
+        MdBlock::List { ordered, items } => {
+            scroll_rows(items, CHAT_LINE_HEIGHT, 4., move |idx, item| {
+                render_list_item(t, idx, item, ordered, muted)
+            })
+        }
     }
 }
 
@@ -425,15 +436,22 @@ fn render_list_item(
         .gap(px(8.))
         .child(
             text(marker)
-                .text_size(px(14.))
-                .line_height(px(24.))
+                .text_size(px(13.))
+                .line_height(px(CHAT_LINE_HEIGHT))
                 .text_color(move || t.color(MUTED_FOREGROUND))
                 .selectable(false),
         )
         .child(
-            render_inline_text(t, item, px(15.), px(24.), false, muted)
-                .flex_1()
-                .min_w(px(0.)),
+            render_inline_text(
+                t,
+                item,
+                px(CHAT_FONT_SIZE),
+                px(CHAT_LINE_HEIGHT),
+                false,
+                muted,
+            )
+            .flex_1()
+            .min_w(px(0.)),
         )
         .into_element()
 }
