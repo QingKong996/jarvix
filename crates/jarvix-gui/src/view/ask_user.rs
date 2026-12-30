@@ -117,9 +117,20 @@ fn render_card(state: Snapshot, session_id: &str, prompt: &Prompt) -> AnyElement
     let draft = signal(AskDraft::new(multi_flags));
     let can_submit = computed(move || draft.with(AskDraft::can_submit));
     let request = prompt.request_id;
-    let sid = session_id.to_owned();
-    let cancel_sid = sid.clone();
-    let submit_sid = sid.clone();
+    let sid = stored(session_id.to_owned());
+    let pending = signal(false);
+    let respond = move |answers| {
+        dispatch_with_feedback(
+            pending,
+            Action::Session(sid.get(), Command::Respond { request, answers }),
+            || {},
+        );
+    };
+    let submit = move || {
+        if can_submit.get_untracked() {
+            respond(Some(draft.with_untracked(AskDraft::build_answers)));
+        }
+    };
 
     let mut form = view().flex_col().gap(px(12.));
     for (i, q) in prompt.questions.iter().enumerate() {
@@ -238,7 +249,6 @@ fn render_card(state: Snapshot, session_id: &str, prompt: &Prompt) -> AnyElement
         }
 
         let other_number = format!("{}.", q.options.len() + 1);
-        let enter_sid = submit_sid.clone();
         let other_row = view()
             .flex_row()
             .items_center()
@@ -279,18 +289,7 @@ fn render_card(state: Snapshot, session_id: &str, prompt: &Prompt) -> AnyElement
                         .on_change(move |v: &String| {
                             draft.update(|d| d.set_custom(i, v.clone()));
                         })
-                        .on_submit(move |_: &String| {
-                            if can_submit.get_untracked() {
-                                let answers = draft.with_untracked(AskDraft::build_answers);
-                                dispatch(Action::Session(
-                                    enter_sid.clone(),
-                                    Command::Respond {
-                                        request,
-                                        answers: Some(answers),
-                                    },
-                                ));
-                            }
-                        }),
+                        .on_submit(move |_: &String| submit()),
                 ),
             );
 
@@ -340,31 +339,16 @@ fn render_card(state: Snapshot, session_id: &str, prompt: &Prompt) -> AnyElement
                         button()
                             .variant(ButtonVariant::Outline)
                             .size(Size::Xs)
-                            .on_press(move |_: &_| {
-                                dispatch(Action::Session(
-                                    cancel_sid.clone(),
-                                    Command::Respond {
-                                        request,
-                                        answers: None,
-                                    },
-                                ))
-                            })
+                            .disabled(move || pending.get())
+                            .on_press(move |_: &_| respond(None))
                             .child(text(s.cancel)),
                     )
                     .child(
                         button()
                             .size(Size::Xs)
                             .disabled(move || !can_submit.get())
-                            .on_press(move |_: &_| {
-                                let answers = draft.with_untracked(AskDraft::build_answers);
-                                dispatch(Action::Session(
-                                    sid.clone(),
-                                    Command::Respond {
-                                        request,
-                                        answers: Some(answers),
-                                    },
-                                ))
-                            })
+                            .loading(move || pending.get())
+                            .on_press(move |_: &_| submit())
                             .child(text(s.submit)),
                     ),
             ),
