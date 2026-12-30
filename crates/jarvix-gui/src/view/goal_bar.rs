@@ -22,6 +22,17 @@ pub(super) fn render(state: Snapshot, session_id: String) -> AnyElement {
     let sid_stored = stored(session_id);
     let is_editing = signal(false);
     let edit_text = signal(String::new());
+    let saving = signal(false);
+    let save = move || {
+        let trimmed = edit_text.get_untracked().trim().to_owned();
+        if !trimmed.is_empty() {
+            dispatch_with_feedback(
+                saving,
+                Action::Session(sid_stored.get(), Command::SetGoal(trimmed)),
+                move || is_editing.set(false),
+            );
+        }
+    };
 
     let key = computed(move || {
         state.with(|st| {
@@ -46,15 +57,14 @@ pub(super) fn render(state: Snapshot, session_id: String) -> AnyElement {
         }
     });
 
+    let controls =
+        computed(move || key.with(|info| info.as_ref().map(|info| (info.locale, info.read_only))));
     dynamic(move || {
-        let info = key.get()?;
-        let locale = info.locale;
+        let (locale, read_only) = controls.get()?;
         let str_tbl = locale.strings();
         let sid = sid_stored.get();
 
-        if is_editing.get() && !info.read_only {
-            let save_sid = sid.clone();
-            let enter_sid = sid;
+        if is_editing.get() && !read_only {
             return Some(
                 view()
                     .w_full()
@@ -80,19 +90,11 @@ pub(super) fn render(state: Snapshot, session_id: String) -> AnyElement {
                                 .variant(InputVariant::Unstyled)
                                 .size(Size::Xs)
                                 .auto_focus(true)
+                                .disabled(move || saving.get())
                                 .placeholder(str_tbl.goal_placeholder)
                                 .value(move || Some(SharedString::from(edit_text.get())))
                                 .on_change(move |v: &String| edit_text.set(v.clone()))
-                                .on_submit(move |_: &String| {
-                                    let trimmed = edit_text.get_untracked().trim().to_owned();
-                                    if !trimmed.is_empty() {
-                                        is_editing.set(false);
-                                        dispatch(Action::Session(
-                                            enter_sid.clone(),
-                                            Command::SetGoal(trimmed),
-                                        ));
-                                    }
-                                }),
+                                .on_submit(move |_: &String| save()),
                         ),
                     )
                     .child(
@@ -109,16 +111,8 @@ pub(super) fn render(state: Snapshot, session_id: String) -> AnyElement {
                                     .icon(Some(IconName::Check))
                                     .accessibility_label(str_tbl.save)
                                     .disabled(move || edit_text.with(|v| v.trim().is_empty()))
-                                    .on_press(move |_: &_| {
-                                        let trimmed = edit_text.get_untracked().trim().to_owned();
-                                        if !trimmed.is_empty() {
-                                            is_editing.set(false);
-                                            dispatch(Action::Session(
-                                                save_sid.clone(),
-                                                Command::SetGoal(trimmed),
-                                            ));
-                                        }
-                                    }),
+                                    .loading(move || saving.get())
+                                    .on_press(move |_: &_| save()),
                             )
                             .child(
                                 button()
@@ -127,12 +121,14 @@ pub(super) fn render(state: Snapshot, session_id: String) -> AnyElement {
                                     .icon_only(true)
                                     .icon(Some(IconName::X))
                                     .accessibility_label(str_tbl.cancel)
+                                    .disabled(move || saving.get())
                                     .on_press(move |_: &_| is_editing.set(false)),
                             ),
                     ),
             );
         }
 
+        let info = key.get()?;
         let goal = info.goal.as_ref();
         let pulse = motion::pulse_running();
         let (indicator, status_label, paused): (AnyElement, &'static str, bool) = if info.reviewing

@@ -1,5 +1,5 @@
 use super::*;
-use jarvix_transport::{UserMessage, view_image::load_image_from_path};
+use jarvix_transport::{GoalState, UserMessage, view_image::load_image_from_path};
 
 pub(super) struct Launch {
     pub(super) client: Client,
@@ -405,6 +405,22 @@ impl Hub {
         let was_reviewing = self.session(id)?.reviewing_turn.is_some();
         let mutated = !matches!(op, GoalOp::Show);
         let stopped_review = was_reviewing && matches!(op, GoalOp::Pause | GoalOp::Clear);
+        let session = self.session(id)?;
+        match &op {
+            GoalOp::Pause => {
+                session.goal = session
+                    .goal
+                    .take()
+                    .map(|goal| goal.paused("Paused by user".into()))
+            }
+            GoalOp::Clear => session.goal = None,
+            GoalOp::Set(text) => session.goal = Some(GoalState::active(text.trim().to_owned())),
+            GoalOp::Show => {}
+        }
+        if mutated {
+            session.reviewing_turn = None;
+            self.publish();
+        }
         let result = match op {
             GoalOp::Show => Ok(client.goal()),
             GoalOp::Pause => client.pause_goal(),
