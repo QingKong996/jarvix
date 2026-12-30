@@ -159,8 +159,8 @@ fn user_block(body: &str) -> AnyElement {
                 .child(
                     text(body.to_owned())
                         .min_w(px(0.))
-                        .text_size(px(15.))
-                        .line_height(px(23.))
+                        .text_size(px(CHAT_FONT_SIZE))
+                        .line_height(px(CHAT_LINE_HEIGHT))
                         .text_color(move || t.color(FOREGROUND))
                         .selectable(true),
                 ),

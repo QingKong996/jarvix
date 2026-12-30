@@ -496,10 +496,10 @@ fn markdown_heading_sizes_and_inline_code_follow_their_text_context() {
         )
     });
     for (body, size, height) in [
-        ("First", 20., 29.),
-        ("Second", 18., 27.),
-        ("Third", 16., 25.),
-        ("Fourth", 15., 24.),
+        ("First", 19., 28.),
+        ("Second", 17., 26.),
+        ("Third", 15., 24.),
+        ("Fourth", 14., 22.),
     ] {
         let style = batch
             .items
@@ -524,7 +524,7 @@ fn markdown_heading_sizes_and_inline_code_follow_their_text_context() {
         .flatten()
         .map(|span| span.style.font_size.0)
         .collect::<Vec<_>>();
-    assert_eq!(sizes, [15., 14.]);
+    assert_eq!(sizes, [14., 13.]);
 }
 
 #[test]
