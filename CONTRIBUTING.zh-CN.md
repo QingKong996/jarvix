@@ -20,7 +20,9 @@
 - 用注释说明仅凭代码难以看出的决策理由。全仓库含注释的行数不得超过非空源码总行数的 0.5%，检查脚本识别出的版权、许可和来源声明除外。
 - crate 之间、模块之间均不得循环依赖。CLI 和 GUI 通过 `jarvix-transport` 调用运行时。`jarvix-core` 和 `jarvix-session` 禁止直接访问文件、网络、进程和运行环境。
 
-提交 PR 前，请在仓库根目录运行 `node scripts/check.mjs`。所有检查均须通过。Clippy 警告视为错误。
+提交 PR 前，请在仓库根目录运行 `node scripts/check.mjs`，确保本地规范检查通过。需要在本地运行完整检查时，执行 `node scripts/check.mjs --group full`。
+
+待 [GitHub Actions](.github/workflows/ci.yml) 的必需检查全部通过后再合并。Clippy 警告视为错误。
 
 ## 基准测试
 

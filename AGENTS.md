@@ -2,7 +2,9 @@
 
 开发、提交和提 PR 时遵循 [贡献指南](CONTRIBUTING.md)（[简体中文](CONTRIBUTING.zh-CN.md)）。
 
-提 PR 前必须在仓库根目录运行 `node scripts/check.mjs`。格式检查、Clippy 和工作区测试全部通过后，再创建 PR。
+提 PR 前必须在仓库根目录运行 `node scripts/check.mjs`，本地规范检查通过后再创建 PR。可按需运行 `node scripts/check.mjs --group full` 进行完整的本地检查。
+
+待 [GitHub Actions](.github/workflows/ci.yml) 的必需检查全部通过后再合并。
 
 ## 版本
 

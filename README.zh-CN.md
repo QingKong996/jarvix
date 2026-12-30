@@ -56,13 +56,13 @@ cargo run --locked -p jarvix-cli
 
 ### 检查
 
-提交 PR 前，请在仓库根目录运行 [CI 检查](.github/workflows/ci.yml)。
+提交 PR 前，请在仓库根目录运行本地检查。
 
 ```sh
 node scripts/check.mjs
 ```
 
-[检查脚本](scripts/check.mjs) 会检查 crate 依赖、注释、代码格式、生成的文件和 TypeScript 类型，并运行 Clippy、Rust 测试和 SDK 测试。
+[检查脚本](scripts/check.mjs) 默认检查提交标题、注释比例、架构规范和 Rust 格式。需要在本地运行完整检查时，执行 `node scripts/check.mjs --group full`。待 [GitHub Actions](.github/workflows/ci.yml) 的必需检查全部通过后再合并。
 
 ## TypeScript SDK
 
