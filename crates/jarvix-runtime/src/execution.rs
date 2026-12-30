@@ -47,6 +47,9 @@ impl Conversation {
     pub fn messages(&self) -> Vec<Message> {
         self.0.messages()
     }
+    pub fn message_snapshot(&self) -> Arc<Vec<Message>> {
+        self.0.message_snapshot()
+    }
     pub fn child(&self) -> Option<(&str, Option<&str>)> {
         let child = self.0.subagent()?;
         Some((&child.agent_id, child.name.as_deref()))

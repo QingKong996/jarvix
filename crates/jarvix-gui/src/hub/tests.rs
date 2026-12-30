@@ -263,7 +263,7 @@ fn saved_and_live_agent_filters_preserve_the_main_target() {
     for name in ["saved", "running"] {
         let log = Transcript::live(
             &[],
-            0,
+            &[],
             &LiveStep {
                 committed_len: 0,
                 items: vec![
