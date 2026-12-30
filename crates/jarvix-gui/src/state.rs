@@ -435,7 +435,7 @@ impl State {
             Event::Idle(reason) => {
                 session.main.turn = None;
                 session.main.stopping = false;
-                session.main.pending_steers.clear();
+                session.main.restore_pending_steers();
                 session.main.ask = None;
                 session.reviewing_turn = None;
                 session.waiting = false;

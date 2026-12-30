@@ -93,15 +93,7 @@ impl Hub {
                 let client = client?;
                 let turn = session.main.turn.ok_or("Turn ended")?;
                 let prompt = user.text_body();
-                let label = if prompt.trim().is_empty() {
-                    self.state.locale.image_chip(1)
-                } else {
-                    prompt.trim().chars().take(64).collect()
-                };
-                self.session(id)?
-                    .main
-                    .pending_steers
-                    .push_back(label.into());
+                session.main.queue_steer(user.clone());
                 self.publish();
                 if let Err(error) = client.steer(turn, &prompt, user) {
                     self.session(id)?.main.pending_steers.pop_back();

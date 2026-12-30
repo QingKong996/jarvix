@@ -567,8 +567,12 @@ async fn waiting_for_a_reply_yields_to_questions_retries_and_streamed_text() {
     session.id = "chat".into();
     session.main.turn = Some(turn);
     session.main.transcript = Transcript::from(vec![Arc::new(Block::User("prompt".into()))]);
-    session.main.pending_steers.push_back("next".into());
-    session.main.pending_steers.push_back("last".into());
+    session
+        .main
+        .queue_steer(jarvix_transport::UserMessage::text("next"));
+    session
+        .main
+        .queue_steer(jarvix_transport::UserMessage::text("last"));
     let display = |session: &Session| {
         let session = session.clone();
         render(move || {

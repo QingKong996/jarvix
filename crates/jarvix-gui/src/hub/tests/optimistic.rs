@@ -89,8 +89,8 @@ async fn pending_steers_are_acknowledged_in_order_without_splitting_streamed_tex
     let chat = &mut f.hub.session(&id).unwrap().main;
     chat.apply(event(TurnEventKind::Started));
     chat.apply(event(TurnEventKind::TextDelta("first ".into())));
-    chat.pending_steers.push_back("one".into());
-    chat.pending_steers.push_back("two".into());
+    chat.queue_steer(UserMessage::text("one"));
+    chat.queue_steer(UserMessage::text("two"));
     chat.apply(event(TurnEventKind::TextDelta("reply".into())));
     assert_eq!(
         chat.transcript.0[0].as_ref(),
@@ -101,7 +101,7 @@ async fn pending_steers_are_acknowledged_in_order_without_splitting_streamed_tex
     ))));
     assert_eq!(chat.pending_steers.len(), 2);
     chat.apply(event(TurnEventKind::UserSteered(UserMessage::text("one"))));
-    assert_eq!(chat.pending_steers.front().unwrap().as_ref(), "two");
+    assert_eq!(chat.pending_steers.front().unwrap().label.as_ref(), "two");
     assert_eq!(
         chat.transcript.0.last().unwrap().as_ref(),
         &Block::User("one".into())
@@ -197,6 +197,70 @@ async fn optimistic_submit_clears_draft_immediately_and_does_not_duplicate_on_se
             .count(),
         1
     );
+}
+
+#[tokio::test]
+async fn steers_appear_as_soon_as_accepted_and_commit_in_order_after_streamed_output() {
+    let mut f = Fixture::new();
+    let id = f.session();
+    let hub = &mut f.hub;
+    let client = hub.client(&id).unwrap();
+    let turn_id = client.send_prompt("start".into(), vec![]).unwrap();
+    let event = |kind| TurnEvent { turn_id, kind };
+    let chat = &mut hub.session(&id).unwrap().main;
+    chat.apply(event(TurnEventKind::Started));
+    chat.apply(event(TurnEventKind::TextDelta("in ".into())));
+    for _ in 0..2 {
+        hub.edit(&id, Pane::Main, "check".into(), 5).unwrap();
+        hub.command(&id, Command::Submit(Pane::Main)).unwrap();
+    }
+    let chat = &mut hub.session(&id).unwrap().main;
+    assert!(chat.composer.text.is_empty());
+    assert_eq!(chat.pending_steers.len(), 2);
+    let first = chat.pending_steers[0].block.clone();
+    assert_eq!(*first, Block::User("check".into()));
+    chat.apply(event(TurnEventKind::TextDelta("progress".into())));
+    assert_eq!(*chat.transcript.0[0], Block::Markdown("in progress".into()));
+    for remaining in [1, 0] {
+        chat.apply(event(TurnEventKind::UserSteered(UserMessage::text(
+            "check",
+        ))));
+        assert_eq!(chat.pending_steers.len(), remaining);
+    }
+    assert!(Arc::ptr_eq(&first, &chat.transcript.0[1]));
+    assert_eq!(chat.transcript.0.len(), 3);
+    client.interrupt(turn_id);
+}
+
+#[tokio::test]
+async fn interrupted_steers_restore_only_unconsumed_text_and_images_alongside_a_new_draft() {
+    let mut f = Fixture::new();
+    let id = f.session();
+    let turn_id = start(&f.hub.client(&id).unwrap());
+    let session = f.hub.session(&id).unwrap();
+    let chat = &mut session.main;
+    chat.turn = Some(turn_id);
+    let image = encode_rgba_image(1, 1, vec![0, 0, 0, 255]).unwrap().content;
+    let first = UserMessage::text("first");
+    chat.queue_steer(first.clone());
+    chat.queue_steer(UserMessage::with_images("second", vec![image.clone()]));
+    chat.composer.text = "draft".into();
+    session.load_history(&[jarvix_transport::Message::User(first)]);
+    let chat = &mut session.main;
+    assert_eq!(chat.pending_steers.len(), 1);
+    assert_eq!(
+        *chat.pending_steers[0].block,
+        Block::User("second [Image 1]".into())
+    );
+    chat.apply(TurnEvent {
+        turn_id,
+        kind: TurnEventKind::Exited(TurnExitReason::Cancelled),
+    });
+    assert!(chat.pending_steers.is_empty());
+    assert_eq!(chat.composer.text, "second\ndraft");
+    assert_eq!(*chat.composer.attachments, vec![image]);
+    assert_eq!(*chat.transcript.0[0], Block::User("first".into()));
+    assert_eq!(*chat.transcript.0[1], Block::Notice("Interrupted".into()));
 }
 
 #[tokio::test]

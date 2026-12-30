@@ -89,6 +89,15 @@ pub(in crate::view) fn messages(
         })
     });
     let count = computed(move || blocks.get().map_or(0, |Shared(log)| log.len()));
+    let pending = computed(move || {
+        if !main {
+            return 0;
+        }
+        state.with(|st| {
+            st.session(&id.get())
+                .map_or(0, |s| s.main.pending_steers.len())
+        })
+    });
     let streaming = computed(move || {
         state.with(|st| {
             st.session(&id.get())
@@ -100,12 +109,15 @@ pub(in crate::view) fn messages(
         let previous = stored(None);
         effect(move || {
             let end = count.get();
-            if let Some(start) = previous.replace(Some(end))
-                && start < end
+            let queued = pending.get();
+            let Some((start, prior_queued)) = previous.replace(Some((end, queued))) else {
+                return;
+            };
+            let new_user = start < end
                 && blocks.get_untracked().is_some_and(|Shared(log)| {
                     (start..end).any(|i| matches!(log[i].as_ref(), Block::User(_)))
-                })
-            {
+                });
+            if queued > prior_queued || new_user {
                 pinned.set(true);
                 scroll_ref.scroll_to_end(false);
             }
@@ -122,12 +134,21 @@ pub(in crate::view) fn messages(
             .is_none_or(|s| s.busy() || s.syncing || s.read_only_reason.is_some())
     });
     let mut rows = list(
-        move || count.get(),
+        move || count.get() + pending.get(),
         move |at| {
             let row = computed(move || {
                 let index = at.index();
                 let Shared(blocks) = blocks.get()?;
-                let block = blocks.get(index)?.clone();
+                let block = if index < blocks.len() {
+                    blocks[index].clone()
+                } else if main {
+                    state.with(|st| {
+                        let chat = &st.session(&id.get())?.main;
+                        Some(chat.pending_steers.get(index - blocks.len())?.block.clone())
+                    })?
+                } else {
+                    return None;
+                };
                 let compact =
                     index > 0 && is_activity_block(&block) && is_activity_block(&blocks[index - 1]);
                 let streaming_tail = index + 1 == blocks.len() && streaming.get();

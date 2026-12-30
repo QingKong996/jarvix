@@ -305,6 +305,28 @@ fn replace_reply(state: &mut Arc<State>, body: &str) {
 }
 
 #[test]
+fn pending_steers_remain_visible_below_the_streaming_markdown() {
+    let (mut core, trigger) = mount();
+    let mut state = fixture("next", 1);
+    replace_reply(&mut state, "First paragraph\n\nWorking");
+    let first = update(&mut core, trigger, &state);
+    let paragraph = find_text(&first, "First paragraph").unwrap();
+    let chat = &mut Arc::make_mut(&mut state)
+        .sessions
+        .get_mut("next")
+        .unwrap()
+        .main;
+    chat.queue_steer(jarvix_transport::UserMessage::text("继续处理"));
+    let queued = update(&mut core, trigger, &state);
+    let bubble = find_text(&queued, "继续处理").unwrap();
+    replace_reply(&mut state, "First paragraph\n\nWorking on it");
+    let delta = update(&mut core, trigger, &state);
+    let reply = find_text(&delta, "Working on it").unwrap();
+    assert!(core.measure(paragraph).is_some());
+    assert!(core.measure(reply).unwrap().page.y < core.measure(bubble).unwrap().page.y);
+}
+
+#[test]
 fn list_text_aligns_across_markers_and_indents_nested_rows() {
     check_list_layout(ApproxTextEngine);
     #[cfg(windows)]
