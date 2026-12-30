@@ -2,10 +2,12 @@ use super::*;
 use ignore::WalkBuilder;
 use jarvix_transport::{ImageContent, view_image::encode_rgba_image};
 use nucleo_matcher::{
-    Config, Matcher,
+    Config, Matcher, Utf32Str,
     pattern::{CaseMatching, Normalization, Pattern},
 };
 use std::{
+    cmp::Reverse,
+    collections::BinaryHeap,
     fs::{self, File},
     io::{BufRead, BufReader, Write},
     path::Path,
@@ -73,8 +75,16 @@ fn append(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 pub(super) fn files(roots: &[PathBuf], query: &str, cancelled: impl Fn() -> bool) -> Vec<String> {
-    let mut paths = vec![];
-    for root in roots {
+    let pattern = Pattern::parse(
+        &query.replace('\\', "/"),
+        CaseMatching::Smart,
+        Normalization::Smart,
+    );
+    let mut matcher = (!query.is_empty()).then(|| Matcher::new(Config::DEFAULT.match_paths()));
+    let mut buffer = Vec::new();
+    let mut best = BinaryHeap::with_capacity(COMPLETION_LIMIT + 1);
+    let mut order = 0usize;
+    'search: for root in roots {
         let walk = WalkBuilder::new(root)
             .hidden(false)
             .require_git(false)
@@ -93,20 +103,31 @@ pub(super) fn files(roots: &[PathBuf], query: &str, cancelled: impl Fn() -> bool
             if entry.file_type().is_some_and(|kind| kind.is_dir()) {
                 value.push('/');
             }
-            paths.push(value);
+            let score = if let Some(matcher) = &mut matcher {
+                let Some(score) = pattern.score(Utf32Str::new(&value, &mut buffer), matcher) else {
+                    continue;
+                };
+                score
+            } else {
+                0
+            };
+            let item = (Reverse(score), order, value);
+            order += 1;
+            if best.len() < COMPLETION_LIMIT {
+                best.push(item);
+                if query.is_empty() && best.len() == COMPLETION_LIMIT {
+                    break 'search;
+                }
+            } else if let Some(mut worst) = best.peek_mut()
+                && item < *worst
+            {
+                *worst = item;
+            }
         }
     }
-    let pattern = Pattern::parse(
-        &query.replace('\\', "/"),
-        CaseMatching::Smart,
-        Normalization::Smart,
-    );
-    let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
-    pattern
-        .match_list(paths, &mut matcher)
+    best.into_sorted_vec()
         .into_iter()
-        .take(60)
-        .map(|(path, _)| {
+        .map(|(_, _, path)| {
             if path.contains(char::is_whitespace) {
                 format!("@\"{path}\"")
             } else {
@@ -177,21 +198,21 @@ impl Hub {
                     _ = cancelled.closed() => return,
                     _ = tokio::time::sleep(std::time::Duration::from_millis(90)) => {}
                 }
-                let result = tokio::task::spawn_blocking(move || {
+                let needle = query.clone();
+                let items = tokio::task::spawn_blocking(move || {
                     let roots = project.map_or(roots, |info| info.live_paths());
-                    let items = files(&roots, &query, || cancelled.is_closed());
-                    if !cancelled.is_closed() {
-                        let _ = tx.send(Update::Files {
-                            id,
-                            pane,
-                            query,
-                            items,
-                        });
-                    }
+                    let items = files(&roots, &needle, || cancelled.is_closed());
+                    (!cancelled.is_closed()).then_some(items)
                 })
-                .await;
-                if let Err(error) = result {
-                    tracing::warn!("File completion failed: {error}");
+                .await
+                .map_err(|error| error.to_string());
+                if let Some(items) = items.transpose() {
+                    let _ = tx.send(Update::Files {
+                        id,
+                        pane,
+                        query,
+                        items,
+                    });
                 }
             });
         }

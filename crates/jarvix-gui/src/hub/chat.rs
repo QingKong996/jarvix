@@ -67,8 +67,14 @@ impl Hub {
         let client = client.as_ref().ok_or("Send a message first");
         match command {
             Edit { pane, text, cursor } => self.edit(id, pane, text, cursor)?,
-            Accept(pane, index) => session.chat_mut(pane)?.composer.accept(index),
-            DismissCompletion(pane) => session.chat_mut(pane)?.composer.dismiss_completion(),
+            Accept(pane, index) => {
+                session.chat_mut(pane)?.composer.accept(index);
+                self.searches.remove(&(id.to_owned(), pane));
+            }
+            DismissCompletion(pane) => {
+                session.chat_mut(pane)?.composer.dismiss_completion();
+                self.searches.remove(&(id.to_owned(), pane));
+            }
             Paste(pane) => self.paste(id, pane, &mut input::DesktopClipboard)?,
             Attach(pane, path) => {
                 let root = session.roots.first().ok_or("No available workspace")?;
@@ -264,6 +270,12 @@ impl Hub {
     }
     pub(super) fn submit(&mut self, id: &str, pane: Pane) -> Result {
         let is_draft = self.state.is_draft(id);
+        if self.searches.remove(&(id.to_owned(), pane)).is_some() {
+            self.session(id)?
+                .chat_mut(pane)?
+                .composer
+                .dismiss_completion();
+        }
         let session = self.session(id)?;
         let draft = session.chat_mut(pane)?.composer.clone();
         if draft.text.trim().is_empty() && draft.attachments.is_empty() {

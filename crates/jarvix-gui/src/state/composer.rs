@@ -5,6 +5,8 @@ use jarvix_transport::{
 };
 use std::{ops::Range, sync::Arc};
 
+pub const COMPLETION_LIMIT: usize = 32;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Composer {
     pub text: String,
@@ -16,21 +18,22 @@ pub struct Composer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Completion {
     pub range: Range<usize>,
-    pub(crate) prefix: char,
+    pub prefix: char,
     pub query: String,
     pub items: Vec<String>,
+    pub searching: bool,
 }
 
 impl Composer {
     pub(crate) fn message(&self) -> UserMessage {
         UserMessage::with_images(self.text.clone(), self.attachments.as_ref().clone())
     }
-    pub(crate) fn edit(&mut self, text: String, cursor: usize, pane: Pane, skills: &[SkillEntry]) {
+    pub fn edit(&mut self, text: String, cursor: usize, pane: Pane, skills: &[SkillEntry]) {
         self.prediction = None;
         self.text = text;
         self.completion = Completion::parse(&self.text, cursor, pane, skills);
     }
-    pub(crate) fn accept(&mut self, index: usize) {
+    pub fn accept(&mut self, index: usize) {
         if self.text.is_empty()
             && self.attachments.is_empty()
             && let Some(prediction) = self.prediction.take()
@@ -47,7 +50,7 @@ impl Composer {
                 .replace_range(menu.range, &format!("{item}{suffix}"));
         }
     }
-    pub(crate) fn dismiss_completion(&mut self) {
+    pub fn dismiss_completion(&mut self) {
         self.prediction = None;
         self.completion = None;
     }
@@ -74,6 +77,7 @@ impl Completion {
                 .iter()
                 .copied()
                 .filter(|name| name.starts_with(before))
+                .take(COMPLETION_LIMIT)
                 .map(String::from)
                 .collect(),
             '$' if pane == Pane::Main
@@ -85,6 +89,7 @@ impl Completion {
                     .filter(|s| {
                         s.enabled && s.invocation.allows_user() && s.name.starts_with(query)
                     })
+                    .take(COMPLETION_LIMIT)
                     .map(|s| format!("${}", s.name))
                     .collect()
             }
@@ -94,6 +99,7 @@ impl Completion {
             range: start..cursor,
             query: query.into(),
             prefix,
+            searching: prefix == '@',
             items,
         })
     }
