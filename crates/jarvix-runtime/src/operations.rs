@@ -257,7 +257,9 @@ impl Runtime {
         result
     }
     pub fn list_skills(&self) -> Vec<SkillEntry> {
-        self.state().skills.list_entries()
+        let mut skills = self.state().skills.clone();
+        skills.reload_preferences();
+        skills.list_entries()
     }
     pub fn refresh_skills(&self) -> std::sync::Arc<[SkillEntry]> {
         self.state().skills.refresh_entries()
@@ -268,8 +270,7 @@ impl Runtime {
     pub fn apply_skills(&self, entries: &[SkillEntry]) -> Result<(), String> {
         let mut state = self.state();
         state.writable()?;
-        state.skills.apply_entries(&self.core(), entries);
-        Ok(())
+        state.skills.try_apply_entries(&self.core(), entries)
     }
     pub fn model(&self) -> ModelSettings {
         let state = self.state();

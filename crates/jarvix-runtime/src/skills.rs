@@ -178,15 +178,30 @@ pub struct SkillsTracker {
 impl SkillsTracker {
     pub fn new(cwd: PathBuf, dirs: SkillsDirs) -> Self {
         let cwd = clean_path(&cwd);
-        let disabled = load_disabled(&dirs);
-        Self {
+        let mut tracker = Self {
             roots: vec![cwd.clone()],
             cwd,
             dirs,
             lazy_dirs: Vec::new(),
-            disabled,
+            disabled: HashSet::new(),
             tracked: BTreeMap::new(),
             synced_entries: None,
+        };
+        tracker.reload_preferences();
+        tracker
+    }
+
+    pub(crate) fn reload_preferences(&mut self) {
+        let Some(path) = self.dirs.state_file() else {
+            return;
+        };
+        match load_disabled(&path) {
+            Ok((_, disabled)) if self.disabled != disabled => {
+                self.disabled = disabled;
+                self.synced_entries = None;
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!("{error}"),
         }
     }
 
@@ -322,6 +337,7 @@ impl SkillsTracker {
     }
 
     pub(crate) fn prepare_prompt(&mut self, core: &Core, prompt: &str) -> Result<(), String> {
+        self.reload_preferences();
         let discovered = self.discover_skills();
         self.sync_discovered(core, &discovered);
         self.inject_mentions(core, prompt, extract_dollar_mentions(prompt), &discovered)?;
@@ -379,32 +395,46 @@ impl SkillsTracker {
     }
 
     pub fn apply_entries(&mut self, core: &Core, entries: &[SkillEntry]) {
+        if let Err(error) = self.try_apply_entries(core, entries) {
+            tracing::warn!("{error}");
+        }
+    }
+
+    pub(crate) fn try_apply_entries(
+        &mut self,
+        core: &Core,
+        entries: &[SkillEntry],
+    ) -> Result<(), String> {
+        let path = self.dirs.state_file();
+        let (source, mut disabled) = match &path {
+            Some(path) => load_disabled(path)?,
+            None => (None, self.disabled.clone()),
+        };
         let mut changed = false;
         for entry in entries {
-            let currently_disabled = self.disabled.contains(&entry.name);
-            let want_disabled = !entry.enabled;
-            if currently_disabled != want_disabled {
-                if want_disabled {
-                    self.disabled.insert(entry.name.clone());
-                } else {
-                    self.disabled.remove(&entry.name);
-                }
-                changed = true;
-            }
+            changed |= if entry.enabled {
+                disabled.remove(&entry.name)
+            } else {
+                disabled.insert(entry.name.clone())
+            };
         }
-        if !changed {
-            return;
+        if changed && let Some(path) = path {
+            save_disabled(&path, source.as_deref(), &disabled)?;
         }
+        if self.disabled == disabled {
+            return Ok(());
+        }
+        self.disabled = disabled;
         self.synced_entries = None;
-        save_disabled(&self.dirs, &self.disabled);
         let session_started = !self.tracked.is_empty()
             || core
-                .history()
+                .history_snapshot()
                 .iter()
                 .any(|message| matches!(message, Message::User(_)));
         if session_started {
             self.sync_changes(core);
         }
+        Ok(())
     }
 
     pub fn sync_changes(&mut self, core: &Core) {

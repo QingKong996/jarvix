@@ -210,6 +210,21 @@ pub enum Pane {
 }
 
 impl Session {
+    pub(crate) fn set_skills(&mut self, skills: Arc<Vec<SkillEntry>>) {
+        self.skills = skills;
+        let composer = &mut self.main.composer;
+        if let Some(menu) = &composer.completion
+            && menu.prefix == '$'
+        {
+            composer.edit(
+                composer.text.clone(),
+                menu.range.end,
+                Pane::Main,
+                &self.skills,
+            );
+        }
+    }
+
     pub(crate) fn can_predict(&self) -> bool {
         !self.running()
             && self.read_only_reason.is_none()

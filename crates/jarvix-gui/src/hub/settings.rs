@@ -141,7 +141,9 @@ impl Hub {
         use SettingsAction::*;
         let settings = &mut self.state.settings;
         match action {
-            ApplySkills(entries) => settings.skills = Arc::new(entries.clone()),
+            ApplySkills(entries) => {
+                settings.skills = toggled_skills(&settings.skills, entries);
+            }
             AllowSubagent {
                 provider,
                 model,
@@ -222,14 +224,18 @@ impl Hub {
                 return Ok(());
             }
             ApplySkills(entries) => {
-                let result = client.apply_skills(&entries);
-                let skills = Arc::new(client.list_skills());
-                if let Some(session) = self.state.sessions.get_mut(&id) {
-                    session.skills = skills.clone();
+                if let Err(error) = client.apply_skills(&entries) {
+                    self.state.settings = previous;
+                    return Err(error);
                 }
-                self.state.settings.skills = skills;
+                for session in self.state.sessions.values_mut() {
+                    let skills = toggled_skills(&session.skills, &entries);
+                    if !Arc::ptr_eq(&session.skills, &skills) {
+                        session.set_skills(skills);
+                    }
+                }
                 self.refresh_drafts();
-                return result;
+                return Ok(());
             }
         };
         if let Err(error) = result {
@@ -238,6 +244,18 @@ impl Hub {
         }
         self.reload_others(&id)
     }
+}
+
+fn toggled_skills(current: &Arc<Vec<SkillEntry>>, edits: &[SkillEntry]) -> Arc<Vec<SkillEntry>> {
+    let mut skills = current.clone();
+    for edit in edits {
+        if let Some(index) = skills.iter().position(|item| item.name == edit.name)
+            && skills[index].enabled != edit.enabled
+        {
+            Arc::make_mut(&mut skills)[index].enabled = edit.enabled;
+        }
+    }
+    skills
 }
 
 pub(super) fn preview_model(session: &mut Session, spec: &str, effort: Option<ReasoningEffort>) {

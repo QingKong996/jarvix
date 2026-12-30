@@ -2,6 +2,55 @@ use super::*;
 use jarvix_transport::ReasoningEffort;
 
 #[tokio::test]
+async fn skill_switch_rolls_back_and_preserves_other_projects_preferences_on_retry() {
+    let mut f = Fixture::new();
+    let skill = f.root.path().join(".jarvix/skills/project-tool");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: project-tool\ndescription: Project tool\n---\nhello",
+    )
+    .unwrap();
+    let first = f.session();
+    let second = f.session();
+    let path = f.home.path().join("skills.json");
+    let hub = &mut f.hub;
+    hub.open_settings(SettingsTab::Skills).unwrap();
+    let original = hub.state.settings.skills.clone();
+    let mut entry = original
+        .iter()
+        .find(|s| s.name == "project-tool")
+        .unwrap()
+        .clone();
+    assert!(entry.enabled);
+    entry.enabled = false;
+    let (tx, rx) = watch::channel(Arc::new(hub.state.clone()));
+    hub.snapshots = Some(tx);
+    fs::write(&path, "invalid").unwrap();
+    assert!(
+        hub.global_settings(SettingsAction::ApplySkills(vec![entry.clone()]))
+            .is_err()
+    );
+    assert!(rx.borrow().settings.skills.contains(&entry));
+    assert_eq!(hub.state.settings.skills, original);
+    assert_eq!(hub.state.sessions[&second].skills, original);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "invalid");
+
+    fs::write(&path, r#"{"disabled":["other-project"]}"#).unwrap();
+    hub.global_settings(SettingsAction::ApplySkills(vec![entry.clone()]))
+        .unwrap();
+    for id in [&first, &second] {
+        assert!(hub.state.sessions[id].skills.contains(&entry));
+        assert!(hub.client(id).unwrap().list_skills().contains(&entry));
+    }
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(
+        saved["disabled"],
+        serde_json::json!(["other-project", "project-tool"])
+    );
+}
+
+#[tokio::test]
 async fn prompt_predictions_stay_out_of_submissions_until_accepted() {
     let mut f = Fixture::new();
     let id = f.session();

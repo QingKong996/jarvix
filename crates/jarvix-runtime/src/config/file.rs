@@ -1,15 +1,10 @@
-use std::{
-    collections::BTreeMap,
-    fs,
-    io::{self, Write},
-    path::Path,
-};
+use std::{collections::BTreeMap, path::Path};
 
-use tempfile::NamedTempFile;
 use toml_edit::{DocumentMut, Item, Table, TableLike, de, ser};
 use tracing::warn;
 
 use super::{AppConfig, ProviderConfig};
+use crate::project::config_file::{read_source, write_atomic};
 
 pub(super) fn load(path: &Path) -> AppConfig {
     read(path).map(|file| file.config).unwrap_or_else(|error| {
@@ -22,14 +17,6 @@ struct ConfigFile {
     source: Option<String>,
     document: DocumentMut,
     config: AppConfig,
-}
-
-fn read_source(path: &Path) -> Result<Option<String>, String> {
-    match fs::read_to_string(path) {
-        Ok(raw) => Ok(Some(raw)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("failed to read {}: {error}", path.display())),
-    }
 }
 
 fn read(path: &Path) -> Result<ConfigFile, String> {
@@ -230,30 +217,6 @@ fn apply_changes(
                 target.insert(key, replacement);
             }
         }
-    }
-    Ok(())
-}
-
-fn write_atomic(path: &Path, source: Option<&str>, content: &str) -> io::Result<()> {
-    let target = match fs::canonicalize(path) {
-        Ok(target) => target,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => path.to_owned(),
-        Err(error) => return Err(error),
-    };
-    let parent = target.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(parent)?;
-    let mut temp = NamedTempFile::new_in(parent)?;
-    temp.write_all(content.as_bytes())?;
-    temp.as_file().sync_all()?;
-    if let Some(original) = source {
-        if fs::read_to_string(&target)? != original {
-            return Err(io::Error::other(
-                "config changed while saving, retry the edit",
-            ));
-        }
-        temp.persist(target)?;
-    } else {
-        temp.persist_noclobber(target)?;
     }
     Ok(())
 }

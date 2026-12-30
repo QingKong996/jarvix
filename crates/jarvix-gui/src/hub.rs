@@ -12,6 +12,7 @@ pub use action::*;
 use crate::state::*;
 use jarvix_transport::{
     Client, Directory, Event, IdentifiedEvent, TurnExitReason, TurnId, config::ConfigPaths,
+    skills::SkillEntry,
 };
 use std::{
     collections::HashMap,
