@@ -18,12 +18,14 @@ use nsh_ui::{
 pub(super) fn pane(state: Snapshot, pending_delete: PendingDelete) -> AnyElement {
     let t = theme();
     let win = desktop::current_window();
+    let locale = computed(move || state.with(|st| st.locale));
     let active_tab = computed(move || {
         state.with(|st| match st.overlay {
             Some(Overlay::Settings { tab }) => tab,
             _ => SettingsTab::General,
         })
     });
+    let switching = preview(state);
     let provider_mode = signal(settings_providers::RightPane::Overview);
     effect(move || {
         if active_tab.get() != SettingsTab::Providers
@@ -50,7 +52,7 @@ pub(super) fn pane(state: Snapshot, pending_delete: PendingDelete) -> AnyElement
                 .items_center()
                 .window_drag(true)
                 .child(view().window_drag(false).child(dynamic(move || {
-                    let s = state.get().strings();
+                    let s = locale.get().strings();
                     button()
                         .variant(ButtonVariant::Ghost)
                         .size(Size::Sm)
@@ -60,9 +62,10 @@ pub(super) fn pane(state: Snapshot, pending_delete: PendingDelete) -> AnyElement
                 }))),
         )
         .child(dynamic(move || {
-            let st = state.get();
-            let s = st.strings();
-            let current = active_tab.get();
+            let s = locale.get().strings();
+            let current = switching
+                .get()
+                .map_or_else(|| active_tab.get(), |(_, tab)| tab);
             let items = [
                 (SettingsTab::General, s.tab_general),
                 (SettingsTab::Models, s.tab_models),
@@ -95,7 +98,9 @@ pub(super) fn pane(state: Snapshot, pending_delete: PendingDelete) -> AnyElement
                         .when(!selected, |v| {
                             v.hover(move |st| st.bg(move || t.color(SIDEBAR_ACCENT).opacity(0.55)))
                         })
-                        .on_press(move || dispatch(Action::OpenSettings(tab)))
+                        .on_press(move || {
+                            dispatch_preview(switching, tab, Action::OpenSettings(tab))
+                        })
                         .child(text(title).text_size(px(15.))),
                 ));
             }
@@ -123,7 +128,8 @@ pub(super) fn pane(state: Snapshot, pending_delete: PendingDelete) -> AnyElement
                 .min_h(px(0.))
                 .w_full()
                 .child(dynamic(move || {
-                    let s = state.get().strings();
+                    let locale = locale.get();
+                    let s = locale.strings();
                     match active_tab.get() {
                         SettingsTab::General => page_scroll(s.tab_general, general_tab(state)),
                         SettingsTab::Models => page_scroll(s.tab_models, models_tab(state)),
@@ -202,127 +208,158 @@ fn settings_select() -> SelectElement {
 }
 
 fn general_tab(state: Snapshot) -> AnyElement {
-    dynamic(move || {
-        let st = state.get();
-        let locale = st.locale;
-        let s = locale.strings();
-        let locale_items: Vec<SelectItem> = LocalePreference::ALL
-            .into_iter()
-            .map(|pref| SelectItem::new(pref.as_str(), locale.locale_preference_label(pref)))
-            .collect();
-        let theme_items: Vec<SelectItem> = ThemePreference::ALL
-            .into_iter()
-            .map(|pref| SelectItem::new(pref.as_str(), locale.theme_preference_label(pref)))
-            .collect();
+    let locale = state.get_untracked().locale;
+    let s = locale.strings();
+    let prediction = preview(state);
+    let notifications = preview(state);
+    let language: Preview<LocalePreference> = preview(state);
+    let appearance: Preview<ThemePreference> = preview(state);
+    let locale_items: Vec<SelectItem> = LocalePreference::ALL
+        .into_iter()
+        .map(|pref| SelectItem::new(pref.as_str(), locale.locale_preference_label(pref)))
+        .collect();
+    let theme_items: Vec<SelectItem> = ThemePreference::ALL
+        .into_iter()
+        .map(|pref| SelectItem::new(pref.as_str(), locale.theme_preference_label(pref)))
+        .collect();
 
-        view()
-            .flex_col()
-            .w_full()
-            .gap(px(8.))
-            .child(
-                card_surface(view())
-                    .w_full()
-                    .px(px(16.))
-                    .py(px(14.))
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(16.))
-                    .child(label().child(text(s.language)))
-                    .child(
-                        settings_select()
-                            .items(locale_items)
-                            .value(SelectValue::Controlled(Some(SharedString::from(
-                                st.locale_preference.as_str(),
-                            ))))
-                            .on_change(move |value: &Option<SharedString>| {
-                                if let Some(raw) = value
-                                    && let Some(pref) = LocalePreference::parse(raw.as_str())
-                                {
-                                    dispatch(Action::SetLocale(pref));
-                                }
-                            }),
-                    ),
-            )
-            .child(
-                card_surface(view())
-                    .w_full()
-                    .px(px(16.))
-                    .py(px(14.))
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(16.))
-                    .child(label().child(text(s.appearance)))
-                    .child(
-                        settings_select()
-                            .items(theme_items)
-                            .value(SelectValue::Controlled(Some(SharedString::from(
-                                st.theme_preference.as_str(),
-                            ))))
-                            .on_change(move |value: &Option<SharedString>| {
-                                if let Some(raw) = value
-                                    && let Some(pref) = ThemePreference::parse(raw.as_str())
-                                {
-                                    dispatch(Action::SetTheme(pref));
-                                }
-                            }),
-                    ),
-            )
-            .child(
-                card_surface(view())
-                    .w_full()
-                    .px(px(16.))
-                    .py(px(14.))
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(16.))
-                    .child(label().child(text(s.prompt_prediction)))
-                    .child(
-                        switch()
-                            .checked(st.settings.prompt_prediction)
-                            .size(Size::Sm)
-                            .accessibility_label(SharedString::from(s.prompt_prediction))
-                            .on_change(move |enabled: &bool| {
-                                dispatch(Action::GlobalSettings(
-                                    SettingsAction::SetPromptPrediction(*enabled),
-                                ));
-                            }),
-                    ),
-            )
-            .child(
-                card_surface(view())
-                    .w_full()
-                    .px(px(16.))
-                    .py(px(14.))
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(16.))
-                    .child(label().child(text(s.desktop_notifications)))
-                    .child(
-                        switch()
-                            .checked(st.desktop_notifications)
-                            .size(Size::Sm)
-                            .accessibility_label(SharedString::from(s.desktop_notifications))
-                            .on_change(move |enabled: &bool| {
-                                let enabled = *enabled;
-                                dispatch(Action::SetDesktopNotifications(enabled));
-                                if enabled {
-                                    drop(spawn(async move {
-                                        if notification_permission().await
-                                            == NotificationPermission::Default
-                                        {
-                                            let _ = request_notification_permission().await;
-                                        }
-                                    }));
-                                }
-                            }),
-                    ),
-            )
-    })
-    .into_element()
+    view()
+        .flex_col()
+        .w_full()
+        .gap(px(8.))
+        .child(
+            card_surface(view())
+                .w_full()
+                .px(px(16.))
+                .py(px(14.))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(16.))
+                .child(label().child(text(s.language)))
+                .child(
+                    settings_select()
+                        .items(locale_items)
+                        .value(move || {
+                            SelectValue::Controlled(Some(SharedString::from(
+                                language
+                                    .get()
+                                    .map(|(_, pref)| pref)
+                                    .unwrap_or_else(|| state.with(|st| st.locale_preference))
+                                    .as_str(),
+                            )))
+                        })
+                        .on_change(move |value: &Option<SharedString>| {
+                            if let Some(raw) = value
+                                && let Some(pref) = LocalePreference::parse(raw.as_str())
+                            {
+                                dispatch_preview(language, pref, Action::SetLocale(pref));
+                            }
+                        }),
+                ),
+        )
+        .child(
+            card_surface(view())
+                .w_full()
+                .px(px(16.))
+                .py(px(14.))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(16.))
+                .child(label().child(text(s.appearance)))
+                .child(
+                    settings_select()
+                        .items(theme_items)
+                        .value(move || {
+                            SelectValue::Controlled(Some(SharedString::from(
+                                appearance
+                                    .get()
+                                    .map(|(_, pref)| pref)
+                                    .unwrap_or_else(|| state.with(|st| st.theme_preference))
+                                    .as_str(),
+                            )))
+                        })
+                        .on_change(move |value: &Option<SharedString>| {
+                            if let Some(raw) = value
+                                && let Some(pref) = ThemePreference::parse(raw.as_str())
+                            {
+                                dispatch_preview(appearance, pref, Action::SetTheme(pref));
+                            }
+                        }),
+                ),
+        )
+        .child(
+            card_surface(view())
+                .w_full()
+                .px(px(16.))
+                .py(px(14.))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(16.))
+                .child(label().child(text(s.prompt_prediction)))
+                .child(
+                    switch()
+                        .checked(move || {
+                            prediction
+                                .get()
+                                .map(|(_, value)| value)
+                                .unwrap_or_else(|| state.with(|st| st.settings.prompt_prediction))
+                        })
+                        .size(Size::Sm)
+                        .accessibility_label(SharedString::from(s.prompt_prediction))
+                        .on_change(move |enabled: &bool| {
+                            dispatch_preview(
+                                prediction,
+                                *enabled,
+                                Action::GlobalSettings(SettingsAction::SetPromptPrediction(
+                                    *enabled,
+                                )),
+                            );
+                        }),
+                ),
+        )
+        .child(
+            card_surface(view())
+                .w_full()
+                .px(px(16.))
+                .py(px(14.))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(16.))
+                .child(label().child(text(s.desktop_notifications)))
+                .child(
+                    switch()
+                        .checked(move || {
+                            notifications
+                                .get()
+                                .map(|(_, value)| value)
+                                .unwrap_or_else(|| state.with(|st| st.desktop_notifications))
+                        })
+                        .size(Size::Sm)
+                        .accessibility_label(SharedString::from(s.desktop_notifications))
+                        .on_change(move |enabled: &bool| {
+                            let enabled = *enabled;
+                            dispatch_preview(
+                                notifications,
+                                enabled,
+                                Action::SetDesktopNotifications(enabled),
+                            );
+                            if enabled {
+                                drop(spawn(async move {
+                                    if notification_permission().await
+                                        == NotificationPermission::Default
+                                    {
+                                        let _ = request_notification_permission().await;
+                                    }
+                                }));
+                            }
+                        }),
+                ),
+        )
+        .into_element()
 }
 
 fn models_tab(state: Snapshot) -> AnyElement {

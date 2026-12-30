@@ -20,7 +20,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tokio::{
-    sync::{broadcast, mpsc, watch},
+    sync::{broadcast, mpsc, oneshot, watch},
     task::JoinHandle,
 };
 
@@ -31,16 +31,54 @@ type Result<T = ()> = std::result::Result<T, String>;
 
 #[derive(Clone)]
 pub struct Store {
-    actions: mpsc::UnboundedSender<Action>,
+    actions: Arc<Mutex<ActionQueue>>,
     pub state: watch::Receiver<Arc<State>>,
     notifications: Arc<Mutex<Option<mpsc::UnboundedReceiver<NotificationEffect>>>>,
 }
 
+struct ActionQueue {
+    tx: mpsc::UnboundedSender<Request>,
+    sequence: u64,
+}
+
+struct Request {
+    sequence: u64,
+    action: Action,
+    reply: Option<oneshot::Sender<bool>>,
+}
+
 impl Store {
     pub fn dispatch(&self, action: Action) {
-        if self.actions.send(action).is_err() {
+        self.enqueue(action, None);
+    }
+
+    pub fn dispatch_tracked(&self, action: Action) -> u64 {
+        self.enqueue(action, None)
+    }
+
+    pub fn dispatch_with_result(&self, action: Action) -> oneshot::Receiver<bool> {
+        let (tx, rx) = oneshot::channel();
+        self.enqueue(action, Some(tx));
+        rx
+    }
+
+    fn enqueue(&self, action: Action, reply: Option<oneshot::Sender<bool>>) -> u64 {
+        let mut queue = self.actions.lock().expect("action queue lock poisoned");
+        queue.sequence += 1;
+        let sequence = queue.sequence;
+        if queue
+            .tx
+            .send(Request {
+                sequence,
+                action,
+                reply,
+            })
+            .is_err()
+        {
             tracing::warn!("GUI hub has stopped");
+            return 0;
         }
+        sequence
     }
 
     pub fn take_notifications(&self) -> Option<mpsc::UnboundedReceiver<NotificationEffect>> {
@@ -155,7 +193,10 @@ impl Hub {
         let job = tokio::task::spawn_blocking(move || handle.block_on(self.run(rx, tx)));
         (
             Store {
-                actions,
+                actions: Arc::new(Mutex::new(ActionQueue {
+                    tx: actions,
+                    sequence: 0,
+                })),
                 state,
                 notifications,
             },
@@ -169,16 +210,21 @@ impl Hub {
     }
     async fn run(
         mut self,
-        mut actions: mpsc::UnboundedReceiver<Action>,
+        mut actions: mpsc::UnboundedReceiver<Request>,
         snapshots: watch::Sender<Arc<State>>,
     ) {
         self.snapshots = Some(snapshots);
         let mut focused = self.state.focused.clone();
         self.request_prediction();
         loop {
+            let mut reply = None;
             let result = tokio::select! {
                 action = actions.recv() => match action {
-                    Some(action) => self.dispatch(action),
+                    Some(request) => {
+                        self.state.action_sequence = request.sequence;
+                        reply = request.reply;
+                        self.dispatch(request.action)
+                    }
                     None => break,
                 },
                 update = self.incoming.recv() => match update {
@@ -203,6 +249,7 @@ impl Hub {
                     continue;
                 }
             };
+            let success = result.is_ok();
             if let Err(error) = result {
                 self.state.error = Some(error);
             }
@@ -224,6 +271,9 @@ impl Hub {
                 self.clear_prediction(focused.as_deref());
             }
             self.publish();
+            if let Some(reply) = reply {
+                let _ = reply.send(success);
+            }
             if self.state.quitting {
                 break;
             }
@@ -477,18 +527,29 @@ impl Hub {
         }
         Ok(())
     }
-    fn save_prefs(&self) {
-        self.publish();
-        let prefs = prefs::GuiPrefs {
+    fn change_prefs(&mut self, edit: impl FnOnce(&mut prefs::GuiPrefs)) -> Result {
+        let before = prefs::GuiPrefs {
             locale: self.state.locale_preference,
             theme: self.state.theme_preference,
             desktop_notifications: self.state.desktop_notifications,
         };
+        let mut next = before;
+        edit(&mut next);
+        let apply = |state: &mut State, prefs: prefs::GuiPrefs| {
+            state.locale_preference = prefs.locale;
+            state.locale = Locale::resolve(prefs.locale, self.system_locale);
+            state.theme_preference = prefs.theme;
+            state.desktop_notifications = prefs.desktop_notifications;
+        };
+        apply(&mut self.state, next);
+        self.publish();
         if let Some(path) = &self.prefs
-            && let Err(error) = prefs::write_prefs(path, &prefs)
+            && let Err(error) = prefs::write_prefs(path, &next)
         {
-            tracing::warn!(path = %path.display(), "Cannot save GUI preferences: {error}");
+            apply(&mut self.state, before);
+            return Err(format!("Cannot save GUI preferences: {error}"));
         }
+        Ok(())
     }
 
     fn open_notification(&mut self, id: &str) {
@@ -536,18 +597,10 @@ impl Hub {
                     }
                 }
             }
-            Action::SetLocale(pref) => {
-                self.state.locale_preference = pref;
-                self.state.locale = Locale::resolve(pref, self.system_locale);
-                self.save_prefs();
-            }
-            Action::SetTheme(pref) => {
-                self.state.theme_preference = pref;
-                self.save_prefs();
-            }
+            Action::SetLocale(pref) => self.change_prefs(|p| p.locale = pref)?,
+            Action::SetTheme(pref) => self.change_prefs(|p| p.theme = pref)?,
             Action::SetDesktopNotifications(enabled) => {
-                self.state.desktop_notifications = enabled;
-                self.save_prefs();
+                self.change_prefs(|p| p.desktop_notifications = enabled)?;
             }
             Action::SetWindowFocused(focused) => {
                 self.notify.set_window_focused(focused);
