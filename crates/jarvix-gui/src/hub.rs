@@ -529,6 +529,17 @@ impl Hub {
                     self.session(&id)?.queued.clear();
                 }
                 self.notify_event(&item);
+                if let Event::Turn(turn) = &item.event
+                    && matches!(
+                        turn.kind,
+                        jarvix_transport::TurnEventKind::ToolCallFinished {
+                            is_error: false,
+                            ..
+                        }
+                    )
+                {
+                    self.session(&id)?.whiteboard = self.client(&id)?.whiteboard_snapshot();
+                }
                 self.state.route(item);
                 if agents || idle || drawer_finished {
                     let client = self.client(&id)?;

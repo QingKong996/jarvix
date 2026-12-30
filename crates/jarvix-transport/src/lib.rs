@@ -214,6 +214,9 @@ impl Client {
     pub fn subagents(&self) -> Vec<(SubagentListItem, Conversation)> {
         self.runtime.subagents()
     }
+    pub fn whiteboard_snapshot(&self) -> Arc<str> {
+        self.runtime.whiteboard_snapshot()
+    }
     pub fn send_to_subagent(&self, id: &str, message: UserMessage) -> Result<(), String> {
         self.runtime.send_to_subagent(id, message)
     }

@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use thiserror::Error;
 pub const DEFAULT_WHITEBOARD_APPEND_LIMIT_BYTES: usize = 32 * 1024;
 pub const DEFAULT_WHITEBOARD_HARD_LIMIT_BYTES: usize = 64 * 1024;
@@ -91,7 +91,7 @@ pub trait WhiteboardBackend: Send + Sync {
 }
 struct WhiteboardState {
     session_id: String,
-    content: String,
+    content: Arc<str>,
     version: u64,
     last_updated_by: Option<String>,
 }
@@ -115,7 +115,7 @@ impl Whiteboard {
             limits,
             state: Mutex::new(WhiteboardState {
                 session_id,
-                content,
+                content: content.into(),
                 version,
                 last_updated_by: None,
             }),
@@ -127,7 +127,7 @@ impl Whiteboard {
         let (content, version) = self.backend.load(&session_id);
         let mut state = self.state.lock().expect("whiteboard lock poisoned");
         state.session_id = session_id;
-        state.content = content;
+        state.content = content.into();
         state.version = version;
         state.last_updated_by = None;
     }
@@ -135,6 +135,15 @@ impl Whiteboard {
     pub fn delete_session(&self, session_id: &str) -> Result<(), WhiteboardError> {
         self.backend.delete(session_id)
     }
+
+    pub fn snapshot(&self) -> Arc<str> {
+        self.state
+            .lock()
+            .expect("whiteboard lock poisoned")
+            .content
+            .clone()
+    }
+
     pub fn read(
         &self,
         start_line: Option<usize>,
@@ -191,7 +200,7 @@ impl Whiteboard {
         }
 
         let mut state = self.state.lock().expect("whiteboard lock poisoned");
-        let mut next = state.content.clone();
+        let mut next = state.content.to_string();
         if !next.is_empty() && !next.ends_with('\n') {
             next.push('\n');
         }
@@ -209,7 +218,7 @@ impl Whiteboard {
         }
 
         self.backend.save(&state.session_id, &next)?;
-        state.content = next;
+        state.content = next.into();
         state.version += 1;
         state.last_updated_by = Some(author.to_owned());
 
@@ -249,7 +258,7 @@ impl Whiteboard {
         }
 
         self.backend.save(&state.session_id, &next)?;
-        state.content = next;
+        state.content = next.into();
         state.version += 1;
         state.last_updated_by = Some(author.to_owned());
 

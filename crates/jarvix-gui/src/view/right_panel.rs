@@ -2,9 +2,9 @@ use super::{drawer, format::*, motion, subagent_tab, subagents, *};
 use jarvix_transport::subagent::SubagentStatus;
 use nsh_ui::{
     IconName, TabsListOverflow, TabsVariant, dropdown_menu, dropdown_menu_item,
-    dropdown_menu_separator, spinner, tabs, tabs_close, tabs_list, tabs_trigger,
+    dropdown_menu_separator, icon, scroll_area, spinner, tabs, tabs_close, tabs_list, tabs_trigger,
     theme::{
-        semantic::{INFO, SIDEBAR, SIDEBAR_BORDER, SIDEBAR_FOREGROUND},
+        semantic::{INFO, MUTED_FOREGROUND, SIDEBAR, SIDEBAR_BORDER, SIDEBAR_FOREGROUND},
         theme,
     },
 };
@@ -24,6 +24,7 @@ struct TabHeader {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum RightTab {
     Cluster,
+    Whiteboard,
     Btw,
     Subagent(String),
 }
@@ -32,6 +33,7 @@ impl RightTab {
     pub(super) fn key(&self) -> String {
         match self {
             Self::Cluster => "cluster".into(),
+            Self::Whiteboard => "whiteboard".into(),
             Self::Btw => "btw".into(),
             Self::Subagent(id) => format!("agent:{id}"),
         }
@@ -40,6 +42,7 @@ impl RightTab {
     pub(super) fn from_key(key: &str) -> Option<Self> {
         match key {
             "cluster" => Some(Self::Cluster),
+            "whiteboard" => Some(Self::Whiteboard),
             "btw" => Some(Self::Btw),
             other => other
                 .strip_prefix("agent:")
@@ -261,6 +264,7 @@ pub(super) fn pane(
 
         let content: AnyElement = match active_tab {
             RightTab::Cluster => subagents::canvas_view(state, sid, workbench, optimistic_filter),
+            RightTab::Whiteboard => whiteboard(state, sid),
             RightTab::Btw => drawer::body(state, sid, thinking, expanded_tools),
             RightTab::Subagent(agent_id) => {
                 subagent_tab::body(state, sid, agent_id, thinking, expanded_tools)
@@ -279,6 +283,38 @@ pub(super) fn pane(
                 .child(content),
         )
     })
+}
+
+fn whiteboard(state: Snapshot, sid: String) -> AnyElement {
+    let t = theme();
+    let board =
+        computed(move || state.with(|st| Some((st.session(&sid)?.whiteboard.clone(), st.locale))));
+    scroll_area()
+        .flex_1()
+        .min_h(px(0.))
+        .w_full()
+        .child(
+            view()
+                .w_full()
+                .flex_col()
+                .p(px(16.))
+                .selectable(true)
+                .child(dynamic(move || {
+                    let (content, locale) = board.get()?;
+                    if content.trim().is_empty() {
+                        return Some(
+                            text(locale.strings().whiteboard_empty)
+                                .self_center()
+                                .pt(px(16.))
+                                .text_size(px(13.))
+                                .text_color(move || t.color(MUTED_FOREGROUND))
+                                .into_element(),
+                        );
+                    }
+                    Some(markdown::render_markdown(&content, locale))
+                })),
+        )
+        .into_element()
 }
 
 fn tab_bar(s: &TabHeader, workbench: RightWorkbench, win: desktop::WindowRef) -> AnyElement {
@@ -338,6 +374,11 @@ fn tab_bar(s: &TabHeader, workbench: RightWorkbench, win: desktop::WindowRef) ->
                         tabs_close().accessibility_label(Some(SharedString::from(str_tbl.close))),
                     )
             }
+            RightTab::Whiteboard => trigger
+                .text_value(Some(SharedString::from(str_tbl.whiteboard)))
+                .child(icon().name(IconName::File).size(Some(Size::Xs)))
+                .child(text(str_tbl.whiteboard))
+                .child(tabs_close().accessibility_label(Some(SharedString::from(str_tbl.close)))),
             RightTab::Btw => {
                 let running = s.drawer_running;
                 let has_messages = s.drawer_has_messages;
@@ -396,6 +437,7 @@ fn tab_bar(s: &TabHeader, workbench: RightWorkbench, win: desktop::WindowRef) ->
         .accessibility_label(str_tbl.new_tab);
 
     let cluster_sid = sid.clone();
+    let whiteboard_sid = sid.clone();
     let btw_sid = sid.clone();
     let mut add_menu = dropdown_menu()
         .placement(Placement::Bottom)
@@ -412,6 +454,13 @@ fn tab_bar(s: &TabHeader, workbench: RightWorkbench, win: desktop::WindowRef) ->
                         .child(subagents_icon(14.))
                         .child(text(str_tbl.agent_cluster)),
                 ),
+        )
+        .child(
+            dropdown_menu_item()
+                .icon(Some(IconName::File))
+                .accessibility_label(Some(SharedString::from(str_tbl.whiteboard)))
+                .on_select(move || open_tab(workbench, &whiteboard_sid, RightTab::Whiteboard))
+                .child(text(str_tbl.whiteboard)),
         )
         .child(
             dropdown_menu_item()

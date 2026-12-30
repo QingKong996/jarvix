@@ -82,6 +82,8 @@ fn both_locales_provide_non_empty_translations_and_formatters() {
             s.rewind_ellipsis,
             s.compact_ellipsis,
             s.agent_cluster,
+            s.whiteboard,
+            s.whiteboard_empty,
             s.new_tab,
             s.thinking,
             s.status_running,

@@ -220,6 +220,7 @@ pub struct Session {
     pub(crate) waiting: bool,
     pub compacting: bool,
     pub agents: Arc<BTreeMap<String, Agent>>,
+    pub whiteboard: Arc<str>,
     pub agent_drafts: Arc<BTreeMap<String, String>>,
     pub filter: Filter,
     pub cluster_toggle: bool,

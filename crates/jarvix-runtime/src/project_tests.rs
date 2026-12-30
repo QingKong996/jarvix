@@ -245,6 +245,9 @@ async fn unavailable_primary_is_read_only_until_repair_or_clean_fork() {
     let first = registry.resolve(source.path()).unwrap();
     let second = registry.resolve(destination.path()).unwrap();
     let session = store.create(&first.project.id, "test");
+    crate::subagent::session_whiteboard(&store, session.id())
+        .append("main", "original")
+        .unwrap();
     session
         .append(&[
             Message::System(SystemMessage::text(
@@ -275,6 +278,7 @@ async fn unavailable_primary_is_read_only_until_repair_or_clean_fork() {
     .unwrap();
     assert!(runtime.read_only_reason().is_some());
     assert!(runtime.state().writer.is_none());
+    assert_eq!(&*runtime.whiteboard_snapshot(), "original\n");
     assert_eq!(runtime.cwd(), first.primary());
     assert!(runtime.switch_model("changed", None).is_err());
     runtime.list_checkpoints();
@@ -292,6 +296,7 @@ async fn unavailable_primary_is_read_only_until_repair_or_clean_fork() {
         .fork_to_project(second.project.id.as_str(), None)
         .unwrap();
     assert_eq!(runtime.cwd(), second.primary());
+    assert!(runtime.whiteboard_snapshot().is_empty());
     assert_eq!(runtime.model().spec, "new::default");
     assert_eq!(fork.parent_session_id, session.id());
     assert_eq!(fork.history.len(), 2);
@@ -307,6 +312,17 @@ async fn unavailable_primary_is_read_only_until_repair_or_clean_fork() {
     assert_eq!(runtime.cwd(), clean_path(&moved));
     assert_eq!(runtime.model().spec, "test");
     assert_eq!(runtime.read_only_reason(), None);
+    let snapshot = runtime.whiteboard_snapshot();
+    assert!(std::sync::Arc::ptr_eq(
+        &snapshot,
+        &runtime.whiteboard_snapshot()
+    ));
+    let board = runtime.state().subagents.as_ref().unwrap().whiteboard();
+    board
+        .patch("worker", "@@\n-original\n+updated", None)
+        .unwrap();
+    assert_eq!(&*snapshot, "original\n");
+    assert_eq!(runtime.whiteboard_snapshot().trim(), "updated");
     assert!(store.archive(session.id()).is_err());
     drop(runtime);
     fs::rename(&moved, source.path()).unwrap();

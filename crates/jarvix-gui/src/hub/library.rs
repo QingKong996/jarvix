@@ -703,6 +703,7 @@ fn refresh_binding(session: &mut Session, client: &Client) -> Result {
 }
 
 pub(super) fn update_agents(s: &mut Session, client: &Client) {
+    s.whiteboard = client.whiteboard_snapshot();
     s.update_agents(
         client
             .subagents()
