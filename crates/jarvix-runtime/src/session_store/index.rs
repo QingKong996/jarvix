@@ -16,12 +16,7 @@ pub struct IndexedSession {
 
 impl SessionStore {
     pub fn registry(&self) -> Registry {
-        Registry::new(
-            self.archive_dir
-                .parent()
-                .expect("archive parent")
-                .to_owned(),
-        )
+        Registry::new(self.data_home().to_owned())
     }
     pub(super) fn mark_dirty(&self, id: &str) -> Result<()> {
         self.registry()

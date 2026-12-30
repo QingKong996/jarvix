@@ -12,6 +12,8 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(crate) const DELEGATION_DIR: &str = "delegation";
+
 #[derive(Debug, thiserror::Error)]
 pub enum RegistryError {
     #[error(transparent)]

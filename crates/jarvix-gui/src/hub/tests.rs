@@ -1,4 +1,5 @@
 mod chat;
+mod delegation;
 mod drafts;
 mod goal_notifications;
 mod navigation;
@@ -808,6 +809,7 @@ async fn open_ready_and_global_settings_work_without_focused_session() {
     let root = tempdir().unwrap();
     empty_hub
         .dispatch(Action::Project(ProjectAction::Create {
+            mode: InteractionMode::Normal,
             path: root.path().to_owned(),
             name: Some("Auto".into()),
         }))

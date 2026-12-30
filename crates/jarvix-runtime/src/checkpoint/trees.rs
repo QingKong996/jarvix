@@ -1,5 +1,7 @@
 use super::*;
-use crate::project::{ProjectInfo, WorkspaceId, WorkspaceRoots, live, within_workspace};
+use crate::project::{
+    DELEGATION_DIR, ProjectInfo, WorkspaceId, WorkspaceRoots, live, within_workspace,
+};
 use jarvix_core::StepSnapshot;
 use jarvix_session::SessionCheckpoint;
 use std::collections::BTreeMap;
@@ -30,6 +32,10 @@ pub(crate) struct Plan {
 
 impl CheckpointManager {
     pub fn for_project(info: &ProjectInfo, home: &Path) -> Self {
+        Self::for_project_in(info, home, home)
+    }
+
+    pub(crate) fn for_project_in(info: &ProjectInfo, home: &Path, data_home: &Path) -> Self {
         let mut manager = Self::disabled(info.primary().to_owned());
         manager.project_id = info.project.id.clone();
         manager.roots = info
@@ -40,7 +46,8 @@ impl CheckpointManager {
         manager.home = Some(clean_path(home));
         if info.read_only_reason().is_none() {
             manager.shadow_dir = Some(
-                home.join("checkpoints")
+                data_home
+                    .join("checkpoints")
                     .join(format!("{}.git", info.project.id)),
             );
         }
@@ -102,6 +109,7 @@ impl CheckpointManager {
                             "locks",
                             "whiteboards",
                             "btw",
+                            DELEGATION_DIR,
                         ]
                         .iter()
                         .any(|name| within_workspace(root, &home.join(name)))

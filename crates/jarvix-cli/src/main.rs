@@ -7,8 +7,9 @@ use anstyle::{AnsiColor, Style};
 use apply_patch::APPLY_PATCH_TOOL;
 use clap::{Parser, Subcommand};
 use jarvix_transport::{
-    Client, Directory, Event, ImageContent, ReasoningEffort, SessionStart, TurnEventKind,
-    TurnExitReason, apply_patch, config::PermissionMode, shell, subagent, view_image,
+    Client, Directory, Event, ImageContent, InteractionMode, ReasoningEffort, SessionStart,
+    TurnEventKind, TurnExitReason, apply_patch, config::PermissionMode, shell, subagent,
+    view_image,
 };
 use serde_json::Value;
 use shell::{EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL};
@@ -38,6 +39,13 @@ use view_image::{VIEW_IMAGE_TOOL, load_image_from_path};
     subcommand_negates_reqs = true
 )]
 struct Args {
+    #[arg(
+        long,
+        global = true,
+        default_value = "normal",
+        help = "Project and session mode: normal or delegation"
+    )]
+    mode: InteractionMode,
     #[arg(long, global = true)]
     model: Option<String>,
     #[arg(long, global = true, value_parser = parse_reasoning_effort)]
@@ -141,8 +149,7 @@ enum ProjectCommand {
         offset: u32,
     },
 }
-fn manage(action: ProjectCommand) -> Result<TurnExitReason, Box<dyn Error>> {
-    let directory = Directory::open()?;
+fn manage(directory: Directory, action: ProjectCommand) -> Result<TurnExitReason, Box<dyn Error>> {
     let registry = directory.registry();
     let result = match action {
         ProjectCommand::List => serde_json::to_value(registry.list()?)?,
@@ -249,12 +256,13 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
     if app_server && !args.images.is_empty() {
         return Err("--image requires a prompt or interactive session".into());
     }
+    let directory = Directory::open()?.for_mode(args.mode);
     let (start, prompt) = match args.command {
         Some(Command::Resume { session_id }) => (SessionStart::Resume(session_id), None),
         None => prompt_session(args.prompt),
-        Some(Command::Project { action }) => return manage(action),
+        Some(Command::Project { action }) => return manage(directory, action),
         Some(Command::Migrate { dry_run }) => {
-            let report = Directory::open()?.migrate(dry_run)?;
+            let report = directory.migrate(dry_run)?;
             serde_json::to_writer_pretty(io::stdout(), &report)?;
             return Ok(TurnExitReason::Completed);
         }
@@ -262,7 +270,7 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
             session_id,
             project,
         }) => {
-            let source = Client::open(cwd, SessionStart::Resume(Some(session_id)), None, None)?;
+            let source = directory.client(cwd, SessionStart::Resume(Some(session_id)))?;
             let fork = source.fork_to_project(&project, None)?;
             serde_json::to_writer(
                 io::stdout(),
@@ -273,7 +281,7 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
         Some(Command::AppServer {
             directory: true, ..
         }) => {
-            jarvix_transport::serve_directory(Directory::open()?).await?;
+            jarvix_transport::serve_directory(directory).await?;
             return Ok(TurnExitReason::Completed);
         }
         Some(Command::AppServer {
@@ -281,7 +289,8 @@ async fn run(args: Args) -> Result<TurnExitReason, Box<dyn Error>> {
         }) => (SessionStart::Project(id), None),
         Some(Command::AppServer { .. }) => (SessionStart::New, None),
     };
-    let client = Client::open(cwd.clone(), start, args.model, args.reasoning_effort)?;
+    let client =
+        directory.client_with_options(cwd.clone(), start, args.model, args.reasoning_effort)?;
     if let Some(mode) = args.permission_mode {
         client.set_permission_mode(mode);
     }

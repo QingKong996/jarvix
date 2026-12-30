@@ -38,6 +38,25 @@ macro_rules! identifier {
 identifier!(ProjectId);
 identifier!(WorkspaceId);
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum InteractionMode {
+    #[default]
+    Normal,
+    Delegation,
+}
+
+impl std::str::FromStr for InteractionMode {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "normal" => Ok(Self::Normal),
+            "delegation" => Ok(Self::Delegation),
+            _ => Err("expected normal or delegation".into()),
+        }
+    }
+}
+
 pub fn within_workspace(path: &Path, root: &Path) -> bool {
     if path
         .components()

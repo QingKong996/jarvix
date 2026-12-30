@@ -48,9 +48,9 @@ fn both_locales_provide_non_empty_translations_and_formatters() {
         let s = locale.strings();
         let all = [
             s.project,
-            s.projects,
+            locale.mode_label(InteractionMode::Delegation),
+            locale.mode_label(InteractionMode::Normal),
             s.add_project,
-            s.no_projects,
             s.project_settings,
             s.open_folder,
             s.new_chat,

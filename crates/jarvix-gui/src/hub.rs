@@ -125,6 +125,21 @@ enum Update {
     },
 }
 
+fn session_key(client: &Client) -> String {
+    scoped_id(client.mode(), &client.session_id())
+}
+
+fn scope_event(mode: InteractionMode, mut item: IdentifiedEvent) -> IdentifiedEvent {
+    if mode == InteractionMode::Delegation {
+        item.session_id = scoped_id(mode, &item.session_id);
+        item.project_id = scoped_id(mode, &item.project_id);
+        if let Event::SessionTitle { session_id, .. } = &mut item.event {
+            *session_id = scoped_id(mode, session_id);
+        }
+    }
+    item
+}
+
 struct Live {
     client: Client,
     launches: mpsc::UnboundedSender<chat::Launch>,
@@ -350,7 +365,7 @@ impl Hub {
     }
 
     fn subscribe(&mut self, client: Client) {
-        let id = client.session_id();
+        let id = session_key(&client);
         let (launches, requests) = mpsc::unbounded_channel();
         let agents_queued = Arc::new(AtomicBool::new(false));
         let forward = tokio::spawn(Self::forward_session(
@@ -379,6 +394,7 @@ impl Hub {
         tx: mpsc::UnboundedSender<Update>,
         agents_queued: Arc<AtomicBool>,
     ) {
+        let mode = id_mode(&source);
         loop {
             let update = tokio::select! {
                 Some(launch) = requests.recv() => {
@@ -395,7 +411,7 @@ impl Hub {
                         {
                             continue;
                         }
-                        Update::Event(item)
+                        Update::Event(scope_event(mode, item))
                     }
                     Err(broadcast::error::RecvError::Lagged(count)) => {
                         tracing::warn!(count, session = source, "Recovering missed session events");

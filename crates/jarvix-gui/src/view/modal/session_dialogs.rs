@@ -17,11 +17,9 @@ pub(super) fn fork(state: Snapshot, session_id: String, points: Arc<Vec<ForkPoin
 
     let project_items: Vec<SelectItem> = state.with_untracked(|st| {
         let mut items = vec![SelectItem::new("", st.strings().current_project)];
-        for p in st.projects.iter() {
-            items.push(SelectItem::new(
-                p.info.project.id.to_string(),
-                p.info.project.name.clone(),
-            ));
+        let mode = id_mode(&sid.get());
+        for p in st.projects.iter().filter(|p| id_mode(&p.id) == mode) {
+            items.push(SelectItem::new(p.id.clone(), p.info.project.name.clone()));
         }
         items
     });

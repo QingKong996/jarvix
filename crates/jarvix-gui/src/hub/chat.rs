@@ -200,7 +200,7 @@ impl Hub {
                 if !session.generating {
                     session.generating = true;
                     self.publish();
-                    let result = client.generate_session_title(id, true);
+                    let result = client.generate_session_title(local_id(id), true);
                     self.session(id)?.generating = matches!(result, Ok(true));
                     result?;
                 }
@@ -390,7 +390,7 @@ impl Hub {
         match action {
             Slash::Archive => self.open_settings(SettingsTab::Archived)?,
             Slash::Sessions(None) => self.refresh(false)?,
-            Slash::Sessions(Some(target)) => self.resume(&target)?,
+            Slash::Sessions(Some(target)) => self.resume_query(id_mode(id), &target)?,
             Slash::New => {
                 let project = self.session(id)?.project.clone();
                 self.open_draft(&project)?;

@@ -1,7 +1,7 @@
 use super::{format::*, motion, *};
 use nsh_ui::{
-    IconName, MenuItemVariant, context_menu, dropdown_menu_item, dropdown_menu_separator, empty,
-    empty_content, empty_header, empty_title, icon, scroll_area, spinner,
+    IconName, MenuItemVariant, context_menu, dropdown_menu_item, dropdown_menu_separator, icon,
+    scroll_area, separator, spinner,
     theme::{
         semantic::{
             INFO, MUTED_FOREGROUND, SIDEBAR, SIDEBAR_ACCENT, SIDEBAR_ACCENT_FOREGROUND,
@@ -93,7 +93,7 @@ fn project_item(
     focus: Option<&str>,
 ) -> ProjectItem {
     let info = &project.info;
-    let id = info.project.id.as_str();
+    let id = project.id.as_str();
     let indexed: HashSet<_> = project
         .rows
         .iter()
@@ -176,22 +176,15 @@ pub(super) fn pane(
             expanded_lists.with(|expanded| {
                 rows.iter()
                     .map(|p| {
-                        project_item(
-                            live,
-                            locale,
-                            p,
-                            expanded.contains(p.info.project.id.as_str()),
-                            focus.as_deref(),
-                        )
+                        project_item(live, locale, p, expanded.contains(&p.id), focus.as_deref())
                     })
                     .collect::<Vec<_>>()
             })
         })
     });
     view()
-        .w_full()
-        .flex_shrink_0()
-        .h_full()
+        .size_full()
+        .overflow_hidden()
         .flex_col()
         .bg(move || t.color(SIDEBAR))
         .text_color(move || t.color(SIDEBAR_FOREGROUND))
@@ -223,49 +216,30 @@ pub(super) fn pane(
                         .child(panel_left_icon(16.))
                 }))),
         )
-        .child(dynamic(move || {
-            let s = locale.get().strings();
-            let add_title = s.choose_folder;
-            view()
-                .px(px(16.))
-                .pt(px(8.))
-                .pb(px(6.))
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    text(s.projects)
-                        .text_size(px(13.))
-                        .text_color(move || t.color(MUTED_FOREGROUND)),
-                )
-                .child(
-                    button()
-                        .variant(ButtonVariant::Ghost)
-                        .size(Size::Xs)
-                        .icon_only(true)
-                        .icon(Some(IconName::Plus))
-                        .accessibility_label(s.add_project)
-                        .on_press(move |_: &_| {
-                            pick_folder(add_title, |path| {
-                                dispatch(Action::Project(ProjectAction::Create {
-                                    path,
-                                    name: None,
-                                }))
-                            })
-                        }),
-                )
-        }))
         .child(scroll_area().flex_1().min_h(px(0.)).child(dynamic(move || {
             projects.with(|items| {
-                tree(
-                    items,
-                    locale.get(),
-                    focus,
-                    pending_delete,
-                    toggled_projects,
-                    expanded_lists,
-                    optimistic_focus,
-                )
+                let locale = locale.get();
+                let mut groups = view().flex_col().px(px(12.)).py(px(8.)).gap(px(8.));
+                for mode in MODES {
+                    if mode == InteractionMode::Normal {
+                        groups = groups.child(separator());
+                    }
+                    groups = groups.child(mode_header(locale, mode));
+                    let projects: Vec<_> =
+                        items.iter().filter(|p| id_mode(&p.id) == mode).collect();
+                    if !projects.is_empty() {
+                        groups = groups.child(tree(
+                            projects,
+                            locale,
+                            focus,
+                            pending_delete,
+                            toggled_projects,
+                            expanded_lists,
+                            optimistic_focus,
+                        ));
+                    }
+                }
+                groups
             })
         })))
         .child(dynamic(move || {
@@ -299,8 +273,33 @@ pub(super) fn pane(
                 ))
         }))
 }
+fn mode_header(locale: Locale, mode: InteractionMode) -> impl IntoElement {
+    let t = theme();
+    let s = locale.strings();
+    let label = locale.mode_label(mode);
+    view()
+        .px(px(4.))
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .child(
+            text(label)
+                .text_size(px(13.))
+                .text_color(move || t.color(MUTED_FOREGROUND)),
+        )
+        .child(
+            button()
+                .variant(ButtonVariant::Ghost)
+                .size(Size::Xs)
+                .icon_only(true)
+                .icon(Some(IconName::Plus))
+                .accessibility_label(format!("{} · {label}", s.add_project))
+                .on_press(move |_: &_| add_project(s.choose_folder, mode)),
+        )
+}
+
 fn tree(
-    projects: &[ProjectItem],
+    mut projects: Vec<&ProjectItem>,
     locale: Locale,
     focus: Memo<Option<String>>,
     pending_delete: PendingDelete,
@@ -310,34 +309,10 @@ fn tree(
 ) -> AnyElement {
     let t = theme();
     let s = locale.strings();
-    if projects.is_empty() {
-        let title = s.choose_folder;
-        return empty()
-            .child(empty_header().child(empty_title().child(text(s.no_projects))))
-            .child(
-                empty_content().child(
-                    button()
-                        .variant(ButtonVariant::Outline)
-                        .size(Size::Sm)
-                        .icon(Some(IconName::Plus))
-                        .on_press(move |_: &_| {
-                            pick_folder(title, |path| {
-                                dispatch(Action::Project(ProjectAction::Create {
-                                    path,
-                                    name: None,
-                                }))
-                            })
-                        })
-                        .child(text(s.add_project)),
-                ),
-            )
-            .into_element();
-    }
-    let mut ordered: Vec<_> = projects.iter().collect();
-    ordered.sort_by_key(|p| p.read_only);
+    projects.sort_by_key(|p| p.read_only);
 
-    let mut list = view().flex_col().px(px(12.)).py(px(4.)).gap(px(10.));
-    for project in ordered {
+    let mut list = view().flex_col().gap(px(10.));
+    for project in projects {
         let project_id = project.id.clone();
         let name = project.name.clone();
         let primary_path = project.primary.clone();

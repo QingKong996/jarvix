@@ -26,7 +26,7 @@ pub(super) fn render(
     let workspaces = computed(move || {
         let Shared(projects) = projects.get();
         let id = pid.get();
-        let row = projects.iter().find(|p| p.info.project.id.as_str() == id)?;
+        let row = projects.iter().find(|p| p.id == id)?;
         Some((row.info.clone(), row.read_only_reason.clone()))
     });
     let submit_rename = move || {
@@ -246,7 +246,7 @@ pub(super) fn render(
                             let current_name = state.with_untracked(|st| {
                                 st.projects
                                     .iter()
-                                    .find(|p| p.info.project.id.as_str() == id)
+                                    .find(|p| p.id == id)
                                     .map(|p| p.info.project.name.clone())
                                     .unwrap_or_else(|| name.get_untracked())
                             });

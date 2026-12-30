@@ -184,8 +184,11 @@ pub(crate) fn execute_fork(
              Read the new project context before editing.",
             target.primary().display()
         ))));
-        crate::models::ModelManager::for_project(&target.live_paths(), registry.home)
-            .default_model(None)
+        crate::models::ModelManager::for_project(
+            &target.live_paths(),
+            workspace.store.home().to_owned(),
+        )
+        .default_model(None)
     } else {
         workspace.session.model()
     };

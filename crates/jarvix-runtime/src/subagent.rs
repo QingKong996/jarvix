@@ -22,6 +22,14 @@ const JARVIX_HOME_ENV: &str = "JARVIX_HOME";
 const JARVIX_DIR: &str = ".jarvix";
 const WHITEBOARDS_SUBDIR: &str = "whiteboards";
 
+pub(crate) fn session_whiteboard(store: &SessionStore, session_id: &str) -> Whiteboard {
+    open_whiteboard(
+        Some(store.data_home().join(WHITEBOARDS_SUBDIR)),
+        session_id,
+        WhiteboardLimits::default(),
+    )
+}
+
 pub fn default_whiteboards_dir() -> Option<PathBuf> {
     let base = if let Some(home) = env::var_os(JARVIX_HOME_ENV)
         && !home.is_empty()

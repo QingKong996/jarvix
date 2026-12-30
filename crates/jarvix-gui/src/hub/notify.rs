@@ -127,7 +127,7 @@ impl Hub {
                 self.state
                     .projects
                     .iter()
-                    .find(|p| p.info.project.id.as_str() == session.project)
+                    .find(|p| p.id == session.project)
                     .map(|p| p.info.project.name.as_str())
                     .filter(|name| !name.trim().is_empty())
             })
@@ -159,7 +159,7 @@ impl Hub {
             Event::GoalReviewed {
                 session_id,
                 verdict,
-            } if session_id == id => {
+            } if session_id == local_id(id) => {
                 if verdict.met {
                     self.notify
                         .sessions
@@ -168,7 +168,7 @@ impl Hub {
                         .goal_outcome = Some(GoalIdleOutcome::Met);
                 }
             }
-            Event::GoalChanged(snapshot) if snapshot.session_id == id => {
+            Event::GoalChanged(snapshot) if snapshot.session_id == local_id(id) => {
                 let entry = self.notify.sessions.entry(id.to_owned()).or_default();
                 if session.reviewing_turn.is_some() && snapshot.reviewing_turn.is_none() {
                     if let Some(goal) = &snapshot.goal

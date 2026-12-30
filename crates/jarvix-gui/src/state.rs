@@ -9,6 +9,7 @@ pub use composer::*;
 pub use i18n::*;
 pub use transcript::*;
 
+pub use jarvix_transport::InteractionMode;
 use jarvix_transport::{
     BtwSnapshot, Event, ForkPoint, GoalSnapshot, GoalState, IdentifiedEvent, ReasoningEffort,
     RewindEntry, TurnExitReason, TurnId, ask_user,
@@ -104,8 +105,33 @@ impl Default for State {
     }
 }
 
+pub const MODES: [InteractionMode; 2] = [InteractionMode::Delegation, InteractionMode::Normal];
+
+// A slash cannot occur in a stored project or session ID.
+const DELEGATION_PREFIX: &str = "delegation/";
+
+pub fn scoped_id(mode: InteractionMode, id: &str) -> String {
+    match mode {
+        InteractionMode::Normal => id.to_owned(),
+        InteractionMode::Delegation => format!("{DELEGATION_PREFIX}{id}"),
+    }
+}
+
+pub fn id_mode(id: &str) -> InteractionMode {
+    if id.starts_with(DELEGATION_PREFIX) {
+        InteractionMode::Delegation
+    } else {
+        InteractionMode::Normal
+    }
+}
+
+pub(crate) fn local_id(id: &str) -> &str {
+    id.strip_prefix(DELEGATION_PREFIX).unwrap_or(id)
+}
+
 #[derive(Clone)]
 pub struct ProjectRow {
+    pub id: String,
     pub info: ProjectInfo,
     pub read_only_reason: Option<String>,
     pub rows: Arc<Vec<IndexedSession>>,
@@ -323,7 +349,7 @@ impl Session {
             || self.has_running_subagents()
     }
     pub(crate) fn apply_goal(&mut self, snapshot: GoalSnapshot) {
-        if snapshot.session_id == self.id {
+        if snapshot.session_id == local_id(&self.id) {
             self.goal = snapshot.goal;
             self.reviewing_turn = snapshot.reviewing_turn;
         }
@@ -404,10 +430,7 @@ impl State {
         if let Event::SessionTitle {
             title, generating, ..
         } = &item.event
-            && let Some(project) = self
-                .projects
-                .iter()
-                .position(|p| p.info.project.id.as_str() == item.project_id)
+            && let Some(project) = self.projects.iter().position(|p| p.id == item.project_id)
             && let Some(row) = self.projects[project]
                 .rows
                 .iter()
@@ -475,7 +498,7 @@ impl State {
                 session_id,
                 verdict,
             } => {
-                if session_id == session.id && verdict.met {
+                if session_id == local_id(&session.id) && verdict.met {
                     session.main.transcript.notice(locale.strings().goal_met);
                 } else {
                     return;

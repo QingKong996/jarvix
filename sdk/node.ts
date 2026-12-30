@@ -8,6 +8,7 @@ function ignorePipeError() {}
 
 export async function launch(options: ConnectionOptions & {
     cwd: string;
+    mode?: 'normal' | 'delegation';
     directory?: boolean;
     projectId?: string;
     executable?: string;
@@ -22,6 +23,7 @@ export async function launch(options: ConnectionOptions & {
     validateTimeout(initializeTimeoutMs);
     validateTimeout(timeoutMs);
     const args = ['app-server'];
+    if (options.mode !== undefined) args.push('--mode', options.mode);
     if (options.directory) args.push('--directory');
     if (options.projectId) args.push('--project', options.projectId);
     if (options.model) args.push('--model', options.model);

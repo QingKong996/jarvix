@@ -1,6 +1,6 @@
 use crate::state::{Filter, LocalePreference, Overlay, Pane, SettingsTab, Slash, ThemePreference};
 use jarvix_transport::{
-    ReasoningEffort, RewindMode, UserMessage,
+    InteractionMode, ReasoningEffort, RewindMode, UserMessage,
     ask_user::Answer,
     config::ModelConfig,
     models::{ModelRole, ProviderDraft},
@@ -39,6 +39,7 @@ pub enum Action {
 #[derive(Clone)]
 pub enum ProjectAction {
     Create {
+        mode: InteractionMode,
         path: PathBuf,
         name: Option<String>,
     },

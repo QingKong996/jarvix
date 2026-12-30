@@ -1,6 +1,8 @@
 use super::*;
 use crate::view::tests::render;
 use jarvix_transport::{Directory, directory::IndexedSession, session_store::SessionSummary};
+use nsh_core::{ApproxTextEngine, Core, MountItem};
+use tempfile::tempdir;
 
 fn project(count: usize) -> ProjectRow {
     let home = tempfile::tempdir().unwrap();
@@ -25,6 +27,7 @@ fn project(count: usize) -> ProjectRow {
         })
         .collect();
     ProjectRow {
+        id: info.project.id.to_string(),
         info,
         read_only_reason: None,
         rows: Arc::new(rows),
@@ -162,7 +165,6 @@ fn project_dialog_uses_the_requested_project_and_shows_the_unavailable_workspace
 #[test]
 fn writable_projects_start_expanded_and_unavailable_projects_can_be_opened_for_browsing() {
     use crate::view::tests::mount;
-    use nsh_core::MountItem;
 
     for read_only in [false, true] {
         for toggled in [false, true] {
@@ -217,4 +219,86 @@ fn new_chat_shortcut_prefers_the_active_project_and_falls_back_to_a_writable_one
     assert_eq!(new_chat_project(&state), Some(first_id));
     Arc::make_mut(&mut state.projects)[0].read_only_reason = Some("missing".into());
     assert_eq!(new_chat_project(&state), None);
+}
+
+struct Sidebar;
+
+impl Component for Sidebar {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view(_: (), _: Scope<NoEvent>) -> impl IntoElement {
+        let _ = provide_theme_scope_with(GITHUB_THEME.clone(), || {
+            theme_appearance(ThemePreference::default())
+        });
+        let home = tempdir().unwrap();
+        let workspace = tempdir().unwrap();
+        let mut state = State::default();
+        state.locale = Locale::ZhCn;
+        for (mode, name, title) in [
+            (InteractionMode::Normal, "Solo", "Direct chat"),
+            (InteractionMode::Delegation, "Team", "Team chat"),
+        ] {
+            let info = Directory::at(home.path())
+                .for_mode(mode)
+                .registry()
+                .create(workspace.path(), Some(name))
+                .unwrap();
+            let mut session = Session::default();
+            session.id = scoped_id(mode, "session");
+            session.title = Some(title.into());
+            session.project = scoped_id(mode, info.project.id.as_str());
+            Arc::make_mut(&mut state.projects).push(ProjectRow {
+                id: session.project.clone(),
+                info,
+                read_only_reason: None,
+                rows: Arc::default(),
+                has_more: false,
+            });
+            state.sessions.insert(session.id.clone(), session);
+        }
+        pane(
+            signal_with(Arc::new(state), SignalEquals::Never),
+            signal(None),
+            signal(true),
+            signal(BTreeSet::new()),
+            signal(BTreeSet::new()),
+            signal(None),
+        )
+    }
+}
+
+#[test]
+fn sidebar_groups_sessions_by_mode_with_delegation_first() {
+    let mut core = Core::new(
+        ApproxTextEngine,
+        size(px(f32::from(SidebarWidths::default().left)), px(560.)),
+    );
+    core.mount_root(&Root::of::<Sidebar>());
+    let batch = core.commit().unwrap();
+    let labels = [
+        "委托模式",
+        "Team",
+        "Team chat",
+        "普通模式",
+        "Solo",
+        "Direct chat",
+    ];
+    let positions = labels.map(|label| {
+        let id = batch
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == label => Some(*id),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing sidebar label: {label}"));
+        let bounds = core.measure(id).unwrap();
+        assert!(bounds.frame.size.width.0 > 0.);
+        bounds.page.y.0
+    });
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "{positions:?}"
+    );
 }

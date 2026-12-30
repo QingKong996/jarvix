@@ -128,7 +128,7 @@ pub(super) fn archived_tab(state: Snapshot, pending_delete: PendingDelete) -> An
 
         let mut col = view().flex_col().gap(px(20.));
         for project in non_empty {
-            let pid = project.info.project.id.to_string();
+            let pid = project.id.clone();
             let items = project.rows.clone();
             let rows = scroll_rows(
                 (0..items.len()).collect(),
@@ -232,14 +232,18 @@ pub(super) fn archived_tab(state: Snapshot, pending_delete: PendingDelete) -> An
                 .flex_col()
                 .gap(px(8.))
                 .child(
-                    text(project.info.project.name.clone())
-                        .text_size(px(13.))
-                        .text_color(move || t.color(MUTED_FOREGROUND)),
+                    text(format!(
+                        "{} · {}",
+                        st.locale.mode_label(id_mode(&project.id)),
+                        project.info.project.name
+                    ))
+                    .text_size(px(13.))
+                    .text_color(move || t.color(MUTED_FOREGROUND)),
                 )
                 .child(rows);
 
             if project.has_more {
-                let more_pid = project.info.project.id.to_string();
+                let more_pid = project.id.clone();
                 let loading = signal(false);
                 group = group.child(
                     button()

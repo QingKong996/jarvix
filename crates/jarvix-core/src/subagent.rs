@@ -1,4 +1,4 @@
-use crate::{ConversationSession, Core, Tool, UserMessage};
+use crate::{ConversationSession, Core, InteractionMode, Tool, UserMessage};
 use std::sync::Arc;
 
 mod manager;
@@ -48,6 +48,19 @@ pub fn main_agent_system_prompt(base: &str) -> String {
          - {WORKER_CLEANUP}\n\
          - Messages wrapped in `<agent_message source=\"subagent\" id=\"...\">` come from subagents rather than the human user."
     )
+}
+
+pub fn main_agent_prompt_for_mode(base: &str, mode: InteractionMode) -> String {
+    if mode == InteractionMode::Normal {
+        return main_agent_system_prompt(base);
+    }
+    main_agent_system_prompt(&format!(
+        "Delegation mode:\n\
+         - You coordinate the work. Answer questions directly when the conversation gives you enough information.\n\
+         - For workspace inspection, implementation, shell commands or verification, delegate the work even if it is a single task. Only workers can run shell commands and edit project files.\n\
+         - Reuse a suitable worker with `send_message`, or call `list_agent_models` and then `spawn_subagent` with an allowed model, the required reasoning effort if listed, and a self-contained task. Give the worker the user's constraints and expected result.\n\
+         - Decide which workers to run in parallel. Coordinate edits, account for direct user interventions, wait for results and review the evidence before reporting completion.\n\n{base}"
+    ))
 }
 
 pub(super) fn subagent_system_prompt(

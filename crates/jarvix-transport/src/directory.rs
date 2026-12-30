@@ -1,3 +1,4 @@
+use crate::{InteractionMode, ReasoningEffort};
 use jarvix_runtime::session_store::{SessionStore, SessionStoreError};
 pub use jarvix_runtime::{
     ProjectDefaults,
@@ -12,17 +13,29 @@ pub struct Directory(pub(crate) SessionStore);
 
 impl Directory {
     pub fn at(home: &std::path::Path) -> Self {
-        Self(SessionStore::new(
-            home.join("sessions"),
-            home.join("archive"),
-        ))
+        Self(SessionStore::at(home, InteractionMode::Normal))
+    }
+    pub fn for_mode(&self, mode: InteractionMode) -> Self {
+        Self(SessionStore::at(self.0.home(), mode))
+    }
+    pub fn mode(&self) -> InteractionMode {
+        self.0.mode()
     }
     pub fn client(
         &self,
         cwd: std::path::PathBuf,
         start: crate::SessionStart,
     ) -> Result<crate::Client, String> {
-        crate::Runtime::open_store(self.0.clone(), cwd, start, None, None)
+        self.client_with_options(cwd, start, None, None)
+    }
+    pub fn client_with_options(
+        &self,
+        cwd: std::path::PathBuf,
+        start: crate::SessionStart,
+        model: Option<String>,
+        effort: Option<ReasoningEffort>,
+    ) -> Result<crate::Client, String> {
+        crate::Runtime::open_store(self.0.clone(), cwd, start, model, effort)
             .map(crate::Client::connect)
             .map_err(|error| error.to_string())
     }
@@ -39,6 +52,9 @@ impl Directory {
     }
     pub fn registry(&self) -> Registry {
         self.0.registry()
+    }
+    pub fn resolve_session_id(&self, id_or_prefix: &str) -> Result<String, SessionStoreError> {
+        self.0.resolve_session_id(id_or_prefix)
     }
     pub fn sessions(
         &self,

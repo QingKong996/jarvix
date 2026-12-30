@@ -3,7 +3,8 @@ use super::{
     transcript, *,
 };
 use nsh_ui::{
-    IconName, empty, empty_content, empty_header, empty_title, spinner,
+    IconName, dropdown_menu, dropdown_menu_item, empty, empty_content, empty_header, empty_title,
+    spinner,
     theme::{
         semantic::{BORDER, CARD, INFO, MUTED_FOREGROUND},
         theme,
@@ -85,13 +86,14 @@ pub(super) fn pane(
             let active_filter = active_filter(s, optimistic_filter);
             if matches!(active_filter, Filter::All | Filter::Main)
                 && s.main.transcript.0.is_empty()
+                && s.main.pending_steers.is_empty()
                 && s.agents.is_empty()
                 && s.read_only_reason.is_none()
             {
                 let project_name = st
                     .projects
                     .iter()
-                    .find(|p| p.info.project.id.as_str() == s.project)
+                    .find(|p| p.id == s.project)
                     .map(|p| p.info.project.name.clone())
                     .filter(|n| !n.trim().is_empty())
                     .unwrap_or_else(|| "Jarvix".into());
@@ -437,7 +439,7 @@ fn landing_no_session(st: &State) -> AnyElement {
         .projects
         .iter()
         .find(|p| p.read_only_reason.is_none())
-        .map(|p| p.info.project.id.to_string());
+        .map(|p| p.id.clone());
 
     let mut actions = view().flex_row().items_center().gap(px(8.));
     if let Some(pid) = first_writable {
@@ -450,18 +452,22 @@ fn landing_no_session(st: &State) -> AnyElement {
                 .child(text(s.new_chat)),
         );
     }
-    actions = actions.child(
+    let mut menu = dropdown_menu().trigger(
         button()
             .variant(ButtonVariant::Outline)
             .size(Size::Sm)
             .icon(Some(IconName::Folder))
-            .on_press(move |_: &_| {
-                pick_folder(title, |path| {
-                    dispatch(Action::Project(ProjectAction::Create { path, name: None }))
-                })
-            })
+            .icon_end(Some(IconName::ChevronDown))
             .child(text(s.add_project)),
     );
+    for mode in MODES {
+        menu = menu.child(
+            dropdown_menu_item()
+                .on_select(move || add_project(title, mode))
+                .child(text(st.locale.mode_label(mode))),
+        );
+    }
+    actions = actions.child(menu);
 
     view()
         .flex_1()

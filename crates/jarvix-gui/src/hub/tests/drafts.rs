@@ -31,7 +31,7 @@ fn type_prompt(hub: &mut Hub, id: &str, text: &str) {
     .unwrap();
 }
 
-async fn process_until(hub: &mut Hub, done: impl Fn(&Update) -> bool) -> Result {
+pub(super) async fn process_until(hub: &mut Hub, done: impl Fn(&Update) -> bool) -> Result {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let update = hub.incoming.recv().await.unwrap();
