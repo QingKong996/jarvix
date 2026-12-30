@@ -1,3 +1,5 @@
+mod completion;
+
 use super::{format::*, model_picker, motion, *};
 use jarvix_transport::config::PermissionMode;
 use nsh_core::{
@@ -7,19 +9,17 @@ use nsh_core::{
 };
 use nsh_ui::{
     ButtonShape, IconName, InputPasteEvent, InputVariant, dropdown_menu, dropdown_menu_item,
-    dropdown_menu_radio_group, dropdown_menu_radio_item, icon, scroll_area, textarea,
+    dropdown_menu_radio_group, dropdown_menu_radio_item, icon, textarea,
     theme::{
         semantic::{
-            ACCENT, ACCENT_FOREGROUND, BORDER, BORDER_WIDTH, CARD, DESTRUCTIVE, INFO,
-            MUTED_FOREGROUND, POPOVER, POPOVER_FOREGROUND, PRIMARY, RADIUS_MD, WARNING,
+            ACCENT, BORDER, BORDER_WIDTH, CARD, DESTRUCTIVE, INFO, MUTED_FOREGROUND, PRIMARY,
+            WARNING,
         },
         theme,
     },
     tooltip,
 };
 use std::f32::consts::{FRAC_PI_2, TAU};
-
-const COMPLETION_LIMIT: usize = 32;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PrimaryAction {
@@ -63,7 +63,11 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
         }
     });
 
+    let editing: Preview<Composer> = preview(state);
     let draft = computed(move || {
+        if let Some((_, local)) = editing.get() {
+            return local;
+        }
         state
             .with(|s| {
                 let current = s.session(&session.get())?;
@@ -99,7 +103,7 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
             Pane::Btw => SharedString::from(locale.strings().placeholder_btw),
             Pane::Main => match recipient.get() {
                 Some(name) => SharedString::from(locale.message_agent_placeholder(&name)),
-                None => match draft.get().prediction {
+                None => match draft.with(|d| d.prediction.clone()) {
                     Some(text) => SharedString::from(text),
                     None => SharedString::from(locale.strings().placeholder_message),
                 },
@@ -107,63 +111,27 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
         }
     });
 
-    let completion_popup = dynamic(move || {
-        let current = draft.get();
-        let menu = current.completion?;
-        if menu.items.is_empty() {
-            return None;
-        }
-        let id = session.get();
-        let count = menu.items.len().min(COMPLETION_LIMIT);
-        let active_idx = selected.get().min(count.saturating_sub(1));
-        let mut list = view().flex_col().w_full().p(px(4.)).gap(px(2.));
-
-        for (i, item) in menu.items.into_iter().take(COMPLETION_LIMIT).enumerate() {
-            let highlighted = i == active_idx;
-            let sid = id.clone();
-            list = list.child(motion::color_transition(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .px(px(8.))
-                    .py(px(5.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .when(highlighted, |v| {
-                        v.bg(move || t.color(ACCENT))
-                            .text_color(move || t.color(ACCENT_FOREGROUND))
-                    })
-                    .when(!highlighted, |v| {
-                        v.hover(move |s| s.bg(move || t.color(ACCENT).opacity(0.75)))
-                    })
-                    .on_press(move || {
-                        selected.set(0);
-                        dispatch(Action::Session(sid.clone(), Command::Accept(pane, i)));
-                    })
-                    .child(
-                        text(item)
-                            .font_family(MONO_FONT)
-                            .text_size(px(13.))
-                            .truncate()
-                            .flex_1()
-                            .min_w(px(0.)),
-                    ),
-            ));
-        }
-        Some(motion::enter_slide_up(
-            view()
-                .flex_col()
-                .w_full()
-                .rounded(move || t.length(RADIUS_MD))
-                .border(move || t.length(BORDER_WIDTH))
-                .border_color(move || t.color(BORDER))
-                .bg(move || t.color(POPOVER))
-                .text_color(move || t.color(POPOVER_FOREGROUND))
-                .overflow_hidden()
-                .child(scroll_area().max_h(px(240.)).child(list)),
-            150.0,
-        ))
-    });
+    let accept = move |index| {
+        selected.set(0);
+        let mut local = draft.get_untracked();
+        local.accept(index);
+        dispatch_preview(
+            editing,
+            local,
+            Action::Session(session.get(), Command::Accept(pane, index)),
+        );
+    };
+    let dismiss = move || {
+        selected.set(0);
+        let mut local = draft.get_untracked();
+        local.dismiss_completion();
+        dispatch_preview(
+            editing,
+            local,
+            Action::Session(session.get(), Command::DismissCompletion(pane)),
+        );
+    };
+    let completion_popup = completion::popup(draft, locale, selected, accept);
 
     let attachments_strip = dynamic(move || {
         let current = draft.get();
@@ -190,17 +158,45 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
     });
 
     let focused = signal(false);
+    let composing = signal(false);
+    let suggestions = computed(move || {
+        draft.with(|d| match &d.completion {
+            Some(menu) => Some(menu.items.len()),
+            None if pane == Pane::Main && d.text.is_empty() => {
+                Some(usize::from(d.prediction.is_some()))
+            }
+            None => None,
+        })
+    });
     effect(move || {
-        if pane == Pane::Main && focused.get() && draft.with(|d| d.prediction.is_some()) {
-            on_key_with(
-                "tab",
-                KeyOptions {
-                    when: When::Always,
-                    for_focus: true,
-                    ..Default::default()
-                },
-                move |_| dispatch(Action::Session(session.get(), Command::Accept(pane, 0))),
-            );
+        if !focused.get() || composing.get() {
+            return;
+        }
+        let Some(count) = suggestions.get() else {
+            return;
+        };
+        let options = KeyOptions {
+            when: When::Always,
+            for_focus: true,
+            ..Default::default()
+        };
+        on_key_with("escape", options, move |_| dismiss());
+        if count > 0 {
+            on_key_with("tab", options, move |_| {
+                accept(selected.get_untracked().min(count - 1))
+            });
+        }
+        if count > 1 {
+            let arrows = KeyOptions {
+                repeat: true,
+                ..options
+            };
+            on_key_with("up", arrows, move |_| {
+                selected.update(|i| *i = (*i + count - 1) % count);
+            });
+            on_key_with("down", arrows, move |_| {
+                selected.update(|i| *i = (*i + 1) % count);
+            });
         }
     });
     let editor = textarea()
@@ -209,77 +205,65 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
         .placeholder(move || Some(placeholder_text.get()))
         .submit_behavior(SubmitBehavior::Submit)
         .disabled(move || read_only.get())
-        .value(move || Some(SharedString::from(draft.get().text)))
+        .value(move || Some(draft.with(|d| SharedString::from(d.text.clone()))))
         .min_h(px(44.))
         .max_h(px(180.))
         .on_focus(move || focused.set(true))
-        .on_blur(move || focused.set(false))
+        .on_blur(move || {
+            focused.set(false);
+            composing.set(false);
+        })
+        .on_composition_change(move |ev: &nsh_ui::TextareaEvent| {
+            if let nsh_ui::TextareaEvent::CompositionChange {
+                composing: active, ..
+            } = ev
+            {
+                composing.set(*active);
+            }
+        })
         .on_selection_change(move |ev: &nsh_ui::TextareaEvent| {
             if let nsh_ui::TextareaEvent::SelectionChange { end, .. } = ev {
                 caret_utf16.set(Some(*end));
             }
         })
         .on_change(move |value: &String| {
-            let prev = draft.get_untracked().text;
-            let cursor = next_cursor_byte_offset(&prev, value, caret_utf16.get_untracked());
+            let (attachments, cursor) = draft.with_untracked(|draft| {
+                let cursor =
+                    next_cursor_byte_offset(&draft.text, value, caret_utf16.get_untracked());
+                (draft.attachments.clone(), cursor)
+            });
+            let mut local = Composer {
+                attachments,
+                ..Default::default()
+            };
             caret_utf16.set(Some(value[..cursor].encode_utf16().count() as u32));
             selected.set(0);
-            dispatch(Action::Session(
-                session.get(),
-                Command::Edit {
-                    pane,
-                    text: value.clone(),
-                    cursor,
-                },
-            ));
+            state.with_untracked(|st| {
+                let skills = st
+                    .session(&session.get())
+                    .map_or(&[][..], |s| s.skills.as_slice());
+                local.edit(value.clone(), cursor, pane, skills);
+            });
+            dispatch_preview(
+                editing,
+                local,
+                Action::Session(
+                    session.get(),
+                    Command::Edit {
+                        pane,
+                        text: value.clone(),
+                        cursor,
+                    },
+                ),
+            );
         })
         .on_paste(move |ev: &InputPasteEvent| {
             if ev.text.is_empty() {
                 dispatch(Action::Session(session.get(), Command::Paste(pane)));
             }
         })
-        .on_key_press(move |key: &String| {
-            let current = draft.get_untracked();
-            if pane == Pane::Main && current.text.is_empty() && key == "Escape" {
-                dispatch(Action::Session(
-                    session.get(),
-                    Command::DismissCompletion(pane),
-                ));
-                return;
-            }
-            let Some(menu) = current.completion else {
-                return;
-            };
-            if menu.items.is_empty() {
-                return;
-            }
-            let len = menu.items.len().min(COMPLETION_LIMIT);
-            match key.as_str() {
-                "ArrowUp" => {
-                    let cur = selected.get_untracked();
-                    selected.set(if cur == 0 { len - 1 } else { cur - 1 });
-                }
-                "ArrowDown" => {
-                    let cur = selected.get_untracked();
-                    selected.set((cur + 1) % len);
-                }
-                "Escape" => {
-                    selected.set(0);
-                    dispatch(Action::Session(
-                        session.get(),
-                        Command::DismissCompletion(pane),
-                    ));
-                }
-                "Tab" => {
-                    let idx = selected.get_untracked().min(len - 1);
-                    selected.set(0);
-                    dispatch(Action::Session(session.get(), Command::Accept(pane, idx)));
-                }
-                _ => {}
-            }
-        })
         .on_submit(move |_: &String| {
-            if read_only.get_untracked() {
+            if read_only.get_untracked() || composing.get_untracked() {
                 return;
             }
             let current = draft.get_untracked();
@@ -289,11 +273,8 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
                 let token = current.text.get(menu.range.clone()).unwrap_or("");
                 let exact_single = menu.items.len() == 1 && menu.items[0] == token;
                 if !exact_single {
-                    let idx = selected
-                        .get_untracked()
-                        .min(menu.items.len().min(COMPLETION_LIMIT) - 1);
-                    selected.set(0);
-                    dispatch(Action::Session(session.get(), Command::Accept(pane, idx)));
+                    let idx = selected.get_untracked().min(menu.items.len() - 1);
+                    accept(idx);
                     return;
                 }
             }

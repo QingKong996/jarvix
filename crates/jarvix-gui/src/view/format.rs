@@ -111,14 +111,14 @@ pub(super) fn next_cursor_byte_offset(
     next: &str,
     prev_caret_utf16: Option<u32>,
 ) -> usize {
-    let prev_len = prev.encode_utf16().count() as isize;
-    let next_len = next.encode_utf16().count() as isize;
     let Some(caret) = prev_caret_utf16 else {
         return next.len();
     };
+    let prev_len = prev.encode_utf16().count() as isize;
     if caret as isize >= prev_len {
         return next.len();
     }
+    let next_len = next.encode_utf16().count() as isize;
     let delta = next_len - prev_len;
     let adjusted = (caret as isize + delta).clamp(0, next_len) as u32;
     utf16_to_byte_offset(next, adjusted)

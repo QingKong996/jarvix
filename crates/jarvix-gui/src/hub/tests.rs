@@ -356,6 +356,45 @@ fn commands_skill_and_file_completions_respect_the_pane_and_cursor() {
     assert_eq!(composer.completion.unwrap().query, "src/lib");
 }
 
+#[test]
+fn file_completion_stops_on_empty_query_and_keeps_the_best_matches_in_order() {
+    use nucleo_matcher::{
+        Config, Matcher,
+        pattern::{CaseMatching, Normalization, Pattern},
+    };
+    use std::cell::Cell;
+
+    let root = tempdir().unwrap();
+    let roots = [root.path().to_path_buf()];
+    for index in 0..COMPLETION_LIMIT * 2 {
+        fs::write(root.path().join(format!("old-sample-{index:03}.rs")), "").unwrap();
+    }
+    fs::write(root.path().join("sample.rs"), "").unwrap();
+    let visits = Cell::new(0);
+    let items = input::files(&roots, "", || {
+        visits.set(visits.get() + 1);
+        false
+    });
+    assert_eq!(items.len(), COMPLETION_LIMIT);
+    assert_eq!(visits.get(), COMPLETION_LIMIT);
+    assert!(input::files(&roots, "sample", || true).is_empty());
+
+    let paths = ignore::WalkBuilder::new(root.path())
+        .require_git(false)
+        .build()
+        .flatten()
+        .filter(|entry| entry.depth() > 0)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned());
+    let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
+    let expected = Pattern::parse("sample", CaseMatching::Smart, Normalization::Smart)
+        .match_list(paths, &mut matcher)
+        .into_iter()
+        .take(COMPLETION_LIMIT)
+        .map(|(path, _)| format!("@{path}"))
+        .collect::<Vec<_>>();
+    assert_eq!(input::files(&roots, "sample", || false), expected);
+}
+
 #[tokio::test]
 async fn queued_slash_waits_for_idle_and_cancel_drops_pending_actions() {
     let mut f = Fixture::new();

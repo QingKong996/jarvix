@@ -151,6 +151,70 @@ fn prediction_shows_as_a_placeholder_and_only_captures_tab_while_focused() {
 }
 
 #[test]
+fn completion_keys_reveal_the_selected_row_and_yield_to_the_input_method() {
+    use nsh_core::keymap::Keystroke;
+
+    let (mut core, trigger) = mount();
+    let mut state = fixture("next", 1);
+    Arc::make_mut(&mut state)
+        .sessions
+        .get_mut("next")
+        .unwrap()
+        .main
+        .composer
+        .edit("/".into(), 1, Pane::Main, &[]);
+    let batch = update(&mut core, trigger, &state);
+    let editor = batch
+        .items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::InputValue { id, text, .. } if text == "/" => Some(*id),
+            _ => None,
+        })
+        .unwrap();
+    let binding = |batch: &MountBatch, key: &str| {
+        let stroke = Keystroke::parse_with(key, false).unwrap();
+        batch
+            .items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::Keymap(keys) => Some(keys.find(stroke, true, false).fired()),
+                _ => None,
+            })
+            .flatten()
+    };
+    assert!(core.component_event(editor, EventKind::Focus, &EventPayload::None));
+    let focused = core.commit().unwrap();
+    let up = binding(&focused, "up").unwrap();
+    assert!(binding(&focused, "down").is_some());
+    assert!(binding(&focused, "tab").is_some());
+    assert!(binding(&focused, "escape").is_some());
+    assert!(core.component_event(
+        nsh_core::ROOT_ID,
+        EventKind::KeyCommand,
+        &EventPayload::Value(PayloadValue::Number(up as f64))
+    ));
+    let scrolled = core.commit().unwrap();
+    assert!(scrolled.items.iter().any(|item| matches!(
+        item, MountItem::Command {
+            command: nsh_core::Command::ScrollTo { y, animated: false, .. }, ..
+        } if y.0 > 0.
+    )));
+    for composing in [true, false] {
+        assert!(core.component_event(
+            editor,
+            EventKind::CompositionChange,
+            &EventPayload::Map(vec![("composing", PayloadValue::Bool(composing))])
+        ));
+        let change = core.commit().unwrap();
+        for key in ["up", "down", "tab", "escape"] {
+            assert_eq!(binding(&change, key).is_some(), !composing);
+        }
+    }
+}
+
+#[test]
 fn opening_a_chat_replaces_the_previous_input_and_restores_it_on_failure() {
     let (mut core, trigger) = mount();
     let mut state = fixture("previous", 2);

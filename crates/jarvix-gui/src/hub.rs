@@ -112,7 +112,7 @@ enum Update {
         id: String,
         pane: Pane,
         query: String,
-        items: Vec<String>,
+        items: Result<Vec<String>>,
     },
 }
 
@@ -554,7 +554,8 @@ impl Hub {
                     && menu.prefix == '@'
                     && menu.query == query
                 {
-                    menu.items = items;
+                    menu.searching = false;
+                    menu.items = items?;
                 }
             }
         }
