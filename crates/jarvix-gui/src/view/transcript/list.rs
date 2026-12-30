@@ -79,12 +79,19 @@ pub(in crate::view) fn messages(
     let scope = stored(key.clone());
     let id = stored(session_id);
     let source = stored(source);
-    let log = move || {
-        let st = state.get();
-        let s = st.session(&id.get())?;
-        source.with(|src| src.log(s).cloned())
-    };
-    let count = computed(move || log().map_or(0, |log| log.0.len()));
+    let blocks = computed(move || {
+        state.with(|st| {
+            let session = st.session(&id.get())?;
+            source.with(|src| Some(Shared(src.log(session)?.0.clone())))
+        })
+    });
+    let count = computed(move || blocks.get().map_or(0, |Shared(log)| log.len()));
+    let streaming = computed(move || {
+        state.with(|st| {
+            st.session(&id.get())
+                .is_some_and(|session| source.with(|src| src.streaming(session)))
+        })
+    });
 
     if center {
         let previous = stored(None);
@@ -92,8 +99,8 @@ pub(in crate::view) fn messages(
             let end = count.get();
             if let Some(start) = previous.replace(Some(end))
                 && start < end
-                && untracked(log).is_some_and(|log| {
-                    log.0[start..end]
+                && blocks.get_untracked().is_some_and(|Shared(log)| {
+                    log[start..end]
                         .iter()
                         .any(|b| matches!(b.as_ref(), Block::User(_)))
                 })
@@ -105,6 +112,9 @@ pub(in crate::view) fn messages(
     }
 
     let locale = computed(move || state.with(|st| st.locale));
+    let forks = computed(move || {
+        state.with(|st| Some(Shared(st.session(&id.get())?.fork_indices.clone())))
+    });
     let fork_disabled = computed(move || {
         let st = state.get();
         st.session(&id.get())
@@ -115,19 +125,16 @@ pub(in crate::view) fn messages(
         move |at| {
             let row = computed(move || {
                 let index = at.index();
-                let st = state.get();
-                let s = st.session(&id.get())?;
-                let blocks = &source.with(|src| src.log(s))?.0;
+                let Shared(blocks) = blocks.get()?;
                 let block = blocks.get(index)?.clone();
                 let compact =
                     index > 0 && is_activity_block(&block) && is_activity_block(&blocks[index - 1]);
-                let streaming_tail =
-                    index + 1 == blocks.len() && source.with(|src| src.streaming(s));
+                let streaming_tail = index + 1 == blocks.len() && streaming.get();
                 Some(Row {
                     index,
                     block,
                     compact,
-                    locale: st.locale,
+                    locale: locale.get(),
                     streaming_tail,
                 })
             });
@@ -164,8 +171,8 @@ pub(in crate::view) fn messages(
                             (main && matches!(row.block.as_ref(), Block::Markdown(_)))
                                 .then_some(row.index)
                         })?;
-                        let st = state.get();
-                        let target = *st.session(&id.get())?.fork_indices.get(&index)?;
+                        let Shared(forks) = forks.get()?;
+                        let target = *forks.get(&index)?;
                         Some((target, fork_disabled.get()))
                     });
                     view()
