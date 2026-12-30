@@ -175,15 +175,15 @@ pub(super) fn subagent_meta_parts(
 }
 
 pub(super) fn supports_reasoning(choice: &ModelChoice) -> bool {
-    choice.reasoning || !choice.reasoning_efforts.is_empty()
+    choice.reasoning
 }
 
 pub(super) fn effort_choices(
     choice: Option<&ModelChoice>,
 ) -> impl Iterator<Item = Option<ReasoningEffort>> {
     let efforts = match choice {
-        Some(c) if !c.reasoning_efforts.is_empty() => c.reasoning_efforts.as_slice(),
         Some(c) if !c.reasoning => &[],
+        Some(c) if !c.reasoning_efforts.is_empty() => c.reasoning_efforts.as_slice(),
         _ => &ReasoningEffort::ALL,
     };
     std::iter::once(None).chain(efforts.iter().copied().map(Some))
@@ -515,6 +515,13 @@ impl ModelFormDraft {
         }
     }
 
+    pub(super) fn set_reasoning(&mut self, enabled: bool) {
+        self.reasoning = enabled;
+        if !enabled {
+            self.reasoning_efforts.clear();
+        }
+    }
+
     pub(super) fn toggle_effort(&mut self, effort: ReasoningEffort) {
         if let Some(pos) = self.reasoning_efforts.iter().position(|e| *e == effort) {
             self.reasoning_efforts.remove(pos);
@@ -524,7 +531,6 @@ impl ModelFormDraft {
                 .into_iter()
                 .filter(|e| self.reasoning_efforts.contains(e))
                 .collect();
-            self.reasoning = true;
         }
     }
 
@@ -548,8 +554,8 @@ impl ModelFormDraft {
         let cost = (!cost_val.is_empty()).then_some(cost_val);
         let input_modalities =
             (!self.input_modalities.is_empty()).then(|| self.input_modalities.clone());
-        let reasoning_efforts =
-            (!self.reasoning_efforts.is_empty()).then(|| self.reasoning_efforts.clone());
+        let reasoning_efforts = (self.reasoning && !self.reasoning_efforts.is_empty())
+            .then(|| self.reasoning_efforts.clone());
         Ok((
             model_id,
             ModelConfig {

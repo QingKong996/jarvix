@@ -98,7 +98,7 @@ pub(super) fn render(state: Snapshot, session: Stored<String>) -> AnyElement {
                 let name = choice
                     .map(clean_model_name)
                     .unwrap_or_else(|| s.name.clone());
-                let reasoning = choice.is_some_and(supports_reasoning) || s.effort.is_some();
+                let reasoning = choice.is_none_or(supports_reasoning);
                 let effort = reasoning
                     .then_some(s.effort)
                     .flatten()

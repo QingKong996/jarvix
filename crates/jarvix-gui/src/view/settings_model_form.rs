@@ -32,7 +32,7 @@ pub(super) fn render(
         efforts_row = efforts_row.child(
             checkbox()
                 .size(Size::Sm)
-                .disabled(move || saving.get())
+                .disabled(move || saving.get() || !draft.with(|d| d.reasoning))
                 .checked(move || draft.with(|draft| draft.reasoning_efforts.contains(&effort)))
                 .on_change(move |_: &bool| draft.update(|d| d.toggle_effort(effort)))
                 .child(text(locale.effort_label(Some(effort)))),
@@ -137,7 +137,9 @@ pub(super) fn render(
                                     .size(Size::Sm)
                                     .disabled(move || saving.get())
                                     .checked(move || draft.with(|draft| draft.reasoning))
-                                    .on_change(move |on: &bool| draft.update(|d| d.reasoning = *on))
+                                    .on_change(move |on: &bool| {
+                                        draft.update(|d| d.set_reasoning(*on))
+                                    })
                                     .child(text(s.reasoning)),
                             )
                             .child(

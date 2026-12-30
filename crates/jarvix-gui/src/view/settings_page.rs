@@ -544,7 +544,7 @@ fn role_row(
 ) -> AnyElement {
     let t = theme();
     let str_tbl = locale.strings();
-    let supports_reasoning = choice.is_some_and(supports_reasoning) || selection.effort.is_some();
+    let supports_reasoning = choice.map_or(selection.effort.is_some(), supports_reasoning);
     let meta = choice
         .map(|c| model_meta(c, locale))
         .filter(|m| !m.is_empty());

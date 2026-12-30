@@ -552,6 +552,50 @@ fn saving_configs_rejects_id_collisions_even_from_a_stale_form_and_allows_shared
 }
 
 #[test]
+fn disabled_reasoning_suppresses_stale_and_catalog_efforts() {
+    let home = tempdir().unwrap();
+    let path = home.path().join("config.toml");
+    fs::write(&path, "[providers.deepseek.models.deepseek-reasoner]\nreasoning = false\nreasoning_efforts = ['low']\n").unwrap();
+    let mut manager = ModelManager::load(
+        home.path(),
+        ConfigPaths {
+            jarvix_home: Some(home.path().into()),
+            ..Default::default()
+        },
+    );
+    manager.apply_refreshed_catalog(parse_models_dev_json(SAMPLE_MODELS_DEV).unwrap());
+    let spec = "deepseek::deepseek-reasoner";
+    let choice = manager
+        .provider_models("deepseek")
+        .into_iter()
+        .find(|m| m.spec == spec)
+        .unwrap();
+    assert!(!choice.reasoning);
+    assert!(choice.reasoning_efforts.is_empty());
+    let effort = Some(ReasoningEffort::Low);
+    assert_eq!(manager.roles(spec, effort).main.effort, None);
+    assert_eq!(manager.model_options(spec, effort).reasoning_effort, None);
+    let disabled = ModelConfig {
+        reasoning: Some(false),
+        reasoning_efforts: Some(vec![ReasoningEffort::Low]),
+        ..Default::default()
+    };
+    manager
+        .save_model_detail(
+            "deepseek",
+            Some(&choice.model_id),
+            &choice.model_id,
+            disabled,
+        )
+        .unwrap();
+    assert!(
+        !fs::read_to_string(path)
+            .unwrap()
+            .contains("reasoning_efforts")
+    );
+}
+
+#[test]
 fn format_helpers_cover_boundaries() {
     assert_eq!(format_token_count(0), "0");
     assert_eq!(format_token_count(999), "999");

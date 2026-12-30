@@ -621,7 +621,7 @@ fn model_form_scrolls_to_save_and_submits_with_enter_or_space() {
 }
 
 #[test]
-fn model_form_validates_inputs_and_auto_enables_reasoning() {
+fn model_form_validates_inputs_and_skips_efforts_when_reasoning_is_disabled() {
     let mut form = ModelFormState::new_for_provider("acme".into());
     form.handle_key((KeyCode::Tab, Modifiers::SHIFT));
     assert!(matches!(
@@ -653,7 +653,13 @@ fn model_form_validates_inputs_and_auto_enables_reasoning() {
 
     form.cost_output = "$1.75".into();
     assert!(!form.reasoning);
-    form.field = 8;
+    form.field = 7;
+    form.handle_key((KeyCode::Tab, Modifiers::NONE));
+    assert_eq!(form.field, 9);
+    form.handle_key((KeyCode::BackTab, Modifiers::SHIFT));
+    assert_eq!(form.field, 7);
+    form.handle_key((KeyCode::Char(' '), Modifiers::NONE));
+    form.handle_key((KeyCode::Tab, Modifiers::NONE));
     form.handle_key((KeyCode::Right, Modifiers::NONE));
     form.handle_key((KeyCode::Char(' '), Modifiers::NONE));
     assert!(form.reasoning);

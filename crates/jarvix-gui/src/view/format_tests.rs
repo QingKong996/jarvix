@@ -216,7 +216,6 @@ fn model_form_draft_round_trips_and_validates() {
     let mut variant = choice.clone();
     variant.display_name = "  Example (gpt-5) ".into();
     assert_eq!(clean_model_name(&variant), "Example");
-    variant.reasoning = false;
     assert!(supports_reasoning(&variant));
     assert_eq!(
         effort_choices(Some(&variant)).collect::<Vec<_>>(),
@@ -226,9 +225,10 @@ fn model_form_draft_round_trips_and_validates() {
             Some(ReasoningEffort::High)
         ]
     );
-    variant.reasoning_efforts.clear();
+    variant.reasoning = false;
     assert!(!supports_reasoning(&variant));
     assert_eq!(effort_choices(Some(&variant)).collect::<Vec<_>>(), [None]);
+    variant.reasoning_efforts.clear();
     variant.reasoning = true;
     assert!(supports_reasoning(&variant));
     assert!(
@@ -258,6 +258,12 @@ fn model_form_draft_round_trips_and_validates() {
         Some(vec![Modality::Text, Modality::Image, Modality::Pdf])
     );
     assert_eq!(cfg.cost, choice.cost);
+    draft.set_reasoning(false);
+    assert!(draft.reasoning_efforts.is_empty());
+    assert_eq!(
+        draft.to_config(Locale::En).unwrap().1.reasoning_efforts,
+        None
+    );
 
     draft.model_id = "   ".into();
     assert!(draft.to_config(Locale::En).is_err());
