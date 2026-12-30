@@ -130,8 +130,8 @@ fn agent_graph_fits_the_panel_and_paints_active_edges_above_idle_edges() {
         canvas::{CanvasOp, Num, PathOp},
     };
 
-    for (window, width) in [(680., 319.), (760., 379.), (1240., 443.)] {
-        let (mut core, batch) = mount(move || {
+    for width in [320., 380., 444.] {
+        let (mut core, mut batch) = mount(move || {
             let mut session = Session::default();
             session.id = "s".into();
             session.model = "Base".into();
@@ -148,19 +148,25 @@ fn agent_graph_fits_the_panel_and_paints_active_edges_above_idle_edges() {
             let tabs = signal(BTreeMap::new());
             right_panel::open_tab(tabs, "s", RightTab::Subagent("B".into()));
             right_panel::open_tab(tabs, "s", RightTab::Cluster);
-            right_panel::pane(
-                state_with_session(session),
-                signal(BTreeSet::new()),
-                signal(BTreeSet::new()),
-                signal(None),
-                tabs,
-                signal(window),
-            )
+            view()
+                .w(px(width))
+                .h_full()
+                .child(right_panel::pane(
+                    state_with_session(session),
+                    signal(BTreeSet::new()),
+                    signal(BTreeSet::new()),
+                    signal(None),
+                    tabs,
+                ))
+                .into_element()
         });
+        let settled = super::right_panel_tests::interaction::layout(&mut core);
+        batch.items.extend(settled.items);
         assert!(text_id(&batch, "Base").is_some());
         let (canvas, drawing) = batch
             .items
             .iter()
+            .rev()
             .find_map(|item| match item {
                 MountItem::Canvas { id, drawing }
                     if drawing.ops.iter().any(|op| {
@@ -256,7 +262,6 @@ impl Component for AgentPane {
                 "chat".into(),
                 signal(BTreeMap::new()),
                 signal(None),
-                computed(|| 444.),
             ))
     }
 }

@@ -12,7 +12,6 @@ use nsh_ui::{
 };
 use std::collections::HashSet;
 
-pub(super) const SIDEBAR_WIDTH: f32 = 284.0;
 const DEFAULT_VISIBLE_SESSIONS: usize = 6;
 
 #[cfg(test)]
@@ -190,7 +189,7 @@ pub(super) fn pane(
         })
     });
     view()
-        .w(px(SIDEBAR_WIDTH))
+        .w_full()
         .flex_shrink_0()
         .h_full()
         .flex_col()

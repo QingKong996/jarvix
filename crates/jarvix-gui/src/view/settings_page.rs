@@ -41,7 +41,7 @@ pub(super) fn pane(state: Snapshot, pending_delete: PendingDelete) -> AnyElement
 
     let win_left = win.clone();
     let nav = view()
-        .w(px(sidebar::SIDEBAR_WIDTH))
+        .w(px(f32::from(SidebarWidths::default().left)))
         .flex_shrink_0()
         .h_full()
         .flex_col()

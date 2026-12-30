@@ -11,6 +11,7 @@ jarvix-transport = { path = "../jarvix-transport" }
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 ignore = "0.4.35"
 nucleo-matcher = "0.3"
+nsh-base = { version = "0.11.1", default-features = false }
 nsh-core = "0.11.1"
 nsh-ui = "0.2.1"
 serde_json.workspace = true

@@ -37,6 +37,26 @@ pub enum NotificationEffect {
     Close(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SidebarWidths {
+    pub left: u16,
+    pub right: u16,
+}
+
+impl SidebarWidths {
+    pub const MIN_LEFT: u16 = 220;
+    pub const MIN_RIGHT: u16 = 320;
+}
+
+impl Default for SidebarWidths {
+    fn default() -> Self {
+        Self {
+            left: 284,
+            right: 444,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct State {
     pub action_sequence: u64,
@@ -55,6 +75,7 @@ pub struct State {
     pub locale: Locale,
     pub theme_preference: ThemePreference,
     pub desktop_notifications: bool,
+    pub sidebar_widths: SidebarWidths,
     pub quitting: bool,
 }
 
@@ -77,6 +98,7 @@ impl Default for State {
             locale: Locale::default(),
             theme_preference: ThemePreference::default(),
             desktop_notifications: true,
+            sidebar_widths: SidebarWidths::default(),
             quitting: false,
         }
     }

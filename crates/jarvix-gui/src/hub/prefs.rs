@@ -1,4 +1,4 @@
-use crate::state::{Locale, LocalePreference, ThemePreference};
+use crate::state::{Locale, LocalePreference, SidebarWidths, ThemePreference};
 use std::{
     env, fs,
     io::Write,
@@ -10,6 +10,7 @@ pub(super) struct GuiPrefs {
     pub(super) locale: LocalePreference,
     pub(super) theme: ThemePreference,
     pub(super) desktop_notifications: bool,
+    pub(super) sidebar_widths: SidebarWidths,
 }
 
 impl Default for GuiPrefs {
@@ -18,6 +19,7 @@ impl Default for GuiPrefs {
             locale: LocalePreference::default(),
             theme: ThemePreference::default(),
             desktop_notifications: true,
+            sidebar_widths: SidebarWidths::default(),
         }
     }
 }
@@ -87,10 +89,27 @@ pub(super) fn read_prefs(path: Option<&Path>) -> GuiPrefs {
         .get("desktop_notifications")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(true);
+    let defaults = SidebarWidths::default();
+    let width = |key: &str, min: u16, fallback: u16| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|n| *n >= min)
+            .unwrap_or(fallback)
+    };
     GuiPrefs {
         locale,
         theme,
         desktop_notifications,
+        sidebar_widths: SidebarWidths {
+            left: width("left_sidebar_width", SidebarWidths::MIN_LEFT, defaults.left),
+            right: width(
+                "right_sidebar_width",
+                SidebarWidths::MIN_RIGHT,
+                defaults.right,
+            ),
+        },
     }
 }
 
@@ -101,6 +120,8 @@ pub(super) fn write_prefs(path: &Path, prefs: &GuiPrefs) -> std::io::Result<()> 
         "locale": prefs.locale.as_str(),
         "theme": prefs.theme.as_str(),
         "desktop_notifications": prefs.desktop_notifications,
+        "left_sidebar_width": prefs.sidebar_widths.left,
+        "right_sidebar_width": prefs.sidebar_widths.right,
     });
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     serde_json::to_writer_pretty(&mut temp, &payload)?;

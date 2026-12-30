@@ -179,6 +179,7 @@ impl Hub {
                 locale,
                 theme_preference: saved_prefs.theme,
                 desktop_notifications: saved_prefs.desktop_notifications,
+                sidebar_widths: saved_prefs.sidebar_widths,
                 ..Default::default()
             },
             directory,
@@ -579,6 +580,7 @@ impl Hub {
             locale: self.state.locale_preference,
             theme: self.state.theme_preference,
             desktop_notifications: self.state.desktop_notifications,
+            sidebar_widths: self.state.sidebar_widths,
         };
         let mut next = before;
         edit(&mut next);
@@ -587,6 +589,7 @@ impl Hub {
             state.locale = Locale::resolve(prefs.locale, self.system_locale);
             state.theme_preference = prefs.theme;
             state.desktop_notifications = prefs.desktop_notifications;
+            state.sidebar_widths = prefs.sidebar_widths;
         };
         apply(&mut self.state, next);
         self.publish();
@@ -648,6 +651,14 @@ impl Hub {
                 }
             }
             Action::SetLocale(pref) => self.change_prefs(|p| p.locale = pref)?,
+            Action::SetLeftSidebarWidth(width) => {
+                self.change_prefs(|p| p.sidebar_widths.left = width.max(SidebarWidths::MIN_LEFT))?;
+            }
+            Action::SetRightSidebarWidth(width) => {
+                self.change_prefs(|p| {
+                    p.sidebar_widths.right = width.max(SidebarWidths::MIN_RIGHT)
+                })?;
+            }
             Action::SetTheme(pref) => self.change_prefs(|p| p.theme = pref)?,
             Action::SetDesktopNotifications(enabled) => {
                 self.change_prefs(|p| p.desktop_notifications = enabled)?;

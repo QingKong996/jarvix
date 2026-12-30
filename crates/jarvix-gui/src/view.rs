@@ -43,6 +43,7 @@ use crate::{
     hub::{Action, Command, LibraryAction, ProjectAction, SettingsAction, Store},
     state::*,
 };
+use nsh_base::resizable_panel;
 use nsh_core::{
     desktop::{QuitMode, TitleBarControls, TitleBarOptions, TitleBarStyle, WindowAttributes},
     element::{
@@ -56,10 +57,10 @@ use nsh_ui::{
     AlertVariant, ButtonShape, ButtonVariant, IconName, Size, alert, alert_action, alert_title,
     button,
     labels::Label as UiLabel,
-    spinner,
+    resizable_panel_group, spinner,
     theme::{
         provide_theme_scope_with,
-        semantic::{BACKGROUND, CARD, FOREGROUND, MUTED_FOREGROUND, SIDEBAR_BORDER},
+        semantic::{BACKGROUND, CARD, FOREGROUND, MUTED_FOREGROUND},
         theme,
     },
 };
@@ -81,7 +82,10 @@ type OptimisticFilter = Preview<(String, Filter)>;
 type RightWorkbench = Signal<BTreeMap<String, right_panel::SessionTabs>>;
 
 const TITLE_BAR_HEIGHT: f32 = 44.;
+const DEFAULT_WINDOW_WIDTH: f32 = 1240.0;
 const NARROW_WIDTH: f32 = 1100.0;
+const MIN_CHAT_WIDTH: f32 = 380.0;
+const DIVIDER_WIDTH: f32 = 1.0;
 const INLINE_ROWS: usize = 32;
 #[cfg(target_os = "windows")]
 const WINDOWS_WHEEL_LINE_HEIGHT: f32 = 100.0 / 3.0;
@@ -443,7 +447,7 @@ impl Component for Shell {
                         .window_title(s.active().and_then(|a| a.title.as_deref()))
                 })
             })
-            .default_size(size(px(1240.), px(800.)))
+            .default_size(size(px(DEFAULT_WINDOW_WIDTH), px(800.)))
             .restore_bounds(true)
             .attributes(attrs)
             .on_open_change(|change| {
@@ -502,7 +506,6 @@ impl Component for Shell {
                         }
                     }));
                 }
-                let window_w = signal(1240.0f32);
                 let in_settings = computed(move || {
                     state.with(|s| matches!(s.overlay, Some(Overlay::Settings { .. })))
                 });
@@ -534,112 +537,138 @@ impl Component for Shell {
                     .flex_row()
                     .bg(move || t.color(BACKGROUND))
                     .text_color(move || t.color(FOREGROUND))
-                    .on_layout(move |frame: &Bounds<Points>| {
-                        let w = frame.size.width.0;
-                        if w > 0.0 && (window_w.get_untracked() - w).abs() > 1.0 {
-                            window_w.set(w);
-                        }
-                    })
                     .child(dynamic(move || {
                         if in_settings.get() {
                             settings_page::pane(state, pending_delete)
                         } else {
-                            let shell_ref = element_ref();
-                            let right_open = computed(move || {
-                                state.with(|s| {
-                                    s.active()
-                                        .is_some_and(|a| right_panel::is_open(workbench, &a.id))
-                                })
-                            });
-                            let last_panes =
-                                stored((sidebar_open.get_untracked(), right_open.get_untracked()));
-                            effect(move || {
-                                let w = window_w.get();
-                                let left = sidebar_open.get();
-                                let right = right_open.get();
-                                let (prev_left, _prev_right) = last_panes.replace((left, right));
-                                if w < NARROW_WIDTH && left && right {
-                                    if left && !prev_left {
-                                        if let Some(sid) = state
-                                            .with_untracked(|s| s.active().map(|a| a.id.clone()))
-                                        {
-                                            right_panel::collapse_sidebar(workbench, &sid);
-                                        }
-                                    } else {
-                                        sidebar_open.set(false);
-                                    }
-                                }
-                            });
-                            let last_layout =
-                                stored((sidebar_open.get_untracked(), right_open.get_untracked()));
-                            effect(move || {
-                                let next_layout = (sidebar_open.get(), right_open.get());
-                                if last_layout.replace(next_layout) != next_layout {
-                                    motion::animate_region(shell_ref, 200.0);
-                                }
-                            });
-                            let sidebar_slot = motion::all_transition(
-                                view()
-                                    .h_full()
-                                    .flex_row()
-                                    .flex_shrink_0()
-                                    .overflow_hidden()
-                                    .accessibility_elements_hidden(move || !sidebar_open.get())
-                                    .style_with(move |s| {
-                                        if sidebar_open.get() {
-                                            s.w(px(sidebar::SIDEBAR_WIDTH + 1.0)).opacity(1.0)
-                                        } else {
-                                            s.w(px(0.0))
-                                                .opacity(0.0)
-                                                .pointer_events(PointerEvents::None)
-                                        }
-                                    })
-                                    .child(sidebar::pane(
-                                        state,
-                                        pending_delete,
-                                        sidebar_open,
-                                        toggled_projects,
-                                        expanded_lists,
-                                        optimistic_focus,
-                                    ))
-                                    .child(
-                                        view()
-                                            .w(px(1.))
-                                            .h_full()
-                                            .flex_shrink_0()
-                                            .bg(move || t.color(SIDEBAR_BORDER)),
-                                    ),
-                                200.0,
-                            );
-
-                            motion::enter_fade(
-                                view()
-                                    .element_ref(&shell_ref)
-                                    .size_full()
-                                    .flex_row()
-                                    .child(sidebar_slot)
-                                    .child(conversation::pane(
-                                        state,
-                                        thinking,
-                                        expanded_tools,
-                                        optimistic_filter,
-                                        sidebar_open,
-                                        workbench,
-                                    ))
-                                    .child(right_panel::pane(
-                                        state,
-                                        thinking,
-                                        expanded_tools,
-                                        optimistic_filter,
-                                        workbench,
-                                        window_w,
-                                    )),
-                                150.0,
+                            chat_layout(
+                                state,
+                                sidebar_open,
+                                workbench,
+                                sidebar::pane(
+                                    state,
+                                    pending_delete,
+                                    sidebar_open,
+                                    toggled_projects,
+                                    expanded_lists,
+                                    optimistic_focus,
+                                ),
+                                conversation::pane(
+                                    state,
+                                    thinking,
+                                    expanded_tools,
+                                    optimistic_filter,
+                                    sidebar_open,
+                                    workbench,
+                                ),
+                                right_panel::pane(
+                                    state,
+                                    thinking,
+                                    expanded_tools,
+                                    optimistic_filter,
+                                    workbench,
+                                ),
+                                dispatch,
                             )
-                            .into_element()
                         }
                     }))
                     .child(modal::host(state, pending_delete))
             })
     }
+}
+
+fn chat_layout(
+    state: Snapshot,
+    sidebar_open: Signal<bool>,
+    workbench: RightWorkbench,
+    left: impl IntoElement,
+    chat: impl IntoElement,
+    right: impl IntoElement,
+    on_resize: impl Fn(Action) + Copy + 'static,
+) -> AnyElement {
+    let shell_ref = element_ref();
+    let window_w = signal(DEFAULT_WINDOW_WIDTH);
+    let widths = computed(move || state.with(|s| s.sidebar_widths));
+    let right_open = computed(move || {
+        state.with(|s| {
+            s.active()
+                .is_some_and(|a| right_panel::is_open(workbench, &a.id))
+        })
+    });
+    let last_layout = stored((sidebar_open.get_untracked(), right_open.get_untracked()));
+    effect(move || {
+        let left = sidebar_open.get();
+        let right = right_open.get();
+        let previous = last_layout.replace((left, right));
+        if window_w.get() < NARROW_WIDTH && left && right {
+            if !previous.0 {
+                if let Some(sid) = state.with_untracked(|s| s.active().map(|a| a.id.clone())) {
+                    right_panel::collapse_sidebar(workbench, &sid);
+                }
+            } else {
+                sidebar_open.set(false);
+            }
+        }
+        if previous != (left, right) {
+            motion::animate_region(shell_ref, 200.0);
+        }
+    });
+
+    // Constrain only the displayed sizes when the window cannot fit both preferences.
+    let limits = computed(move || {
+        let available = window_w.get() - MIN_CHAT_WIDTH - DIVIDER_WIDTH;
+        let left = if right_open.get() {
+            available - f32::from(SidebarWidths::MIN_RIGHT) - DIVIDER_WIDTH
+        } else {
+            available
+        };
+        let right = if sidebar_open.get() {
+            available - f32::from(widths.get().left).min(left) - DIVIDER_WIDTH
+        } else {
+            available
+        };
+        (px(left), px(right))
+    });
+    let panels = resizable_panel_group()
+        .handle_accessibility_label(move || {
+            state.with(|s| Some(SharedString::from(s.strings().sidebar_width)))
+        })
+        .child(
+            resizable_panel()
+                .visible(sidebar_open)
+                .fixed(true)
+                .size(move || Some(px(f32::from(widths.get().left))))
+                .min_size(px(f32::from(SidebarWidths::MIN_LEFT)))
+                .max_size(move || Some(limits.get().0))
+                .on_resize(move |width: &Points| {
+                    on_resize(Action::SetLeftSidebarWidth(width.0.round() as u16))
+                })
+                .child(left),
+        )
+        .child(resizable_panel().min_size(px(MIN_CHAT_WIDTH)).child(chat))
+        .child(
+            resizable_panel()
+                .visible(right_open)
+                .fixed(true)
+                .size(move || Some(px(f32::from(widths.get().right))))
+                .min_size(px(f32::from(SidebarWidths::MIN_RIGHT)))
+                .max_size(move || Some(limits.get().1))
+                .on_resize(move |width: &Points| {
+                    on_resize(Action::SetRightSidebarWidth(width.0.round() as u16))
+                })
+                .child(right),
+        );
+    motion::enter_fade(
+        view()
+            .element_ref(&shell_ref)
+            .size_full()
+            .on_layout(move |frame: &Bounds<Points>| {
+                if frame.size.width.0 > 0.0 {
+                    window_w.set(frame.size.width.0);
+                }
+            })
+            .child(panels),
+        150.0,
+    )
+    .into_element()
 }

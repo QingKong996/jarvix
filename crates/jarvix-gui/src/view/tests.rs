@@ -322,7 +322,6 @@ fn side_panel_tabs_show_only_their_own_transcript_and_retry_state() {
                 signal(BTreeSet::new()),
                 signal(None),
                 tabs,
-                signal(1000.),
             )
         });
         for label in expected {

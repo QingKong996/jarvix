@@ -363,7 +363,7 @@ async fn optimistic_model_switch_and_subagent_toggle_publish_before_sync() {
 }
 
 #[tokio::test]
-async fn theme_and_locale_preferences_persist_with_legacy_defaults() {
+async fn gui_preferences_persist_with_legacy_defaults() {
     let home = tempdir().unwrap();
     let prefs_path = home.path().join("gui.json");
     std::fs::write(&prefs_path, r#"{"locale":"en"}"#).unwrap();
@@ -375,6 +375,10 @@ async fn theme_and_locale_preferences_persist_with_legacy_defaults() {
     .unwrap();
     assert_eq!(hub.state.locale_preference, LocalePreference::En);
     assert_eq!(hub.state.theme_preference, ThemePreference::System);
+    assert_eq!(hub.state.sidebar_widths, SidebarWidths::default());
+
+    hub.dispatch(Action::SetLeftSidebarWidth(326)).unwrap();
+    hub.dispatch(Action::SetRightSidebarWidth(512)).unwrap();
 
     hub.dispatch(Action::SetTheme(ThemePreference::Dark))
         .unwrap();
@@ -392,6 +396,13 @@ async fn theme_and_locale_preferences_persist_with_legacy_defaults() {
     .unwrap();
     assert_eq!(reloaded.state.locale_preference, LocalePreference::ZhCn);
     assert_eq!(reloaded.state.theme_preference, ThemePreference::Dark);
+    assert_eq!(
+        reloaded.state.sidebar_widths,
+        SidebarWidths {
+            left: 326,
+            right: 512
+        }
+    );
 }
 
 #[tokio::test]

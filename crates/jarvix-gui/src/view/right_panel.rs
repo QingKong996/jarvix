@@ -10,8 +10,6 @@ use nsh_ui::{
 };
 use std::collections::BTreeMap;
 
-pub(super) const PANEL_WIDTH: f32 = 444.0;
-
 #[derive(PartialEq, Eq)]
 struct TabHeader {
     id: String,
@@ -207,17 +205,8 @@ pub(super) fn pane(
     expanded_tools: ExpandedTools,
     optimistic_filter: OptimisticFilter,
     workbench: RightWorkbench,
-    window_w: Signal<f32>,
 ) -> AnyElement {
     let win = desktop::current_window();
-    let panel_w = computed(move || {
-        let w = window_w.get();
-        if w < NARROW_WIDTH {
-            PANEL_WIDTH.min((w - 380.0).max(320.0))
-        } else {
-            PANEL_WIDTH
-        }
-    });
     let active_panel = computed(move || {
         state.with(|st| {
             let sid = st.active()?.id.clone();
@@ -269,9 +258,7 @@ pub(super) fn pane(
         let win_header = win.clone();
 
         let content: AnyElement = match active_tab {
-            RightTab::Cluster => {
-                subagents::canvas_view(state, sid, workbench, optimistic_filter, panel_w)
-            }
+            RightTab::Cluster => subagents::canvas_view(state, sid, workbench, optimistic_filter),
             RightTab::Btw => drawer::body(state, sid, thinking, expanded_tools),
             RightTab::Subagent(agent_id) => {
                 subagent_tab::body(state, sid, agent_id, thinking, expanded_tools)
@@ -279,29 +266,17 @@ pub(super) fn pane(
         };
 
         Some(
-            motion::enter_slide_right(view().h_full().flex_row().flex_shrink_0(), 180.0)
-                .child(
-                    view()
-                        .w(px(1.))
-                        .h_full()
-                        .bg(move || t.color(SIDEBAR_BORDER)),
-                )
-                .child(
-                    view()
-                        .w(move || px(panel_w.get() - 1.0))
-                        .h_full()
-                        .flex_col()
-                        .bg(move || t.color(SIDEBAR))
-                        .text_color(move || t.color(SIDEBAR_FOREGROUND))
-                        .child(dynamic(move || {
-                            header.with(|header| {
-                                let s = header.as_ref()?;
-                                let entry = workbench.with(|map| map.get(&s.id).cloned())?;
-                                Some(tab_bar(s, &entry, workbench, win_header.clone()))
-                            })
-                        }))
-                        .child(content),
-                ),
+            motion::enter_slide_right(view().size_full().flex_col(), 180.0)
+                .bg(move || t.color(SIDEBAR))
+                .text_color(move || t.color(SIDEBAR_FOREGROUND))
+                .child(dynamic(move || {
+                    header.with(|header| {
+                        let s = header.as_ref()?;
+                        let entry = workbench.with(|map| map.get(&s.id).cloned())?;
+                        Some(tab_bar(s, &entry, workbench, win_header.clone()))
+                    })
+                }))
+                .child(content),
         )
     })
 }
