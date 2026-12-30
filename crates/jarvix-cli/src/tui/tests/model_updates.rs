@@ -4,16 +4,20 @@ use super::*;
 use std::sync::{Arc, Mutex};
 
 #[test]
-fn editing_a_model_preserves_model_prices() {
+fn disabling_reasoning_removes_efforts_and_preserves_model_prices() {
     let choice = &mut sample_snapshot().models[0];
     choice.cost.as_mut().unwrap().output = Some(0.01234);
     let mut edit = ModelFormState::from_choice(choice);
     edit.cost_input = "0.9".into();
+    edit.field = 7;
+    edit.handle_key((KeyCode::Char(' '), Modifiers::NONE));
     let ModelFormOutcome::Submit { detail, .. } =
         edit.handle_key((KeyCode::Enter, Modifiers::NONE))
     else {
         panic!("expected edit submit");
     };
+    assert_eq!(detail.reasoning, Some(false));
+    assert_eq!(detail.reasoning_efforts, None);
     let cost = detail.cost.unwrap();
     assert_eq!(cost.output, Some(0.01234));
     assert_eq!(cost.cache_read, Some(0.028));

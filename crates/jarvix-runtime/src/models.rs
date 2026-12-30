@@ -262,7 +262,8 @@ impl ModelManager {
             })
             .is_some_and(|modalities| modalities.contains(&Modality::Image));
         ModelOptions {
-            reasoning_effort: effort,
+            reasoning_effort: effort
+                .filter(|_| cfg.and_then(|model| model.reasoning) != Some(false)),
             max_output_tokens,
             supports_images,
             ..ModelOptions::default()
@@ -599,6 +600,9 @@ impl ModelManager {
         let old_spec = renamed_from
             .as_ref()
             .map(|old| format!("{provider_id}::{old}"));
+        if detail.reasoning == Some(false) {
+            detail.reasoning_efforts = None;
+        }
         let occupied = self
             .config
             .effective()

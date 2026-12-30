@@ -31,6 +31,16 @@ impl ModelRoles {
 }
 
 impl ModelManager {
+    fn configured_effort(
+        &self,
+        spec: &str,
+        effort: Option<ReasoningEffort>,
+    ) -> Option<ReasoningEffort> {
+        let configured = split_model_spec(spec)
+            .and_then(|(provider, id)| self.config.effective().model_config(provider, id));
+        effort.filter(|_| configured.and_then(|model| model.reasoning) != Some(false))
+    }
+
     pub fn resolve_role(
         &self,
         role: ModelRole,
@@ -44,12 +54,12 @@ impl ModelManager {
         match binding {
             Some(config) => RoleSelection {
                 spec: config.model.clone(),
-                effort: config.reasoning_effort,
+                effort: self.configured_effort(&config.model, config.reasoning_effort),
                 inherited: false,
             },
             None => RoleSelection {
                 spec: main.to_owned(),
-                effort,
+                effort: self.configured_effort(main, effort),
                 inherited: role != ModelRole::Main,
             },
         }
@@ -144,6 +154,7 @@ impl ModelManager {
         if spec.is_none() && (role == ModelRole::Main || effort.is_some()) {
             return Err("only Utility can follow Main, including its effort".into());
         }
+        let effort = spec.and_then(|model| self.configured_effort(model, effort));
         let binding = spec.map(|model| RoleConfig {
             model: model.to_owned(),
             reasoning_effort: effort,
@@ -190,7 +201,10 @@ pub(super) fn reasoning(
         .and_then(|model| model.reasoning)
         .or_else(|| catalog.map(|model| model.reasoning))
         .unwrap_or(!efforts.is_empty());
-    if reasoning && efforts.is_empty() {
+    if !reasoning {
+        return (false, Vec::new());
+    }
+    if efforts.is_empty() {
         efforts = vec![
             ReasoningEffort::Off,
             ReasoningEffort::Low,

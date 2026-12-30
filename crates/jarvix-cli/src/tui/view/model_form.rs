@@ -98,6 +98,9 @@ pub(super) fn build_model_form_lines<'a>(
                         .collect();
                     push_multi_select_spans(&mut spans, &items, form.modality_cursor, active);
                 }
+                ModelFieldView::Efforts if !form.reasoning => {
+                    spans.push(Span::styled("—", theme::dim()));
+                }
                 ModelFieldView::Efforts => {
                     let items: Vec<_> = ReasoningEffort::ALL
                         .iter()

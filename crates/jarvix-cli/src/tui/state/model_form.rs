@@ -145,6 +145,8 @@ impl ModelFormState {
             | (KeyCode::Tab, Modifiers::SHIFT) => {
                 self.field = if self.field == 0 {
                     FIELD_COUNT - 1
+                } else if self.field == SUBAGENT_FIELD && !self.reasoning {
+                    REASONING_FIELD
                 } else {
                     self.field - 1
                 };
@@ -152,6 +154,9 @@ impl ModelFormState {
             }
             (KeyCode::Down, Modifiers::NONE) | (KeyCode::Tab, Modifiers::NONE) => {
                 self.field = (self.field + 1) % FIELD_COUNT;
+                if self.field == EFFORTS_FIELD && !self.reasoning {
+                    self.field = SUBAGENT_FIELD;
+                }
                 ModelFormOutcome::Continue
             }
             (KeyCode::Left, Modifiers::NONE) if self.field == MODALITIES_FIELD => {
@@ -177,6 +182,9 @@ impl ModelFormState {
                 if self.field == REASONING_FIELD =>
             {
                 self.reasoning = !self.reasoning;
+                if !self.reasoning {
+                    self.reasoning_efforts.clear();
+                }
                 ModelFormOutcome::Continue
             }
             (KeyCode::Left | KeyCode::Right | KeyCode::Char(' '), Modifiers::NONE)
@@ -185,7 +193,7 @@ impl ModelFormState {
                 self.subagent = !self.subagent;
                 ModelFormOutcome::Continue
             }
-            (KeyCode::Left, Modifiers::NONE) if self.field == EFFORTS_FIELD => {
+            (KeyCode::Left, Modifiers::NONE) if self.field == EFFORTS_FIELD && self.reasoning => {
                 let len = ReasoningEffort::ALL.len();
                 self.effort_cursor = if self.effort_cursor == 0 {
                     len - 1
@@ -194,11 +202,13 @@ impl ModelFormState {
                 };
                 ModelFormOutcome::Continue
             }
-            (KeyCode::Right, Modifiers::NONE) if self.field == EFFORTS_FIELD => {
+            (KeyCode::Right, Modifiers::NONE) if self.field == EFFORTS_FIELD && self.reasoning => {
                 self.effort_cursor = (self.effort_cursor + 1) % ReasoningEffort::ALL.len();
                 ModelFormOutcome::Continue
             }
-            (KeyCode::Char(' '), Modifiers::NONE) if self.field == EFFORTS_FIELD => {
+            (KeyCode::Char(' '), Modifiers::NONE)
+                if self.field == EFFORTS_FIELD && self.reasoning =>
+            {
                 self.toggle_effort();
                 ModelFormOutcome::Continue
             }
@@ -269,7 +279,6 @@ impl ModelFormState {
                 .into_iter()
                 .filter(|item| self.reasoning_efforts.contains(item))
                 .collect();
-            self.reasoning = true;
         }
     }
 
@@ -311,8 +320,8 @@ impl ModelFormState {
         let cost = (!cost_value.is_empty()).then_some(cost_value);
         let input_modalities =
             (!self.input_modalities.is_empty()).then(|| self.input_modalities.clone());
-        let reasoning_efforts =
-            (!self.reasoning_efforts.is_empty()).then(|| self.reasoning_efforts.clone());
+        let reasoning_efforts = (self.reasoning && !self.reasoning_efforts.is_empty())
+            .then(|| self.reasoning_efforts.clone());
         Ok(ModelConfig {
             name,
             context_window,
