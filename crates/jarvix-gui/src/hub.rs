@@ -625,7 +625,7 @@ impl Hub {
             Action::Session(id, command) => self.command(&id, command)?,
             Action::OpenSettings(tab) => self.open_settings(tab)?,
             Action::GlobalSettings(action) => self.global_settings(action)?,
-            Action::CopyText(text) => input::copy_text(&text)?,
+            Action::CopyText(text) => input::copy_text(text)?,
             Action::Overlay(overlay) => {
                 self.state.cancel_open();
                 self.state.overlay = overlay;
