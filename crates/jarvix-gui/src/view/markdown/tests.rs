@@ -7,6 +7,7 @@ fn streamed_blocks_match_full_parsing_across_edits_and_partial_lines() {
     let mut cache = StreamingMarkdown::default();
     for body in [
         "## 开头\r\n\r\n> quoted\n> text\n\n- item\n  detail\n\nlast",
+        "99. first\n    - item\n        2. nested\n1. last\n- - -\n- done",
         "- 中文\r\n  更多\r\n\t说明\r\n  - nested\r\n1. next\r\n2. last\nend",
         "x|y\r\n-|-\r\na|b\r\nc\\|d|e\r\n# 结尾\n- one\n- two",
         "before\n\n```rust\nfn test() {\n\n}\n```\n\nafter",
@@ -27,6 +28,22 @@ fn streamed_blocks_match_full_parsing_across_edits_and_partial_lines() {
         }
     }
     assert!(cache.read(None).is_empty());
+}
+
+fn list(items: &[(Option<usize>, &str)]) -> MdBlock {
+    MdBlock::List(
+        items
+            .iter()
+            .map(|&(number, text)| ListItem {
+                depth: 0,
+                number,
+                text: text.to_owned(),
+                marker_digits: 2,
+                column: 0,
+                parent: None,
+            })
+            .collect(),
+    )
 }
 
 #[test]
@@ -59,14 +76,8 @@ fn main() {}
                 text: "Title".into()
             },
             MdBlock::Paragraph("Paragraph with `code` and **bold**.".into()),
-            MdBlock::List {
-                ordered: false,
-                items: vec!["one".into(), "two".into()]
-            },
-            MdBlock::List {
-                ordered: true,
-                items: vec!["first".into(), "second".into()]
-            },
+            list(&[(None, "one"), (None, "two")]),
+            list(&[(Some(1), "first"), (Some(2), "second")]),
             MdBlock::Quote(vec![MdBlock::Paragraph("quoted line".into())]),
             MdBlock::Rule,
             MdBlock::CodeBlock {
@@ -74,6 +85,29 @@ fn main() {}
                 code: "fn main() {}".into()
             },
         ]
+    );
+}
+
+#[test]
+fn mixed_lists_keep_their_depth_and_resume_outer_numbering() {
+    let src = "9. 方案\n   - 原型\n     - 动画\n       续行\n   - 验证\n1. 交付\n\n结论";
+    let blocks = parse_blocks(src);
+    let [MdBlock::List(items), MdBlock::Paragraph(end)] = blocks.as_slice() else {
+        panic!()
+    };
+    assert_eq!(end, "结论");
+    assert_eq!(
+        items
+            .iter()
+            .map(|i| (i.depth, i.number, i.text.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (0, Some(9), "方案"),
+            (1, None, "原型"),
+            (2, None, "动画 续行"),
+            (1, None, "验证"),
+            (0, Some(10), "交付")
+        ],
     );
 }
 
@@ -181,14 +215,11 @@ fn adjacent_blocks_preserve_the_first_line_of_each_block() {
                 text: "title".into()
             },
             MdBlock::Quote(vec![MdBlock::Paragraph("a\nb".into())]),
-            MdBlock::List {
-                ordered: false,
-                items: vec!["one continued more".into(), "two".into()]
-            },
-            MdBlock::List {
-                ordered: true,
-                items: vec!["last".into()]
-            },
+            list(&[
+                (None, "one continued more"),
+                (None, "two"),
+                (Some(12), "last")
+            ]),
         ]
     );
     assert_eq!(

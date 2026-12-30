@@ -15,12 +15,52 @@ pub(super) enum MdBlock {
         rows: Vec<Vec<String>>,
     },
     Quote(Vec<MdBlock>),
-    List {
-        ordered: bool,
-        items: Vec<String>,
-    },
+    List(Vec<ListItem>),
     Rule,
     Paragraph(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ListItem {
+    pub depth: usize,
+    pub number: Option<usize>,
+    pub text: String,
+    pub marker_digits: u32,
+    pub column: usize,
+    pub parent: Option<usize>,
+}
+
+impl ListItem {
+    fn new(items: &[Self], line: &str, mut number: Option<usize>, text: &str) -> Self {
+        let column = line
+            .chars()
+            .take_while(|c| c.is_whitespace())
+            .map(|c| if c == '\t' { 4 } else { 1 })
+            .sum();
+        let mut parent = items.len().checked_sub(1);
+        while let Some(index) = parent {
+            let previous = &items[index];
+            if previous.column < column {
+                break;
+            }
+            parent = previous.parent;
+            if previous.column == column {
+                if let (Some(last), Some(_)) = (previous.number, number) {
+                    number = Some(last.saturating_add(1));
+                }
+                break;
+            }
+        }
+        let digits = number.and_then(usize::checked_ilog10).unwrap_or(0) + 1;
+        Self {
+            depth: parent.map_or(0, |i| items[i].depth + 1),
+            number,
+            text: text.to_owned(),
+            marker_digits: digits.max(items.last().map_or(2, |item| item.marker_digits)),
+            column,
+            parent,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,10 +105,10 @@ impl Boundary {
         let Some(count) = self.rows else { return };
         match blocks.last_mut() {
             Some(MdBlock::Table { rows, .. }) => rows.truncate(count),
-            Some(MdBlock::List { items, .. }) => {
+            Some(MdBlock::List(items)) => {
                 items.truncate(count);
                 // An unfinished indented line may have extended the last complete item.
-                items.last_mut().unwrap().truncate(self.last_item_len);
+                items.last_mut().unwrap().text.truncate(self.last_item_len);
             }
             _ => unreachable!(),
         }
@@ -76,20 +116,19 @@ impl Boundary {
 
     fn append_row(&mut self, block: &mut MdBlock, line: &str) -> bool {
         match block {
-            MdBlock::List { ordered, items } => {
+            MdBlock::List(items) => {
                 self.rows = Some(items.len());
-                self.last_item_len = items.last().unwrap().len();
-                if line.trim().is_empty() {
+                self.last_item_len = items.last().unwrap().text.len();
+                let trimmed = line.trim();
+                if trimmed.is_empty() || is_rule(trimmed) {
                     return false;
                 }
-                if let Some((next_ordered, item)) = parse_list_item(line)
-                    && next_ordered == *ordered
-                {
-                    items.push(item.to_owned());
+                if let Some((number, text)) = parse_list_item(line) {
+                    items.push(ListItem::new(items, line, number, text));
                 } else if line.starts_with("  ") || line.starts_with('\t') {
                     let last = items.last_mut().unwrap();
-                    last.push(' ');
-                    last.push_str(line.trim());
+                    last.text.push(' ');
+                    last.text.push_str(trimmed);
                 } else {
                     return false;
                 }
@@ -165,11 +204,8 @@ pub(super) fn parse_into(
                 &quoted.join("\n"),
                 depth + 1,
             )));
-        } else if let Some((ordered, first)) = parse_list_item(line) {
-            blocks.push(MdBlock::List {
-                ordered,
-                items: vec![first.to_owned()],
-            });
+        } else if let Some((number, text)) = parse_list_item(line) {
+            blocks.push(MdBlock::List(vec![ListItem::new(&[], line, number, text)]));
             in_rows = true;
         } else if let Some(headers) = parse_table_row(trimmed)
             && lines
@@ -263,23 +299,23 @@ fn parse_heading(trimmed: &str) -> Option<(u8, &str)> {
     Some((hashes as u8, cleaned))
 }
 
-fn parse_list_item(line: &str) -> Option<(bool, &str)> {
+fn parse_list_item(line: &str) -> Option<(Option<usize>, &str)> {
     let trimmed = line.trim_start();
     if let Some(rest) = trimmed
         .strip_prefix("- ")
         .or_else(|| trimmed.strip_prefix("* "))
         .or_else(|| trimmed.strip_prefix("+ "))
     {
-        return Some((false, rest.trim()));
+        return Some((None, rest.trim()));
     }
     let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
-    if digits > 0 {
+    if (1..=9).contains(&digits) {
         let after = trimmed.get(digits..)?;
         if let Some(rest) = after
             .strip_prefix(". ")
             .or_else(|| after.strip_prefix(") "))
         {
-            return Some((true, rest.trim()));
+            return Some((Some(trimmed[..digits].parse().ok()?), rest.trim()));
         }
     }
     None

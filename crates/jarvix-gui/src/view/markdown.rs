@@ -61,7 +61,7 @@ impl StreamingMarkdown {
 enum TailBlock {
     Code(Option<String>),
     Table(Vec<String>),
-    List { ordered: bool },
+    List { digits: u32 },
     Other(MdBlock),
 }
 
@@ -82,7 +82,9 @@ impl Tail {
             Some(match blocks.get(index)? {
                 MdBlock::CodeBlock { lang, .. } => TailBlock::Code(lang.clone()),
                 MdBlock::Table { headers, .. } => TailBlock::Table(headers.clone()),
-                MdBlock::List { ordered, .. } => TailBlock::List { ordered: *ordered },
+                MdBlock::List(items) => TailBlock::List {
+                    digits: items.last()?.marker_digits,
+                },
                 block => TailBlock::Other(block.clone()),
             })
         })
@@ -147,15 +149,15 @@ pub(super) fn render_tail(
                 );
                 render_table(t, headers, body, false)
             }
-            TailBlock::List { ordered } => tail.rows(
+            TailBlock::List { digits } => tail.rows(
                 index,
                 CHAT_LINE_HEIGHT,
                 4.,
                 |block| match block {
-                    MdBlock::List { items, .. } => items,
+                    MdBlock::List(items) => items,
                     _ => &[],
                 },
-                move |i, item| render_list_item(t, i, item, ordered, false),
+                move |_, item| render_list_item(t, item, digits, false),
             ),
             TailBlock::Other(block) => render_block(block, false, locale.get()),
         },
@@ -383,15 +385,7 @@ fn render_block(block: MdBlock, muted: bool, locale: Locale) -> AnyElement {
             };
             render_inline_text(t, body, px(size), px(lh), true, muted).into_element()
         }
-        MdBlock::Paragraph(body) => render_inline_text(
-            t,
-            body,
-            px(CHAT_FONT_SIZE),
-            px(CHAT_LINE_HEIGHT),
-            false,
-            muted,
-        )
-        .into_element(),
+        MdBlock::Paragraph(body) => body_text(t, body, muted).into_element(),
         MdBlock::Rule => separator().into_element(),
         MdBlock::CodeBlock { lang, code } => {
             code_block(lang, computed(move || code.clone()), locale)
@@ -409,50 +403,47 @@ fn render_block(block: MdBlock, muted: bool, locale: Locale) -> AnyElement {
             .border_l_color(move || t.color(BORDER))
             .child(render_blocks(inner, true, locale))
             .into_element(),
-        MdBlock::List { ordered, items } => {
-            scroll_rows(items, CHAT_LINE_HEIGHT, 4., move |idx, item| {
-                render_list_item(t, idx, item, ordered, muted)
+        MdBlock::List(items) => {
+            let digits = items.last().unwrap().marker_digits;
+            scroll_rows(items, CHAT_LINE_HEIGHT, 4., move |_, item| {
+                render_list_item(t, item, digits, muted)
             })
         }
     }
 }
 
-fn render_list_item(
-    t: Theme,
-    index: usize,
-    item: String,
-    ordered: bool,
-    muted: bool,
-) -> AnyElement {
-    let marker = if ordered {
-        SharedString::from(format!("{}.", index + 1))
-    } else {
-        SharedString::from("•")
+fn body_text(t: Theme, body: String, muted: bool) -> Text {
+    render_inline_text(
+        t,
+        body,
+        px(CHAT_FONT_SIZE),
+        px(CHAT_LINE_HEIGHT),
+        false,
+        muted,
+    )
+}
+
+fn render_list_item(t: Theme, item: ListItem, digits: u32, muted: bool) -> AnyElement {
+    let marker = match item.number {
+        Some(number) => SharedString::from(format!("{number}.")),
+        None => SharedString::from("•"),
     };
     view()
         .flex_row()
         .items_start()
-        .pl(px(4.))
+        .pl(px(10. + item.depth.min(6) as f32 * 24.))
         .gap(px(8.))
         .child(
             text(marker)
+                .w(px(4. + digits as f32 * 9.))
+                .flex_shrink_0()
+                .text_right()
                 .text_size(px(13.))
                 .line_height(px(CHAT_LINE_HEIGHT))
                 .text_color(move || t.color(MUTED_FOREGROUND))
                 .selectable(false),
         )
-        .child(
-            render_inline_text(
-                t,
-                item,
-                px(CHAT_FONT_SIZE),
-                px(CHAT_LINE_HEIGHT),
-                false,
-                muted,
-            )
-            .flex_1()
-            .min_w(px(0.)),
-        )
+        .child(body_text(t, item.text, muted).flex_1().min_w(px(0.)))
         .into_element()
 }
 
