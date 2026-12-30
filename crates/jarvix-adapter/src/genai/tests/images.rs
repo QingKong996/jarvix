@@ -267,7 +267,7 @@ fn estimates_image_tokens_per_provider_and_zero_when_unsupported() {
         ) - base_cost(&msg_with(Some(1000), Some(1000))),
         1032
     );
-    let override_router = ProviderRouter::new([ProviderRoute {
+    let override_router = super::mock_router(ProviderRoute {
         id: "google".into(),
         protocol: ProviderProtocol::OpenAi,
         base_url: Some("https://example.invalid".into()),
@@ -275,7 +275,7 @@ fn estimates_image_tokens_per_provider_and_zero_when_unsupported() {
         api_key_env: None,
         env_fallbacks: Vec::new(),
         headers: Vec::new(),
-    }]);
+    });
     let override_adapter = GenaiAdapter::with_router(override_router).unwrap();
     assert_eq!(
         override_adapter.estimate_message_tokens(
@@ -401,7 +401,7 @@ async fn sends_valid_wire_image_json_for_openai_and_anthropic() {
         reqs
     });
 
-    let router = ProviderRouter::new([ProviderRoute {
+    let router = super::mock_router(ProviderRoute {
         id: "mock-openai".into(),
         protocol: ProviderProtocol::OpenAi,
         base_url: Some(openai_endpoint.base_url().to_owned()),
@@ -409,7 +409,7 @@ async fn sends_valid_wire_image_json_for_openai_and_anthropic() {
         api_key_env: None,
         env_fallbacks: Vec::new(),
         headers: Vec::new(),
-    }]);
+    });
     let core = Core::new(GenaiAdapter::with_router(router).unwrap()).with_tool(MockImageTool);
     let mut events = core.subscribe();
     let turn_id = core
@@ -467,7 +467,7 @@ async fn sends_valid_wire_image_json_for_openai_and_anthropic() {
         reqs
     });
 
-    let anth_router = ProviderRouter::new([ProviderRoute {
+    let anth_router = super::mock_router(ProviderRoute {
         id: "mock-anth".into(),
         protocol: ProviderProtocol::Anthropic,
         base_url: Some(anth_endpoint.base_url().to_owned()),
@@ -475,7 +475,7 @@ async fn sends_valid_wire_image_json_for_openai_and_anthropic() {
         api_key_env: None,
         env_fallbacks: Vec::new(),
         headers: Vec::new(),
-    }]);
+    });
     let anth_core =
         Core::new(GenaiAdapter::with_router(anth_router).unwrap()).with_tool(MockImageTool);
     let mut anth_events = anth_core.subscribe();
@@ -631,7 +631,7 @@ async fn encodes_degrades_estimates_and_wires_user_message_images() {
         )
         .unwrap()
     });
-    let router = ProviderRouter::new([ProviderRoute {
+    let router = super::mock_router(ProviderRoute {
         id: "mock-anth".into(),
         protocol: ProviderProtocol::Anthropic,
         base_url: Some(endpoint.base_url().to_owned()),
@@ -639,7 +639,7 @@ async fn encodes_degrades_estimates_and_wires_user_message_images() {
         api_key_env: None,
         env_fallbacks: Vec::new(),
         headers: Vec::new(),
-    }]);
+    });
     let core = Core::new(GenaiAdapter::with_router(router).unwrap());
     let mut events = core.subscribe();
     let turn_id = core
@@ -671,4 +671,15 @@ async fn encodes_degrades_estimates_and_wires_user_message_images() {
     assert_eq!(content[1]["source"]["media_type"], "image/png");
     assert_eq!(content[1]["source"]["data"], "iVBORw0KGgo=");
     assert_eq!(content[1]["cache_control"]["type"], "ephemeral");
+}
+
+#[test]
+fn adapter_estimates_follow_replacements_of_the_shared_router() {
+    let router = ProviderRouter::default();
+    let adapter = GenaiAdapter::with_router(router.clone()).unwrap();
+    let initial = adapter.token_estimate_revision().unwrap();
+    router.replace([]);
+    let updated = adapter.token_estimate_revision().unwrap();
+    assert_ne!(initial, updated);
+    assert_eq!(adapter.token_estimate_revision(), Some(updated));
 }

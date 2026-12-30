@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::serve_sse;
 use crate::{
-    GenaiAdapter, ProviderProtocol, ProviderRoute, ProviderRouter,
+    GenaiAdapter, ProviderProtocol, ProviderRoute,
     genai::{
         apply_anthropic_cache_breakpoints, is_openai_official_endpoint,
         supports_anthropic_prompt_cache, supports_openai_prompt_cache_key,
@@ -194,7 +194,7 @@ async fn anthropic_and_openai_wire_payloads_emit_expected_prompt_cache_fields() 
             .map(|_| serve_sse(&anth_listener, anth_sse).unwrap())
             .collect::<Vec<_>>()
     });
-    let anth_router = ProviderRouter::new([ProviderRoute {
+    let anth_router = super::mock_router(ProviderRoute {
         id: "mock-anth".into(),
         protocol: ProviderProtocol::Anthropic,
         base_url: Some(anth_url),
@@ -202,7 +202,7 @@ async fn anthropic_and_openai_wire_payloads_emit_expected_prompt_cache_fields() 
         api_key_env: None,
         env_fallbacks: Vec::new(),
         headers: Vec::new(),
-    }]);
+    });
 
     let prior_history = vec![
         Message::User(UserMessage::text("turn 1")),
@@ -321,7 +321,7 @@ async fn anthropic_and_openai_wire_payloads_emit_expected_prompt_cache_fields() 
     let resp_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let resp_url = format!("http://{}/v1", resp_listener.local_addr().unwrap());
     let resp_server = thread::spawn(move || serve_sse(&resp_listener, resp_sse).unwrap());
-    let resp_router = ProviderRouter::new([ProviderRoute {
+    let resp_router = super::mock_router(ProviderRoute {
         id: "mock-resp".into(),
         protocol: ProviderProtocol::OpenAiResponses,
         base_url: Some(resp_url),
@@ -329,7 +329,7 @@ async fn anthropic_and_openai_wire_payloads_emit_expected_prompt_cache_fields() 
         api_key_env: None,
         env_fallbacks: Vec::new(),
         headers: Vec::new(),
-    }]);
+    });
     run_once(
         Core::new(GenaiAdapter::with_router(resp_router).unwrap()),
         TurnRequest::new("mock-resp::gpt-5", "hello").with_options(ModelOptions {
@@ -350,7 +350,7 @@ async fn anthropic_and_openai_wire_payloads_emit_expected_prompt_cache_fields() 
     let chat_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let chat_url = format!("http://{}/v1", chat_listener.local_addr().unwrap());
     let chat_server = thread::spawn(move || serve_sse(&chat_listener, chat_sse).unwrap());
-    let chat_router = ProviderRouter::new([ProviderRoute {
+    let chat_router = super::mock_router(ProviderRoute {
         id: "mock-relay".into(),
         protocol: ProviderProtocol::OpenAi,
         base_url: Some(chat_url),
@@ -358,7 +358,7 @@ async fn anthropic_and_openai_wire_payloads_emit_expected_prompt_cache_fields() 
         api_key_env: None,
         env_fallbacks: Vec::new(),
         headers: Vec::new(),
-    }]);
+    });
     run_once(
         Core::new(GenaiAdapter::with_router(chat_router).unwrap()),
         TurnRequest::new("mock-relay::gpt-4o", "hello").with_options(ModelOptions {
@@ -391,7 +391,7 @@ async fn btw_fork_reuses_main_prompt_cache_prefix_on_anthropic_and_openai_respon
             .map(|_| serve_sse(&anth_listener, anth_sse).unwrap())
             .collect::<Vec<_>>()
     });
-    let anth_router = ProviderRouter::new([ProviderRoute {
+    let anth_router = super::mock_router(ProviderRoute {
         id: "mock-anth".into(),
         protocol: ProviderProtocol::Anthropic,
         base_url: Some(anth_url),
@@ -399,7 +399,7 @@ async fn btw_fork_reuses_main_prompt_cache_prefix_on_anthropic_and_openai_respon
         api_key_env: None,
         env_fallbacks: Vec::new(),
         headers: Vec::new(),
-    }]);
+    });
 
     let main_anth = Core::new(GenaiAdapter::with_router(anth_router).unwrap())
         .with_system("Main system prompt")
@@ -478,7 +478,7 @@ async fn btw_fork_reuses_main_prompt_cache_prefix_on_anthropic_and_openai_respon
             .map(|_| serve_sse(&resp_listener, resp_sse).unwrap())
             .collect::<Vec<_>>()
     });
-    let resp_router = ProviderRouter::new([ProviderRoute {
+    let resp_router = super::mock_router(ProviderRoute {
         id: "mock-resp".into(),
         protocol: ProviderProtocol::OpenAiResponses,
         base_url: Some(resp_url),
@@ -486,7 +486,7 @@ async fn btw_fork_reuses_main_prompt_cache_prefix_on_anthropic_and_openai_respon
         api_key_env: None,
         env_fallbacks: Vec::new(),
         headers: Vec::new(),
-    }]);
+    });
     let main_resp = Core::new(GenaiAdapter::with_router(resp_router).unwrap())
         .with_system("Main system prompt")
         .with_tool(StubTool("t1"));

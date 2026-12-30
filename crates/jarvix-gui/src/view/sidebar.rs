@@ -15,6 +15,9 @@ use std::collections::HashSet;
 pub(super) const SIDEBAR_WIDTH: f32 = 284.0;
 const DEFAULT_VISIBLE_SESSIONS: usize = 6;
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Clone, PartialEq)]
 struct SessionItem {
     id: String,

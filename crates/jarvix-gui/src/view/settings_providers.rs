@@ -14,6 +14,9 @@ use nsh_ui::{
     },
 };
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum RightPane {
     Overview,

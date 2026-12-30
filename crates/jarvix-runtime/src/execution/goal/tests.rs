@@ -646,3 +646,23 @@ async fn goal_is_anchored_after_compaction_and_isolated_from_btw_fork_and_rewind
     runtime.resume_session(&id).unwrap();
     assert_eq!(runtime.goal().goal.unwrap().status, GoalStatus::Paused);
 }
+
+#[tokio::test]
+async fn prediction_uses_the_bound_model_without_starting_a_turn_or_goal_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = Fixture::new(dir.path());
+    let runtime = f.runtime.clone();
+    runtime.send_prompt("question".into(), vec![]).unwrap();
+    f.call().await.reply("answer");
+    assert_eq!(f.idle().await, TurnExitReason::Completed);
+    let history = runtime.history();
+    let (prediction, ()) = tokio::join!(runtime.predict_prompt(), async {
+        let call = f.call().await;
+        assert_eq!(call.request.model, "mock::main");
+        assert!(!call.is_review());
+        call.reply("continue");
+    });
+    assert_eq!(prediction.text.as_deref(), Some("continue"));
+    assert_eq!(runtime.history(), history);
+    assert!(runtime.active_turn().is_none());
+}

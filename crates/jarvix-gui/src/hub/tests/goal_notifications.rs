@@ -518,3 +518,88 @@ async fn notification_preference_persists_and_open_notification_switches_safely(
     f.hub.forget(&first);
     assert!(drain(&mut rx).contains(&NotificationEffect::Close(first)));
 }
+
+#[tokio::test]
+async fn notifications_prefer_a_title_then_the_first_user_message_then_the_project() {
+    let mut f = Fixture::new();
+    let id = f.session();
+    let mut rx = f.hub.notify.take_receiver().unwrap();
+    f.hub.notify.set_window_focused(false);
+    drain(&mut rx);
+    let show = |hub: &mut Hub, rx: &mut mpsc::UnboundedReceiver<_>| {
+        hub.notify_event(&IdentifiedEvent {
+            project_id: f.project.clone(),
+            session_id: id.clone(),
+            event: Event::Idle(TurnExitReason::Completed),
+        });
+        let events = drain(rx);
+        let [NotificationEffect::Show(notification)] = events.as_slice() else {
+            panic!("{events:?}")
+        };
+        notification.title.clone()
+    };
+    assert_eq!(show(&mut f.hub, &mut rx), "First");
+    let session = f.hub.session(&id).unwrap();
+    session.title = Some("  ".into());
+    session.main.transcript.user("  first question  ".into());
+    session.main.transcript.user("later".into());
+    assert_eq!(show(&mut f.hub, &mut rx), "first question");
+    f.hub.session(&id).unwrap().title = Some("Explicit title".into());
+    assert_eq!(show(&mut f.hub, &mut rx), "Explicit title");
+    f.hub.close_visible_notification();
+    assert!(drain(&mut rx).is_empty());
+    f.hub.notify.set_window_focused(true);
+    f.hub.state.overlay = Some(Overlay::Settings {
+        tab: SettingsTab::General,
+    });
+    f.hub.close_visible_notification();
+    assert!(drain(&mut rx).is_empty());
+    f.hub.state.overlay = None;
+    f.hub.close_visible_notification();
+    assert_eq!(drain(&mut rx), [NotificationEffect::Close(id)]);
+}
+
+#[tokio::test]
+async fn stale_reviews_do_not_complete_a_different_goal_or_a_later_turn() {
+    let mut f = Fixture::new();
+    let id = f.session();
+    let turn = start(&f.hub.client(&id).unwrap());
+    let hub = &mut f.hub;
+    hub.notify.set_window_focused(false);
+    let mut rx = hub.notify.take_receiver().unwrap();
+    drain(&mut rx);
+    let review = |target: &str, met| Event::GoalReviewed {
+        session_id: target.into(),
+        verdict: GoalVerdict {
+            met,
+            reason: "status".into(),
+        },
+    };
+    for event in [review("wrong", true), review(&id, false)] {
+        emit(hub, &f.project, &id, event);
+    }
+    assert!(hub.state.sessions[&id].main.transcript.0.is_empty());
+    let idle = || Event::Idle(TurnExitReason::Completed);
+    emit(hub, &f.project, &id, idle());
+    let expected = hub.state.strings().notify_completed;
+    assert!(
+        matches!(drain(&mut rx).as_slice(), [NotificationEffect::Show(n)] if n.body == expected)
+    );
+    for event in [
+        Event::Wakeup {
+            id: turn,
+            prompt: "next".into(),
+        },
+        Event::Turn(TurnEvent {
+            turn_id: turn,
+            kind: TurnEventKind::Started,
+        }),
+    ] {
+        emit(hub, &f.project, &id, review(&id, true));
+        emit(hub, &f.project, &id, event);
+        emit(hub, &f.project, &id, idle());
+        assert!(
+            matches!(drain(&mut rx).as_slice(), [NotificationEffect::Show(n)] if n.body == expected)
+        );
+    }
+}

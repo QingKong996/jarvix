@@ -29,6 +29,35 @@ enum PrimaryAction {
     Send { disabled: bool, steer: bool },
 }
 
+fn preview_edit(
+    previous: &Composer,
+    text: &str,
+    caret_utf16: Option<u32>,
+    pane: Pane,
+    skills: &[jarvix_transport::skills::SkillEntry],
+) -> (Composer, usize) {
+    let cursor = next_cursor_byte_offset(&previous.text, text, caret_utf16);
+    let mut local = Composer {
+        attachments: previous.attachments.clone(),
+        ..Default::default()
+    };
+    local.edit(text.to_owned(), cursor, pane, skills);
+    (local, cursor)
+}
+
+fn can_submit(session: &Session, pane: Pane, text: &str) -> bool {
+    if session.read_only_reason.is_some() {
+        return false;
+    }
+    match pane {
+        Pane::Main => !session.starting && (!session.compacting || Slash::parse(text).is_some()),
+        Pane::Btw => session
+            .drawer
+            .as_ref()
+            .is_some_and(|d| d.chat.turn.is_none()),
+    }
+}
+
 pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
     let t = theme();
     let session = stored(id);
@@ -279,28 +308,19 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
             }
         })
         .on_change(move |value: &String| {
-            let (attachments, cursor) = draft.with_untracked(|draft| {
-                let cursor =
-                    next_cursor_byte_offset(&draft.text, value, caret_utf16.get_untracked());
-                (draft.attachments.clone(), cursor)
+            let id = session.get();
+            let st = state.get_untracked();
+            let skills = st.session(&id).map_or(&[][..], |s| s.skills.as_slice());
+            let (local, cursor) = draft.with_untracked(|previous| {
+                preview_edit(previous, value, caret_utf16.get_untracked(), pane, skills)
             });
-            let mut local = Composer {
-                attachments,
-                ..Default::default()
-            };
             caret_utf16.set(Some(value[..cursor].encode_utf16().count() as u32));
             selected.set(0);
-            state.with_untracked(|st| {
-                let skills = st
-                    .session(&session.get())
-                    .map_or(&[][..], |s| s.skills.as_slice());
-                local.edit(value.clone(), cursor, pane, skills);
-            });
             dispatch_preview(
                 editing,
                 local,
                 Action::Session(
-                    session.get(),
+                    id,
                     Command::Edit {
                         pane,
                         text: value.clone(),
@@ -323,32 +343,13 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
                 return;
             }
             let current = draft.get_untracked();
-            if let Some(menu) = &current.completion
-                && !menu.items.is_empty()
-            {
-                let token = current.text.get(menu.range.clone()).unwrap_or("");
-                let exact_single = menu.items.len() == 1 && menu.items[0] == token;
-                if !exact_single {
-                    let idx = selected.get_untracked().min(menu.items.len() - 1);
-                    accept(idx);
-                    return;
-                }
+            if let Some(index) = completion::accept_on_enter(&current, selected.get_untracked()) {
+                accept(index);
+                return;
             }
             let can_submit = state.with_untracked(|st| {
-                let Some(s) = st.session(&session.get()) else {
-                    return false;
-                };
-                match pane {
-                    Pane::Main => {
-                        s.read_only_reason.is_none()
-                            && !s.starting
-                            && (!s.compacting || Slash::parse(&current.text).is_some())
-                    }
-                    Pane::Btw => {
-                        s.read_only_reason.is_none()
-                            && s.drawer.as_ref().is_some_and(|d| d.chat.turn.is_none())
-                    }
-                }
+                st.session(&session.get())
+                    .is_some_and(|s| can_submit(s, pane, &current.text))
             });
             if can_submit {
                 submit();
@@ -661,6 +662,9 @@ fn permission_picker(state: Snapshot) -> AnyElement {
     })
     .into_element()
 }
+
+#[cfg(test)]
+mod tests;
 
 fn context_arc_end(ratio: f32) -> f32 {
     if ratio <= 0.0 {

@@ -405,3 +405,48 @@ async fn compaction_summary_retries_transient_errors_and_stops_on_permanent_erro
     );
     assert_eq!(exhaust_calls.load(Ordering::SeqCst), 3);
 }
+
+#[tokio::test]
+async fn step_compaction_prunes_at_the_exact_estimated_token_threshold() {
+    use super::{StepCompactionContext, run_step_compaction};
+    let adapter = ScriptedVisionAdapter {
+        seen: Default::default(),
+        image_token_cost: 0,
+    };
+    let history: Vec<_> = (0..5)
+        .map(|index| {
+            Message::ToolResult(ToolResultMessage::text(
+                index.to_string(),
+                "cmd",
+                "x".repeat(2000),
+                false,
+            ))
+        })
+        .collect();
+    let tokens = crate::estimate_tokens(None, &history);
+    for (prune_at, expected) in [(tokens + 1, false), (tokens, true)] {
+        let result = run_step_compaction(
+            &history,
+            history.len(),
+            StepCompactionContext {
+                adapter: &adapter,
+                model: "test",
+                options: &ModelOptions::default(),
+                system: None,
+                thresholds: super::CompactionThresholds {
+                    usable: tokens * 3,
+                    prune_at,
+                    summary_at: tokens * 2,
+                    tail_budget: 100,
+                },
+                retry_policy: RetryPolicy::default(),
+                cancellation: &tokio_util::sync::CancellationToken::new(),
+                user_committed: true,
+                last_usage: None,
+            },
+        )
+        .await;
+        assert_eq!(result.updated.is_some(), expected);
+    }
+    assert!(adapter.seen.lock().unwrap().is_empty());
+}

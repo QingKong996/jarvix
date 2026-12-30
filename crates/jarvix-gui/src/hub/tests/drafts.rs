@@ -386,3 +386,32 @@ async fn measure_new_session_page() {
     samples.sort_unstable();
     tracing::info!(page_ready_us = ?samples, median_us = samples[samples.len() / 2]);
 }
+
+#[tokio::test]
+async fn btw_with_a_question_submits_from_both_a_draft_and_a_live_chat() {
+    for is_draft in [true, false] {
+        let mut f = Fixture::new();
+        let id = if is_draft {
+            new_page(&mut f.hub, &f.project)
+        } else {
+            f.session()
+        };
+        let hub = &mut f.hub;
+        type_prompt(hub, &id, "/btw question");
+        hub.command(&id, Command::Submit(Pane::Main)).unwrap();
+        if is_draft {
+            process_until(hub, |u| matches!(u, Update::Prepared(..)))
+                .await
+                .unwrap();
+        }
+        let active = hub.state.focused.clone().unwrap();
+        hub.command(&active, Command::InterruptBtw).unwrap();
+        let session = hub.state.active().unwrap();
+        assert!(session.main.transcript.0.is_empty());
+        let side = &session.drawer.as_ref().unwrap().chat;
+        assert_eq!(
+            side.transcript.0[0].as_ref(),
+            &Block::User("question".into())
+        );
+    }
+}

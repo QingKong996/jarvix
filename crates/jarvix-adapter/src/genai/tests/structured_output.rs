@@ -5,7 +5,7 @@ use jarvix_core::{JsonSchema, Message, ModelAdapter, ModelOptions, ModelRequest,
 use serde_json::{Value, json};
 
 use super::serve_status_and_capture;
-use crate::{GenaiAdapter, ProviderProtocol, ProviderRoute, ProviderRouter};
+use crate::{GenaiAdapter, ProviderProtocol, ProviderRoute};
 
 async fn capture(
     protocol: ProviderProtocol,
@@ -13,7 +13,7 @@ async fn capture(
     response_format: Option<JsonSchema>,
 ) -> Value {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let router = ProviderRouter::new([ProviderRoute {
+    let router = super::mock_router(ProviderRoute {
         id: "mock".into(),
         protocol,
         base_url: Some(format!("http://{}/v1", listener.local_addr().unwrap())),
@@ -21,7 +21,7 @@ async fn capture(
         api_key_env: None,
         env_fallbacks: Vec::new(),
         headers: Vec::new(),
-    }]);
+    });
     let server = thread::spawn(move || serve_status_and_capture(&listener, "400 Bad Request"));
     let adapter = GenaiAdapter::with_router(router).unwrap();
     let request = ModelRequest {

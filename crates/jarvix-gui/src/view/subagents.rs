@@ -245,6 +245,10 @@ pub(super) fn canvas_view(
     .into_element()
 }
 
+pub(super) fn dot_positions(length: f32) -> impl Iterator<Item = f32> {
+    (16..length.ceil() as u32).step_by(18).map(|pos| pos as f32)
+}
+
 fn ownership_canvas(
     session: &Session,
     locale: Locale,
@@ -287,18 +291,14 @@ fn ownership_canvas(
         let running_stroke = resolve_color(t.color(PRIMARY).opacity(0.90));
         let mut p = Painter::new();
 
-        let mut y = 16.0f32;
-        while y < canvas_h {
-            let mut x = 16.0f32;
-            while x < canvas_w {
+        for y in dot_positions(canvas_h) {
+            for x in dot_positions(canvas_w) {
                 p = p
                     .begin_path()
                     .arc(x, y, 0.85f32, 0.0f32, TAU)
                     .fill_color(dot_color)
                     .fill();
-                x += 18.0;
             }
-            y += 18.0;
         }
 
         for pass in 0..2 {

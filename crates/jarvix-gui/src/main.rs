@@ -1,5 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+#[cfg(test)]
+mod main_tests;
 mod view;
 
 use jarvix_gui::{hub, state};
@@ -17,7 +19,16 @@ use std::{
     process::{ExitCode, Termination},
 };
 
-fn configure_icon(options: &mut desktop::AppOptions) -> io::Result<()> {
+fn app_options() -> desktop::AppOptions {
+    desktop::AppOptions {
+        app_id: "dev.jarvix.desktop".into(),
+        title: "Jarvix".into(),
+        size: (1240, 800),
+        ..Default::default()
+    }
+}
+
+fn configure_icon(options: &mut desktop::AppOptions, home: &path::Path) -> io::Result<()> {
     #[cfg(windows)]
     let (extension, bytes) = (
         "ico",
@@ -29,9 +40,6 @@ fn configure_icon(options: &mut desktop::AppOptions) -> io::Result<()> {
         include_bytes!(concat!(env!("OUT_DIR"), "/jarvix.png")),
     );
 
-    let Some(home) = ConfigPaths::default_locations().jarvix_home else {
-        return Ok(());
-    };
     let directory = path::absolute(home.join("cache/icons"))?;
     let icon = directory.join(format!("{}.{extension}", options.app_id));
     if fs::read(&icon).ok().as_deref() != Some(bytes.as_slice()) {
@@ -65,13 +73,10 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let _guard = runtime.enter();
     let (store, worker) = hub::Hub::open()?.start();
     let root = view::root(store.clone());
-    let mut options = desktop::AppOptions {
-        app_id: "dev.jarvix.desktop".into(),
-        title: "Jarvix".into(),
-        size: (1240, 800),
-        ..Default::default()
-    };
-    if let Err(error) = configure_icon(&mut options) {
+    let mut options = app_options();
+    if let Some(home) = ConfigPaths::default_locations().jarvix_home
+        && let Err(error) = configure_icon(&mut options, &home)
+    {
         tracing::warn!("Could not load the desktop icon: {error}");
     }
     let status = desktop::run_app(desktop::AppSource::Rust(root), options);

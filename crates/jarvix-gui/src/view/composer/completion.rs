@@ -5,6 +5,16 @@ use nsh_ui::{
     theme::semantic::{ACCENT_FOREGROUND, POPOVER, POPOVER_FOREGROUND, RADIUS_MD},
 };
 
+pub(super) fn accept_on_enter(draft: &Composer, selected: usize) -> Option<usize> {
+    let menu = draft.completion.as_ref()?;
+    if let [only] = menu.items.as_slice()
+        && draft.text.get(menu.range.clone()) == Some(only.as_str())
+    {
+        return None;
+    }
+    Some(selected.min(menu.items.len().checked_sub(1)?))
+}
+
 pub(super) fn popup(
     draft: Memo<Composer>,
     locale: Memo<Locale>,

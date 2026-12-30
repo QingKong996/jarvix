@@ -28,6 +28,8 @@ mod subagent_tab;
 mod subagents;
 #[cfg(test)]
 mod subagents_tests;
+#[cfg(test)]
+mod tests;
 mod theme;
 mod transcript;
 #[cfg(test)]
@@ -314,6 +316,19 @@ fn has_blocking_modal(state: Snapshot, pending_delete: PendingDelete) -> bool {
     })
 }
 
+fn new_chat_project(state: &State) -> Option<String> {
+    let active = state.active().map(|s| s.project.as_str());
+    let mut writable = state
+        .projects
+        .iter()
+        .filter(|p| p.read_only_reason.is_none());
+    let target = writable
+        .clone()
+        .find(|p| Some(p.info.project.id.as_str()) == active)
+        .or_else(|| writable.next())?;
+    Some(target.info.project.id.to_string())
+}
+
 fn pick_folder(title: &'static str, on_pick: impl FnOnce(PathBuf) + 'static) {
     drop(spawn(async move {
         if let Ok(Some(paths)) = pick_paths(OpenDialog::folders().title(title)).await
@@ -504,24 +519,7 @@ impl Component for Shell {
                     if in_settings.get_untracked() || has_blocking_modal(state, pending_delete) {
                         return;
                     }
-                    let target = state.with_untracked(|s| {
-                        let active_writable = s.active().and_then(|a| {
-                            s.projects
-                                .iter()
-                                .find(|p| {
-                                    p.info.project.id.as_str() == a.project
-                                        && p.read_only_reason.is_none()
-                                })
-                                .map(|p| p.info.project.id.to_string())
-                        });
-                        active_writable.or_else(|| {
-                            s.projects
-                                .iter()
-                                .find(|p| p.read_only_reason.is_none())
-                                .map(|p| p.info.project.id.to_string())
-                        })
-                    });
-                    if let Some(pid) = target {
+                    if let Some(pid) = state.with_untracked(|s| new_chat_project(s)) {
                         dispatch(Action::New(pid));
                     }
                 });

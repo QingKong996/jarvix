@@ -100,3 +100,58 @@ fn live_title_updates_drive_the_session_spinner_and_target_only_the_matching_arc
     assert_eq!(entries[1].title.as_deref(), Some("updated"));
     assert!(!entries[1].title_generating);
 }
+
+#[test]
+fn permissions_require_an_exact_command_boundary() {
+    for (prompt, expected) in [
+        ("/permissions", ""),
+        ("/permissions\tfull-access", "full-access"),
+    ] {
+        assert!(
+            matches!(resolve_slash_command(prompt), Some(KeyAction::Permissions(mode)) if mode == expected)
+        );
+    }
+    assert!(!matches!(
+        resolve_slash_command("/permissions-old"),
+        Some(KeyAction::Permissions(_))
+    ));
+}
+
+#[tokio::test]
+async fn prediction_requires_idle_empty_input_and_yields_to_overlays_and_modifiers() {
+    use jarvix_transport::{Directory, SessionStart};
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let client = Directory::at(home.path())
+        .client(root.path().into(), SessionStart::New)
+        .unwrap();
+    let mut chat = Chat::new("mock".into());
+    assert!(!chat.can_predict());
+    chat.request_prediction(&client);
+    assert!(!chat.view.has_prediction());
+    assert!(!chat.view.prediction_key((KeyCode::Tab, Modifiers::NONE)));
+    assert!(!chat.view.prediction_key((KeyCode::Escape, Modifiers::NONE)));
+    chat.view.exchanges.push(Exchange::default());
+    assert!(chat.can_predict());
+    client.save_prompt_prediction(false).unwrap();
+    chat.request_prediction(&client);
+    assert!(!chat.view.has_prediction());
+    client.save_prompt_prediction(true).unwrap();
+    chat.request_prediction(&client);
+    assert!(chat.view.has_prediction());
+    chat.begin_compaction();
+    assert!(!chat.can_predict());
+    chat.request_prediction(&client);
+    assert!(!chat.view.has_prediction());
+    chat.fail_compaction("cancelled".into());
+
+    chat.view.input.set_placeholder_text("next");
+    assert!(!chat.view.prediction_key((KeyCode::Tab, Modifiers::SHIFT)));
+    chat.open_archive(Vec::new());
+    assert!(!chat.view.prediction_key((KeyCode::Escape, Modifiers::NONE)));
+    chat.view.archive = None;
+    chat.view.set_input("draft");
+    chat.view.input.set_placeholder_text("next");
+    assert!(!chat.view.prediction_key((KeyCode::Tab, Modifiers::NONE)));
+    assert!(!chat.can_predict());
+}

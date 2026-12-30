@@ -110,3 +110,33 @@ fn missing_fork_previews_do_not_consume_earlier_matches() {
         BTreeMap::from([(2, 1), (4, 3), (6, 7)])
     );
 }
+
+#[test]
+fn fork_points_split_agent_turns_and_never_reuse_the_same_reply() {
+    for notice in [
+        "· Message from Bob",
+        "· Subagent Alice finished",
+        "· 2 updates from subagents",
+    ] {
+        assert!(is_turn_boundary(&Block::Notice(notice.into())));
+    }
+    for notice in ["· ordinary", "2 updates from subagents"] {
+        assert!(!is_turn_boundary(&Block::Notice(notice.into())));
+    }
+
+    let mut session = Session::default();
+    session.main.transcript = Transcript(Arc::new(vec![
+        Arc::new(Block::User("first".into())),
+        Arc::new(Block::Markdown("ok".into())),
+        Arc::new(Block::Notice("· Message from Bob".into())),
+        Arc::new(Block::Markdown("part".into())),
+        Arc::new(Block::Markdown("two".into())),
+        Arc::new(Block::Error("failed".into())),
+    ]));
+    session.set_fork_points(&[fork_point(Some(2), "ok"), fork_point(Some(4), "part two")]);
+    assert_eq!(*session.fork_indices, BTreeMap::from([(1, 2), (4, 4)]));
+    session.set_fork_points(&[fork_point(Some(1), "ok"), fork_point(Some(2), "ok")]);
+    assert_eq!(*session.fork_indices, BTreeMap::from([(1, 2)]));
+    session.set_fork_points(&[]);
+    assert!(session.fork_indices.is_empty());
+}

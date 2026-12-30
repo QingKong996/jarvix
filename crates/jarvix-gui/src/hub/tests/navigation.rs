@@ -193,3 +193,352 @@ async fn measure_session_resume() {
     ready.sort_unstable();
     tracing::info!(bytes = data.len(), load_us = ?load, resume_us = ?resume, feedback_us = ?feedback, ready_us = ?ready);
 }
+
+#[tokio::test]
+async fn title_updates_target_the_named_session_and_only_its_index_row() {
+    let mut f = Fixture::new();
+    let first = saved_session(&mut f).await;
+    let second = saved_session(&mut f).await;
+    let hub = &mut f.hub;
+    hub.refresh(false).unwrap();
+    hub.resume(&first).unwrap();
+    hub.resume(&second).unwrap();
+    let previous = hub.state.projects.clone();
+    hub.state.route(IdentifiedEvent {
+        project_id: f.project.clone(),
+        session_id: second.clone(),
+        event: Event::SessionTitle {
+            session_id: first.clone(),
+            title: Some("Updated".into()),
+            generating: true,
+        },
+    });
+    assert_eq!(hub.state.sessions[&first].title.as_deref(), Some("Updated"));
+    assert!(hub.state.sessions[&first].generating);
+    assert!(hub.state.sessions[&second].title.is_none());
+    for row in hub.state.projects[0].rows.iter() {
+        assert_eq!(
+            row.summary.title.as_deref(),
+            (row.summary.id == first).then_some("Updated")
+        );
+        assert_eq!(row.summary.title_generating, row.summary.id == first);
+    }
+    assert!(previous[0].rows.iter().all(|r| r.summary.title.is_none()));
+}
+
+#[tokio::test]
+async fn project_and_session_deletion_reject_active_work_and_release_only_the_target() {
+    let mut f = Fixture::new();
+    let first = f.session();
+    let extra = tempdir().unwrap();
+    let other = add_project(&mut f.hub, &extra, "Other");
+    let second = live_session(&mut f.hub, &other);
+    let hub = &mut f.hub;
+    let _client = hub.client(&first).unwrap();
+    let forward = hub.clients[&first].forward.abort_handle();
+    for syncing in [false, true] {
+        let s = hub.session(&first).unwrap();
+        s.starting = !syncing;
+        s.syncing = syncing;
+        assert!(
+            hub.project(ProjectAction::Delete(f.project.clone()))
+                .is_err()
+        );
+        assert!(
+            hub.library(&f.project, &first, LibraryAction::Delete)
+                .is_err()
+        );
+        assert_eq!(
+            hub.fork(&first, None, None),
+            Err("Session has active work".into())
+        );
+    }
+    hub.session(&first).unwrap().syncing = false;
+    hub.refresh_archived().unwrap();
+    hub.project(ProjectAction::Delete(f.project.clone()))
+        .unwrap();
+    assert_eq!(hub.state.focused.as_ref(), Some(&second));
+    assert!(hub.clients.contains_key(&second));
+    assert!(!hub.clients.contains_key(&first));
+    assert_eq!(hub.state.archived_projects.len(), 1);
+    assert_eq!(
+        hub.state.archived_projects[0].info.project.id.as_str(),
+        other
+    );
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !forward.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn paging_retains_loaded_sessions_on_refresh_and_keeps_archive_separate() {
+    let mut f = Fixture::new();
+    let client = f
+        .hub
+        .directory
+        .client(PathBuf::new(), SessionStart::Project(f.project.clone()))
+        .unwrap();
+    for i in 0..81 {
+        if i != 0 {
+            client.new_session().unwrap();
+        }
+        client.open_btw().unwrap();
+        client.close_btw().unwrap();
+    }
+    drop(client);
+    let hub = &mut f.hub;
+    hub.refresh(false).unwrap();
+    let project = &hub.state.projects[0];
+    assert!(project.has_more);
+    assert_eq!(project.rows.len(), 40);
+    hub.more(&f.project, false).unwrap();
+    let project = &hub.state.projects[0];
+    assert!(project.has_more);
+    assert_eq!(project.rows.len(), 80);
+    hub.more(&f.project, false).unwrap();
+    let project = &hub.state.projects[0];
+    assert!(!project.has_more);
+    let ids: std::collections::BTreeSet<_> =
+        project.rows.iter().map(|r| r.summary.id.clone()).collect();
+    assert_eq!(ids.len(), 81);
+    hub.refresh(false).unwrap();
+    assert_eq!(hub.state.projects[0].rows.len(), 81);
+    hub.refresh_archived().unwrap();
+    hub.more(&f.project, true).unwrap();
+    assert!(hub.state.archived_projects[0].rows.is_empty());
+    assert_eq!(hub.state.projects[0].rows.len(), 81);
+    assert!(hub.more("missing", false).is_err());
+}
+
+#[tokio::test]
+async fn deleting_the_last_live_chat_opens_a_saved_chat_from_the_same_project() {
+    let mut f = Fixture::new();
+    let saved = saved_session(&mut f).await;
+    let root = tempdir().unwrap();
+    let other = add_project(&mut f.hub, &root, "Other");
+    let _background = live_session(&mut f.hub, &other);
+    let current = f.session();
+    f.hub.refresh(false).unwrap();
+    f.hub
+        .library(&f.project, &current, LibraryAction::Delete)
+        .unwrap();
+    finish_loading(&mut f.hub).await.unwrap();
+    assert_eq!(f.hub.state.focused, Some(saved.clone()));
+    assert!(f.hub.clients.contains_key(&saved));
+    assert!(!f.hub.clients.contains_key(&current));
+}
+
+#[tokio::test]
+async fn archiving_checks_project_identity_and_falls_back_to_another_writable_project() {
+    let mut f = Fixture::new();
+    let root = tempdir().unwrap();
+    let other = add_project(&mut f.hub, &root, "Other");
+    let fallback = live_session(&mut f.hub, &other);
+    f.hub.command(&fallback, Command::OpenBtw).unwrap();
+    f.hub.command(&fallback, Command::CloseBtw).unwrap();
+    f.hub.forget(&fallback);
+    tokio::task::yield_now().await;
+    let id = saved_session(&mut f).await;
+    let hub = &mut f.hub;
+    hub.refresh(false).unwrap();
+    hub.resume(&id).unwrap();
+    hub.refresh_archived().unwrap();
+    assert!(hub.library(&other, &id, LibraryAction::Archive).is_err());
+    assert_eq!(hub.state.focused.as_ref(), Some(&id));
+    assert!(hub.state.removing.is_none());
+    assert!(hub.clients.contains_key(&id));
+
+    hub.library(&f.project, &id, LibraryAction::Archive)
+        .unwrap();
+    finish_loading(hub).await.unwrap();
+    assert_eq!(hub.state.focused.as_ref(), Some(&fallback));
+    assert!(!hub.clients.contains_key(&id));
+    let archived = |state: &State| {
+        state
+            .archived_projects
+            .iter()
+            .find(|p| p.info.project.id.as_str() == f.project)
+            .unwrap()
+            .rows
+            .iter()
+            .any(|r| r.summary.id == id)
+    };
+    assert!(archived(&hub.state));
+    hub.library(&f.project, &id, LibraryAction::Restore)
+        .unwrap();
+    assert!(!archived(&hub.state));
+    assert_eq!(hub.state.focused, Some(fallback));
+    assert!(
+        hub.state
+            .projects
+            .iter()
+            .flat_map(|p| p.rows.iter())
+            .any(|r| r.summary.id == id)
+    );
+}
+
+#[tokio::test]
+async fn rebinding_a_session_preserves_edits_and_reconciles_the_live_side_chat() {
+    let mut f = Fixture::new();
+    let id = f.session();
+    let hub = &mut f.hub;
+    let client = hub.client(&id).unwrap();
+    client.open_btw().unwrap();
+    let snapshot = client.btw_snapshot().unwrap();
+    hub.rebind(&id).unwrap();
+    assert_eq!(
+        hub.state.sessions[&id].drawer.as_ref().unwrap().id,
+        snapshot.id
+    );
+    let drawer = hub.session(&id).unwrap().drawer.as_mut().unwrap();
+    drawer.id = snapshot.id + 1;
+    drawer.model = "stale".into();
+    drawer.chat.composer.text = "unsent".into();
+
+    hub.rebind(&id).unwrap();
+    let drawer = hub.state.sessions[&id].drawer.as_ref().unwrap();
+    assert_eq!(drawer.id, snapshot.id);
+    assert_eq!(drawer.model, snapshot.model_label);
+    assert_eq!(drawer.chat.composer.text, "unsent");
+    client.close_btw().unwrap();
+    for syncing in [false, true] {
+        let s = hub.session(&id).unwrap();
+        s.starting = !syncing;
+        s.syncing = syncing;
+        hub.rebind(&id).unwrap();
+        assert!(hub.state.sessions[&id].drawer.is_some());
+    }
+    hub.session(&id).unwrap().syncing = false;
+    hub.rebind(&id).unwrap();
+    assert!(hub.state.sessions[&id].drawer.is_none());
+}
+
+#[tokio::test]
+async fn skill_scans_update_the_settings_list_only_for_the_focused_session() {
+    let mut f = Fixture::new();
+    let background = f.session();
+    let focused = f.session();
+    let hub = &mut f.hub;
+    hub.state.overlay = Some(Overlay::Settings {
+        tab: SettingsTab::Skills,
+    });
+    for id in [&background, &focused] {
+        hub.update(Update::Skills {
+            id: id.clone(),
+            request: Arc::downgrade(&hub.clients[id].skill_scan),
+            previous: hub.state.sessions[id].skills.clone(),
+            entries: vec![SkillEntry {
+                name: id.clone(),
+                enabled: true,
+                invocation: SkillInvocation::AutoAndManual,
+                description: "test".into(),
+                argument_hint: None,
+            }],
+        })
+        .unwrap();
+        assert_eq!(hub.state.sessions[id].skills[0].name, *id);
+        assert_eq!(
+            Arc::ptr_eq(&hub.state.sessions[id].skills, &hub.state.settings.skills),
+            id == &focused
+        );
+    }
+}
+
+#[tokio::test]
+async fn library_previews_remove_only_the_target_row_and_keep_the_active_project() {
+    let mut f = Fixture::new();
+    let first = saved_session(&mut f).await;
+    let second = saved_session(&mut f).await;
+    let root = tempdir().unwrap();
+    let other = add_project(&mut f.hub, &root, "Other");
+    let active = live_session(&mut f.hub, &other);
+    let hub = &mut f.hub;
+    hub.refresh(false).unwrap();
+    hub.refresh_archived().unwrap();
+    let (tx, rx) = watch::channel(Arc::new(hub.state.clone()));
+    hub.snapshots = Some(tx);
+    let rows = |projects: &[ProjectRow]| {
+        let p = projects
+            .iter()
+            .find(|p| p.info.project.id.as_str() == f.project)
+            .unwrap();
+        p.rows
+            .iter()
+            .map(|r| r.summary.id.clone())
+            .collect::<Vec<_>>()
+    };
+    hub.library(&f.project, &first, LibraryAction::Archive)
+        .unwrap();
+    assert_eq!(rows(&rx.borrow().projects), [second.as_str()]);
+    assert_eq!(rows(&hub.state.archived_projects), [first.as_str()]);
+    assert_eq!(hub.state.focused.as_ref(), Some(&active));
+    assert!(hub.state.opening.is_none());
+    hub.library(&f.project, &second, LibraryAction::Archive)
+        .unwrap();
+    hub.library(&f.project, &first, LibraryAction::Restore)
+        .unwrap();
+    assert_eq!(rows(&rx.borrow().archived_projects), [second]);
+    assert_eq!(rows(&hub.state.projects), [first]);
+    assert_eq!(hub.state.focused, Some(active));
+}
+
+#[tokio::test]
+async fn forgetting_a_session_preserves_settings_and_only_cancels_its_own_search() {
+    let mut f = Fixture::new();
+    let first = f.session();
+    let second = f.session();
+    let hub = &mut f.hub;
+    for id in [&first, &second] {
+        hub.edit(id, Pane::Main, "@file".into(), 5).unwrap();
+    }
+    let settings = Overlay::Settings {
+        tab: SettingsTab::Models,
+    };
+    hub.state.overlay = Some(settings.clone());
+    hub.forget(&second);
+    assert!(hub.state.overlay == Some(settings));
+    assert_eq!(hub.searches.len(), 1);
+    assert!(hub.searches.contains_key(&(first.clone(), Pane::Main)));
+    hub.state.focus(&first);
+    hub.state.overlay = Some(Overlay::Compact(first.clone()));
+    hub.forget(&first);
+    assert!(hub.searches.is_empty());
+    assert!(hub.state.overlay.is_none());
+}
+
+#[tokio::test]
+async fn archive_preview_prefers_the_same_project_over_a_writable_background_session() {
+    let mut f = Fixture::new();
+    let extra = tempdir().unwrap();
+    let other = add_project(&mut f.hub, &extra, "Other");
+    let background = live_session(&mut f.hub, &other);
+    let active = f.session();
+    let hub = &mut f.hub;
+    let (tx, rx) = watch::channel(Arc::new(hub.state.clone()));
+    hub.snapshots = Some(tx);
+
+    hub.session(&background).unwrap().read_only_reason = Some("offline".into());
+    assert!(
+        hub.library(&f.project, &active, LibraryAction::Archive)
+            .is_err()
+    );
+    assert!(rx.borrow().focused.is_none());
+    hub.session(&background).unwrap().read_only_reason = None;
+    assert!(
+        hub.library(&f.project, &active, LibraryAction::Archive)
+            .is_err()
+    );
+    assert_eq!(rx.borrow().focused.as_ref(), Some(&background));
+    let adjacent = live_session(hub, &f.project);
+    hub.state.focus(&active);
+    assert!(
+        hub.library(&f.project, &active, LibraryAction::Archive)
+            .is_err()
+    );
+    assert_eq!(rx.borrow().focused.as_ref(), Some(&adjacent));
+    assert_eq!(hub.state.focused.as_ref(), Some(&active));
+}

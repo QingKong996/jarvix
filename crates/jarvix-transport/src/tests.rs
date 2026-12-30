@@ -42,7 +42,10 @@ async fn two_clients_share_configuration_and_run_independent_turns() {
     assert_eq!(first.model().spec, spec);
     let mut streams = [first.subscribe_identified(), second.subscribe_identified()];
     for client in [&first, &second] {
-        client.send_prompt("hello".into(), vec![]).unwrap();
+        assert_eq!(client.active_turn(), None);
+        let turn = client.send_prompt("hello".into(), vec![]).unwrap();
+        assert_eq!(client.active_turn(), Some(turn));
+        assert!(client.synced_skills().is_some());
     }
     assert_ne!(first.session_id(), second.session_id());
     assert_eq!(first.project_id(), second.project_id());
@@ -84,4 +87,50 @@ async fn client_reports_unavailable_roots_for_a_reopened_project() {
         .read_only_reason()
         .unwrap();
     assert_eq!(client.read_only_reason(), Some(reason));
+}
+
+#[tokio::test]
+async fn preferences_reload_between_clients_and_session_overrides_are_local() {
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let directory = Directory::at(home.path());
+    let open = || {
+        directory
+            .client(root.path().to_owned(), SessionStart::New)
+            .unwrap()
+    };
+    let first = open();
+    let second = open();
+    let original = first.prompt_prediction_enabled();
+    first.save_prompt_prediction(!original).unwrap();
+    assert_eq!(first.prompt_prediction_enabled(), !original);
+    assert_eq!(second.prompt_prediction_enabled(), original);
+    first.set_permission_mode(PermissionMode::FullAccess);
+    assert_eq!(first.permission_mode(), PermissionMode::FullAccess);
+    assert_eq!(second.permission_mode(), PermissionMode::AutoReview);
+    first
+        .save_permission_mode(PermissionMode::AutoReview)
+        .unwrap();
+    assert_eq!(first.permission_mode(), PermissionMode::AutoReview);
+    first
+        .save_permission_mode(PermissionMode::FullAccess)
+        .unwrap();
+    second.reload_models().unwrap();
+    assert_eq!(second.prompt_prediction_enabled(), !original);
+    assert_eq!(second.permission_mode(), PermissionMode::FullAccess);
+    let saved = directory.0.create(
+        &directory
+            .registry()
+            .resolve(root.path())
+            .unwrap()
+            .project
+            .id,
+        "mock",
+    );
+    saved
+        .push(Message::User(UserMessage::text("earlier")))
+        .unwrap();
+    assert!(second.resume_session_with_reload(saved.id()).unwrap());
+    assert_eq!(second.session_id(), saved.id());
+    assert!(!second.resume_session_with_reload(saved.id()).unwrap());
 }
