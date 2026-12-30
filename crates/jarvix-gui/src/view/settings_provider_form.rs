@@ -19,6 +19,7 @@ pub(super) fn render(
     let base_url_sig = signal(initial.base_url);
     let api_key_sig = signal(initial.api_key);
     let api_key_env_sig = signal(initial.api_key_env);
+    let saving = signal(false);
 
     let protocols: Vec<SelectItem> = ProviderProtocol::ALL
         .into_iter()
@@ -56,8 +57,14 @@ pub(super) fn render(
                                     .child(alert_title().child(text(err)))
                             })
                         }))
-                        .child(labeled_input(s.provider_id, "openai", id_sig, !creating))
-                        .child(labeled_input(s.name, "OpenAI", name_sig, false))
+                        .child(labeled_input(
+                            s.provider_id,
+                            "openai",
+                            id_sig,
+                            !creating,
+                            saving,
+                        ))
+                        .child(labeled_input(s.name, "OpenAI", name_sig, false, saving))
                         .child(
                             view()
                                 .flex_col()
@@ -66,6 +73,7 @@ pub(super) fn render(
                                 .child(
                                     select()
                                         .size(Size::Sm)
+                                        .disabled(move || saving.get())
                                         .items(protocols)
                                         .value(move || {
                                             SelectValue::Controlled(Some(SharedString::from(
@@ -88,6 +96,7 @@ pub(super) fn render(
                             "https://api.example.com/v1",
                             base_url_sig,
                             false,
+                            saving,
                         ))
                         .child(
                             view()
@@ -100,6 +109,7 @@ pub(super) fn render(
                                         .child(
                                             input()
                                                 .masked(true)
+                                                .disabled(move || saving.get())
                                                 .placeholder("sk-...")
                                                 .value(move || {
                                                     Some(SharedString::from(api_key_sig.get()))
@@ -120,6 +130,7 @@ pub(super) fn render(
                             "OPENAI_API_KEY",
                             api_key_env_sig,
                             false,
+                            saving,
                         ))
                         .child(
                             view()
@@ -131,6 +142,7 @@ pub(super) fn render(
                                     button()
                                         .variant(ButtonVariant::Ghost)
                                         .size(Size::Sm)
+                                        .disabled(move || saving.get())
                                         .on_press(move |_: &_| {
                                             form_error.set(None);
                                             mode.set(RightPane::Overview);
@@ -140,6 +152,7 @@ pub(super) fn render(
                                 .child(
                                     button()
                                         .size(Size::Sm)
+                                        .loading(move || saving.get())
                                         .on_press(move |_: &_| {
                                             let pid = id_sig.get_untracked().trim().to_owned();
                                             if pid.is_empty() {
@@ -153,7 +166,7 @@ pub(super) fn render(
                                                 return;
                                             }
                                             form_error.set(None);
-                                            dispatch(Action::GlobalSettings(
+                                            settings_providers::save(
                                                 SettingsAction::SaveProvider(ProviderDraft {
                                                     id: pid,
                                                     name: name_sig
@@ -174,8 +187,9 @@ pub(super) fn render(
                                                         .trim()
                                                         .to_owned(),
                                                 }),
-                                            ));
-                                            mode.set(RightPane::Overview);
+                                                saving,
+                                                mode,
+                                            );
                                         })
                                         .child(text(s.save)),
                                 ),
@@ -190,6 +204,7 @@ fn labeled_input(
     placeholder: &'static str,
     value: Signal<String>,
     readonly: bool,
+    saving: Signal<bool>,
 ) -> AnyElement {
     view()
         .flex_col()
@@ -199,6 +214,7 @@ fn labeled_input(
             input()
                 .size(Size::Sm)
                 .readonly(readonly)
+                .disabled(move || saving.get())
                 .placeholder(placeholder)
                 .value(move || Some(SharedString::from(value.get())))
                 .on_change(move |v: &String| value.set(v.clone())),

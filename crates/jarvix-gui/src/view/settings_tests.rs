@@ -1,4 +1,7 @@
 use super::*;
+use jarvix_transport::models::{
+    ModelChoice, ModelRoles, ModelsSnapshot, ProviderListItem, RoleSelection,
+};
 use jarvix_transport::skills::{SkillEntry, SkillInvocation};
 use nsh_core::{ApproxTextEngine, Core, EventKind, EventPayload, MountBatch, MountItem};
 use std::time::Instant;
@@ -111,6 +114,117 @@ fn previews_survive_background_updates_and_earlier_action_acknowledgements() {
     state.update(|snapshot| Arc::make_mut(snapshot).action_sequence = 3);
     assert_eq!(pending.get_untracked(), None);
     owner.dispose();
+}
+
+struct CatalogPane;
+
+impl Component for CatalogPane {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view(_: (), _: Scope<NoEvent>) -> impl IntoElement {
+        let _ = provide_theme_scope_with(GITHUB_THEME.clone(), || {
+            theme_appearance(ThemePreference::default())
+        });
+        let mut state = State::default();
+        let role = RoleSelection {
+            spec: "test::model-0".into(),
+            effort: None,
+            inherited: false,
+        };
+        state.overlay = Some(Overlay::Settings {
+            tab: SettingsTab::Providers,
+        });
+        state.settings.provider = Some("test".into());
+        state.settings.models = Some(Arc::new(ModelsSnapshot {
+            roles: ModelRoles {
+                main: role.clone(),
+                utility: role,
+            },
+            models: Vec::new(),
+            providers: (0..500)
+                .map(|i| ProviderListItem {
+                    id: format!("provider-{i}"),
+                    name: format!("Provider {i}"),
+                    protocol: jarvix_transport::ProviderProtocol::Auto,
+                    base_url: None,
+                    api_key: None,
+                    api_key_env: None,
+                    configured: i < 2,
+                    has_credentials: false,
+                    model_count: 1,
+                })
+                .collect(),
+            catalog_stale: false,
+        }));
+        state.settings.choices = Arc::new(
+            (0..2_000)
+                .map(|n| ModelChoice {
+                    provider_id: "test".into(),
+                    provider_name: "Test".into(),
+                    model_id: format!("model-{n}"),
+                    display_name: format!("Model {n}"),
+                    spec: format!("test::model-{n}"),
+                    context_window: None,
+                    max_output_tokens: None,
+                    subagent: false,
+                    reasoning: false,
+                    reasoning_efforts: Vec::new(),
+                    input_modalities: Vec::new(),
+                    cost: None,
+                })
+                .collect(),
+        );
+        settings_page::pane(
+            signal_with(Arc::new(state), SignalEquals::Never),
+            signal(None),
+        )
+    }
+}
+
+#[test]
+fn model_catalog_recycles_rows_and_filters_to_the_correct_model() {
+    let mut core = Core::new(ApproxTextEngine, size(px(1240.), px(800.)));
+    core.mount_root(&Root::of::<CatalogPane>());
+    let batch = core.commit().unwrap();
+    assert!(text_id(&batch, "Provider 2").is_some());
+    assert!(text_id(&batch, "Provider 499").is_none());
+    let filter = batch
+        .items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Input { id, config }
+                if config.placeholder == Locale::default().strings().filter_models =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(text_id(&batch, "model-0").is_some());
+    assert!(text_id(&batch, "model-1999").is_none());
+    assert!(core.node_count() < 2_000);
+    let bottom = scroll_to_end(&mut core, &batch);
+    assert!(text_id(&bottom, "Provider 499").is_some());
+    for (count, filter_text, expected) in [
+        (1, "model-1999", "model-1999"),
+        (2, "model-1555", "model-1555"),
+        (3, "absent", Locale::default().strings().no_models),
+        (4, "", "model-0"),
+    ] {
+        core.input_changed(filter, filter_text, count);
+        assert!(core.component_event(
+            filter,
+            EventKind::ChangeText,
+            &EventPayload::Text {
+                text: filter_text.into(),
+                count
+            }
+        ));
+        let update = core.commit().unwrap();
+        assert!(text_id(&update, expected).is_some(), "expected {expected}");
+        assert!(core.measure(filter).is_some());
+    }
 }
 
 #[test]
