@@ -297,7 +297,7 @@ pub(super) fn pane(
                             header.with(|header| {
                                 let s = header.as_ref()?;
                                 let entry = workbench.with(|map| map.get(&s.id).cloned())?;
-                                Some(tab_bar(state, s, &entry, workbench, win_header.clone()))
+                                Some(tab_bar(s, &entry, workbench, win_header.clone()))
                             })
                         }))
                         .child(content),
@@ -307,7 +307,6 @@ pub(super) fn pane(
 }
 
 fn tab_bar(
-    state: Snapshot,
     s: &TabHeader,
     entry: &SessionTabs,
     workbench: RightWorkbench,
@@ -334,7 +333,10 @@ fn tab_bar(
         let close_sid = sid.clone();
         let trigger = tabs_trigger()
             .value(key)
-            .on_close(move || handle_tab_close(state, workbench, &close_sid, &close_tab_item));
+            .on_close(move || match &close_tab_item {
+                RightTab::Btw => dispatch(Action::Session(close_sid.clone(), Command::CloseBtw)),
+                tab => close_tab(workbench, &close_sid, tab),
+            });
 
         let trigger = match tab {
             RightTab::Cluster => {
@@ -511,25 +513,4 @@ fn tab_bar(
                 .child(view().flex_shrink_0().window_drag(false).child(add_menu)),
         )
         .into_element()
-}
-
-fn handle_tab_close(state: Snapshot, workbench: RightWorkbench, sid: &str, tab: &RightTab) {
-    match tab {
-        RightTab::Btw => {
-            let needs_confirm = state.with_untracked(|st| {
-                st.session(sid)
-                    .and_then(|s| s.drawer.as_ref())
-                    .map(|d| !d.chat.transcript.0.is_empty() || d.chat.turn.is_some())
-            });
-            match needs_confirm {
-                Some(true) => dispatch(Action::Session(sid.into(), Command::ConfirmCloseBtw(true))),
-                Some(false) => {
-                    close_tab(workbench, sid, &RightTab::Btw);
-                    dispatch(Action::Session(sid.into(), Command::CloseBtw));
-                }
-                None => close_tab(workbench, sid, &RightTab::Btw),
-            }
-        }
-        RightTab::Cluster | RightTab::Subagent(_) => close_tab(workbench, sid, tab),
-    }
 }

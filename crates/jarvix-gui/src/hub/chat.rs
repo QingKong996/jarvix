@@ -271,17 +271,26 @@ impl Hub {
                     }
                 }
             }
-            ConfirmCloseBtw(value) => {
+            ConfirmCloseBtw(false) => {
                 if let Some(drawer) = &mut session.drawer {
-                    drawer.confirm_close = value;
+                    drawer.confirm_close = false;
                 }
             }
-            CloseBtw => {
-                if session
-                    .drawer
-                    .as_ref()
-                    .is_some_and(|d| d.id != Drawer::DRAFT_ID)
+            CloseBtw | ConfirmCloseBtw(true) => {
+                let Some(drawer) = &mut session.drawer else {
+                    return Ok(());
+                };
+                let chat = &drawer.chat;
+                if matches!(command, CloseBtw)
+                    && (!chat.transcript.0.is_empty()
+                        || chat.turn.is_some()
+                        || !chat.composer.text.is_empty()
+                        || !chat.composer.attachments.is_empty())
                 {
+                    drawer.confirm_close = true;
+                    return Ok(());
+                }
+                if drawer.id != Drawer::DRAFT_ID {
                     client?.close_btw()?;
                 }
                 session.drawer = None;

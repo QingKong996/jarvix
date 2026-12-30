@@ -210,7 +210,10 @@ fn close_btw_dialog(state: Snapshot, session_id: String) -> AnyElement {
                             alert_dialog_action()
                                 .variant(ButtonVariant::Destructive)
                                 .on_press(move |_: &_| {
-                                    dispatch(Action::Session(session_id.clone(), Command::CloseBtw))
+                                    dispatch(Action::Session(
+                                        session_id.clone(),
+                                        Command::ConfirmCloseBtw(true),
+                                    ))
                                 })
                                 .child(text(s.close)),
                         ),

@@ -109,6 +109,21 @@ async fn rollback_respects_new_input_and_attachments_and_remove_checks_the_index
 }
 
 #[tokio::test]
+async fn closing_a_side_chat_with_only_an_attachment_requires_confirmation() {
+    let mut f = Fixture::new();
+    let id = f.session();
+    let hub = &mut f.hub;
+    hub.command(&id, Command::OpenBtw).unwrap();
+    let chat = hub.session(&id).unwrap().chat_mut(Pane::Btw).unwrap();
+    let image = encode_rgba_image(1, 1, vec![0, 0, 0, 255]).unwrap().content;
+    chat.composer.attachments = Arc::new(vec![image]);
+    hub.command(&id, Command::CloseBtw).unwrap();
+    let drawer = hub.state.active().unwrap().drawer.as_ref().unwrap();
+    assert!(drawer.confirm_close);
+    assert_eq!(drawer.chat.composer.attachments.len(), 1);
+}
+
+#[tokio::test]
 async fn queued_commands_wait_for_their_own_visible_session() {
     let mut f = Fixture::new();
     let id = f.session();

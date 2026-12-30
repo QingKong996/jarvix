@@ -265,18 +265,18 @@ async fn side_chat_restores_collapsed_and_rejects_stale_turns() {
     hub.edit(&id, Pane::Main, "main".into(), 4).unwrap();
     hub.edit(&id, Pane::Btw, "side".into(), 4).unwrap();
     hub.command(&id, Command::OpenBtw).unwrap();
-    assert_eq!(
-        hub.session(&id)
-            .unwrap()
-            .chat_mut(Pane::Btw)
-            .unwrap()
-            .composer
-            .text,
-        "side"
-    );
-    let old = hub.state.active().unwrap().drawer.as_ref().unwrap().id;
-    hub.command(&id, Command::ConfirmCloseBtw(true)).unwrap();
+    let drawer = hub.state.active().unwrap().drawer.as_ref().unwrap();
+    assert_eq!(drawer.chat.composer.text, "side");
+    let old = drawer.id;
     hub.command(&id, Command::CloseBtw).unwrap();
+    let drawer = hub.state.active().unwrap().drawer.as_ref().unwrap();
+    assert!(drawer.confirm_close);
+    hub.command(&id, Command::ConfirmCloseBtw(false)).unwrap();
+    let drawer = hub.state.active().unwrap().drawer.as_ref().unwrap();
+    assert!(!drawer.confirm_close);
+    assert_eq!(drawer.chat.composer.text, "side");
+    hub.command(&id, Command::CloseBtw).unwrap();
+    hub.command(&id, Command::ConfirmCloseBtw(true)).unwrap();
     assert!(hub.state.active().unwrap().drawer.is_none());
     hub.command(&id, Command::OpenBtw).unwrap();
     let current = hub.state.active().unwrap().drawer.as_ref().unwrap().id;
