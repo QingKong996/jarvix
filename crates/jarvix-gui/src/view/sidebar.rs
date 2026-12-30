@@ -84,7 +84,8 @@ struct ProjectItem {
 }
 
 fn project_item(
-    state: &State,
+    live: &BTreeMap<String, (String, SessionItem)>,
+    locale: Locale,
     project: &ProjectRow,
     expanded: bool,
     focus: Option<&str>,
@@ -96,25 +97,24 @@ fn project_item(
         .iter()
         .map(|row| row.summary.id.as_str())
         .collect();
-    let live = state
-        .sessions
+    let unindexed = live
         .values()
-        .filter(|s| s.project == id && !indexed.contains(s.id.as_str()));
+        .filter(|(project, item)| project == id && !indexed.contains(item.id.as_str()));
     let visible =
         |i: usize, sid: &str| expanded || i < DEFAULT_VISIBLE_SESSIONS || focus == Some(sid);
     let mut sessions = Vec::new();
     let mut total = 0;
-    for session in live {
+    for (_, session) in unindexed {
         if visible(total, &session.id) {
-            sessions.push(SessionItem::open(session, state.locale));
+            sessions.push(session.clone());
         }
         total += 1;
     }
     for row in project.rows.iter() {
         if visible(total, &row.summary.id) {
-            let item = match state.sessions.get(&row.summary.id) {
-                Some(s) => SessionItem::open(s, state.locale),
-                None => SessionItem::indexed(row, state.locale),
+            let item = match live.get(&row.summary.id) {
+                Some((_, item)) => item.clone(),
+                None => SessionItem::indexed(row, locale),
             };
             sessions.push(item);
         }
@@ -148,21 +148,42 @@ pub(super) fn pane(
             .map(|(_, id)| id)
             .or_else(|| state.with(|st| st.opening.as_ref().or(st.focused.as_ref()).cloned()))
     });
-    let projects = computed(move || {
-        let st = state.get();
-        let focus = focus.get();
-        expanded_lists.with(|expanded| {
-            st.projects
+    let rows = computed(move || state.with(|st| Shared(st.projects.clone())));
+    let live = computed(move || {
+        state.with(|st| {
+            st.sessions
                 .iter()
-                .map(|p| {
-                    project_item(
-                        &st,
-                        p,
-                        expanded.contains(p.info.project.id.as_str()),
-                        focus.as_deref(),
+                .filter(|(id, _)| st.removing.as_ref() != Some(*id))
+                .map(|(id, session)| {
+                    (
+                        id.clone(),
+                        (
+                            session.project.clone(),
+                            SessionItem::open(session, st.locale),
+                        ),
                     )
                 })
-                .collect::<Vec<_>>()
+                .collect::<BTreeMap<_, _>>()
+        })
+    });
+    let projects = computed(move || {
+        let Shared(rows) = rows.get();
+        let focus = focus.get();
+        let locale = locale.get();
+        live.with(|live| {
+            expanded_lists.with(|expanded| {
+                rows.iter()
+                    .map(|p| {
+                        project_item(
+                            live,
+                            locale,
+                            p,
+                            expanded.contains(p.info.project.id.as_str()),
+                            focus.as_deref(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
         })
     });
     view()
@@ -447,26 +468,27 @@ fn tree(
                 .pl(px(16.))
                 .pt(px(2.))
                 .gap(px(2.));
-            for item in &sessions {
-                rows = rows.child(session_row(
-                    &project_id,
-                    item,
+            let session_project = project_id.clone();
+            rows = rows.child(scroll_rows(sessions.clone(), 34., 2., move |_, item| {
+                session_row(
+                    &session_project,
+                    &item,
                     focus,
                     locale,
                     pending_delete,
                     optimistic_focus,
-                ));
-            }
+                )
+            }));
             let pid = project_id.clone();
             if hidden {
-                rows = rows.child(show_more_row(s.show_more, move || {
+                rows = rows.child(show_more_row(s.show_more, move |_| {
                     expanded_lists.update(|set| {
                         set.insert(pid.clone());
                     });
                 }));
             } else if has_more {
-                rows = rows.child(show_more_row(s.show_more, move || {
-                    dispatch(Action::More(pid.clone()))
+                rows = rows.child(show_more_row(s.show_more, move |pending| {
+                    dispatch_with_feedback(pending, Action::More(pid.clone()), || {})
                 }));
             }
             rows.into_element()
@@ -481,16 +503,24 @@ fn tree(
     list.into_element()
 }
 
-fn show_more_row(label: &'static str, on_press: impl Fn() + 'static) -> AnyElement {
+fn show_more_row(label: &'static str, on_press: impl Fn(Signal<bool>) + 'static) -> AnyElement {
     let t = theme();
+    let pending = signal(false);
     motion::color_transition(
         view()
+            .flex_row()
+            .items_center()
+            .gap(px(6.))
             .px(px(12.))
             .py(px(7.))
             .cursor_pointer()
             .rounded(px(6.))
             .hover(move |st| st.bg(move || t.color(SIDEBAR_ACCENT).opacity(0.5)))
-            .on_press(on_press)
+            .on_press(move || on_press(pending))
+            .child(when(
+                move || pending.get(),
+                || spinner().size(Some(Size::Xs)),
+            ))
             .child(
                 text(label)
                     .text_size(px(13.))

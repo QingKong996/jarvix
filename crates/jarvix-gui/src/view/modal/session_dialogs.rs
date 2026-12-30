@@ -15,7 +15,7 @@ pub(super) fn fork(state: Snapshot, session_id: String, points: Vec<ForkPoint>) 
 
     let project_items: Vec<SelectItem> = state.with_untracked(|st| {
         let mut items = vec![SelectItem::new("", st.strings().current_project)];
-        for p in &st.projects {
+        for p in st.projects.iter() {
             items.push(SelectItem::new(
                 p.info.project.id.to_string(),
                 p.info.project.name.clone(),

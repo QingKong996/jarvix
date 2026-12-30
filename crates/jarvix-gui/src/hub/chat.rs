@@ -163,7 +163,14 @@ impl Hub {
                 self.state.overlay = None;
             }
             Title => {
-                client?.generate_session_title(id, true)?;
+                let client = client?;
+                if !session.generating {
+                    session.generating = true;
+                    self.publish();
+                    let result = client.generate_session_title(id, true);
+                    self.session(id)?.generating = matches!(result, Ok(true));
+                    result?;
+                }
             }
             OpenBtw => {
                 if session.drawer.is_none() {

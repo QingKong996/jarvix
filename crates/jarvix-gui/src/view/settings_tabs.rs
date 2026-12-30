@@ -90,15 +90,13 @@ pub(super) fn skills_tab(state: Snapshot) -> AnyElement {
 }
 
 pub(super) fn archived_tab(state: Snapshot, pending_delete: PendingDelete) -> AnyElement {
+    let projects = computed(move || state.with(|st| Shared(st.archived_projects.clone())));
     dynamic(move || {
         let t = theme();
-        let st = state.get();
+        let st = state.get_untracked();
         let s = st.strings();
-        let non_empty: Vec<&ProjectRow> = st
-            .archived_projects
-            .iter()
-            .filter(|p| !p.rows.is_empty())
-            .collect();
+        let Shared(projects) = projects.get();
+        let non_empty: Vec<&ProjectRow> = projects.iter().filter(|p| !p.rows.is_empty()).collect();
 
         if non_empty.is_empty() {
             return text(s.no_archived)
@@ -110,29 +108,32 @@ pub(super) fn archived_tab(state: Snapshot, pending_delete: PendingDelete) -> An
         let mut col = view().flex_col().gap(px(20.));
         for project in non_empty {
             let pid = project.info.project.id.to_string();
-            let mut rows = view().flex_col().w_full().gap(px(8.));
+            let items = project.rows.clone();
+            let rows = scroll_rows(
+                (0..items.len()).collect(),
+                54.,
+                8.,
+                move |_, index: usize| {
+                    let summary = &items[index].summary;
+                    let raw = summary
+                        .title
+                        .as_deref()
+                        .filter(|v| !v.trim().is_empty())
+                        .or_else(|| {
+                            (!summary.preview.trim().is_empty()).then_some(summary.preview.as_str())
+                        })
+                        .unwrap_or(s.new_session);
+                    let title = truncate_line(raw, 56);
+                    let restore_project = pid.clone();
+                    let restore_id = summary.id.clone();
+                    let del_confirm = DeleteConfirm::Session {
+                        project: pid.clone(),
+                        session: summary.id.clone(),
+                        title: title.clone(),
+                        archived: true,
+                    };
 
-            for item in project.rows.iter() {
-                let summary = &item.summary;
-                let raw = summary
-                    .title
-                    .as_deref()
-                    .filter(|v| !v.trim().is_empty())
-                    .or_else(|| {
-                        (!summary.preview.trim().is_empty()).then_some(summary.preview.as_str())
-                    })
-                    .unwrap_or(s.new_session);
-                let title = truncate_line(raw, 56);
-                let restore_project = pid.clone();
-                let restore_id = summary.id.clone();
-                let del_confirm = DeleteConfirm::Session {
-                    project: pid.clone(),
-                    session: summary.id.clone(),
-                    title: title.clone(),
-                    archived: true,
-                };
-
-                rows = rows.child(
+                    let restoring = signal(false);
                     card_surface(view())
                         .w_full()
                         .flex_row()
@@ -159,12 +160,17 @@ pub(super) fn archived_tab(state: Snapshot, pending_delete: PendingDelete) -> An
                                         .variant(ButtonVariant::Ghost)
                                         .size(Size::Xs)
                                         .px(px(6.))
+                                        .loading(move || restoring.get())
                                         .on_press(move |_: &_| {
-                                            dispatch(Action::Library {
-                                                project: restore_project.clone(),
-                                                session: restore_id.clone(),
-                                                operation: LibraryAction::Restore,
-                                            })
+                                            dispatch_with_feedback(
+                                                restoring,
+                                                Action::Library {
+                                                    project: restore_project.clone(),
+                                                    session: restore_id.clone(),
+                                                    operation: LibraryAction::Restore,
+                                                },
+                                                || {},
+                                            )
                                         })
                                         .child(
                                             svg(|| ImageSrc::svg_markup(RESTORE_SVG))
@@ -180,6 +186,7 @@ pub(super) fn archived_tab(state: Snapshot, pending_delete: PendingDelete) -> An
                                         .variant(ButtonVariant::Ghost)
                                         .size(Size::Xs)
                                         .icon(Some(IconName::Trash2))
+                                        .disabled(move || restoring.get())
                                         .accessibility_hint(s.delete_permanently)
                                         .text_color(move || t.color(DESTRUCTIVE))
                                         .hover(move |st| {
@@ -195,9 +202,10 @@ pub(super) fn archived_tab(state: Snapshot, pending_delete: PendingDelete) -> An
                                         })
                                         .child(text(s.delete)),
                                 ),
-                        ),
-                );
-            }
+                        )
+                        .into_element()
+                },
+            );
 
             let mut group = view()
                 .flex_col()
@@ -210,12 +218,20 @@ pub(super) fn archived_tab(state: Snapshot, pending_delete: PendingDelete) -> An
                 .child(rows);
 
             if project.has_more {
-                let more_pid = pid.clone();
+                let more_pid = project.info.project.id.to_string();
+                let loading = signal(false);
                 group = group.child(
                     button()
                         .variant(ButtonVariant::Ghost)
                         .size(Size::Xs)
-                        .on_press(move |_: &_| dispatch(Action::MoreArchived(more_pid.clone())))
+                        .loading(move || loading.get())
+                        .on_press(move |_: &_| {
+                            dispatch_with_feedback(
+                                loading,
+                                Action::MoreArchived(more_pid.clone()),
+                                || {},
+                            )
+                        })
                         .child(text(s.more)),
                 );
             }

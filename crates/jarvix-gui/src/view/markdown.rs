@@ -1,7 +1,7 @@
 mod parser;
 #[cfg(test)]
 mod tests;
-use super::{MONO_FONT, dispatch, platform_scroll};
+use super::{INLINE_ROWS, MONO_FONT, dispatch, platform_scroll, scroll_rows};
 use crate::{
     hub::Action,
     state::{Block, Locale},
@@ -20,8 +20,6 @@ use nsh_ui::{
 };
 use parser::*;
 use std::{sync::Arc, time::Duration};
-
-const INLINE_ROWS: usize = 32;
 
 pub(super) fn render_tail(
     source: impl Fn() -> Option<Arc<Block>> + 'static,
@@ -83,34 +81,8 @@ pub(super) fn render_markdown(src: &str, locale: Locale) -> AnyElement {
     render_blocks(blocks, false, locale)
 }
 
-fn rows<T: Clone + 'static>(
-    items: Vec<T>,
-    height: f32,
-    gap: f32,
-    render: impl Fn(usize, T) -> AnyElement + 'static,
-) -> AnyElement {
-    let count = items.len();
-    if count <= INLINE_ROWS {
-        let mut col = view().flex_col().gap(px(gap)).w_full();
-        for (i, item) in items.into_iter().enumerate() {
-            col = col.child(render(i, item));
-        }
-        return col.into_element();
-    }
-
-    let render = stored(move |i: usize| render(i, items[i].clone()));
-    list(count, move |at| {
-        dynamic(move || render.with(|render| render(at.index())))
-    })
-    .viewport(ListViewport::Parent)
-    .w_full()
-    .estimated_item_size(px(height))
-    .row_gap(px(gap))
-    .into_element()
-}
-
 fn render_blocks(blocks: Vec<MdBlock>, muted: bool, locale: Locale) -> AnyElement {
-    rows(blocks, 48., 8., move |_, block| {
+    scroll_rows(blocks, 48., 8., move |_, block| {
         render_block(block, muted, locale)
     })
 }
@@ -265,7 +237,7 @@ fn render_block(block: MdBlock, muted: bool, locale: Locale) -> AnyElement {
             .border_l_color(move || t.color(BORDER))
             .child(render_blocks(inner, true, locale))
             .into_element(),
-        MdBlock::List { ordered, items } => rows(items, 24., 4., move |idx, item| {
+        MdBlock::List { ordered, items } => scroll_rows(items, 24., 4., move |idx, item| {
             let marker = if ordered {
                 SharedString::from(format!("{}.", idx + 1))
             } else {
@@ -305,7 +277,7 @@ fn render_table(headers: Vec<String>, body: Vec<Vec<String>>, muted: bool) -> An
         );
     }
 
-    let body = table_body().child(rows(body, 30., 0., move |_, cells| {
+    let body = table_body().child(scroll_rows(body, 30., 0., move |_, cells| {
         let mut tr = table_row();
         for cell in cells {
             tr = tr.child(

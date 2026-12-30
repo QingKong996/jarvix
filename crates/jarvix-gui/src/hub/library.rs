@@ -50,23 +50,18 @@ impl Hub {
             .list()
             .map_err(|e| e.to_string())?
         {
-            let id = info.project.id.as_str();
             let limit = previous
                 .iter()
                 .find(|p| p.info.project.id == info.project.id)
                 .map_or(PAGE, |p| PAGE.max(p.rows.len() as u32));
-            let mut rows = self
-                .directory
-                .sessions(id, archived, limit + 1, 0)
-                .map_err(|e| e.to_string())?;
-            let has_more = rows.len() > limit as usize;
-            rows.truncate(limit as usize);
-            projects.push(ProjectRow {
+            let mut row = ProjectRow {
                 read_only_reason: info.read_only_reason(),
                 info,
-                rows: Arc::new(rows),
-                has_more,
-            });
+                rows: Default::default(),
+                has_more: false,
+            };
+            load_rows(&self.directory, &mut row, archived, limit)?;
+            projects.push(row);
         }
         Ok(projects)
     }
@@ -77,7 +72,7 @@ impl Hub {
         } else {
             &[]
         };
-        self.state.projects = self.project_rows(previous, archived)?;
+        self.state.projects = Arc::new(self.project_rows(previous, archived)?);
         self.state.archived = archived;
         self.refresh_drafts();
         let mut errors = vec![];
@@ -94,7 +89,8 @@ impl Hub {
     }
 
     pub(super) fn refresh_archived(&mut self) -> Result {
-        self.state.archived_projects = self.project_rows(&self.state.archived_projects, true)?;
+        self.state.archived_projects =
+            Arc::new(self.project_rows(&self.state.archived_projects, true)?);
         Ok(())
     }
 
@@ -105,7 +101,7 @@ impl Hub {
         } else {
             &mut self.state.projects
         };
-        let row = projects
+        let row = Arc::make_mut(projects)
             .iter_mut()
             .find(|p| p.info.project.id.as_str() == project)
             .ok_or("Unknown project")?;
@@ -142,9 +138,7 @@ impl Hub {
             } => {
                 let prev_projects = self.state.projects.clone();
                 if workspace.is_none() {
-                    if let Some(row) = self
-                        .state
-                        .projects
+                    if let Some(row) = Arc::make_mut(&mut self.state.projects)
                         .iter_mut()
                         .find(|p| p.info.project.id.as_str() == project)
                     {
@@ -423,26 +417,12 @@ impl Hub {
         {
             return Err("Session has active work".into());
         }
-        let was_focused = self.state.focused.as_deref() == Some(id);
-        let client = if let Some(live) = self.clients.get(id) {
-            live.client.clone()
-        } else {
-            self.temporary(project)?
-        };
-        if client.project_id() != project {
-            return Err("Session belongs to another project".into());
-        }
-        let is_empty_live = self
-            .state
-            .sessions
-            .get(id)
-            .is_some_and(|s| s.main.transcript.0.is_empty() && s.drawer.is_none());
+        let was_focused = self.state.active().is_some_and(|s| s.id == id);
         let previous = self.state.clone();
         match operation {
             LibraryAction::Archive | LibraryAction::Delete => {
-                if let Some(row) = self
-                    .state
-                    .projects
+                self.state.removing = Some(id.into());
+                if let Some(row) = Arc::make_mut(&mut self.state.projects)
                     .iter_mut()
                     .find(|p| p.info.project.id.as_str() == project)
                 {
@@ -463,13 +443,13 @@ impl Hub {
                         .map(|s| s.id.clone());
                     if let Some(next) = next_open {
                         self.state.focus(&next);
+                    } else {
+                        self.state.focused = None;
                     }
                 }
             }
             LibraryAction::Restore | LibraryAction::DeleteArchived => {
-                if let Some(row) = self
-                    .state
-                    .archived_projects
+                if let Some(row) = Arc::make_mut(&mut self.state.archived_projects)
                     .iter_mut()
                     .find(|p| p.info.project.id.as_str() == project)
                 {
@@ -479,37 +459,23 @@ impl Hub {
         }
         self.publish();
 
-        let op_result = match operation {
-            LibraryAction::Archive => client.archive_session(id).map(|_| ()),
-            LibraryAction::Restore => client.restore_session(id),
-            LibraryAction::Delete => match client.delete_session(id) {
-                Ok(_) => Ok(()),
-                Err(_)
-                    if is_empty_live
-                        && client
-                            .list_sessions()
-                            .is_ok_and(|rows| rows.iter().all(|r| r.id != id)) =>
-                {
-                    Ok(())
-                }
-                Err(err) => Err(err),
-            },
-            LibraryAction::DeleteArchived => client.delete_archived_session(id),
-        };
-        if let Err(error) = op_result {
+        if let Err(error) = self.apply_library(project, id, operation) {
             self.state = previous;
             return Err(error);
         }
+        self.state.removing = None;
         self.forget(id);
-        self.refresh(self.state.archived)?;
-        if matches!(
-            self.state.overlay,
-            Some(Overlay::Settings {
-                tab: SettingsTab::Archived
-            })
-        ) || !self.state.archived_projects.is_empty()
-        {
-            self.refresh_archived()?;
+        for (projects, archived) in [
+            (&mut self.state.projects, self.state.archived),
+            (&mut self.state.archived_projects, true),
+        ] {
+            if let Some(row) = Arc::make_mut(projects)
+                .iter_mut()
+                .find(|row| row.info.project.id.as_str() == project)
+            {
+                let limit = PAGE.max(row.rows.len() as u32);
+                load_rows(&self.directory, row, archived, limit)?;
+            }
         }
         if was_focused && matches!(operation, LibraryAction::Archive | LibraryAction::Delete) {
             let next_id = self
@@ -520,6 +486,36 @@ impl Hub {
             }
         }
         Ok(())
+    }
+
+    fn apply_library(&self, project: &str, id: &str, operation: LibraryAction) -> Result {
+        let client = match self.clients.get(id) {
+            Some(live) => live.client.clone(),
+            None => self.temporary(project)?,
+        };
+        if client.project_id() != project {
+            return Err("Session belongs to another project".into());
+        }
+        match operation {
+            LibraryAction::Archive => client.archive_session(id).map(|_| ()),
+            LibraryAction::Restore => client.restore_session(id),
+            LibraryAction::Delete => {
+                match client.delete_session(id) {
+                    Ok(_) => Ok(()),
+                    Err(_)
+                        if self.state.sessions.get(id).is_some_and(|s| {
+                            s.main.transcript.0.is_empty() && s.drawer.is_none()
+                        }) && client
+                            .list_sessions()
+                            .is_ok_and(|rows| rows.iter().all(|r| r.id != id)) =>
+                    {
+                        Ok(())
+                    }
+                    Err(err) => Err(err),
+                }
+            }
+            LibraryAction::DeleteArchived => client.delete_archived_session(id),
+        }
     }
 
     fn next_session_id(&self, project: &str) -> Option<String> {
@@ -594,6 +590,16 @@ impl Hub {
             .notice(result.notice);
         self.refresh(false)
     }
+}
+
+fn load_rows(directory: &Directory, row: &mut ProjectRow, archived: bool, limit: u32) -> Result {
+    let mut rows = directory
+        .sessions(row.info.project.id.as_str(), archived, limit + 1, 0)
+        .map_err(|e| e.to_string())?;
+    row.has_more = rows.len() > limit as usize;
+    rows.truncate(limit as usize);
+    row.rows = Arc::new(rows);
+    Ok(())
 }
 
 pub(super) fn apply_model_settings(

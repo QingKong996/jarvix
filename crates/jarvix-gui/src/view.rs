@@ -81,6 +81,7 @@ type RightWorkbench = Signal<BTreeMap<String, right_panel::SessionTabs>>;
 
 const TITLE_BAR_HEIGHT: f32 = 44.;
 const NARROW_WIDTH: f32 = 1100.0;
+const INLINE_ROWS: usize = 32;
 #[cfg(target_os = "windows")]
 const WINDOWS_WHEEL_LINE_HEIGHT: f32 = 100.0 / 3.0;
 
@@ -110,6 +111,27 @@ fn dispatch(action: Action) {
     STORE.get().expect("desktop store").dispatch(action);
 }
 
+fn dispatch_with_feedback(
+    pending: Signal<bool>,
+    action: Action,
+    on_success: impl FnOnce() + 'static,
+) {
+    if pending.get_untracked() {
+        return;
+    }
+    pending.set(true);
+    let reply = STORE
+        .get()
+        .expect("desktop store")
+        .dispatch_with_result(action);
+    drop(spawn(async move {
+        let success = reply.await.unwrap_or(false);
+        if pending.try_set(false) && success {
+            on_success();
+        }
+    }));
+}
+
 fn preview<T: PartialEq + 'static>(state: Snapshot) -> Preview<T> {
     let pending = signal(None::<(u64, T)>);
     effect(move || {
@@ -127,6 +149,15 @@ fn preview<T: PartialEq + 'static>(state: Snapshot) -> Preview<T> {
 fn dispatch_preview<T: 'static>(pending: Preview<T>, value: T, action: Action) {
     let sequence = STORE.get().expect("desktop store").dispatch_tracked(action);
     let _ = pending.try_set(Some((sequence, value)));
+}
+
+#[derive(Clone)]
+struct Shared<T>(Arc<T>);
+
+impl<T> PartialEq for Shared<T> {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 fn loading(locale: Locale) -> AnyElement {
@@ -152,6 +183,32 @@ fn platform_scroll() -> Scroll {
     #[cfg(target_os = "windows")]
     let view = view.wheel_line_height(px(WINDOWS_WHEEL_LINE_HEIGHT));
     view
+}
+
+fn scroll_rows<T: Clone + 'static>(
+    items: Vec<T>,
+    height: f32,
+    gap: f32,
+    render: impl Fn(usize, T) -> AnyElement + 'static,
+) -> AnyElement {
+    let count = items.len();
+    if count <= INLINE_ROWS {
+        let mut col = view().flex_col().gap(px(gap)).w_full();
+        for (i, item) in items.into_iter().enumerate() {
+            col = col.child(render(i, item));
+        }
+        return col.into_element();
+    }
+
+    let render = stored(move |i: usize| render(i, items[i].clone()));
+    list(count, move |at| {
+        dynamic(move || render.with(|render| render(at.index())))
+    })
+    .viewport(ListViewport::Parent)
+    .w_full()
+    .estimated_item_size(px(height))
+    .row_gap(px(gap))
+    .into_element()
 }
 
 fn error_banner(state: Snapshot) -> AnyElement {

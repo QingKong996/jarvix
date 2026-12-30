@@ -40,12 +40,13 @@ pub enum NotificationEffect {
 #[derive(Clone)]
 pub struct State {
     pub action_sequence: u64,
-    pub projects: Vec<ProjectRow>,
-    pub archived_projects: Vec<ProjectRow>,
+    pub projects: Arc<Vec<ProjectRow>>,
+    pub archived_projects: Arc<Vec<ProjectRow>>,
     pub sessions: BTreeMap<String, Session>,
     pub(crate) drafts: BTreeMap<String, Arc<Draft>>,
     pub focused: Option<String>,
     pub opening: Option<String>,
+    pub removing: Option<String>,
     pub(crate) archived: bool,
     pub overlay: Option<Overlay>,
     pub settings: Settings,
@@ -61,12 +62,13 @@ impl Default for State {
     fn default() -> Self {
         Self {
             action_sequence: 0,
-            projects: Vec::new(),
-            archived_projects: Vec::new(),
+            projects: Default::default(),
+            archived_projects: Default::default(),
             sessions: BTreeMap::new(),
             drafts: BTreeMap::new(),
             focused: None,
             opening: None,
+            removing: None,
             archived: false,
             overlay: None,
             settings: Settings::default(),
@@ -378,20 +380,19 @@ impl State {
         if let Event::SessionTitle {
             title, generating, ..
         } = &item.event
-        {
-            for project in self
+            && let Some(project) = self
                 .projects
-                .iter_mut()
-                .filter(|p| p.info.project.id.as_str() == item.project_id)
-            {
-                if let Some(row) = Arc::make_mut(&mut project.rows)
-                    .iter_mut()
-                    .find(|r| r.summary.id == *id)
-                {
-                    row.summary.title.clone_from(title);
-                    row.summary.title_generating = *generating;
-                }
-            }
+                .iter()
+                .position(|p| p.info.project.id.as_str() == item.project_id)
+            && let Some(row) = self.projects[project]
+                .rows
+                .iter()
+                .position(|r| r.summary.id == *id)
+        {
+            let project = &mut Arc::make_mut(&mut self.projects)[project];
+            let row = &mut Arc::make_mut(&mut project.rows)[row];
+            row.summary.title.clone_from(title);
+            row.summary.title_generating = *generating;
         }
         let locale = self.locale;
         let Some(session) = self.sessions.get_mut(id) else {

@@ -358,11 +358,16 @@ async fn failed_archive_restores_focus_unread_and_overlay() {
     let hub = &mut f.hub;
     hub.session(&other).unwrap().unread = true;
     hub.state.overlay = Some(Overlay::Compact(id.clone()));
+    let (tx, rx) = watch::channel(Arc::new(hub.state.clone()));
+    hub.snapshots = Some(tx);
     assert!(
         hub.library(&f.project, &id, LibraryAction::Archive)
             .is_err()
     );
     assert_eq!(hub.state.focused.as_deref(), Some(id.as_str()));
+    assert_eq!(rx.borrow().removing.as_ref(), Some(&id));
+    assert_eq!(rx.borrow().focused.as_ref(), Some(&other));
+    assert!(hub.state.removing.is_none());
     assert!(hub.state.sessions[&other].unread);
     assert!(matches!(&hub.state.overlay, Some(Overlay::Compact(target)) if *target == id));
 }
