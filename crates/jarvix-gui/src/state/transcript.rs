@@ -6,11 +6,16 @@ use jarvix_transport::{
     subagent::wakeup_parts,
 };
 use serde_json::Value;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+};
 
 #[derive(Clone, Default)]
 pub struct Chat {
     pub turn: Option<TurnId>,
+    pub stopping: bool,
+    pub pending_steers: VecDeque<Arc<str>>,
     pub transcript: Transcript,
     pub composer: Composer,
     pub ask: Option<ask_user::Prompt>,
@@ -239,7 +244,11 @@ impl Chat {
                 summary,
                 is_error,
             } => log.finish(&call_id, summary, is_error),
-            UserSteered(user) | WakeupDelivered(user) => log.message(&user),
+            UserSteered(user) => {
+                self.pending_steers.pop_front();
+                log.message(&user);
+            }
+            WakeupDelivered(user) => log.message(&user),
             Retrying {
                 attempt,
                 max_attempts,
@@ -258,6 +267,8 @@ impl Chat {
             Usage(usage) => self.tokens = usage.total_tokens,
             Exited(reason) => {
                 self.turn = None;
+                self.stopping = false;
+                self.pending_steers.clear();
                 self.ask = None;
                 match reason {
                     TurnExitReason::Cancelled => log.notice("Interrupted"),

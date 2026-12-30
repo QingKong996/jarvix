@@ -50,7 +50,7 @@ impl Hub {
             && draft.session.starting
         {
             if matches!(command, Interrupt | InterruptBtw) {
-                Arc::make_mut(draft).cancel_start = true;
+                Arc::make_mut(draft).session.main.stopping = true;
             }
             return Ok(());
         }
@@ -90,23 +90,39 @@ impl Hub {
             }
             Submit(pane) => self.submit(id, pane)?,
             Steer(user) => {
+                let client = client?;
                 let turn = session.main.turn.ok_or("Turn ended")?;
-                client?
-                    .steer(turn, &user.text_body(), user)
-                    .map_err(|e| e.to_string())?;
+                let prompt = user.text_body();
+                let label = if prompt.trim().is_empty() {
+                    self.state.locale.image_chip(1)
+                } else {
+                    prompt.trim().chars().take(64).collect()
+                };
+                self.session(id)?
+                    .main
+                    .pending_steers
+                    .push_back(label.into());
+                self.publish();
+                if let Err(error) = client.steer(turn, &prompt, user) {
+                    self.session(id)?.main.pending_steers.pop_back();
+                    return Err(error.to_string());
+                }
             }
             Interrupt => {
                 let client = client?;
                 session.queued.clear();
+                let turn = session.main.turn;
+                let goal = session.goal.is_some();
+                session.main.stopping =
+                    session.starting || turn.is_some() || session.reviewing_turn.is_some();
                 if session.starting {
-                    self.clients
-                        .get_mut(id)
-                        .ok_or("Session closed")?
-                        .cancel_start = true;
-                } else if session.goal.is_some() {
+                    return Ok(());
+                }
+                self.publish();
+                if goal {
                     client.interrupt_goal();
-                } else if let Some(turn) = session.main.turn {
-                    client.interrupt(turn);
+                } else if let Some(turn) = turn {
+                    self.session(id)?.main.stopping = client.interrupt(turn);
                 } else {
                     client.interrupt_subagents();
                 }
@@ -242,10 +258,16 @@ impl Hub {
                 }
             }
             InterruptBtw => {
-                if let Some(drawer) = &session.drawer
+                if let Some(drawer) = &mut session.drawer
                     && let Some(turn) = drawer.chat.turn
                 {
-                    client?.interrupt_btw(drawer.id, turn);
+                    let client = client?;
+                    drawer.chat.stopping = true;
+                    let drawer_id = drawer.id;
+                    self.publish();
+                    if !client.interrupt_btw(drawer_id, turn) {
+                        self.session(id)?.chat_mut(Pane::Btw)?.stopping = false;
+                    }
                 }
             }
             ConfirmCloseBtw(value) => {
@@ -304,7 +326,6 @@ impl Hub {
             Command::SendBtw(draft.message())
         } else if let Some(Slash::Btw(question)) = slash {
             if question.is_some() || !draft.attachments.is_empty() {
-                self.command(id, Command::OpenBtw)?;
                 Command::SendBtw(UserMessage::with_images(
                     question.unwrap_or_default(),
                     draft.attachments.as_ref().clone(),
@@ -327,7 +348,12 @@ impl Hub {
             return self.launch(id, draft);
         };
         let prev_composer = std::mem::take(&mut self.session(id)?.chat_mut(pane)?.composer);
-        if let Err(error) = self.command(id, action) {
+        let open = if pane == Pane::Main && matches!(action, Command::SendBtw(_)) {
+            self.command(id, Command::OpenBtw)
+        } else {
+            Ok(())
+        };
+        if let Err(error) = open.and_then(|()| self.command(id, action)) {
             if let Ok(s) = self.session(id)
                 && let Ok(chat) = s.chat_mut(pane)
                 && chat.composer.text.is_empty()
@@ -391,8 +417,16 @@ impl Hub {
                 })
             }
             Slash::Compact(focus) => {
-                let rx = self.client(id)?.compact(focus)?;
+                let client = self.client(id)?;
                 self.session(id)?.compacting = true;
+                self.publish();
+                let rx = match client.compact(focus) {
+                    Ok(rx) => rx,
+                    Err(error) => {
+                        self.session(id)?.compacting = false;
+                        return Err(error);
+                    }
+                };
                 let tx = self.outgoing.clone();
                 let id = id.to_owned();
                 self.jobs.spawn(async move {

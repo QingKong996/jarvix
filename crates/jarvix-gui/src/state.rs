@@ -94,7 +94,6 @@ pub struct ProjectRow {
 pub(crate) struct Draft {
     pub session: Session,
     pub model_selected: bool,
-    pub cancel_start: bool,
     pub settings_request: Arc<()>,
 }
 
@@ -244,6 +243,7 @@ impl Session {
 
     pub(crate) fn rollback(&mut self, draft: Composer, optimistic: std::ops::Range<usize>) {
         self.starting = false;
+        self.main.stopping = false;
         self.queued.clear();
         let log = &mut self.main.transcript.0;
         if optimistic.end <= log.len() {
@@ -433,6 +433,8 @@ impl State {
             }
             Event::Idle(reason) => {
                 session.main.turn = None;
+                session.main.stopping = false;
+                session.main.pending_steers.clear();
                 session.main.ask = None;
                 session.reviewing_turn = None;
                 session.waiting = false;

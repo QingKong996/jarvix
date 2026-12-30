@@ -20,6 +20,12 @@ pub(super) fn body(
         move || state.with(|st| Some(st.session(&id)?.drawer.as_ref()?.id))
     });
     let meta_sid = id.clone();
+    let meta = computed(move || {
+        state.with(|st| {
+            let drawer = st.session(&meta_sid)?.drawer.as_ref()?;
+            Some((truncate_line(&drawer.model, 36), drawer.chat.turn.is_some()))
+        })
+    });
     let msg_sid = id.clone();
     motion::enter_fade(
         view()
@@ -28,10 +34,7 @@ pub(super) fn body(
             .w_full()
             .flex_col()
             .child(dynamic(move || {
-                let st = state.get();
-                let drawer = st.session(&meta_sid)?.drawer.as_ref()?;
-                let running = drawer.chat.turn.is_some();
-                let model = truncate_line(&drawer.model, 36);
+                let (model, running) = meta.get()?;
                 (!model.is_empty() || running).then(|| {
                     view()
                         .w_full()
