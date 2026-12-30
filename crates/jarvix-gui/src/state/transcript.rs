@@ -1,9 +1,12 @@
-use super::{Composer, Session};
+mod blocks;
+pub use blocks::Blocks;
+
+use super::{Agent, Composer, Session};
 use jarvix_transport::{
     AssistantContent, Message, TurnEvent, TurnEventKind, TurnExitReason, TurnId, UserMessage,
     apply_patch::{APPLY_PATCH_TOOL, preview_patch_diff},
     ask_user, is_compaction_summary, is_final_turn_reply,
-    subagent::wakeup_parts,
+    subagent::{SubagentListItem, wakeup_parts},
 };
 use serde_json::Value;
 use std::{
@@ -24,7 +27,7 @@ pub struct Chat {
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Transcript(pub Arc<Vec<Arc<Block>>>);
+pub struct Transcript(pub Arc<Blocks>);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
@@ -53,6 +56,42 @@ impl Session {
         self.main.transcript = Transcript::from_messages(messages, Some(&mut forks));
         self.fork_indices = Arc::new(forks);
     }
+
+    pub(crate) fn update_agents(
+        &mut self,
+        snapshots: impl IntoIterator<Item = (SubagentListItem, Arc<Vec<Message>>)>,
+    ) {
+        let mut agents = BTreeMap::new();
+        for (live, history) in snapshots {
+            let transcript = Transcript::live(
+                self.agents.get(&live.id).map(|a| &a.transcript),
+                &history,
+                live.pending.uncommitted(&history),
+                &live.live_step,
+            );
+            agents.insert(
+                live.id.clone(),
+                Agent {
+                    name: live.name.clone().unwrap_or_else(|| live.id.clone()),
+                    live: Some(live),
+                    transcript,
+                },
+            );
+        }
+        for (id, saved) in self.agents.iter() {
+            if !agents.contains_key(id) {
+                agents.insert(
+                    id.clone(),
+                    Agent {
+                        name: saved.name.clone(),
+                        live: None,
+                        transcript: saved.transcript.clone(),
+                    },
+                );
+            }
+        }
+        self.agents = Arc::new(agents);
+    }
 }
 
 impl Transcript {
@@ -69,7 +108,7 @@ impl Transcript {
                 Message::System(_) => {}
                 Message::User(user) => log.message(user),
                 Message::Assistant(assistant) => {
-                    let start = log.0.len();
+                    let start = log.0.tail.len();
                     for part in &assistant.content {
                         match part {
                             AssistantContent::Thinking(t) => {
@@ -85,7 +124,7 @@ impl Transcript {
                     }
                     if let Some(forks) = forks.as_deref_mut()
                         && is_final_turn_reply(messages, index)
-                        && let Some(offset) = log.0[start..].iter().rposition(|b| {
+                        && let Some(offset) = log.0.tail[start..].iter().rposition(|b| {
                             matches!(b.as_ref(), Block::Markdown(text) if !text.trim().is_empty())
                         })
                     {
@@ -95,6 +134,7 @@ impl Transcript {
                 Message::ToolResult(r) => log.finish(&r.call_id, r.text_body(), r.is_error),
             }
         }
+        log.committed();
         log
     }
     fn push(&mut self, block: Block) {
@@ -128,20 +168,24 @@ impl Transcript {
         }
     }
     fn delta(&mut self, thinking: bool, delta: String) {
-        if let Some(last) = Arc::make_mut(&mut self.0).last_mut() {
-            match (thinking, Arc::make_mut(last)) {
-                (true, Block::Thinking(t)) | (false, Block::Markdown(t)) => {
-                    t.push_str(&delta);
-                    return;
-                }
-                _ => {}
-            }
-        }
-        self.push(if thinking {
-            Block::Thinking(delta)
+        let kind = if thinking {
+            Block::Thinking
         } else {
-            Block::Markdown(delta)
-        });
+            Block::Markdown
+        };
+        if !matches!(
+            (thinking, self.0.last().map(Arc::as_ref)),
+            (true, Some(Block::Thinking(_))) | (false, Some(Block::Markdown(_)))
+        ) {
+            self.push(kind(delta));
+            return;
+        }
+        let last = Arc::make_mut(&mut self.0).last_mut().unwrap();
+        if let Some(Block::Thinking(text) | Block::Markdown(text)) = Arc::get_mut(last) {
+            text.push_str(&delta);
+        } else if let Block::Thinking(text) | Block::Markdown(text) = last.as_ref() {
+            *last = Arc::new(kind([text.as_str(), &delta].concat()));
+        }
     }
     fn start(&mut self, id: String, name: String, arguments: Value) {
         let diff = (name == APPLY_PATCH_TOOL)
@@ -164,22 +208,22 @@ impl Transcript {
         }));
     }
     pub(crate) fn card(&mut self, id: &str) -> Option<&mut ToolCard> {
-        let block = Arc::make_mut(&mut self.0)
-            .iter_mut()
-            .rev()
-            .find(|b| matches!(b.as_ref(), Block::Tool(t) if t.id == id))?;
+        let index = (0..self.0.len())
+            .rfind(|&i| matches!(self.0[i].as_ref(), Block::Tool(t) if t.id == id))?;
+        let block = Arc::make_mut(&mut self.0).get_mut(index)?;
         match Arc::make_mut(block) {
             Block::Tool(t) => Some(t),
             _ => None,
         }
     }
     pub(crate) fn live(
-        messages: &[Message],
+        previous: Option<&Self>,
+        messages: &Arc<Vec<Message>>,
         pending: &[Arc<UserMessage>],
         step: &jarvix_transport::subagent::LiveStep,
     ) -> Self {
         use jarvix_transport::subagent::LiveStepItem::*;
-        let mut log = Self::history(messages);
+        let mut log = Self::live_history(previous, messages);
         for message in pending {
             log.message(message);
         }
@@ -205,6 +249,11 @@ impl Transcript {
                     }
                 }
             }
+        }
+        if let Some(old) = previous
+            && log.same_blocks(old)
+        {
+            return old.clone();
         }
         log
     }
@@ -275,6 +324,7 @@ impl Chat {
                     TurnExitReason::Failed(reason) => log.error(reason),
                     TurnExitReason::Completed => {}
                 }
+                log.committed();
             }
             StepCompleted { .. } => {}
         }

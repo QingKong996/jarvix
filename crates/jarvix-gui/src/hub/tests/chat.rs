@@ -172,11 +172,11 @@ async fn drawer_restores_the_active_turn_and_only_visible_history() {
     assert_eq!(drawer.model, "Utility");
     assert_eq!(drawer.chat.turn, Some(turn));
     assert_eq!(
-        drawer.chat.transcript.0.as_slice(),
-        [
+        drawer.chat.transcript,
+        Transcript::from(vec![
             Arc::new(Block::Notice("Conversation compacted".into())),
             Arc::new(Block::User("visible".into())),
-        ]
+        ])
     );
 }
 

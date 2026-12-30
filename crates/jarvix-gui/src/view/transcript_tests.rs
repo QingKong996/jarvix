@@ -57,7 +57,7 @@ fn fixture(id: &str, turns: usize) -> Arc<State> {
         forks.insert(blocks.len(), n * 4 + 3);
         blocks.push(Arc::new(Block::Markdown(format!("{id} reply {n}"))));
     }
-    session.main.transcript = Transcript(Arc::new(blocks));
+    session.main.transcript = Transcript::from(blocks);
     state.sessions.insert(id.to_owned(), session);
     state.focused = Some(id.to_owned());
     Arc::new(state)
@@ -598,7 +598,7 @@ fn long_markdown_sections_follow_the_conversation_viewport_in_both_directions() 
             .get_mut("scroll")
             .unwrap()
             .main;
-        chat.transcript = Transcript(Arc::new(vec![Arc::new(Block::Markdown(body))]));
+        chat.transcript = Transcript::from(vec![Arc::new(Block::Markdown(body))]);
         let first = update(&mut core, trigger, &state);
         let list = list_id(&core, &first);
         let mut labels = BTreeMap::new();

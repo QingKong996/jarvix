@@ -155,9 +155,7 @@ pub(super) fn test_agent(status: SubagentStatus) -> Agent {
             last_reply_preview: None,
             last_error: None,
         }),
-        transcript: Transcript(Arc::new(vec![Arc::new(Block::Markdown(
-            "Agent answer".into(),
-        ))])),
+        transcript: Transcript::from(vec![Arc::new(Block::Markdown("Agent answer".into()))]),
     }
 }
 
@@ -167,9 +165,7 @@ pub(super) fn test_drawer() -> Drawer {
         model: "Utility model".into(),
         confirm_close: false,
         chat: Chat {
-            transcript: Transcript(Arc::new(vec![Arc::new(Block::User(
-                "Side question".into(),
-            ))])),
+            transcript: Transcript::from(vec![Arc::new(Block::User("Side question".into()))]),
             retry: Some("Retry side chat".into()),
             ..Default::default()
         },
@@ -542,7 +538,7 @@ async fn waiting_for_a_reply_yields_to_questions_retries_and_streamed_text() {
     let mut session = Session::default();
     session.id = "chat".into();
     session.main.turn = Some(turn);
-    session.main.transcript = Transcript(Arc::new(vec![Arc::new(Block::User("prompt".into()))]));
+    session.main.transcript = Transcript::from(vec![Arc::new(Block::User("prompt".into()))]);
     session.main.pending_steers.push_back("next".into());
     session.main.pending_steers.push_back("last".into());
     let display = |session: &Session| {

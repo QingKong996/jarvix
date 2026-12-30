@@ -150,6 +150,25 @@ struct EdgeStyle {
     open_tab: bool,
 }
 
+#[derive(PartialEq)]
+struct AgentNode {
+    id: String,
+    name: String,
+    status: Option<SubagentStatus>,
+    meta: String,
+    open_tab: bool,
+}
+
+#[derive(PartialEq)]
+struct AgentGraph {
+    session: String,
+    locale: Locale,
+    model: String,
+    running: bool,
+    filtered: bool,
+    nodes: Vec<AgentNode>,
+}
+
 pub(super) fn canvas_view(
     state: Snapshot,
     id: String,
@@ -159,16 +178,46 @@ pub(super) fn canvas_view(
 ) -> AnyElement {
     let viewport_h = signal(MIN_CANVAS_HEIGHT);
     let canvas_sid = stored(id.clone());
-    let graph = computed(move || {
+    let inputs = computed(move || {
         state.with(|st| {
             let session = st.session(&canvas_sid.get())?;
             Some((
                 st.locale,
                 session.model.clone(),
                 session.starting || session.main.turn.is_some() || session.compacting,
-                session.filter.clone(),
+                active_filter(session, optimistic_filter) != Filter::All,
                 Shared(session.agents.clone()),
             ))
+        })
+    });
+    let graph = computed(move || {
+        let (locale, model, running, filtered, Shared(agents)) = inputs.get()?;
+        let session = canvas_sid.get();
+        let nodes = agents
+            .iter()
+            .map(|(id, agent)| AgentNode {
+                id: id.clone(),
+                name: truncate_line(&agent.name, 18),
+                status: agent.live.as_ref().map(|live| live.status),
+                meta: agent
+                    .live
+                    .as_ref()
+                    .map(|live| subagent_meta(live, locale))
+                    .unwrap_or_else(|| locale.strings().status_idle.to_owned()),
+                open_tab: right_panel::has_tab(
+                    workbench,
+                    &session,
+                    &right_panel::RightTab::Subagent(id.clone()),
+                ),
+            })
+            .collect();
+        Some(AgentGraph {
+            session,
+            locale,
+            model,
+            running,
+            filtered,
+            nodes,
         })
     });
     let interrupt = computed(move || {
@@ -198,18 +247,15 @@ pub(super) fn canvas_view(
                         }
                     })
                     .child(dynamic(move || {
-                        let (locale, _, _, _, _) = graph.get()?;
-                        let st = state.get_untracked();
-                        let s = st.session(&canvas_sid.get())?;
-                        let canvas_w = (panel_w.get() - 1.0).max(300.0);
-                        Some(ownership_canvas(
-                            s,
-                            locale,
-                            workbench,
-                            optimistic_filter,
-                            canvas_w,
-                            viewport_h.get(),
-                        ))
+                        graph.with(|graph| {
+                            Some(ownership_canvas(
+                                graph.as_ref()?,
+                                workbench,
+                                optimistic_filter,
+                                (panel_w.get() - 1.0).max(300.0),
+                                viewport_h.get(),
+                            ))
+                        })
                     })),
             )
             .child(dynamic(move || {
@@ -250,37 +296,28 @@ pub(super) fn dot_positions(length: f32) -> impl Iterator<Item = f32> {
 }
 
 fn ownership_canvas(
-    session: &Session,
-    locale: Locale,
+    graph: &AgentGraph,
     workbench: RightWorkbench,
     optimistic_filter: OptimisticFilter,
     canvas_width: f32,
     viewport_h: f32,
 ) -> AnyElement {
     let t = theme();
-    let str_tbl = locale.strings();
-    let active_filter = active_filter(session, optimistic_filter);
-
-    let agents: Vec<(&String, &Agent)> = session.agents.iter().collect();
-    let layout = graph_layout(canvas_width, agents.len());
+    let str_tbl = graph.locale.strings();
+    let layout = graph_layout(canvas_width, graph.nodes.len());
     let edge_pairs: Vec<(EdgeGeometry, EdgeStyle)> = layout
         .edges
         .iter()
-        .zip(agents.iter())
-        .map(|(geom, (agent_id, agent))| {
-            let running = agent
-                .live
-                .as_ref()
-                .is_some_and(|l| l.status == SubagentStatus::Running);
-            let open_tab = right_panel::has_tab(
-                workbench,
-                &session.id,
-                &right_panel::RightTab::Subagent((*agent_id).clone()),
-            );
-            (*geom, EdgeStyle { running, open_tab })
+        .zip(&graph.nodes)
+        .map(|(geom, agent)| {
+            let style = EdgeStyle {
+                running: agent.status == Some(SubagentStatus::Running),
+                open_tab: agent.open_tab,
+            };
+            (*geom, style)
         })
         .collect();
-    let root_anchor = (!agents.is_empty()).then_some(layout.main.bottom_center());
+    let root_anchor = (!graph.nodes.is_empty()).then_some(layout.main.bottom_center());
     let canvas_w = layout.width;
     let canvas_h = layout.height.max(viewport_h);
 
@@ -351,12 +388,11 @@ fn ownership_canvas(
     .h(px(canvas_h))
     .pointer_events(PointerEvents::None);
 
-    let main_running = session.starting || session.main.turn.is_some() || session.compacting;
-    let is_filtered = active_filter != Filter::All;
-    let main_sid = session.id.clone();
+    let is_filtered = graph.filtered;
+    let main_sid = graph.session.clone();
 
     let mut main_header = view().flex_row().items_center().gap(px(6.)).min_w(px(0.));
-    if main_running {
+    if graph.running {
         main_header = main_header.child(spinner().size(Some(Size::Xs)));
     } else {
         main_header = main_header.child(
@@ -376,7 +412,7 @@ fn ownership_canvas(
             .min_w(px(0.)),
     );
 
-    let main_sub = (!session.model.is_empty()).then(|| truncate_line(&session.model, 24));
+    let main_sub = (!graph.model.is_empty()).then(|| truncate_line(&graph.model, 24));
 
     let mut main_card = motion::all_transition(
         view()
@@ -432,26 +468,12 @@ fn ownership_canvas(
         .child(backdrop)
         .child(main_card);
 
-    for ((agent_id, agent), rect) in agents.into_iter().zip(layout.children) {
-        let open_tab = right_panel::has_tab(
-            workbench,
-            &session.id,
-            &right_panel::RightTab::Subagent(agent_id.clone()),
-        );
-        let running = agent
-            .live
-            .as_ref()
-            .is_some_and(|l| l.status == SubagentStatus::Running);
-        let sid = session.id.clone();
-        let aid = agent_id.clone();
-
-        let status_indicator = agent_indicator(agent.live.as_ref().map(|live| live.status));
-
-        let meta_line = agent
-            .live
-            .as_ref()
-            .map(|live| subagent_meta(live, locale))
-            .unwrap_or_else(|| str_tbl.status_idle.to_owned());
+    for (agent, rect) in graph.nodes.iter().zip(layout.children) {
+        let open_tab = agent.open_tab;
+        let running = agent.status == Some(SubagentStatus::Running);
+        let sid = graph.session.clone();
+        let aid = agent.id.clone();
+        let status_indicator = agent_indicator(agent.status);
 
         let node = motion::all_transition(
             view()
@@ -500,7 +522,7 @@ fn ownership_canvas(
                         .min_w(px(0.))
                         .child(status_indicator)
                         .child(
-                            text(truncate_line(&agent.name, 18))
+                            text(agent.name.clone())
                                 .text_size(px(14.))
                                 .truncate()
                                 .flex_1()
@@ -508,7 +530,7 @@ fn ownership_canvas(
                         ),
                 )
                 .child(
-                    text(meta_line)
+                    text(agent.meta.clone())
                         .pl(px(12.))
                         .text_size(px(12.))
                         .text_color(move || t.color(MUTED_FOREGROUND))

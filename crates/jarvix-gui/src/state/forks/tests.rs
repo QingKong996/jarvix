@@ -125,14 +125,14 @@ fn fork_points_split_agent_turns_and_never_reuse_the_same_reply() {
     }
 
     let mut session = Session::default();
-    session.main.transcript = Transcript(Arc::new(vec![
+    session.main.transcript = Transcript::from(vec![
         Arc::new(Block::User("first".into())),
         Arc::new(Block::Markdown("ok".into())),
         Arc::new(Block::Notice("· Message from Bob".into())),
         Arc::new(Block::Markdown("part".into())),
         Arc::new(Block::Markdown("two".into())),
         Arc::new(Block::Error("failed".into())),
-    ]));
+    ]);
     session.set_fork_points(&[fork_point(Some(2), "ok"), fork_point(Some(4), "part two")]);
     assert_eq!(*session.fork_indices, BTreeMap::from([(1, 2), (4, 4)]));
     session.set_fork_points(&[fork_point(Some(1), "ok"), fork_point(Some(2), "ok")]);

@@ -181,6 +181,7 @@ impl PendingPrompts {
             .iter()
             .skip(self.start)
             .filter(|m| matches!(m, Message::User(_)))
+            .take(self.messages.len())
             .count();
         self.messages.get(committed..).unwrap_or_default()
     }
