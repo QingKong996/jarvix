@@ -99,6 +99,7 @@ impl Hub {
     }
 
     pub(super) fn open_settings(&mut self, tab: SettingsTab) -> Result {
+        self.state.cancel_open();
         self.state.overlay = Some(Overlay::Settings { tab });
         if self.show_draft_settings() {
             return Ok(());

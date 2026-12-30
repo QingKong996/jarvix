@@ -257,9 +257,14 @@ impl Runtime {
         result
     }
     pub fn list_skills(&self) -> Vec<SkillEntry> {
+        self.prepare_skill_scan()()
+    }
+    pub fn prepare_skill_scan(&self) -> impl FnOnce() -> Vec<SkillEntry> + use<> {
         let mut skills = self.state().skills.clone();
-        skills.reload_preferences();
-        skills.list_entries()
+        move || {
+            skills.reload_preferences();
+            skills.list_entries()
+        }
     }
     pub fn refresh_skills(&self) -> std::sync::Arc<[SkillEntry]> {
         self.state().skills.refresh_entries()

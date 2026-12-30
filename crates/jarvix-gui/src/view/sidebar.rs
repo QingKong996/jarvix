@@ -145,7 +145,8 @@ pub(super) fn pane(
     let focus = computed(move || {
         optimistic_focus
             .get()
-            .or_else(|| state.with(|st| st.focused.clone()))
+            .map(|(_, id)| id)
+            .or_else(|| state.with(|st| st.opening.as_ref().or(st.focused.as_ref()).cloned()))
     });
     let projects = computed(move || {
         let st = state.get();
@@ -511,7 +512,9 @@ fn session_row(
     let s = locale.strings();
     let sid = session.id.clone();
     let active = computed(move || focus.with(|id| id.as_ref() == Some(&sid)));
-    let locked = session.locked;
+    let busy = session.locked;
+    let indexed = !session.open;
+    let locked = move || busy || (indexed && active.get());
     let open_id = session.id.clone();
     let title_id = session.id.clone();
     let fork_id = session.id.clone();
@@ -587,8 +590,11 @@ fn session_row(
                 })
             })
             .on_press(move || {
-                optimistic_focus.set(Some(open_id.clone()));
-                dispatch(Action::Open(open_id.clone()));
+                dispatch_preview(
+                    optimistic_focus,
+                    open_id.clone(),
+                    Action::Open(open_id.clone()),
+                );
             })
             .child(lead),
     );

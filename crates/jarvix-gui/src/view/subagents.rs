@@ -386,11 +386,11 @@ fn ownership_canvas(
             .hover(move |st| st.bg(move || t.color(SIDEBAR_ACCENT).opacity(0.65)))
             .on_press(move || {
                 if is_filtered {
-                    optimistic_filter.set(Some((main_sid.clone(), Filter::All)));
-                    dispatch(Action::Session(
-                        main_sid.clone(),
-                        Command::Filter(Filter::All),
-                    ));
+                    dispatch_preview(
+                        optimistic_filter,
+                        (main_sid.clone(), Filter::All),
+                        Action::Session(main_sid.clone(), Command::Filter(Filter::All)),
+                    );
                 }
             })
             .child(main_header),

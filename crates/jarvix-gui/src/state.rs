@@ -45,6 +45,7 @@ pub struct State {
     pub sessions: BTreeMap<String, Session>,
     pub(crate) drafts: BTreeMap<String, Arc<Draft>>,
     pub focused: Option<String>,
+    pub opening: Option<String>,
     pub(crate) archived: bool,
     pub overlay: Option<Overlay>,
     pub settings: Settings,
@@ -65,6 +66,7 @@ impl Default for State {
             sessions: BTreeMap::new(),
             drafts: BTreeMap::new(),
             focused: None,
+            opening: None,
             archived: false,
             overlay: None,
             settings: Settings::default(),
@@ -325,6 +327,9 @@ impl State {
         self.locale.strings()
     }
     pub fn active(&self) -> Option<&Session> {
+        if self.opening.is_some() {
+            return None;
+        }
         self.session(self.focused.as_ref()?)
     }
     pub fn session(&self, id: &str) -> Option<&Session> {
@@ -354,7 +359,16 @@ impl State {
             return;
         }
         self.focused = Some(id.into());
+        self.opening = None;
         self.overlay = None;
+    }
+    pub(crate) fn cancel_open(&mut self) {
+        if self.opening.take().is_some()
+            && let Some(id) = &self.focused
+            && let Some(session) = self.sessions.get_mut(id)
+        {
+            session.unread = false;
+        }
     }
     pub(crate) fn route(&mut self, item: IdentifiedEvent) {
         let id = match &item.event {
@@ -441,6 +455,6 @@ impl State {
                 }
             }
         }
-        session.unread |= self.focused.as_ref() != Some(&session.id);
+        session.unread |= self.opening.is_some() || self.focused.as_ref() != Some(&session.id);
     }
 }

@@ -308,6 +308,7 @@ impl Hub {
         while let Some(session) = self.state.sessions.get_mut(id) {
             if session.running()
                 || self.state.focused.as_deref() != Some(id)
+                || self.state.opening.is_some()
                 || self.state.overlay.is_some()
             {
                 break;
