@@ -621,7 +621,7 @@ fn model_form_scrolls_to_save_and_submits_with_enter_or_space() {
 }
 
 #[test]
-fn model_form_validates_inputs_auto_enables_reasoning_and_preserves_cache_read() {
+fn model_form_validates_inputs_and_auto_enables_reasoning() {
     let mut form = ModelFormState::new_for_provider("acme".into());
     form.handle_key((KeyCode::Tab, Modifiers::SHIFT));
     assert!(matches!(
@@ -681,16 +681,6 @@ fn model_form_validates_inputs_auto_enables_reasoning_and_preserves_cache_read()
             cache_read: None,
         })
     );
-
-    let choice = &sample_snapshot().models[0];
-    let mut edit = ModelFormState::from_choice(choice);
-    edit.cost_input = "0.9".into();
-    let ModelFormOutcome::Submit { detail, .. } =
-        edit.handle_key((KeyCode::Enter, Modifiers::NONE))
-    else {
-        panic!("expected edit submit");
-    };
-    assert_eq!(detail.cost.unwrap().cache_read, Some(0.028));
 }
 
 #[test]

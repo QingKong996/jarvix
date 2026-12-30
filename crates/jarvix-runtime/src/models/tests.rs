@@ -544,8 +544,7 @@ fn format_helpers_cover_boundaries() {
 
 proptest! {
     #[test]
-    fn format_usd_maintains_clean_decimal_roundtrip(ten_thousandths in 0u32..=100_000_000u32) {
-        let value = f64::from(ten_thousandths) / 10_000.0;
+    fn format_usd_maintains_clean_decimal_roundtrip(value in 0.0f64..10_000.0) {
         let formatted = format_usd(value);
         prop_assert!(!formatted.is_empty());
         prop_assert!(!formatted.ends_with('.'));
@@ -553,7 +552,7 @@ proptest! {
             prop_assert!(!formatted.ends_with('0'));
         }
         let parsed: f64 = formatted.parse().unwrap();
-        prop_assert!((parsed - value).abs() <= 1e-4 + 1e-9);
+        prop_assert_eq!(parsed, value);
     }
 }
 
