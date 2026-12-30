@@ -11,8 +11,8 @@ jarvix-transport = { path = "../jarvix-transport" }
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 ignore = "0.4.35"
 nucleo-matcher = "0.3"
-nsh-core = "0.10.1"
-nsh-ui = "0.1.0"
+nsh-core = "0.11.1"
+nsh-ui = "0.2.1"
 serde_json.workspace = true
 tempfile = "3"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
@@ -20,13 +20,13 @@ tracing = "0.1"
 tracing-subscriber = "0.3"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { version = "0.10.1", default-features = false, features = ["svg"] }
+nsh-platform-windows = { version = "0.11.1", default-features = false, features = ["svg"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "0.10.1", default-features = false, features = ["svg"] }
+nsh-platform-macos = { version = "0.11.1", default-features = false, features = ["svg"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "0.10.1", default-features = false, features = ["svg"] }
+nsh-platform-linux = { version = "0.11.1", default-features = false, features = ["svg"] }
 
 [build-dependencies]
 image = { version = "0.25", default-features = false, features = ["ico"] }
