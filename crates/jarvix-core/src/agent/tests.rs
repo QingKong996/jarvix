@@ -151,3 +151,67 @@ fn title_uses_first_user_and_skips_internal_wakeups_and_unfinished_responses() {
     assert_eq!(restored.user, context.user);
     assert_eq!(restored.reply, context.reply);
 }
+
+#[tokio::test]
+async fn shell_review_requires_one_explicit_boolean_and_rejects_tool_calls() {
+    struct Reviewer(AssistantMessage);
+    impl ModelAdapter for Reviewer {
+        fn stream(&self, request: ModelRequest) -> ModelStream<'_> {
+            assert_eq!(request.model, "reviewer");
+            assert_eq!(request.system.as_deref(), Some(SHELL_REVIEW_PROMPT));
+            assert_eq!(request.messages, [Message::User(UserMessage::text("pwd"))]);
+            assert!(request.tools.is_empty());
+            assert_eq!(
+                request.options.reasoning_effort,
+                Some(crate::ReasoningEffort::Low)
+            );
+            assert_eq!(request.options.max_output_tokens, Some(64));
+            assert!(!request.options.supports_images);
+            let format = request.options.response_format.unwrap();
+            assert_eq!(format.name, "shell_review");
+            assert_eq!(format.schema["required"], serde_json::json!(["allow"]));
+            assert_eq!(format.schema["additionalProperties"], false);
+            Box::pin(futures_util::stream::iter([Ok(ModelEvent::Completed(
+                self.0.clone(),
+            ))]))
+        }
+    }
+    let review = |content| {
+        review_shell(
+            Arc::new(Reviewer(AssistantMessage { content })),
+            "reviewer".into(),
+            ModelOptions {
+                reasoning_effort: Some(crate::ReasoningEffort::Low),
+                max_output_tokens: Some(64),
+                supports_images: true,
+                ..Default::default()
+            },
+            "pwd".into(),
+        )
+    };
+    let text = |s: &str| AssistantContent::Text(TextContent { text: s.to_owned() });
+    for (raw, expected) in [(r#" {"allow":true}"#, true), (r#"{"allow":false}"#, false)] {
+        assert_eq!(review(vec![text(raw)]).await, Ok(expected));
+    }
+    for raw in [
+        "[true]",
+        "true",
+        "{}",
+        r#"{"allow":true,"extra":1}"#,
+        r#"{"allow":"true"}"#,
+    ] {
+        assert_eq!(
+            review(vec![text(raw)]).await,
+            Err("Invalid shell review".into())
+        );
+    }
+    let call = AssistantContent::ToolCall(ToolCallContent {
+        call_id: "id".into(),
+        name: "echo".into(),
+        arguments: serde_json::json!({}),
+    });
+    assert_eq!(
+        review(vec![text(r#"{"allow":true}"#), call]).await,
+        Err("Unexpected tool call".into())
+    );
+}

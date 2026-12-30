@@ -596,9 +596,16 @@ async fn genai_inline_system_contract_matches_every_adapter_kind() {
     }
 }
 
+fn mock_router(route: crate::ProviderRoute) -> crate::ProviderRouter {
+    let id = route.id.clone();
+    let router = crate::ProviderRouter::new([route]);
+    assert!(router.get(&id).is_some(), "missing mock route for {id}");
+    router
+}
+
 #[tokio::test]
 async fn routes_custom_provider_with_reasoning_effort_max_tokens_and_headers() {
-    use crate::routing::{ProviderProtocol, ProviderRoute, ProviderRouter};
+    use crate::routing::{ProviderProtocol, ProviderRoute};
     use jarvix_core::{ModelOptions, ReasoningEffort};
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -609,7 +616,7 @@ async fn routes_custom_provider_with_reasoning_effort_max_tokens_and_headers() {
         "data: [DONE]\n\n",
     );
     let server = thread::spawn(move || serve_sse_with_headers(&listener, sse));
-    let router = ProviderRouter::new([ProviderRoute {
+    let router = mock_router(ProviderRoute {
         id: "custom-relay".into(),
         protocol: ProviderProtocol::OpenAi,
         base_url: Some(base_url),
@@ -617,7 +624,7 @@ async fn routes_custom_provider_with_reasoning_effort_max_tokens_and_headers() {
         api_key_env: None,
         env_fallbacks: Vec::new(),
         headers: vec![("X-Tenant".into(), "jarvix".into())],
-    }]);
+    });
     let core = Core::new(GenaiAdapter::with_router(router).unwrap());
     let mut events = core.subscribe();
     let turn_id = core

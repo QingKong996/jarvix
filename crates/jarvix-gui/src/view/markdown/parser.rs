@@ -39,141 +39,108 @@ fn parse_nested_blocks(src: &str, depth: usize) -> Vec<MdBlock> {
     if depth >= 32 {
         return vec![MdBlock::Paragraph(src.to_owned())];
     }
-    let lines: Vec<&str> = src.lines().collect();
+    let mut lines = src.lines().peekable();
     let mut blocks = Vec::new();
-    let mut i = 0;
-
-    while i < lines.len() {
-        let trimmed = lines[i].trim();
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim();
         if trimmed.is_empty() {
-            i += 1;
             continue;
         }
-        if let Some((fence_ch, fence_len, lang)) = parse_fence_open(trimmed) {
-            i += 1;
-            let mut code_lines = Vec::new();
-            while i < lines.len() {
-                if is_fence_close(lines[i].trim(), fence_ch, fence_len) {
-                    i += 1;
-                    break;
-                }
-                code_lines.push(lines[i]);
-                i += 1;
-            }
-            blocks.push(MdBlock::CodeBlock {
-                lang,
-                code: code_lines.join("\n"),
-            });
-            continue;
-        }
-        if is_rule(trimmed) {
+        if let Some((ch, len, lang)) = parse_fence_open(trimmed) {
+            let code = lines
+                .by_ref()
+                .take_while(|line| !is_fence_close(line.trim(), ch, len))
+                .collect::<Vec<_>>()
+                .join("\n");
+            blocks.push(MdBlock::CodeBlock { lang, code });
+        } else if is_rule(trimmed) {
             blocks.push(MdBlock::Rule);
-            i += 1;
-            continue;
-        }
-        if let Some((level, text)) = parse_heading(trimmed) {
+        } else if let Some((level, text)) = parse_heading(trimmed) {
             blocks.push(MdBlock::Heading {
                 level,
                 text: text.to_owned(),
             });
-            i += 1;
-            continue;
-        }
-        if trimmed.starts_with('>') {
-            let mut quoted = Vec::new();
-            while i < lines.len() && lines[i].trim().starts_with('>') {
-                let raw = lines[i].trim().strip_prefix('>').unwrap_or("");
-                quoted.push(raw.strip_prefix(' ').unwrap_or(raw));
-                i += 1;
+        } else if trimmed.starts_with('>') {
+            let mut quoted = vec![quote_body(trimmed)];
+            while let Some(next) = lines.next_if(|next| next.trim_start().starts_with('>')) {
+                quoted.push(quote_body(next.trim()));
             }
             blocks.push(MdBlock::Quote(parse_nested_blocks(
                 &quoted.join("\n"),
                 depth + 1,
             )));
-            continue;
-        }
-        if let Some((ordered, first)) = parse_list_item(lines[i]) {
+        } else if let Some((ordered, first)) = parse_list_item(line) {
             let mut items = vec![first.to_owned()];
-            i += 1;
-            while i < lines.len() {
-                let next_trimmed = lines[i].trim();
-                if next_trimmed.is_empty() {
+            while let Some(&next) = lines.peek() {
+                if next.trim().is_empty() {
                     break;
                 }
-                if let Some((next_ordered, item)) = parse_list_item(lines[i])
+                if let Some((next_ordered, item)) = parse_list_item(next)
                     && next_ordered == ordered
                 {
                     items.push(item.to_owned());
-                    i += 1;
-                    continue;
+                } else if next.starts_with("  ") || next.starts_with('\t') {
+                    let last = items.last_mut().unwrap();
+                    last.push(' ');
+                    last.push_str(next.trim());
+                } else {
+                    break;
                 }
-                if lines[i].starts_with("  ") || lines[i].starts_with('\t') {
-                    if let Some(last) = items.last_mut() {
-                        last.push(' ');
-                        last.push_str(next_trimmed);
-                    }
-                    i += 1;
-                    continue;
-                }
-                break;
+                lines.next();
             }
             blocks.push(MdBlock::List { ordered, items });
-            continue;
-        }
-        if i + 1 < lines.len()
-            && let Some(headers) = parse_table_row(trimmed)
-            && !headers.is_empty()
-            && is_table_separator(lines[i + 1].trim(), headers.len())
+        } else if let Some(headers) = parse_table_row(trimmed)
+            && lines
+                .next_if(|sep| is_table_separator(sep.trim(), headers.len()))
+                .is_some()
         {
-            let cols = headers.len();
-            i += 2;
             let mut rows = Vec::new();
-            while i < lines.len() {
-                let next = lines[i].trim();
-                if next.is_empty()
-                    || parse_fence_open(next).is_some()
-                    || is_rule(next)
-                    || parse_heading(next).is_some()
-                    || next.starts_with('>')
-                    || parse_list_item(lines[i]).is_some()
+            while let Some(&next) = lines.peek() {
+                if starts_block(next) {
+                    break;
+                }
+                let Some(mut row) = parse_table_row(next.trim()) else {
+                    break;
+                };
+                row.resize_with(headers.len(), String::new);
+                rows.push(row);
+                lines.next();
+            }
+            blocks.push(MdBlock::Table { headers, rows });
+        } else {
+            let mut para = vec![trimmed];
+            while let Some(&next) = lines.peek() {
+                if starts_block(next)
+                    || (next.contains('|')
+                        && lines
+                            .clone()
+                            .nth(1)
+                            .is_some_and(|sep| is_table_start(next.trim(), sep.trim())))
                 {
                     break;
                 }
-                let Some(mut row) = parse_table_row(next) else {
-                    break;
-                };
-                row.truncate(cols);
-                while row.len() < cols {
-                    row.push(String::new());
-                }
-                rows.push(row);
-                i += 1;
+                para.push(next.trim());
+                lines.next();
             }
-            blocks.push(MdBlock::Table { headers, rows });
-            continue;
+            blocks.push(MdBlock::Paragraph(para.join("\n")));
         }
-
-        let mut para = vec![trimmed];
-        i += 1;
-        while i < lines.len() {
-            let next = lines[i].trim();
-            if next.is_empty()
-                || parse_fence_open(next).is_some()
-                || is_rule(next)
-                || parse_heading(next).is_some()
-                || next.starts_with('>')
-                || parse_list_item(lines[i]).is_some()
-                || (i + 1 < lines.len() && is_table_start(next, lines[i + 1].trim()))
-            {
-                break;
-            }
-            para.push(next);
-            i += 1;
-        }
-        blocks.push(MdBlock::Paragraph(para.join("\n")));
     }
-
     blocks
+}
+
+fn quote_body(line: &str) -> &str {
+    let body = line.strip_prefix('>').unwrap();
+    body.strip_prefix(' ').unwrap_or(body)
+}
+
+fn starts_block(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.is_empty()
+        || parse_fence_open(trimmed).is_some()
+        || is_rule(trimmed)
+        || parse_heading(trimmed).is_some()
+        || trimmed.starts_with('>')
+        || parse_list_item(line).is_some()
 }
 
 fn parse_fence_open(trimmed: &str) -> Option<(char, usize, Option<String>)> {
@@ -245,79 +212,59 @@ fn parse_list_item(line: &str) -> Option<(bool, &str)> {
     None
 }
 
-pub(super) fn parse_inlines(src: &str) -> Vec<MdSpan> {
+pub(super) fn parse_inlines(mut src: &str) -> Vec<MdSpan> {
     let mut out = Vec::new();
     let mut plain = String::new();
-    let bytes = src.as_bytes();
-    let mut i = 0;
-
-    let flush = |plain: &mut String, out: &mut Vec<MdSpan>| {
-        if !plain.is_empty() {
-            out.push(MdSpan::Text(std::mem::take(plain)));
+    while let Some(ch) = src.chars().next() {
+        if let Some((span, rest)) = inline_span(src, ch) {
+            if !plain.is_empty() {
+                out.push(MdSpan::Text(std::mem::take(&mut plain)));
+            }
+            out.push(span);
+            src = rest;
+        } else {
+            plain.push(ch);
+            src = &src[ch.len_utf8()..];
         }
-    };
-
-    while i < bytes.len() {
-        let rest = &src[i..];
-        if rest.starts_with('`')
-            && let Some(end) = rest[1..].find('`')
-            && end > 0
-        {
-            flush(&mut plain, &mut out);
-            out.push(MdSpan::Code(rest[1..1 + end].to_owned()));
-            i += end + 2;
-            continue;
-        }
-        if let Some(delim) = ["**", "__"].into_iter().find(|d| rest.starts_with(d))
-            && let Some(end) = rest[2..].find(delim)
-            && end > 0
-        {
-            flush(&mut plain, &mut out);
-            out.push(MdSpan::Bold(rest[2..2 + end].to_owned()));
-            i += end + 4;
-            continue;
-        }
-        if rest.starts_with("~~")
-            && let Some(end) = rest[2..].find("~~")
-            && end > 0
-        {
-            flush(&mut plain, &mut out);
-            out.push(MdSpan::Strike(rest[2..2 + end].to_owned()));
-            i += end + 4;
-            continue;
-        }
-        if rest.starts_with('[')
-            && let Some(mid) = rest.find("](")
-            && let Some(end) = rest[mid + 2..].find(')')
-            && mid > 1
-        {
-            flush(&mut plain, &mut out);
-            out.push(MdSpan::Link {
-                label: rest[1..mid].to_owned(),
-                url: rest[mid + 2..mid + 2 + end].to_owned(),
-            });
-            i += mid + 3 + end;
-            continue;
-        }
-        if let Some(ch) = ['*', '_']
-            .into_iter()
-            .find(|&c| rest.starts_with(c) && !rest[1..].starts_with(c))
-            && let Some(end) = rest[1..].find(ch)
-            && end > 0
-            && !rest[1..1 + end].starts_with(' ')
-            && !rest[1..1 + end].ends_with(' ')
-        {
-            flush(&mut plain, &mut out);
-            out.push(MdSpan::Italic(rest[1..1 + end].to_owned()));
-            i += end + 2;
-            continue;
-        }
-        let ch = rest.chars().next().unwrap();
-        plain.push(ch);
-        i += ch.len_utf8();
     }
-    flush(&mut plain, &mut out);
+    if !plain.is_empty() {
+        out.push(MdSpan::Text(plain));
+    }
     out
+}
+
+fn inline_span(src: &str, ch: char) -> Option<(MdSpan, &str)> {
+    if ch == '[' {
+        let (label, link) = src.strip_prefix('[')?.split_once("](")?;
+        if label.is_empty() {
+            return None;
+        }
+        let (url, rest) = link.split_once(')')?;
+        return Some((
+            MdSpan::Link {
+                label: label.into(),
+                url: url.into(),
+            },
+            rest,
+        ));
+    }
+
+    let (delim, wrap): (&str, fn(String) -> MdSpan) = match ch {
+        '`' => ("`", MdSpan::Code),
+        '~' => ("~~", MdSpan::Strike),
+        '*' if src.starts_with("**") => ("**", MdSpan::Bold),
+        '_' if src.starts_with("__") => ("__", MdSpan::Bold),
+        '*' => ("*", MdSpan::Italic),
+        '_' => ("_", MdSpan::Italic),
+        _ => return None,
+    };
+    let (body, rest) = src.strip_prefix(delim)?.split_once(delim)?;
+    if body.is_empty()
+        || (matches!(delim, "*" | "_") && (body.starts_with(' ') || body.ends_with(' ')))
+    {
+        return None;
+    }
+    Some((wrap(body.to_owned()), rest))
 }
 
 fn parse_table_row(trimmed: &str) -> Option<Vec<String>> {
@@ -328,10 +275,7 @@ fn parse_table_row(trimmed: &str) -> Option<Vec<String>> {
     let mut current = String::new();
     let mut saw_pipe = false;
     let mut chars = trimmed.chars().peekable();
-    let mut leading_pipe = false;
-
     if chars.peek() == Some(&'|') {
-        leading_pipe = true;
         saw_pipe = true;
         chars.next();
     }
@@ -354,22 +298,17 @@ fn parse_table_row(trimmed: &str) -> Option<Vec<String>> {
     }
 
     let trailing = current.trim();
-    if !trailing.is_empty() || (!leading_pipe && !cells.is_empty()) {
-        if !trailing.is_empty() || !trimmed.ends_with('|') {
-            cells.push(trailing.to_owned());
-        }
-    } else if cells.is_empty() {
-        return None;
+    if !trailing.is_empty() {
+        cells.push(trailing.to_owned());
     }
-
-    Some(cells)
+    (!cells.is_empty()).then_some(cells)
 }
 
 fn is_table_separator(trimmed: &str, expected_cols: usize) -> bool {
     let Some(cells) = parse_table_row(trimmed) else {
         return false;
     };
-    if cells.len() != expected_cols || cells.is_empty() {
+    if cells.len() != expected_cols {
         return false;
     }
     cells.iter().all(|cell| {
@@ -380,8 +319,7 @@ fn is_table_separator(trimmed: &str, expected_cols: usize) -> bool {
 }
 
 fn is_table_start(header: &str, separator: &str) -> bool {
-    parse_table_row(header)
-        .is_some_and(|headers| !headers.is_empty() && is_table_separator(separator, headers.len()))
+    parse_table_row(header).is_some_and(|headers| is_table_separator(separator, headers.len()))
 }
 
 pub(super) fn is_safe_web_url(url: &str) -> bool {

@@ -1,6 +1,9 @@
 use super::*;
 use nsh_ui::{AlertVariant, alert, alert_title};
 
+#[cfg(test)]
+mod tests;
+
 pub(in crate::view) enum Source {
     Main,
     Child(String),

@@ -306,3 +306,125 @@ fn both_locales_provide_non_empty_translations_and_formatters() {
     );
     assert_ne!(Locale::En.strings().send, Locale::ZhCn.strings().send);
 }
+
+#[test]
+fn preferences_and_actions_lookup_the_requested_locale_and_variant() {
+    for preference in ThemePreference::ALL {
+        assert_eq!(
+            ThemePreference::parse(preference.as_str()),
+            Some(preference)
+        );
+    }
+    assert_eq!(
+        ThemePreference::parse(" AUTO "),
+        Some(ThemePreference::System)
+    );
+    assert_eq!(ThemePreference::parse("unknown"), None);
+    for locale in [Locale::En, Locale::ZhCn] {
+        let s = locale.strings();
+        assert_eq!(
+            locale.locale_preference_label(LocalePreference::System),
+            s.lang_system
+        );
+        assert_eq!(
+            locale.locale_preference_label(LocalePreference::ZhCn),
+            s.lang_zh_cn
+        );
+        assert_eq!(
+            locale.locale_preference_label(LocalePreference::En),
+            s.lang_en
+        );
+        assert_eq!(
+            locale.theme_preference_label(ThemePreference::System),
+            s.theme_system
+        );
+        assert_eq!(
+            locale.theme_preference_label(ThemePreference::Dark),
+            s.theme_dark
+        );
+        assert_eq!(
+            locale.theme_preference_label(ThemePreference::Light),
+            s.theme_light
+        );
+        assert_eq!(
+            locale.rewind_mode_label(RewindMode::CodeOnly),
+            s.rewind_code_only
+        );
+        assert_eq!(
+            locale.checkpoint_kind_tag(CheckpointKind::Step),
+            s.checkpoint_step
+        );
+        assert_eq!(
+            locale.effort_label(Some(ReasoningEffort::High)),
+            s.effort_high
+        );
+        assert_eq!(locale.diff_compact(None), s.chat_only);
+        assert_eq!(
+            locale.diff_compact(Some(DiffSummary::default())),
+            s.no_file_changes
+        );
+    }
+}
+
+#[test]
+fn localized_diffs_omit_zero_counts_and_interpolate_dynamic_values() {
+    let zh = Locale::ZhCn;
+    for (added, modified, deleted, text) in [
+        (1, 2, 3, "6 个文件 (+1 ~2 -3)"),
+        (0, 0, 1, "1 个文件 (-1)"),
+        (0, 2, 0, "2 个文件 (~2)"),
+    ] {
+        assert_eq!(
+            zh.diff_compact(Some(DiffSummary {
+                added,
+                modified,
+                deleted
+            })),
+            text
+        );
+    }
+    assert_eq!(
+        zh.skipped_meta("diff", &["a".into(), "b".into()], "now"),
+        "diff · 已跳过 a, b · now"
+    );
+    assert_eq!(zh.message_agent_placeholder("agent"), "发消息给 agent");
+    assert_eq!(zh.image_chip(3), "图片 #3");
+    assert_eq!(zh.invalid_field("URL"), "URL格式无效");
+}
+
+#[test]
+fn goal_reasons_and_session_notices_translate_only_known_messages() {
+    let zh = Locale::ZhCn;
+    for (raw, expected) in [
+        ("Session rewound", "会话已回溯"),
+        ("Session switched", "会话已切换"),
+        ("Could not start goal turn", "无法启动目标轮次"),
+        ("Could not continue goal", "无法继续执行目标"),
+        ("Goal review failed", "目标评审失败"),
+        ("Invalid goal review response", "目标评审响应无效"),
+        ("Empty goal review response", "目标评审响应为空"),
+        ("custom", "custom"),
+    ] {
+        assert_eq!(zh.localize_goal_reason(raw), expected);
+        assert_eq!(Locale::En.localize_goal_reason(raw), raw);
+    }
+    let s = zh.strings();
+    for (raw, expected) in [
+        ("Continuing goal", s.goal_continuing),
+        ("Goal met", s.goal_met),
+        ("No goal", s.no_goal),
+        ("Conversation compacted", s.compacted_notice),
+        ("Compacted · 200 tokens", "已压缩 · 200 token"),
+        ("Forked from parent", "从 parent 分支"),
+        ("Message from helper", "来自 helper 的消息"),
+        ("2 updates from subagents", "来自子代理的 2 条更新"),
+        ("Subagent ready", "子代理 ready"),
+        ("custom", "custom"),
+    ] {
+        assert_eq!(zh.localize_notice(&format!(" · {raw} ")), expected);
+    }
+    assert_eq!(
+        Locale::En.localize_notice("· Forked from parent"),
+        "Forked from parent"
+    );
+}

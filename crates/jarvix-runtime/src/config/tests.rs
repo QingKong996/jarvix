@@ -682,3 +682,18 @@ fn failed_session_commit_rolls_back_only_its_own_config_change() {
     fs::write(&path, "# first\n# second\nmodel = ]").unwrap();
     assert!(store.update_global(change).unwrap_err().contains("line 3"));
 }
+
+#[test]
+fn permission_mode_matches_cli_and_serialized_names() {
+    use super::PermissionMode;
+    for (mode, name) in [
+        (PermissionMode::AutoReview, "auto-review"),
+        (PermissionMode::FullAccess, "full-access"),
+    ] {
+        assert_eq!(mode.as_str(), name);
+        assert_eq!(name.parse::<PermissionMode>(), Ok(mode));
+        assert_eq!(serde_json::to_value(mode).unwrap(), name);
+    }
+    assert!("".parse::<PermissionMode>().is_err());
+    assert!("full_access".parse::<PermissionMode>().is_err());
+}

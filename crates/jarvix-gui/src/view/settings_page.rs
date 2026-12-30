@@ -15,6 +15,9 @@ use nsh_ui::{
     tooltip,
 };
 
+#[cfg(test)]
+mod tests;
+
 pub(super) fn pane(state: Snapshot, pending_delete: PendingDelete) -> AnyElement {
     let t = theme();
     let win = desktop::current_window();

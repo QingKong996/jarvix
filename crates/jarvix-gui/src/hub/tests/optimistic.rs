@@ -77,8 +77,7 @@ async fn a_failed_preferences_write_rolls_back_before_the_action_reply() {
             .unwrap()
     );
     assert!(store.state.borrow().error.is_none());
-    store.dispatch(Action::Quit);
-    worker.await.unwrap();
+    shutdown(store, worker).await;
 }
 
 #[tokio::test]
@@ -118,8 +117,13 @@ async fn prompt_predictions_stay_out_of_submissions_until_accepted() {
     let id = f.session();
     let hub = &mut f.hub;
     let session = hub.session(&id).unwrap();
+    assert!(!session.can_predict());
     session.main.transcript.user("earlier prompt".into());
-    session.main.composer.prediction = Some("运行测试".into());
+    assert!(session.can_predict());
+    hub.request_prediction();
+    assert!(hub.prediction.is_some());
+    hub.clear_prediction(Some(&id));
+    hub.session(&id).unwrap().main.composer.prediction = Some("运行测试".into());
     hub.command(&id, Command::Submit(Pane::Main)).unwrap();
     let session = &hub.state.sessions[&id];
     assert!(!session.starting);
@@ -248,13 +252,15 @@ async fn optimistic_model_switch_and_subagent_toggle_publish_before_sync() {
         api_key_env: String::new(),
     }))
     .unwrap();
-    hub.global_settings(SettingsAction::SaveModel {
-        provider: "opt".into(),
-        original: None,
-        id: "fast".into(),
-        detail: Box::new(ModelConfig::default()),
-    })
-    .unwrap();
+    for model in ["fast", "slow"] {
+        hub.global_settings(SettingsAction::SaveModel {
+            provider: "opt".into(),
+            original: None,
+            id: model.into(),
+            detail: Box::new(ModelConfig::default()),
+        })
+        .unwrap();
+    }
 
     let (tx, rx) = watch::channel(Arc::new(hub.state.clone()));
     hub.snapshots = Some(tx);
@@ -264,6 +270,10 @@ async fn optimistic_model_switch_and_subagent_toggle_publish_before_sync() {
         Command::SwitchModel("opt::fast".into(), Some(ReasoningEffort::High)),
     )
     .unwrap();
+    assert!(Arc::ptr_eq(
+        hub.state.settings.models.as_ref().unwrap(),
+        hub.state.sessions[&id].models.as_ref().unwrap(),
+    ));
     assert_eq!(rx.borrow().sessions[&id].model_spec, "opt::fast");
     assert_eq!(
         rx.borrow().sessions[&id].effort,
@@ -276,16 +286,15 @@ async fn optimistic_model_switch_and_subagent_toggle_publish_before_sync() {
         allowed: true,
     })
     .unwrap();
-    assert!(
-        rx.borrow()
-            .settings
-            .models
-            .as_ref()
-            .unwrap()
-            .models
+    let snapshot = rx.borrow();
+    let models = &snapshot.settings.models.as_ref().unwrap().models;
+    for (id, allowed) in [("fast", true), ("slow", false)] {
+        let choice = models
             .iter()
-            .any(|m| m.provider_id == "opt" && m.model_id == "fast" && m.subagent)
-    );
+            .find(|m| m.provider_id == "opt" && m.model_id == id)
+            .unwrap();
+        assert_eq!(choice.subagent, allowed);
+    }
 }
 
 #[tokio::test]
@@ -362,12 +371,25 @@ async fn failed_role_change_restores_the_focused_snapshot_and_preserves_backgrou
     assert_eq!(before.roles.main.spec, "local::focused");
     assert_eq!(before.roles.main.effort, Some(ReasoningEffort::High));
     let background_before = hub.state.sessions[&background].models.clone().unwrap();
+    let (tx, rx) = watch::channel(Arc::new(hub.state.clone()));
+    hub.snapshots = Some(tx);
     let error = hub.global_settings(SettingsAction::SwitchRole(
         ModelRole::Utility,
         String::new(),
         None,
     ));
     assert!(error.is_err());
+    assert!(
+        rx.borrow()
+            .settings
+            .models
+            .as_ref()
+            .unwrap()
+            .roles
+            .utility
+            .spec
+            .is_empty()
+    );
     assert_eq!(
         hub.state.settings.models.as_ref().unwrap().roles,
         before.roles
@@ -443,4 +465,42 @@ async fn failed_agent_submit_preserves_the_session_draft() {
         &Block::User("pending".into())
     );
     assert!(hub.state.sessions[&second].agent_drafts.is_empty());
+}
+
+#[tokio::test]
+async fn provider_selection_survives_refresh_and_is_initialized_only_in_the_provider_tab() {
+    let mut f = Fixture::new();
+    let id = f.session();
+    let hub = &mut f.hub;
+    hub.open_settings(SettingsTab::Models).unwrap();
+    assert!(hub.state.settings.provider.is_none());
+    for provider in ["first", "second"] {
+        hub.global_settings(SettingsAction::SaveProvider(ProviderDraft {
+            id: provider.into(),
+            name: provider.into(),
+            protocol: ProviderProtocol::Auto,
+            base_url: format!("https://{provider}.example"),
+            api_key: String::new(),
+            api_key_env: String::new(),
+        }))
+        .unwrap();
+    }
+    hub.state.settings.provider = None;
+    hub.open_settings(SettingsTab::Providers).unwrap();
+    let selected = hub.state.settings.provider.as_deref().unwrap();
+    assert!(matches!(selected, "first" | "second"));
+    let other = if selected == "first" {
+        "second"
+    } else {
+        "first"
+    };
+    hub.global_settings(SettingsAction::ProviderModels(other.into()))
+        .unwrap();
+    hub.open_settings(SettingsTab::Providers).unwrap();
+    assert_eq!(hub.state.settings.provider.as_deref(), Some(other));
+    let models = &hub.state.sessions[&id].models;
+    assert!(Arc::ptr_eq(
+        models.as_ref().unwrap(),
+        hub.state.settings.models.as_ref().unwrap()
+    ));
 }

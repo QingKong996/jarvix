@@ -12,6 +12,9 @@ use tui_markdown::{
 use super::{BlockId, MIN_CARD_WIDTH, TextPosition, TranscriptRow, truncate_to_width};
 use crate::tui::theme;
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Default)]
 pub(super) struct MarkdownCache {
     entries: HashMap<BlockId, CachedMarkdown>,

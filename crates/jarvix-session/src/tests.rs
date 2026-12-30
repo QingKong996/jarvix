@@ -443,3 +443,17 @@ fn titles_are_optional_in_version_one_headers() {
         assert_eq!(serde_json::from_str::<SessionMeta>(&json).unwrap(), meta);
     }
 }
+
+#[test]
+fn owned_appends_preserve_existing_snapshots_and_publish_all_new_messages() {
+    let session = Session::in_memory();
+    let first = Message::User(UserMessage::text("one"));
+    session.push(first.clone()).unwrap();
+    let conversation: &dyn ConversationSession = &session;
+    let snapshot = conversation.message_snapshot();
+    let second = Message::User(UserMessage::text("two"));
+    conversation.append_owned(vec![second.clone()]);
+    assert_eq!(snapshot.as_slice(), std::slice::from_ref(&first));
+    assert_eq!(conversation.messages(), [first, second]);
+    assert_eq!(conversation.message_count(), 2);
+}

@@ -1,3 +1,4 @@
+mod chat;
 mod drafts;
 mod goal_notifications;
 mod navigation;
@@ -193,9 +194,21 @@ async fn subscribed_clients_forward_real_events_and_release_session_writers() {
     let open = || directory.client(PathBuf::new(), SessionStart::Resume(Some(a.clone())));
     assert!(open().is_err());
     let (store, worker) = f.hub.start();
-    store.dispatch(Action::Quit);
-    worker.await.unwrap();
+    assert!(store.take_notifications().is_some());
+    assert!(store.clone().take_notifications().is_none());
+    shutdown(store, worker).await;
     assert!(open().is_ok());
+}
+
+async fn shutdown(store: Store, worker: JoinHandle<()>) {
+    let state = store.state.clone();
+    store.dispatch(Action::Quit);
+    drop(store);
+    tokio::time::timeout(Duration::from_secs(10), worker)
+        .await
+        .expect("hub did not stop after Quit")
+        .unwrap();
+    assert!(state.borrow().quitting);
 }
 
 #[test]
@@ -482,6 +495,8 @@ async fn settings_refresh_all_projects_and_keep_local_models() {
         assert_eq!(client.permission_mode(), mode);
         assert!(client.provider_models("shared")[0].subagent);
         assert_eq!(client.model().roles.utility.spec, "shared::small");
+        let models = hub.state.sessions[id].models.as_ref().unwrap();
+        assert_eq!(models.roles.utility.spec, "shared::small");
     }
     assert!(hub.state.settings.choices[0].subagent);
     assert_eq!(hub.client(&second).unwrap().model().spec, "local::only");
@@ -502,12 +517,15 @@ async fn project_mutations_rebind_missing_primary_and_preserve_workspace_files()
     let effort = Some(jarvix_transport::ReasoningEffort::High);
     hub.command(&id, Command::SwitchModel("local::model".into(), effort))
         .unwrap();
+    let (tx, rx) = watch::channel(Arc::new(hub.state.clone()));
+    hub.snapshots = Some(tx);
     hub.project(ProjectAction::Rename {
         project: project.clone(),
         workspace: None,
         name: "Renamed".into(),
     })
     .unwrap();
+    assert_eq!(rx.borrow().projects[0].info.project.name, "Renamed");
     assert_eq!(hub.state.projects[0].info.project.name, "Renamed");
     assert_eq!(hub.state.sessions[&id].effort, effort);
     hub.project(ProjectAction::Add {

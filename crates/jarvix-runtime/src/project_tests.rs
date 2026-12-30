@@ -58,6 +58,7 @@ async fn opening_an_explicit_project_and_resuming_latest_use_the_bound_store() {
     let id = rt.session_id();
     rt.state().check_target(&id).unwrap();
     let core = rt.core();
+    rt.state().effort = Some(jarvix_core::ReasoningEffort::High);
     assert!(!rt.resume_session_with_reload(&id).unwrap());
     assert!(std::sync::Arc::ptr_eq(&core, &rt.core()));
     registry
@@ -65,6 +66,7 @@ async fn opening_an_explicit_project_and_resuming_latest_use_the_bound_store() {
         .unwrap();
     assert!(rt.resume_session_with_reload(&id).unwrap());
     assert_eq!(rt.state().binding.as_ref().unwrap().project.name, "updated");
+    assert_eq!(rt.state().effort, Some(jarvix_core::ReasoningEffort::High));
     rt.state()
         .session
         .push(Message::User(UserMessage::text("saved local prompt")))
@@ -79,6 +81,8 @@ async fn opening_an_explicit_project_and_resuming_latest_use_the_bound_store() {
         Some(" local::override ".into()),
     );
     assert_eq!(resumed.session_id(), id);
+    assert!(resumed.state().writer.is_some());
+    assert!(store.archive(&id).is_err());
     assert_eq!(resumed.model().spec, "local::override");
     assert_eq!(resumed.history().len(), 1);
     fs::remove_file(home.path().join("sessions").join(format!("{id}.jsonl"))).unwrap();
@@ -270,6 +274,7 @@ async fn unavailable_primary_is_read_only_until_repair_or_clean_fork() {
     )
     .unwrap();
     assert!(runtime.read_only_reason().is_some());
+    assert!(runtime.state().writer.is_none());
     assert_eq!(runtime.cwd(), first.primary());
     assert!(runtime.switch_model("changed", None).is_err());
     runtime.list_checkpoints();
@@ -500,4 +505,41 @@ async fn live_workspace_changes_rebind_instructions_skills_and_tool_paths() {
     rt.state().sync_instructions(&rt.core());
     assert!(!rt.history().iter().any(|message| matches!(message,
         Message::System(system) if system.text.contains("detached instructions"))));
+}
+
+#[tokio::test]
+async fn settings_runtime_uses_the_store_home_and_reloads_global_preferences() {
+    use crate::config::PermissionMode;
+    let home = tempdir().unwrap();
+    let store = store(home.path());
+    let first = Runtime::open_settings(store.clone()).unwrap();
+    let second = Runtime::open_settings(store).unwrap();
+    {
+        let state = first.state();
+        assert_eq!(
+            state.agents.source().jarvix_home.as_deref(),
+            Some(home.path())
+        );
+        assert_eq!(
+            state.skills.dirs().jarvix_home.as_deref(),
+            Some(home.path())
+        );
+    }
+    assert!(first.prompt_prediction_enabled());
+    assert_eq!(first.permission_mode(), PermissionMode::AutoReview);
+    first.save_prompt_prediction(false).unwrap();
+    first
+        .save_permission_mode(PermissionMode::FullAccess)
+        .unwrap();
+    assert!(!first.prompt_prediction_enabled());
+    assert_eq!(first.permission_mode(), PermissionMode::FullAccess);
+    assert!(second.prompt_prediction_enabled());
+    second.reload_models().unwrap();
+    assert!(!second.prompt_prediction_enabled());
+    assert_eq!(second.permission_mode(), PermissionMode::FullAccess);
+    let refreshed = first.refresh_skills();
+    assert!(std::sync::Arc::ptr_eq(
+        &refreshed,
+        &first.synced_skills().unwrap()
+    ));
 }

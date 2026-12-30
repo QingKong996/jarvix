@@ -570,3 +570,20 @@ async fn review_requires_an_explicit_boolean_and_shares_live_model_settings() {
     assert_eq!(action["previous_stdin_truncated"], false);
     assert_eq!(action["stdin"], "pwd");
 }
+
+#[test]
+fn stdin_history_marks_a_single_oversized_input_and_preserves_exact_capacity() {
+    let mut history = InputHistory::default();
+    let full = "x".repeat(32 * 1024);
+    history.record(&full);
+    assert_eq!(history.previous_stdin, full);
+    assert!(!history.previous_stdin_truncated);
+    history.record("y");
+    assert_eq!(history.previous_stdin, format!("{}y", &full[1..]));
+    assert!(history.previous_stdin_truncated);
+
+    let mut history = InputHistory::default();
+    history.record(&format!("字{full}"));
+    assert_eq!(history.previous_stdin, full);
+    assert!(history.previous_stdin_truncated);
+}

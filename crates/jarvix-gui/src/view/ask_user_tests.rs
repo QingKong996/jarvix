@@ -65,3 +65,23 @@ fn multi_select_allows_combining_options_and_custom_text() {
         ]
     );
 }
+
+#[test]
+fn changing_and_clearing_answers_preserves_other_selections() {
+    let mut draft = AskDraft::new(vec![false, true]);
+    draft.toggle_single(0, "A");
+    draft.toggle_single(0, "B");
+    assert_eq!(draft.selected[0], ["B"]);
+    draft.set_multi(1, "one", true);
+    draft.set_multi(1, "two", true);
+    draft.set_multi(1, "one", true);
+    assert_eq!(draft.selected[1], ["one", "two"]);
+    draft.toggle_multi(1, "one");
+    assert_eq!(draft.selected[1], ["two"]);
+    draft.toggle_multi(1, "three");
+    assert_eq!(draft.selected[1], ["two", "three"]);
+    assert!(draft.can_submit());
+    draft.toggle_single(0, "B");
+    assert!(draft.selected[0].is_empty());
+    assert!(!draft.can_submit());
+}

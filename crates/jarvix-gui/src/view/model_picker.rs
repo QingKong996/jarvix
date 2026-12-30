@@ -14,6 +14,9 @@ use nsh_ui::{
 };
 use std::sync::LazyLock;
 
+#[cfg(test)]
+mod tests;
+
 const PICKER_WIDTH: f32 = 288.0;
 const STEP_SLIDE_OFFSET: f32 = 76.0;
 const STEP_SPRING_MS: f32 = 240.0;

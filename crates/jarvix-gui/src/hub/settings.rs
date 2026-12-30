@@ -323,6 +323,9 @@ pub(super) fn preview_model(session: &mut Session, spec: &str, effort: Option<Re
     }
 }
 
+#[cfg(test)]
+mod tests;
+
 fn preview_role(models: &mut ModelsSnapshot, action: &SettingsAction) {
     use SettingsAction::*;
     let (role, spec, effort) = match action {

@@ -1,6 +1,8 @@
 mod collapse;
 mod layout;
 mod markdown;
+#[cfg(test)]
+mod tests;
 mod tool_card;
 
 use std::{borrow::Cow, ops::Range};

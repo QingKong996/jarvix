@@ -481,3 +481,70 @@ fn distinguishes_manual_only_auto_only_and_openai_policy_skills() {
     assert!(texts[3].contains("name=\"both\""));
     assert!(texts[3].contains("status=\"disabled\""));
 }
+
+#[test]
+fn snapshot_preserves_unchanged_skills_but_reconsiders_duplicate_edits() {
+    let root = tempdir().unwrap();
+    let skills = root.path().join(".jarvix/skills");
+    let body = "---\nname: zeta\ndescription: first\n---\nsame\n";
+    write_skill(&skills, "zeta", body);
+    let mut tracker = SkillsTracker::new(root.path().into(), SkillsDirs::default());
+    tracker.refresh_entries();
+    let snapshot = tracker.snapshot_messages();
+    assert_eq!(snapshot.len(), 1);
+    assert!(snapshot[0].text.contains("name=\"zeta\""));
+    assert!(tracker.synced_entries().is_none());
+    write_skill(&skills, "alpha", &body.replace("zeta", "alpha"));
+    assert_eq!(tracker.list_entries()[0].name, "zeta");
+    for name in ["alpha", "zeta"] {
+        write_skill(
+            &skills,
+            name,
+            &body.replace("first", "edited").replace("zeta", name),
+        );
+    }
+    let entries = tracker.list_entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].name, "alpha");
+    let core = Core::new(NoopAdapter);
+    tracker.disabled.insert("alpha".into());
+    tracker.inject_prompt_invocations(&core, "$alpha").unwrap();
+    assert!(core.history().is_empty());
+}
+
+#[test]
+fn disabled_skills_stay_out_of_snapshots_and_only_a_sole_leading_mention_strips_its_name() {
+    let root = tempdir().unwrap();
+    let skills = root.path().join(".jarvix/skills");
+    for name in ["first", "second", "disabled"] {
+        write_skill(
+            &skills,
+            name,
+            &format!("---\nname: {name}\ndescription: {name} skill\n---\n{name}: $ARGUMENTS\n"),
+        );
+    }
+    let mut tracker = SkillsTracker::new(root.path().into(), SkillsDirs::default());
+    tracker.disabled.insert("disabled".into());
+    let snapshot = tracker.snapshot_messages();
+    assert_eq!(snapshot.len(), 1);
+    assert!(snapshot[0].text.contains("name=\"first\""));
+    assert!(!snapshot[0].text.contains("name=\"disabled\""));
+
+    let core = Core::new(NoopAdapter);
+    for (prompt, args) in [
+        ("$first run", "run"),
+        ("run $first now", "run $first now"),
+        ("$first and $second", "$first and $second"),
+    ] {
+        tracker.inject_prompt_invocations(&core, prompt).unwrap();
+        let messages = system_texts(&core);
+        let invocation = messages.last().unwrap();
+        assert!(
+            invocation.contains(&format!("first: {args}")),
+            "{invocation}"
+        );
+        if prompt.contains("$second") {
+            assert!(invocation.contains(&format!("second: {args}")));
+        }
+    }
+}

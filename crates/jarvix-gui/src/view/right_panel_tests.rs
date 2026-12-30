@@ -133,3 +133,43 @@ fn drawer_sync_tracks_background_reopens_and_releases_removed_sessions() {
     sync_sessions(&mut tabs, &closed, &State::default());
     assert!(tabs.is_empty());
 }
+
+#[test]
+fn switching_to_the_cluster_prunes_missing_agents_and_toggles_visibility() {
+    use super::right_panel::sync_sessions;
+    use crate::state::State;
+
+    let mut state = State::default();
+    let session = state.sessions.entry("chat".into()).or_default();
+    session.id = "chat".into();
+    session.agents = std::sync::Arc::new(BTreeMap::from([(
+        "child".into(),
+        Agent {
+            name: "Child".into(),
+            live: None,
+            transcript: Transcript::default(),
+        },
+    )]));
+    let mut tabs = SessionTabs::default();
+    tabs.open_tab(RightTab::Cluster);
+    let child = RightTab::Subagent("child".into());
+    tabs.open_tab(child.clone());
+    tabs.select_tab(&RightTab::Cluster);
+    assert_eq!(tabs.active, Some(RightTab::Cluster));
+    tabs.select_tab(&child);
+    assert_eq!(tabs.active, Some(child));
+
+    let mut workbench = BTreeMap::from([("chat".into(), tabs)]);
+    for open in [true, false, true] {
+        let before = state.clone();
+        let session = state.sessions.get_mut("chat").unwrap();
+        session.cluster_toggle = !session.cluster_toggle;
+        sync_sessions(&mut workbench, &before, &state);
+        assert_eq!(workbench["chat"].open, open);
+        assert_eq!(workbench["chat"].active, Some(RightTab::Cluster));
+    }
+    let before = state.clone();
+    state.sessions.get_mut("chat").unwrap().agents = Default::default();
+    sync_sessions(&mut workbench, &before, &state);
+    assert_eq!(workbench["chat"].tabs, [RightTab::Cluster]);
+}

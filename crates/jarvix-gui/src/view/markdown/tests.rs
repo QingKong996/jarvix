@@ -110,19 +110,22 @@ Intro line
 
 #[test]
 fn leaves_plain_pipe_lines_without_separator_as_paragraph() {
-    let blocks = parse_blocks("a | b\nc | d");
-    assert_eq!(blocks, vec![MdBlock::Paragraph("a | b\nc | d".into())]);
+    for src in ["a | b\nc | d", "before\na | b\nc | d\nafter"] {
+        assert_eq!(parse_blocks(src), vec![MdBlock::Paragraph(src.into())]);
+    }
 }
 
 #[test]
 fn deeply_nested_quotes_stop_at_a_bounded_depth() {
-    let input = format!("{} text", ">".repeat(10_000));
-    let blocks = parse_blocks(&input);
-    let mut current = &blocks[0];
-    while let MdBlock::Quote(inner) = current {
-        current = &inner[0];
+    for depth in [40, 10_000] {
+        let input = format!("{} text", ">".repeat(depth));
+        let blocks = parse_blocks(&input);
+        let mut current = &blocks[0];
+        while let MdBlock::Quote(inner) = current {
+            current = &inner[0];
+        }
+        assert_eq!(current, &MdBlock::Paragraph(input[32..].to_owned()));
     }
-    assert!(matches!(current, MdBlock::Paragraph(text) if text.ends_with(" text")));
 }
 
 #[test]
@@ -135,4 +138,97 @@ fn validates_safe_web_urls() {
     assert!(!is_safe_web_url("abcd\u{4e2d}\u{6587}"));
     assert!(is_safe_web_url("http://\u{4e2d}\u{6587}"));
     assert!(!is_safe_web_url("https://example.com/bad url"));
+}
+
+#[test]
+fn adjacent_blocks_preserve_the_first_line_of_each_block() {
+    let source = "first\nsecond\n# title\n> a\n> b\n* one\n  continued\n\tmore\n+ two\n12) last";
+    assert_eq!(
+        parse_blocks(source),
+        [
+            MdBlock::Paragraph("first\nsecond".into()),
+            MdBlock::Heading {
+                level: 1,
+                text: "title".into()
+            },
+            MdBlock::Quote(vec![MdBlock::Paragraph("a\nb".into())]),
+            MdBlock::List {
+                ordered: false,
+                items: vec!["one continued more".into(), "two".into()]
+            },
+            MdBlock::List {
+                ordered: true,
+                items: vec!["last".into()]
+            },
+        ]
+    );
+    assert_eq!(
+        parse_blocks(". item\n) item\n--x\n_ _ _\n* * *"),
+        [
+            MdBlock::Paragraph(". item\n) item\n--x".into()),
+            MdBlock::Rule,
+            MdBlock::Rule,
+        ]
+    );
+}
+
+#[test]
+fn only_matching_fences_close_a_code_block() {
+    assert_eq!(
+        parse_blocks("~~~~ js extra\n~~~\n~~~~ more\n```\n~~~~~\nend"),
+        [
+            MdBlock::CodeBlock {
+                lang: Some("js".into()),
+                code: "~~~\n~~~~ more\n```".into()
+            },
+            MdBlock::Paragraph("end".into()),
+        ]
+    );
+    assert_eq!(
+        parse_blocks("```a`b"),
+        [MdBlock::Paragraph("```a`b".into())]
+    );
+}
+
+#[test]
+fn table_rows_stop_at_new_blocks_even_if_the_line_contains_a_pipe() {
+    for suffix in ["# a | b", "> a | b", "- a | b", "```a|b\nbody\n```"] {
+        let blocks = parse_blocks(&format!("a|b\n-|-\nx|y|z\n{suffix}"));
+        assert_eq!(
+            blocks[0],
+            MdBlock::Table {
+                headers: vec!["a".into(), "b".into()],
+                rows: vec![vec!["x".into(), "y".into()]],
+            }
+        );
+        assert_eq!(blocks[1..], parse_blocks(suffix));
+        let after_paragraph = parse_blocks(&format!("intro\n{suffix}"));
+        assert_eq!(after_paragraph[1..], blocks[1..]);
+    }
+    for src in ["a|b\n-|-|-", "a|b\n-|x", "a\\|b\n-|", "|\n|-|", "a|b\n|-|"] {
+        assert_eq!(parse_blocks(src), [MdBlock::Paragraph(src.into())]);
+    }
+}
+
+#[test]
+fn inline_delimiters_require_content_and_advance_by_complete_characters() {
+    for src in [
+        "``", "****", "~~~~", "[](url)", "* a*", "_a _", "**", "[a](",
+    ] {
+        assert_eq!(parse_inlines(src), [MdSpan::Text(src.into())], "{src}");
+    }
+    assert_eq!(
+        parse_inlines("[文档](abc)好__bold__*多字*~~旧~~`x`"),
+        [
+            MdSpan::Link {
+                label: "文档".into(),
+                url: "abc".into()
+            },
+            MdSpan::Text("好".into()),
+            MdSpan::Bold("bold".into()),
+            MdSpan::Italic("多字".into()),
+            MdSpan::Strike("旧".into()),
+            MdSpan::Code("x".into()),
+        ]
+    );
 }

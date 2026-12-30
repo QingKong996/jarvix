@@ -26,7 +26,7 @@ use super::super::{
     model_events, to_chat_message, to_token_usage,
 };
 use super::read_request_body;
-use crate::{ProviderProtocol, ProviderRoute, ProviderRouter};
+use crate::{ProviderProtocol, ProviderRoute};
 
 #[tokio::test]
 async fn keeps_transport_frames_and_provider_error_details_in_the_adapter() {
@@ -202,7 +202,7 @@ async fn keeps_transport_frames_and_provider_error_details_in_the_adapter() {
         )
         .unwrap();
     });
-    let router = ProviderRouter::new([ProviderRoute {
+    let router = super::mock_router(ProviderRoute {
         id: "mock-err".into(),
         protocol: ProviderProtocol::OpenAi,
         base_url: Some(endpoint.base_url().to_owned()),
@@ -210,7 +210,7 @@ async fn keeps_transport_frames_and_provider_error_details_in_the_adapter() {
         api_key_env: None,
         env_fallbacks: Vec::new(),
         headers: Vec::new(),
-    }]);
+    });
     let core = Core::new(GenaiAdapter::with_router(router).unwrap());
     let mut events = core.subscribe();
     let turn_id = core
@@ -364,7 +364,7 @@ async fn classifies_retryable_errors_and_honors_retry_after_and_should_retry_hea
         .unwrap();
     });
 
-    let router = ProviderRouter::new([ProviderRoute {
+    let router = super::mock_router(ProviderRoute {
         id: "mock-retry".into(),
         protocol: ProviderProtocol::OpenAi,
         base_url: Some(endpoint.base_url().to_owned()),
@@ -372,7 +372,7 @@ async fn classifies_retryable_errors_and_honors_retry_after_and_should_retry_hea
         api_key_env: None,
         env_fallbacks: Vec::new(),
         headers: Vec::new(),
-    }]);
+    });
     let core =
         Core::new(GenaiAdapter::with_router(router).unwrap()).with_retry_policy(RetryPolicy {
             max_retries: 5,

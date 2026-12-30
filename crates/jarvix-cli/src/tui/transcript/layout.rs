@@ -7,6 +7,9 @@ use ratatui::text::{Line, Span};
 
 use super::{MarkdownCache, ToggleTarget, TranscriptBlock, TranscriptRow, VisibleRow};
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Default)]
 pub(super) struct TranscriptLayout {
     blocks: Vec<BlockLayout>,

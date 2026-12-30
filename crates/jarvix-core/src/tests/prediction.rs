@@ -156,9 +156,52 @@ async fn a_new_turn_preempts_an_in_flight_prediction() {
         std::task::Poll::Ready(PromptPrediction::default())
     );
     assert_eq!(
-        core.predict_prompt("main".into(), ModelOptions::default())
-            .await,
-        PromptPrediction::default()
+        futures_util::poll!(std::pin::pin!(
+            core.predict_prompt("main".into(), ModelOptions::default())
+        )),
+        std::task::Poll::Ready(PromptPrediction::default())
     );
     assert!(core.cancel_turn(turn));
+}
+
+#[tokio::test]
+async fn prediction_checks_the_model_and_counts_unicode_characters() {
+    let adapter = Arc::new(Adapter::default());
+    let core = conversation(adapter.clone());
+    assert_eq!(adapter.as_ref().token_estimate_revision(), None);
+    assert_eq!(adapter.token_estimate_revision(), None);
+    assert_eq!(
+        futures_util::poll!(std::pin::pin!(
+            core.predict_prompt("  ".into(), ModelOptions::default())
+        )),
+        std::task::Poll::Ready(PromptPrediction::default())
+    );
+    assert!(adapter.requests.lock().unwrap().is_empty());
+    for len in [160, 161] {
+        let text = "文".repeat(len);
+        adapter.replies.lock().unwrap().push(reply(&text));
+        let prediction = core
+            .predict_prompt("main".into(), ModelOptions::default())
+            .await;
+        assert_eq!(prediction.text, (len == 160).then_some(text));
+    }
+}
+
+#[tokio::test]
+async fn a_prediction_is_discarded_when_history_changes_during_generation() {
+    struct Delayed;
+    impl ModelAdapter for Delayed {
+        fn stream(&self, _: ModelRequest) -> ModelStream<'_> {
+            Box::pin(futures_util::stream::once(async {
+                tokio::task::yield_now().await;
+                Ok(ModelEvent::Completed(reply("stale")))
+            }))
+        }
+    }
+    let core = Core::new(Delayed).with_history(vec![Message::Assistant(reply("ready"))]);
+    let mut prediction =
+        std::pin::pin!(core.predict_prompt("main".into(), ModelOptions::default()));
+    assert!(futures_util::poll!(&mut prediction).is_pending());
+    core.inject_system("new instructions").unwrap();
+    assert_eq!(prediction.await.text, None);
 }

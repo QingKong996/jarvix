@@ -106,13 +106,8 @@ fn assistant_fork_indices(
     }
 
     let mut candidates = Vec::new();
-    let mut turn_start = 0usize;
-    while turn_start < blocks.len() {
-        let mut turn_end = turn_start + 1;
-        while turn_end < blocks.len() && !is_turn_boundary(blocks[turn_end].as_ref()) {
-            turn_end += 1;
-        }
-        let slice = &blocks[turn_start..turn_end];
+    let mut turn_start = 0;
+    for slice in blocks.chunk_by(|_, next| !is_turn_boundary(next)) {
         let after_tool = slice
             .iter()
             .rposition(|b| matches!(b.as_ref(), Block::Tool(_)))
@@ -133,7 +128,7 @@ fn assistant_fork_indices(
                 aborted,
             });
         }
-        turn_start = turn_end;
+        turn_start += slice.len();
     }
 
     if candidates.len() != points.len() {

@@ -210,6 +210,31 @@ fn model_form_draft_round_trips_and_validates() {
             cache_read: Some(0.25),
         }),
     };
+    assert_eq!(clean_model_name(&choice), "GPT 5");
+    assert!(model_meta(&choice, Locale::En).starts_with("200k ctx · "));
+    assert!(model_meta(&choice, Locale::En).ends_with(Locale::En.strings().reasoning));
+    let mut variant = choice.clone();
+    variant.display_name = "  Example (gpt-5) ".into();
+    assert_eq!(clean_model_name(&variant), "Example");
+    variant.reasoning = false;
+    assert!(supports_reasoning(&variant));
+    assert_eq!(
+        effort_choices(Some(&variant)).collect::<Vec<_>>(),
+        [
+            None,
+            Some(ReasoningEffort::Low),
+            Some(ReasoningEffort::High)
+        ]
+    );
+    variant.reasoning_efforts.clear();
+    assert!(!supports_reasoning(&variant));
+    assert_eq!(effort_choices(Some(&variant)).collect::<Vec<_>>(), [None]);
+    variant.reasoning = true;
+    assert!(supports_reasoning(&variant));
+    assert!(
+        effort_choices(Some(&variant))
+            .eq(std::iter::once(None).chain(ReasoningEffort::ALL.map(Some)))
+    );
     let mut draft = ModelFormDraft::from_choice(&choice);
     draft.toggle_effort(ReasoningEffort::Medium);
     draft.toggle_modality(Modality::Pdf);
@@ -239,7 +264,71 @@ fn model_form_draft_round_trips_and_validates() {
     assert!(draft.to_config(Locale::ZhCn).is_err());
 
     draft.model_id = "gpt-5".into();
+    draft.cost_input = "$0".into();
+    assert_eq!(
+        draft.to_config(Locale::En).unwrap().1.cost.unwrap().input,
+        Some(0.)
+    );
     draft.cost_input = "-1".into();
     assert!(draft.to_config(Locale::En).is_err());
     assert!(draft.to_config(Locale::ZhCn).is_err());
+}
+
+#[test]
+fn context_and_timestamp_formatting_handle_precision_boundaries() {
+    use nsh_ui::chrono::{Local, TimeZone, Utc};
+    assert_eq!(format_context_usage(7, Some(0)).as_deref(), Some("7 tok"));
+    assert_eq!(format_context_tooltip(0, Some(0)), None);
+    assert_eq!(
+        format_context_tooltip(10, Some(100)).as_deref(),
+        Some("10 / 100 (10%)")
+    );
+    let local = Local.with_ymd_and_hms(2026, 6, 23, 14, 5, 59).unwrap();
+    assert_eq!(
+        format_timestamp(local.with_timezone(&Utc)),
+        "2026-06-23 14:05"
+    );
+    assert_eq!(
+        subagent_meta_parts(SubagentStatus::Failed, None, Some("  "), 2, Locale::En),
+        Locale::En.strings().status_failed
+    );
+}
+
+#[test]
+fn tool_previews_filter_empty_values_and_duplicate_paths() {
+    let patch = "*** Add File: a\n*** Update File: a\n*** Delete File:  \n*** Delete File: b";
+    assert_eq!(
+        tool_summary("apply_patch", &json!({"input": patch}))
+            .1
+            .as_deref(),
+        Some("a, b")
+    );
+    assert_eq!(
+        tool_summary("wait_subagent", &json!({"ids":["a","b"]}))
+            .1
+            .as_deref(),
+        Some("a, b")
+    );
+    assert_eq!(
+        tool_summary("other", &json!({"input":"value"}))
+            .1
+            .as_deref(),
+        Some("value")
+    );
+    assert_eq!(tool_summary("other", &json!({"input":""})).1, None);
+    let mut card = ToolCard {
+        id: "ask".into(),
+        name: "ask_user".into(),
+        arguments: json!({}),
+        diff: None,
+        output: String::new(),
+        result: Some("interrupted".into()),
+        error: false,
+    };
+    assert_eq!(
+        format_ask_user_result(&card, Locale::ZhCn).0.as_deref(),
+        Some(Locale::ZhCn.strings().status_interrupted)
+    );
+    card.result = Some("  ".into());
+    assert_eq!(format_ask_user_result(&card, Locale::En), (None, None));
 }
