@@ -28,8 +28,10 @@ enum CenterMode {
 #[derive(Clone, PartialEq, Eq)]
 struct Header {
     session_id: String,
+    working: bool,
     compacting: bool,
     queued: Option<String>,
+    steering: Option<String>,
     background_active: bool,
 }
 
@@ -47,8 +49,20 @@ pub(super) fn pane(
         state.with(|st| {
             let active = st.active().map(|s| Header {
                 session_id: s.id.clone(),
+                working: s.starting
+                    || (s.main.turn.is_some()
+                        && s.main.ask.is_none()
+                        && s.main.retry.is_none()
+                        && matches!(
+                            s.main.transcript.0.last().map(Arc::as_ref),
+                            Some(Block::User(_))
+                        )),
                 compacting: s.compacting,
                 queued: queued_slash_summary(&s.queued, st.locale),
+                steering: s.main.pending_steers.front().map(|first| {
+                    st.locale
+                        .queued_slash(&truncate_line(first, 36), s.main.pending_steers.len() - 1)
+                }),
                 background_active: s.has_running_subagents()
                     || s.drawer.as_ref().is_some_and(|d| d.chat.turn.is_some()),
             });
@@ -318,7 +332,7 @@ fn header(
         );
     }
 
-    if s.compacting {
+    if s.compacting || s.working {
         left = left.child(
             view()
                 .flex_row()
@@ -326,15 +340,21 @@ fn header(
                 .gap(px(5.))
                 .child(spinner().size(Some(Size::Xs)))
                 .child(
-                    text(str_tbl.compacting)
-                        .text_size(px(12.))
-                        .text_color(move || t.color(MUTED_FOREGROUND)),
+                    text(if s.compacting {
+                        str_tbl.compacting
+                    } else {
+                        str_tbl.working
+                    })
+                    .text_size(px(12.))
+                    .text_color(move || t.color(MUTED_FOREGROUND)),
                 ),
         );
     }
-    if let Some(queued) = s.queued {
+    for queued in [s.steering, s.queued].into_iter().flatten() {
         left = left.child(
             text(queued)
+                .truncate()
+                .min_w(px(0.))
                 .font_family(MONO_FONT)
                 .text_size(px(12.))
                 .text_color(move || t.color(MUTED_FOREGROUND)),

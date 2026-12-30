@@ -119,7 +119,6 @@ enum Update {
 struct Live {
     client: Client,
     launches: mpsc::UnboundedSender<chat::Launch>,
-    cancel_start: bool,
     first_draft: Option<String>,
     skill_scan: Arc<()>,
     forward: JoinHandle<()>,
@@ -370,7 +369,6 @@ impl Hub {
                 client,
                 forward,
                 launches,
-                cancel_start: false,
                 first_draft: None,
                 skill_scan: Arc::new(()),
             },
@@ -427,7 +425,6 @@ impl Hub {
                 let turn = match result {
                     Ok(turn) => turn,
                     Err(error) => {
-                        live.cancel_start = false;
                         if first.is_some() {
                             self.clients.remove(&id);
                         }
@@ -439,16 +436,15 @@ impl Hub {
                 if let Some(first) = first {
                     self.promote_draft(&first, &id)?;
                 }
-                let live = self.clients.get_mut(&id).ok_or("Session closed")?;
-                let cancel = std::mem::take(&mut live.cancel_start);
+                let live = self.clients.get(&id).ok_or("Session closed")?;
                 let session = self.state.sessions.get_mut(&id).ok_or("Session closed")?;
                 session.starting = false;
                 session.main.turn = Some(turn);
-                if cancel {
+                if session.main.stopping {
                     if session.goal.is_some() {
                         live.client.interrupt_goal();
                     } else {
-                        live.client.interrupt(turn);
+                        session.main.stopping = live.client.interrupt(turn);
                     }
                 }
                 self.remember(&draft.text);
@@ -502,6 +498,8 @@ impl Hub {
                     s.load_history(&client.history_snapshot());
                     s.main.ask = client.pending_ask_user();
                     s.main.turn = client.active_turn();
+                    s.main.stopping = false;
+                    s.main.pending_steers.clear();
                     s.apply_goal(client.goal());
                     s.waiting = false;
                     s.main.tokens = client.context_tokens();
@@ -509,6 +507,7 @@ impl Hub {
                     if let (Some(drawer), Some(snapshot)) = (&mut s.drawer, client.btw_snapshot()) {
                         drawer.chat.transcript = Transcript::history(&snapshot.messages);
                         drawer.chat.turn = snapshot.active_turn;
+                        drawer.chat.stopping = false;
                         drawer.chat.retry = None;
                     }
                     library::update_agents(s, &client);

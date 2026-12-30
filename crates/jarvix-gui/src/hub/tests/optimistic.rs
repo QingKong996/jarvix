@@ -82,6 +82,37 @@ async fn a_failed_preferences_write_rolls_back_before_the_action_reply() {
 }
 
 #[tokio::test]
+async fn pending_steers_are_acknowledged_in_order_without_splitting_streamed_text() {
+    let mut f = Fixture::new();
+    let id = f.session();
+    let turn_id = start(&f.hub.client(&id).unwrap());
+    let event = |kind| TurnEvent { turn_id, kind };
+    let chat = &mut f.hub.session(&id).unwrap().main;
+    chat.apply(event(TurnEventKind::Started));
+    chat.apply(event(TurnEventKind::TextDelta("first ".into())));
+    chat.pending_steers.push_back("one".into());
+    chat.pending_steers.push_back("two".into());
+    chat.apply(event(TurnEventKind::TextDelta("reply".into())));
+    assert_eq!(
+        chat.transcript.0[0].as_ref(),
+        &Block::Markdown("first reply".into())
+    );
+    chat.apply(event(TurnEventKind::WakeupDelivered(UserMessage::text(
+        "update",
+    ))));
+    assert_eq!(chat.pending_steers.len(), 2);
+    chat.apply(event(TurnEventKind::UserSteered(UserMessage::text("one"))));
+    assert_eq!(chat.pending_steers.front().unwrap().as_ref(), "two");
+    assert_eq!(
+        chat.transcript.0.last().unwrap().as_ref(),
+        &Block::User("one".into())
+    );
+    chat.stopping = true;
+    chat.apply(event(TurnEventKind::Exited(TurnExitReason::Cancelled)));
+    assert!(chat.pending_steers.is_empty() && !chat.stopping);
+}
+
+#[tokio::test]
 async fn prompt_predictions_stay_out_of_submissions_until_accepted() {
     let mut f = Fixture::new();
     let id = f.session();
@@ -136,6 +167,7 @@ async fn optimistic_submit_clears_draft_immediately_and_does_not_duplicate_on_se
     assert_eq!(session.display_title_for(Locale::En), "hello world");
 
     hub.command(&id, Command::Interrupt).unwrap();
+    assert!(hub.state.sessions[&id].main.stopping);
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
             let update = hub.incoming.recv().await.unwrap();

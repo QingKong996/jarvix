@@ -229,6 +229,12 @@ async fn first_side_message_opens_one_session_and_keeps_the_main_input() {
             .is_empty()
     );
     hub.command(&id, Command::Submit(Pane::Btw)).unwrap();
+    let pending = hub.state.active().unwrap().drawer.as_ref().unwrap();
+    assert_eq!(
+        pending.chat.transcript.0[0].as_ref(),
+        &Block::User("ask".into())
+    );
+    assert!(pending.chat.composer.text.is_empty());
     process_until(hub, |u| matches!(u, Update::Prepared(..)))
         .await
         .unwrap();

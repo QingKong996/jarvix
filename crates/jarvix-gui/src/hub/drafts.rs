@@ -143,14 +143,13 @@ impl Hub {
 
     pub(super) fn prepare_draft(&mut self, id: &str, pane: Pane, main_prompt: bool) -> Result {
         let draft = Arc::make_mut(self.state.drafts.get_mut(id).ok_or("Session closed")?);
-        draft.cancel_start = false;
         let session = &mut draft.session;
         if let Some(reason) = &session.read_only_reason {
             return Err(reason.clone());
         }
         let chat = session.chat_mut(pane)?;
         let composer = std::mem::take(&mut chat.composer);
-        let optimistic = main_prompt.then(|| {
+        let optimistic = (main_prompt || pane == Pane::Btw).then(|| {
             let start = chat.transcript.0.len();
             chat.transcript.message(&composer.message());
             start..chat.transcript.0.len()
@@ -181,11 +180,17 @@ impl Hub {
             id,
             pane,
             composer,
-            optimistic,
+            mut optimistic,
         } = first;
         let draft = Arc::make_mut(self.state.drafts.get_mut(&id).ok_or("Session closed")?);
         let session = &mut draft.session;
-        if std::mem::take(&mut draft.cancel_start) || result.is_err() {
+        if pane == Pane::Btw
+            && let Some(range) = optimistic.take()
+        {
+            let chat = session.chat_mut(pane)?;
+            Arc::make_mut(&mut chat.transcript.0).drain(range);
+        }
+        if std::mem::take(&mut session.main.stopping) || result.is_err() {
             if let Some(range) = optimistic {
                 session.rollback(composer, range);
             } else {
@@ -222,7 +227,14 @@ impl Hub {
         ready.id.clone_from(&real);
         self.subscribe(client);
         self.state.sessions.insert(real.clone(), ready);
+        let focused = self.state.focused.as_ref() == Some(&id);
+        if focused {
+            self.state.focused = Some(real.clone());
+        }
         if let Err(error) = self.submit(&real, pane) {
+            if focused {
+                self.state.focused = Some(id);
+            }
             self.forget(&real);
             return Err(error);
         }
@@ -232,8 +244,7 @@ impl Hub {
 
     pub(super) fn promote_draft(&mut self, id: &str, real: &str) -> Result {
         let draft = self.state.drafts.get(id).ok_or("Session closed")?;
-        let live = self.clients.get_mut(real).ok_or("Session closed")?;
-        live.cancel_start = draft.cancel_start;
+        let live = self.clients.get(real).ok_or("Session closed")?;
         let mut session = draft.session.clone();
         session.id = real.into();
         if let Some(skills) = live.client.synced_skills() {

@@ -24,6 +24,8 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PrimaryAction {
     Stop,
+    Submitting,
+    Compacting,
     Send { disabled: bool, steer: bool },
 }
 
@@ -64,9 +66,26 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
     });
 
     let editing: Preview<Composer> = preview(state);
+    let submitting = preview(state);
+    let attaching = preview(state);
+    let removing = preview(state);
+    let stopping = preview(state);
+    let stop_pending = computed(move || {
+        stopping.get().is_some()
+            || state.with(|st| {
+                st.session(&session.get()).is_some_and(|s| match pane {
+                    Pane::Main => s.main.stopping,
+                    Pane::Btw if s.starting && st.is_draft(&s.id) => s.main.stopping,
+                    Pane::Btw => s.drawer.as_ref().is_some_and(|drawer| drawer.chat.stopping),
+                })
+            })
+    });
     let draft = computed(move || {
         if let Some((_, local)) = editing.get() {
             return local;
+        }
+        if submitting.get().is_some() {
+            return Composer::default();
         }
         state
             .with(|s| {
@@ -82,7 +101,8 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
     let read_only = computed(move || {
         state.with(|s| {
             s.session(&session.get()).is_some_and(|cur| {
-                cur.read_only_reason.is_some() || (cur.starting && s.is_draft(&cur.id))
+                cur.read_only_reason.is_some()
+                    || (s.is_draft(&cur.id) && (cur.starting || submitting.get().is_some()))
             })
         })
     });
@@ -131,25 +151,57 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
             Action::Session(session.get(), Command::DismissCompletion(pane)),
         );
     };
+    let attachment_count = computed(move || {
+        removing
+            .get()
+            .map(|(_, count)| count)
+            .unwrap_or_else(|| draft.with(|d| d.attachments.len()))
+    });
+    let empty =
+        computed(move || draft.with(|d| d.text.trim().is_empty()) && attachment_count.get() == 0);
+    let submit = move || {
+        if read_only.get_untracked()
+            || submitting.get_untracked().is_some()
+            || attaching.get_untracked().is_some()
+            || stop_pending.get_untracked()
+            || empty.get_untracked()
+        {
+            return;
+        }
+        batch(|| {
+            editing.set(None);
+            removing.set(None);
+            dispatch_preview(
+                submitting,
+                (),
+                Action::Session(session.get(), Command::Submit(pane)),
+            );
+        });
+    };
     let completion_popup = completion::popup(draft, locale, selected, accept);
 
     let attachments_strip = dynamic(move || {
-        let current = draft.get();
-        if current.attachments.is_empty() {
+        let count = attachment_count.get();
+        if count == 0 {
             return None;
         }
         let locale = locale.get();
         let id = session.get();
         let mut row = view().flex_row().flex_wrap().items_center().gap(px(6.));
-        for i in 0..current.attachments.len() {
+        for i in 0..count {
             let sid = id.clone();
             row = row.child(
                 button()
                     .variant(ButtonVariant::Secondary)
                     .size(Size::Xs)
                     .icon_end(Some(IconName::X))
+                    .disabled(move || read_only.get() || attaching.get().is_some())
                     .on_press(move |_: &_| {
-                        dispatch(Action::Session(sid.clone(), Command::RemoveImage(pane, i)))
+                        dispatch_preview(
+                            removing,
+                            count - 1,
+                            Action::Session(sid.clone(), Command::RemoveImage(pane, i)),
+                        )
                     })
                     .child(text(locale.image_chip(i + 1))),
             );
@@ -259,7 +311,11 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
         })
         .on_paste(move |ev: &InputPasteEvent| {
             if ev.text.is_empty() {
-                dispatch(Action::Session(session.get(), Command::Paste(pane)));
+                dispatch_preview(
+                    attaching,
+                    (),
+                    Action::Session(session.get(), Command::Paste(pane)),
+                );
             }
         })
         .on_submit(move |_: &String| {
@@ -283,7 +339,11 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
                     return false;
                 };
                 match pane {
-                    Pane::Main => s.read_only_reason.is_none() && !s.starting,
+                    Pane::Main => {
+                        s.read_only_reason.is_none()
+                            && !s.starting
+                            && (!s.compacting || Slash::parse(&current.text).is_some())
+                    }
                     Pane::Btw => {
                         s.read_only_reason.is_none()
                             && s.drawer.as_ref().is_some_and(|d| d.chat.turn.is_none())
@@ -291,7 +351,7 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
                 }
             });
             if can_submit {
-                dispatch(Action::Session(session.get(), Command::Submit(pane)));
+                submit();
             }
         });
 
@@ -308,16 +368,27 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
         let id = session.get();
         let str_tbl = locale.get().strings();
         let is_ro = read_only.get();
+        let attach = move || {
+            let sid = session.get();
+            pick_images(str_tbl.images_filter, move |paths| {
+                for path in paths {
+                    dispatch_preview(
+                        attaching,
+                        (),
+                        Action::Session(sid.clone(), Command::Attach(pane, path)),
+                    );
+                }
+            });
+        };
 
         let plus_control: AnyElement = if show_interrupt {
-            let attach_sid = id.clone();
-            let filter_label = str_tbl.images_filter;
             let trigger = button()
                 .variant(ButtonVariant::Ghost)
                 .size(Size::Xs)
                 .icon_only(true)
                 .icon(Some(IconName::Plus))
                 .accessibility_label(str_tbl.session_actions)
+                .loading(move || attaching.get().is_some())
                 .disabled(is_ro);
 
             dropdown_menu()
@@ -328,17 +399,7 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
                     dropdown_menu_item()
                         .icon(Some(IconName::Upload))
                         .disabled(is_ro)
-                        .on_select(move || {
-                            let sid = attach_sid.clone();
-                            pick_images(filter_label, move |paths| {
-                                for path in paths {
-                                    dispatch(Action::Session(
-                                        sid.clone(),
-                                        Command::Attach(pane, path),
-                                    ));
-                                }
-                            });
-                        })
+                        .on_select(attach)
                         .child(text(str_tbl.add_image_ellipsis)),
                 )
                 .child(
@@ -353,28 +414,20 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
                 )
                 .into_element()
         } else {
-            let attach_sid = id.clone();
-            let filter_label = str_tbl.images_filter;
             button()
                 .variant(ButtonVariant::Ghost)
                 .size(Size::Xs)
                 .icon_only(true)
                 .icon(Some(IconName::Plus))
                 .accessibility_label(str_tbl.attach_image)
+                .loading(move || attaching.get().is_some())
                 .tooltip(
                     tooltip()
                         .delay(Some(250.0))
                         .child(text(str_tbl.attach_image)),
                 )
                 .disabled(is_ro)
-                .on_press(move |_: &_| {
-                    let sid = attach_sid.clone();
-                    pick_images(filter_label, move |paths| {
-                        for path in paths {
-                            dispatch(Action::Session(sid.clone(), Command::Attach(pane, path)));
-                        }
-                    });
-                })
+                .on_press(move |_: &_| attach())
                 .into_element()
         };
 
@@ -415,14 +468,34 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
     });
 
     let action = computed(move || {
+        if submitting.get().is_some() {
+            return Some(PrimaryAction::Submitting);
+        }
         let st = state.get();
         let s = st.session(&session.get())?;
         let running = match pane {
             Pane::Main => s.running(),
-            Pane::Btw => s.drawer.as_ref()?.chat.turn.is_some(),
+            Pane::Btw => {
+                let chat = &s.drawer.as_ref()?.chat;
+                chat.turn.is_some()
+                    || (s.starting && st.is_draft(&s.id) && !chat.transcript.0.is_empty())
+            }
         };
-        let empty = draft.with(|d| d.text.trim().is_empty() && d.attachments.is_empty());
-        let disabled = read_only.get() || empty || (pane == Pane::Main && s.starting);
+        let disabled = read_only.get()
+            || empty.get()
+            || attaching.get().is_some()
+            || stop_pending.get()
+            || (pane == Pane::Main && s.starting);
+        if pane == Pane::Main && s.compacting {
+            return Some(if draft.with(|d| Slash::parse(&d.text).is_some()) {
+                PrimaryAction::Send {
+                    disabled,
+                    steer: false,
+                }
+            } else {
+                PrimaryAction::Compacting
+            });
+        }
         if running && (pane == Pane::Btw || disabled) {
             return Some(PrimaryAction::Stop);
         }
@@ -441,22 +514,25 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
             .size(Size::Xs)
             .icon_only(true);
         Some(match action {
+            PrimaryAction::Submitting => button.accessibility_label(str_tbl.working).loading(true),
+            PrimaryAction::Compacting => {
+                button.accessibility_label(str_tbl.compacting).loading(true)
+            }
             PrimaryAction::Stop => button
                 .accessibility_label(str_tbl.stop)
+                .loading(move || stop_pending.get())
                 .on_press(move |_: &_| {
                     let command = match pane {
                         Pane::Main => Command::Interrupt,
                         Pane::Btw => Command::InterruptBtw,
                     };
-                    dispatch(Action::Session(action_sid.clone(), command))
+                    dispatch_preview(stopping, (), Action::Session(action_sid.clone(), command))
                 })
                 .child(stop_icon(14.)),
             PrimaryAction::Send { disabled, steer } => button
                 .accessibility_label(if steer { str_tbl.steer } else { str_tbl.send })
                 .disabled(disabled)
-                .on_press(move |_: &_| {
-                    dispatch(Action::Session(action_sid.clone(), Command::Submit(pane)))
-                })
+                .on_press(move |_: &_| submit())
                 .child(arrow_up_icon(14.)),
         })
     });
@@ -523,7 +599,17 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
 }
 
 fn permission_picker(state: Snapshot) -> AnyElement {
-    let selection = computed(move || state.with(|st| (st.locale, st.settings.permission_mode)));
+    let pending = preview(state);
+    let selection = computed(move || {
+        state.with(|st| {
+            (
+                st.locale,
+                pending
+                    .get()
+                    .map_or(st.settings.permission_mode, |(_, mode)| mode),
+            )
+        })
+    });
     dynamic(move || {
         let (locale, mode) = selection.get();
         let s = locale.strings();
@@ -554,9 +640,11 @@ fn permission_picker(state: Snapshot) -> AnyElement {
                         if let Ok(next) = value.as_str().parse()
                             && next != mode
                         {
-                            dispatch(Action::GlobalSettings(SettingsAction::SetPermissionMode(
+                            dispatch_preview(
+                                pending,
                                 next,
-                            )));
+                                Action::GlobalSettings(SettingsAction::SetPermissionMode(next)),
+                            );
                         }
                     })
                     .child(
