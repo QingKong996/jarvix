@@ -372,6 +372,50 @@ fn streaming_code_keeps_the_header_and_updates_only_changed_chunks() {
 }
 
 #[test]
+fn streaming_lists_and_tables_keep_unchanged_rows_when_editing_and_appending() {
+    for (header, prefix) in [("", "1. "), ("| Key | Value |\n|---|---|\n", "| key | ")] {
+        let (mut core, trigger) = mount();
+        let mut state = fixture("next", 1);
+        let initial = update(&mut core, trigger, &state);
+        let list = list_id(&core, &initial);
+        for count in [2, 80] {
+            let mut body = header.to_owned();
+            for i in 0..count {
+                body.push_str(&format!("{prefix}row {i}\n"));
+            }
+            body.push_str(&format!("{prefix}pending"));
+            replace_reply(&mut state, &body);
+            let first = update(&mut core, trigger, &state);
+            let previous = format!("row {}", count - 1);
+            let kept = find_text(&first, &previous).unwrap();
+
+            body.push_str(" **done**");
+            replace_reply(&mut state, &body);
+            let edited = update(&mut core, trigger, &state);
+            let done = find_text(&edited, "pending done").unwrap();
+            assert!(find_text(&edited, &previous).is_none());
+            assert!(core.measure(kept).is_some());
+
+            body.push_str(&format!("\n{prefix}next"));
+            replace_reply(&mut state, &body);
+            let appended = update(&mut core, trigger, &state);
+            assert!(find_text(&appended, "next").is_some(), "{prefix:?} {count}");
+            assert!(find_text(&appended, "pending done").is_none());
+            assert!(core.measure(done).is_some());
+        }
+
+        replace_reply(&mut state, "| Title |\n|---|\n| shorter |");
+        let shrunk = update(&mut core, trigger, &state);
+        let top = scroll_step(&mut core, list, &mut 0., 0.);
+        for label in ["Title", "shorter"] {
+            let id = find_text(&top, label).or_else(|| find_text(&shrunk, label));
+            let measurement = id.and_then(|id| core.measure(id)).unwrap();
+            assert!(measurement.page.y.0 >= 0., "{prefix:?} {label}");
+        }
+    }
+}
+
+#[test]
 fn long_fenced_code_renders_only_nearby_lines_in_both_directions() {
     let (mut core, trigger) = mount();
     let mut state = fixture("next", 1);
@@ -554,6 +598,13 @@ fn measure_long_replies() {
             "| {} | **通过** |\n",
             400,
         ),
+        (
+            "table_cell",
+            "| 任务 | 结果 |\n|---|---|",
+            "\n| {} | **通过**",
+            400,
+        ),
+        ("list_item", "", "\n- 任务 {} **通过**", 400),
     ] {
         #[cfg(windows)]
         let (mut core, trigger) = mount_with(nsh_platform_windows::DWriteTextEngine::default());

@@ -47,6 +47,68 @@ fn parse_nested_blocks(src: &str, depth: usize) -> Vec<MdBlock> {
 pub(super) struct Boundary {
     pub(super) bytes: usize,
     blocks: usize,
+    rows: Option<usize>,
+    last_item_len: usize,
+}
+
+impl Boundary {
+    fn before(src: &str, line: &str, blocks: usize) -> Self {
+        Self {
+            bytes: line.as_ptr() as usize - src.as_ptr() as usize,
+            blocks,
+            ..Self::default()
+        }
+    }
+
+    fn restore(&self, blocks: &mut Vec<MdBlock>) {
+        blocks.truncate(self.blocks);
+        let Some(count) = self.rows else { return };
+        match blocks.last_mut() {
+            Some(MdBlock::Table { rows, .. }) => rows.truncate(count),
+            Some(MdBlock::List { items, .. }) => {
+                items.truncate(count);
+                // An unfinished indented line may have extended the last complete item.
+                items.last_mut().unwrap().truncate(self.last_item_len);
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn append_row(&mut self, block: &mut MdBlock, line: &str) -> bool {
+        match block {
+            MdBlock::List { ordered, items } => {
+                self.rows = Some(items.len());
+                self.last_item_len = items.last().unwrap().len();
+                if line.trim().is_empty() {
+                    return false;
+                }
+                if let Some((next_ordered, item)) = parse_list_item(line)
+                    && next_ordered == *ordered
+                {
+                    items.push(item.to_owned());
+                } else if line.starts_with("  ") || line.starts_with('\t') {
+                    let last = items.last_mut().unwrap();
+                    last.push(' ');
+                    last.push_str(line.trim());
+                } else {
+                    return false;
+                }
+            }
+            MdBlock::Table { headers, rows } => {
+                self.rows = Some(rows.len());
+                if starts_block(line) {
+                    return false;
+                }
+                let Some(mut row) = parse_table_row(line.trim()) else {
+                    return false;
+                };
+                row.resize_with(headers.len(), String::new);
+                rows.push(row);
+            }
+            _ => unreachable!(),
+        }
+        true
+    }
 }
 
 pub(super) fn parse_into(
@@ -59,17 +121,21 @@ pub(super) fn parse_into(
         blocks.push(MdBlock::Paragraph(src.to_owned()));
         return;
     }
-    blocks.truncate(stable.blocks);
+    stable.restore(blocks);
+    let mut in_rows = stable.rows.is_some();
     let mut lines = src[stable.bytes..].lines().peekable();
     while let Some(line) = lines.next() {
+        if in_rows {
+            *stable = Boundary::before(src, line, blocks.len());
+            if stable.append_row(blocks.last_mut().unwrap(), line) {
+                continue;
+            }
+            in_rows = false;
+        }
         let trimmed = line.trim();
         if trimmed.is_empty() {
-            // Only blank lines consumed outside fences can seal the preceding blocks.
             if let Some(&next) = lines.peek() {
-                *stable = Boundary {
-                    bytes: next.as_ptr() as usize - src.as_ptr() as usize,
-                    blocks: blocks.len(),
-                };
+                *stable = Boundary::before(src, next, blocks.len());
             }
             continue;
         }
@@ -100,43 +166,21 @@ pub(super) fn parse_into(
                 depth + 1,
             )));
         } else if let Some((ordered, first)) = parse_list_item(line) {
-            let mut items = vec![first.to_owned()];
-            while let Some(&next) = lines.peek() {
-                if next.trim().is_empty() {
-                    break;
-                }
-                if let Some((next_ordered, item)) = parse_list_item(next)
-                    && next_ordered == ordered
-                {
-                    items.push(item.to_owned());
-                } else if next.starts_with("  ") || next.starts_with('\t') {
-                    let last = items.last_mut().unwrap();
-                    last.push(' ');
-                    last.push_str(next.trim());
-                } else {
-                    break;
-                }
-                lines.next();
-            }
-            blocks.push(MdBlock::List { ordered, items });
+            blocks.push(MdBlock::List {
+                ordered,
+                items: vec![first.to_owned()],
+            });
+            in_rows = true;
         } else if let Some(headers) = parse_table_row(trimmed)
             && lines
                 .next_if(|sep| is_table_separator(sep.trim(), headers.len()))
                 .is_some()
         {
-            let mut rows = Vec::new();
-            while let Some(&next) = lines.peek() {
-                if starts_block(next) {
-                    break;
-                }
-                let Some(mut row) = parse_table_row(next.trim()) else {
-                    break;
-                };
-                row.resize_with(headers.len(), String::new);
-                rows.push(row);
-                lines.next();
-            }
-            blocks.push(MdBlock::Table { headers, rows });
+            blocks.push(MdBlock::Table {
+                headers,
+                rows: Vec::new(),
+            });
+            in_rows = true;
         } else {
             let mut para = vec![trimmed];
             while let Some(&next) = lines.peek() {
