@@ -378,6 +378,16 @@ async fn failed_agent_submit_preserves_the_session_draft() {
     let first = f.session();
     let second = f.session();
     let hub = &mut f.hub;
+    Arc::make_mut(&mut hub.session(&first).unwrap().agents).insert(
+        "gone".into(),
+        Agent {
+            name: "Agent".into(),
+            live: None,
+            transcript: Transcript::default(),
+        },
+    );
+    let (tx, rx) = watch::channel(Arc::new(hub.state.clone()));
+    hub.snapshots = Some(tx);
     hub.command(
         &first,
         Command::EditAgentDraft("gone".into(), "pending".into()),
@@ -388,5 +398,17 @@ async fn failed_agent_submit_preserves_the_session_draft() {
             .is_err()
     );
     assert_eq!(hub.state.sessions[&first].agent_drafts["gone"], "pending");
+    assert!(
+        hub.state.sessions[&first].agents["gone"]
+            .transcript
+            .0
+            .is_empty()
+    );
+    let preview = rx.borrow();
+    assert!(preview.sessions[&first].agent_drafts.is_empty());
+    assert_eq!(
+        preview.sessions[&first].agents["gone"].transcript.0[0].as_ref(),
+        &Block::User("pending".into())
+    );
     assert!(hub.state.sessions[&second].agent_drafts.is_empty());
 }

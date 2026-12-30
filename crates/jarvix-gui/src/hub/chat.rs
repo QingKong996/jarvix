@@ -120,14 +120,33 @@ impl Hub {
                 }
             }
             SubmitAgentDraft(agent) => {
-                if let Some(text) = session.agent_drafts.get(&agent)
-                    && !text.trim().is_empty()
-                {
-                    client?.send_to_subagent(&agent, UserMessage::text(text.clone()))?;
-                    Arc::make_mut(&mut session.agent_drafts).remove(&agent);
+                let Some(text) = session
+                    .agent_drafts
+                    .get(&agent)
+                    .filter(|text| !text.trim().is_empty())
+                else {
+                    return Ok(());
+                };
+                let message = UserMessage::text(text);
+                let previous = session.agent_drafts.clone();
+                Arc::make_mut(&mut session.agent_drafts).remove(&agent);
+                if let Err(error) = self.command(id, SendToSubagent(agent, message)) {
+                    self.session(id)?.agent_drafts = previous;
+                    return Err(error);
                 }
             }
-            SendToSubagent(agent, message) => client?.send_to_subagent(&agent, message)?,
+            SendToSubagent(agent, message) => {
+                let client = client?;
+                let previous = session.agents.clone();
+                if let Some(target) = Arc::make_mut(&mut session.agents).get_mut(&agent) {
+                    target.transcript.message(&message);
+                }
+                self.publish();
+                if let Err(error) = client.send_to_subagent(&agent, message) {
+                    self.session(id)?.agents = previous;
+                    return Err(error);
+                }
+            }
             InterruptSubagents => client?.interrupt_subagents(),
             Slash(action) => {
                 let session = self.session(id)?;
