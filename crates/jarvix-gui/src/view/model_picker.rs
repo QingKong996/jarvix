@@ -116,7 +116,8 @@ pub(super) fn render(state: Snapshot, session: Stored<String>) -> AnyElement {
                     st.is_draft(&id) && st.session(&id).is_some_and(|s| s.starting)
                 })
             })
-            .max_w(px(260.))
+            .min_w(px(0.))
+            .overflow_hidden()
             .child(dynamic(move || {
                 let (name, effort) = trigger_info.get()?;
                 Some(
@@ -125,6 +126,7 @@ pub(super) fn render(state: Snapshot, session: Stored<String>) -> AnyElement {
                         .items_center()
                         .gap(px(4.))
                         .min_w(px(0.))
+                        .flex_shrink(1.0)
                         .child(text(name).truncate().min_w(px(0.)).flex_shrink(1.0))
                         .when_some(effort, |v, eff| {
                             v.child(
@@ -138,28 +140,33 @@ pub(super) fn render(state: Snapshot, session: Stored<String>) -> AnyElement {
             }));
 
         Some(
-            theme_scope().tokens(PICKER_POPOVER_TOKENS.clone()).child(
-                popover()
-                    .placement(Placement::Top)
-                    .align(Align::End)
-                    .open(move || Some(open.get()))
-                    .style(|s| s.p(px(0.)).w(px(PICKER_WIDTH)))
-                    .on_open_change(move |ev: &PopoverEvent| {
-                        if let PopoverEvent::OpenChange(next, _) = ev {
-                            if *next {
-                                step.set(PickerStep::Model);
-                                query.set(String::new());
+            theme_scope()
+                .tokens(PICKER_POPOVER_TOKENS.clone())
+                .min_w(px(0.))
+                .max_w(px(260.))
+                .flex_shrink(1.0)
+                .child(
+                    popover()
+                        .placement(Placement::Top)
+                        .align(Align::End)
+                        .open(move || Some(open.get()))
+                        .style(|s| s.p(px(0.)).w(px(PICKER_WIDTH)))
+                        .on_open_change(move |ev: &PopoverEvent| {
+                            if let PopoverEvent::OpenChange(next, _) = ev {
+                                if *next {
+                                    step.set(PickerStep::Model);
+                                    query.set(String::new());
+                                }
+                                open.set(*next);
                             }
-                            open.set(*next);
-                        }
-                    })
-                    .on_close(move || {
-                        step.set(PickerStep::Model);
-                        query.set(String::new());
-                    })
-                    .trigger(trigger)
-                    .child(dynamic(move || picker_stage(picker, open, step, query))),
-            ),
+                        })
+                        .on_close(move || {
+                            step.set(PickerStep::Model);
+                            query.set(String::new());
+                        })
+                        .trigger(trigger)
+                        .child(dynamic(move || picker_stage(picker, open, step, query))),
+                ),
         )
     })
     .into_element()

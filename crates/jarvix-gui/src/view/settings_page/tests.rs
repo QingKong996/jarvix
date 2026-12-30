@@ -36,6 +36,51 @@ fn equal_model_names_are_distinguished_by_spec() {
 }
 
 #[test]
+fn long_model_controls_do_not_overlap_role_labels_or_exceed_the_card() {
+    use crate::view::tests::{mount, text_id};
+    use nsh_core::MountItem;
+    const NAME: &str = "Relay-Long-Context-256K-Preview-Instruct-Experimental-2026-12-30";
+    for width in [480., 570.] {
+        let (core, batch) = mount(move || {
+            let mut models = catalog();
+            Arc::make_mut(&mut models).models[0].display_name = NAME.into();
+            let mut state = State::default();
+            state.locale = Locale::ZhCn;
+            state.settings.models = Some(models);
+            view()
+                .w(px(width))
+                .child(models_tab(signal_with(
+                    Arc::new(state),
+                    SignalEquals::Never,
+                )))
+                .into_element()
+        });
+        let labels = Locale::ZhCn.strings();
+        let names = batch
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == NAME => core.measure(*id),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(names.len(), 2);
+        for label in [labels.main_agent, labels.utility_role, labels.inherited] {
+            let title = core.measure(text_id(&batch, label).unwrap()).unwrap();
+            for name in &names {
+                assert!(name.frame.size.width.0 > 0.);
+                assert!(name.page.x.0 + name.frame.size.width.0 <= width);
+                assert!(
+                    title.page.y.0 + title.frame.size.height.0 <= name.page.y.0
+                        || name.page.y.0 + name.frame.size.height.0 <= title.page.y.0
+                        || title.page.x.0 + title.frame.size.width.0 <= name.page.x.0
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn model_roles_show_the_selected_metadata_and_only_explicit_utility_roles_can_reset() {
     let s = Locale::En.strings();
     for inherited in [true, false] {
