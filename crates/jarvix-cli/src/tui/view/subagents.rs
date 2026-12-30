@@ -111,7 +111,10 @@ fn build_rows(panel: &SubagentsPanel, width: usize) -> (Vec<Line<'static>>, Vec<
         rows.push(Line::default());
         starts.push(rows.len());
         let (icon, icon_style, title_style) = status_styles(item.status);
-        let label = agent_label(&item.id, item.name.as_deref());
+        let mut label = agent_label(&item.id, item.name.as_deref());
+        if item.depth > 2 {
+            label.push_str(&format!(" ← {}", item.parent_agent_id));
+        }
         let label = truncate_preview(&label, detail_width);
         rows.push(Line::from(vec![
             Span::styled(format!("{icon} "), icon_style),

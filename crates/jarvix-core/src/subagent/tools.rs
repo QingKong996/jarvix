@@ -10,21 +10,22 @@ use serde_json::{Value, json};
 
 use super::{
     KILL_SUBAGENT_TOOL, LIST_AGENT_MODELS_TOOL, LIST_SUBAGENTS_TOOL, MAIN_AGENT_ID,
-    SEND_MESSAGE_TOOL, SPAWN_SUBAGENT_TOOL, WHITEBOARD_APPEND_TOOL, WHITEBOARD_PATCH_TOOL,
-    WHITEBOARD_READ_TOOL,
+    MAX_AGENT_DEPTH, SEND_MESSAGE_TOOL, SPAWN_SUBAGENT_TOOL, WHITEBOARD_APPEND_TOOL,
+    WHITEBOARD_PATCH_TOOL, WHITEBOARD_READ_TOOL,
     manager::{SubagentManager, SubagentManagerInner, SubagentStatus},
     wait::wait_subagent_tool,
     whiteboard::{Whiteboard, WhiteboardError},
 };
 
 // A worker's core is owned by its manager, so its tools must not keep the manager alive.
-enum ManagerRef {
+#[derive(Clone)]
+pub(super) enum ManagerRef {
     Main(SubagentManager),
     Worker(Weak<SubagentManagerInner>),
 }
 
 impl ManagerRef {
-    fn get(&self) -> Option<SubagentManager> {
+    pub(super) fn get(&self) -> Option<SubagentManager> {
         match self {
             Self::Main(manager) => Some(manager.clone()),
             Self::Worker(manager) => manager.upgrade().map(|inner| SubagentManager { inner }),
@@ -32,65 +33,49 @@ impl ManagerRef {
     }
 }
 
-pub(super) fn main_tools(manager: SubagentManager) -> Vec<Arc<dyn Tool>> {
+pub(super) fn agent_tools(manager: &SubagentManager, id: &str, depth: usize) -> Vec<Arc<dyn Tool>> {
     let whiteboard = manager.whiteboard();
-    vec![
-        Arc::new(ListAgentModelsTool(manager.clone())),
-        Arc::new(SpawnSubagentTool {
+    let manager = if id == MAIN_AGENT_ID {
+        ManagerRef::Main(manager.clone())
+    } else {
+        ManagerRef::Worker(Arc::downgrade(&manager.inner))
+    };
+    let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
+    if depth < MAX_AGENT_DEPTH {
+        tools.push(Arc::new(ListAgentModelsTool(manager.clone())));
+        tools.push(Arc::new(SpawnSubagentTool {
             manager: manager.clone(),
-        }),
-        Arc::new(SendMessageTool {
-            manager: ManagerRef::Main(manager.clone()),
-            sender_id: MAIN_AGENT_ID.to_owned(),
-        }),
-        Arc::new(KillSubagentTool {
+            caller: id.to_owned(),
+        }));
+        tools.push(Arc::new(KillSubagentTool {
             manager: manager.clone(),
-        }),
-        Arc::new(ListSubagentsTool {
-            manager: ManagerRef::Main(manager.clone()),
-            requester_id: MAIN_AGENT_ID.to_owned(),
-        }),
-        wait_subagent_tool(manager),
-        Arc::new(WhiteboardReadTool {
-            whiteboard: Arc::clone(&whiteboard),
-        }),
-        Arc::new(WhiteboardAppendTool {
-            whiteboard: Arc::clone(&whiteboard),
-            author_id: MAIN_AGENT_ID.to_owned(),
-        }),
-        Arc::new(WhiteboardPatchTool {
-            whiteboard,
-            author_id: MAIN_AGENT_ID.to_owned(),
-        }),
-    ]
+            caller: id.to_owned(),
+        }));
+    }
+    tools.push(wait_subagent_tool(manager.clone(), id.to_owned(), depth));
+    tools.push(Arc::new(SendMessageTool {
+        manager: manager.clone(),
+        sender_id: id.to_owned(),
+    }));
+    tools.push(Arc::new(ListSubagentsTool {
+        manager,
+        requester_id: id.to_owned(),
+    }));
+    tools.push(Arc::new(WhiteboardReadTool {
+        whiteboard: Arc::clone(&whiteboard),
+    }));
+    tools.push(Arc::new(WhiteboardAppendTool {
+        whiteboard: Arc::clone(&whiteboard),
+        author_id: id.to_owned(),
+    }));
+    tools.push(Arc::new(WhiteboardPatchTool {
+        whiteboard,
+        author_id: id.to_owned(),
+    }));
+    tools
 }
 
-pub(super) fn subagent_tools(manager: &SubagentManager, self_id: String) -> Vec<Arc<dyn Tool>> {
-    let whiteboard = manager.whiteboard();
-    vec![
-        Arc::new(SendMessageTool {
-            manager: ManagerRef::Worker(Arc::downgrade(&manager.inner)),
-            sender_id: self_id.clone(),
-        }),
-        Arc::new(ListSubagentsTool {
-            manager: ManagerRef::Worker(Arc::downgrade(&manager.inner)),
-            requester_id: self_id.clone(),
-        }),
-        Arc::new(WhiteboardReadTool {
-            whiteboard: Arc::clone(&whiteboard),
-        }),
-        Arc::new(WhiteboardAppendTool {
-            whiteboard: Arc::clone(&whiteboard),
-            author_id: self_id.clone(),
-        }),
-        Arc::new(WhiteboardPatchTool {
-            whiteboard,
-            author_id: self_id,
-        }),
-    ]
-}
-
-struct ListAgentModelsTool(SubagentManager);
+struct ListAgentModelsTool(ManagerRef);
 
 impl Tool for ListAgentModelsTool {
     fn supports_parallel(&self, _: &Value) -> bool {
@@ -114,8 +99,10 @@ impl Tool for ListAgentModelsTool {
             if let Err(error) = serde_json::from_value::<EmptyArgs>(arguments) {
                 return tool_error("invalid arguments", error.to_string(), &context);
             }
-            let models: Vec<_> = self
-                .0
+            let Some(manager) = self.0.get() else {
+                return tool_error("list failed", "subagent manager closed", &context);
+            };
+            let models: Vec<_> = manager
                 .models()
                 .into_iter()
                 .map(|entry| {
@@ -162,14 +149,15 @@ fn spawn_effort<'de, D: serde::Deserializer<'de>>(
 }
 
 struct SpawnSubagentTool {
-    manager: SubagentManager,
+    manager: ManagerRef,
+    caller: String,
 }
 
 impl Tool for SpawnSubagentTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: SPAWN_SUBAGENT_TOOL.into(),
-            description: "Spawn a background subagent to work on a delegated task. Returns its ID immediately without blocking. Subagents cannot spawn further subagents.".into(),
+            description: "Spawn a background subagent to work on a delegated task. Returns its ID immediately. Main is level 1 and workers may delegate through level 5.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -207,10 +195,16 @@ impl Tool for SpawnSubagentTool {
                 Ok(args) => args,
                 Err(error) => return tool_error("invalid arguments", error.to_string(), &context),
             };
-            match self
-                .manager
-                .spawn(args.task, args.name, &args.model, args.reasoning_effort)
-            {
+            let Some(manager) = self.manager.get() else {
+                return tool_error("spawn failed", "subagent manager closed", &context);
+            };
+            match manager.spawn_from(
+                &self.caller,
+                args.task,
+                args.name,
+                &args.model,
+                args.reasoning_effort,
+            ) {
                 Ok(spawned) => {
                     let mut output = format!("id: {}\n", spawned.id);
                     let _ = writeln!(output, "model: {}", spawned.model);
@@ -256,7 +250,7 @@ impl Tool for SendMessageTool {
         let to_desc = if self.sender_id == MAIN_AGENT_ID {
             "Target subagent ID (e.g. 'sa-1')"
         } else {
-            "Recipient ID: 'main' for the parent agent, or another subagent ID (e.g. 'sa-2')"
+            "Recipient ID: 'main' for the root agent, or any other subagent ID (e.g. 'sa-2')"
         };
         ToolDefinition {
             name: SEND_MESSAGE_TOOL.into(),
@@ -319,14 +313,15 @@ struct KillSubagentArgs {
 }
 
 struct KillSubagentTool {
-    manager: SubagentManager,
+    manager: ManagerRef,
+    caller: String,
 }
 
 impl Tool for KillSubagentTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: KILL_SUBAGENT_TOOL.into(),
-            description: "Permanently terminate a subagent and stop any background shell processes it started.".into(),
+            description: "Free an unneeded worker's slot after reviewing its result, or cancel a descendant at any depth. This stops its background shell processes. Its own descendants continue running.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -351,7 +346,10 @@ impl Tool for KillSubagentTool {
                 Ok(args) => args,
                 Err(error) => return tool_error("invalid arguments", error.to_string(), &context),
             };
-            match self.manager.kill(&args.id) {
+            let Some(manager) = self.manager.get() else {
+                return tool_error("kill failed", "subagent manager closed", &context);
+            };
+            match manager.kill_from(&self.caller, &args.id) {
                 Ok(outcome) => {
                     let output = format!(
                         "id: {}\nprevious_status: {}\nstatus: killed",
@@ -439,7 +437,9 @@ impl Tool for ListSubagentsTool {
                 }
                 let _ = write!(
                     output,
-                    " · status: {} · turns: {}",
+                    " · parent: {} · depth: {} · status: {} · turns: {}",
+                    item.parent_agent_id,
+                    item.depth,
                     item.status.as_str(),
                     item.turns_completed
                 );

@@ -1,4 +1,5 @@
 mod conversations;
+mod spawn;
 pub use conversations::{LiveStep, LiveStepItem, PendingPrompts};
 use std::{
     collections::VecDeque,
@@ -7,22 +8,16 @@ use std::{
 };
 
 use crate::{
-    CompactionConfig, Core, ModelAdapter, ModelOptions, ReasoningEffort, Tool, UserMessage,
+    CompactionConfig, ModelAdapter, ModelOptions, ReasoningEffort, SubagentSessionMeta, Tool,
+    UserMessage,
 };
-use tokio::{
-    runtime::Handle,
-    sync::{Notify, mpsc},
-};
+use tokio::sync::{Notify, mpsc};
 
-use super::{CreateSessionError, SubagentHost};
 use super::{
-    MAIN_AGENT_ID, format_agent_message, format_subagent_event,
-    runner::{ActorConfig, SubagentControl, run_subagent_actor},
-    subagent_system_prompt,
-    tools::{main_tools, subagent_tools},
-    whiteboard::Whiteboard,
+    CLEANUP_HINT, MAIN_AGENT_ID, SubagentHost, format_agent_message, format_subagent_event,
+    runner::SubagentControl, tools::agent_tools, whiteboard::Whiteboard,
 };
-use crate::{ConversationSession, MemorySession, truncate_middle_out};
+use crate::{ConversationSession, truncate_middle_out};
 
 const MAX_ACTIVE_SUBAGENTS: usize = 16;
 pub(super) const MAX_STORED_REPLY_BYTES: usize = 16 * 1024;
@@ -91,6 +86,8 @@ pub struct KillOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubagentListItem {
     pub id: String,
+    pub parent_agent_id: String,
+    pub depth: usize,
     pub name: Option<String>,
     pub status: SubagentStatus,
     pub is_self: bool,
@@ -116,8 +113,7 @@ pub enum MainSubagentEvent {
 }
 
 pub(super) struct SubagentSlot {
-    pub(super) id: String,
-    pub(super) name: Option<String>,
+    pub(super) meta: SubagentSessionMeta,
     task: String,
     session: Arc<dyn ConversationSession>,
     supports_images: bool,
@@ -130,8 +126,8 @@ pub(super) struct SubagentSlot {
     pub(super) turns_completed: u64,
     pub(super) last_reply: Option<String>,
     pub(super) last_error: Option<String>,
-    pub(super) waiters: usize,
-    pub(super) deferred_notice: Option<String>,
+    pub(super) waiters: Vec<String>,
+    deferred_notice: Option<(String, String)>,
     control: Option<Arc<SubagentControl>>,
 }
 
@@ -205,7 +201,7 @@ impl SubagentManager {
     }
 
     pub fn main_tools(&self) -> Vec<Arc<dyn Tool>> {
-        main_tools(self.clone())
+        agent_tools(self, MAIN_AGENT_ID, 1)
     }
 
     pub fn update_models(&self, models: Vec<SubagentModel>) {
@@ -234,179 +230,6 @@ impl SubagentManager {
         ctx.agents_prompt = prompt;
     }
 
-    pub fn spawn(
-        &self,
-        task: String,
-        name: Option<String>,
-        model: &str,
-        effort: Option<ReasoningEffort>,
-    ) -> Result<SpawnedSubagent, String> {
-        if !model
-            .split_once("::")
-            .is_some_and(|(provider, id)| !provider.trim().is_empty() && !id.trim().is_empty())
-        {
-            return Err("Expected a full provider::model ID from list_agent_models.".into());
-        }
-        let task = task.trim().to_owned();
-        if task.is_empty() {
-            return Err("task must not be empty".into());
-        }
-        let name = name
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty());
-        let message = UserMessage::text(format_agent_message(MAIN_AGENT_ID, None, &task));
-        self.start_child(message, task, name, model, effort, None)
-    }
-
-    fn start_child(
-        &self,
-        message: UserMessage,
-        task: String,
-        name: Option<String>,
-        model: &str,
-        effort: Option<ReasoningEffort>,
-        saved: Option<Arc<dyn ConversationSession>>,
-    ) -> Result<SpawnedSubagent, String> {
-        let (mut ctx, agents_prompt) = {
-            let context = self
-                .inner
-                .model_context
-                .lock()
-                .expect("model context lock poisoned");
-            let selected = context
-                .models
-                .iter()
-                .find(|candidate| candidate.model == model)
-                .ok_or_else(|| {
-                    format!(
-                        "Model `{model}` is not allowed for subagents. Check list_agent_models."
-                    )
-                })?;
-            (selected.clone(), context.agents_prompt.clone())
-        };
-        if let Some(effort) = effort {
-            if !ctx.reasoning_efforts.contains(&effort) {
-                return Err(format!(
-                    "Unsupported reasoning_effort `{effort}` for `{model}`. Check list_agent_models."
-                ));
-            }
-        } else if saved.is_none() && !ctx.reasoning_efforts.is_empty() {
-            return Err(format!(
-                "reasoning_effort is required for `{model}`. Check list_agent_models."
-            ));
-        }
-        ctx.options.reasoning_effort = effort;
-        let runtime =
-            Handle::try_current().map_err(|_| "spawning a subagent requires a Tokio runtime")?;
-
-        let mut table = self
-            .inner
-            .table
-            .lock()
-            .expect("subagent table lock poisoned");
-        if message.has_images() && !ctx.options.supports_images {
-            return Err("Subagent model does not support images".into());
-        }
-        let (id, session) = {
-            let active_count = table
-                .slots
-                .iter()
-                .filter(|slot| slot.status != SubagentStatus::Killed)
-                .count();
-            if active_count >= self.inner.max_active_subagents {
-                return Err(format!(
-                    "maximum active subagents ({}) reached; kill an existing subagent before spawning another",
-                    self.inner.max_active_subagents
-                ));
-            }
-            if let Some(session) = saved {
-                let meta = session.subagent().ok_or("Missing subagent metadata")?;
-                if table.parent.as_ref() != Some(&meta.parent_session_id)
-                    || table.slots.iter().any(|s| s.id == meta.agent_id)
-                {
-                    return Err("Subagent session is no longer available".into());
-                }
-                (meta.agent_id.clone(), Some(session))
-            } else {
-                loop {
-                    table.next_id += 1;
-                    let id = format!("sa-{}", table.next_id);
-                    let Some(parent_id) = &table.parent else {
-                        break (id, None);
-                    };
-                    match self
-                        .inner
-                        .host
-                        .create_session(&ctx, parent_id, &id, name.clone())
-                    {
-                        Ok(session) => break (id, Some(session)),
-                        Err(CreateSessionError::AlreadyExists) => continue,
-                        Err(CreateSessionError::Failed(error)) => {
-                            return Err(format!("failed to create subagent session: {error}"));
-                        }
-                    }
-                }
-            }
-        };
-
-        let environment = self.inner.host.tools();
-        let system = subagent_system_prompt(
-            &environment.system_prompt,
-            &id,
-            name.as_deref(),
-            agents_prompt.as_deref(),
-        );
-        let core = Core::new(Arc::clone(&self.inner.adapter))
-            .with_system(system)
-            .with_tools(environment.tools)
-            .with_tools(subagent_tools(self, id.clone()));
-        let session = session.unwrap_or_else(|| Arc::new(MemorySession::default()));
-        let core = Arc::new(core.with_shared_session(Arc::clone(&session)));
-        let pending = PendingPrompts::new(session.as_ref(), &message);
-        let control = Arc::new(SubagentControl::new(Arc::clone(&core), message));
-
-        table.slots.push(SubagentSlot {
-            supports_images: ctx.options.supports_images,
-            pending,
-            live_step: LiveStep::default(),
-            turn_started_at: None,
-            last_worked: None,
-            session,
-            id: id.clone(),
-            name: name.clone(),
-            task,
-            status: SubagentStatus::Running,
-            current_activity: Some("starting".into()),
-            turns_completed: 0,
-            last_reply: None,
-            last_error: None,
-            waiters: 0,
-            deferred_notice: None,
-            control: Some(Arc::clone(&control)),
-        });
-        drop(table);
-
-        let actor = ActorConfig {
-            id: id.clone(),
-            core,
-            control,
-            manager: Arc::downgrade(&self.inner),
-            model: ctx.model,
-            options: ctx.options,
-            compaction: ctx.compaction,
-        };
-        runtime.spawn(run_subagent_actor(actor));
-        self.inner.notify_state_changed();
-
-        Ok(SpawnedSubagent {
-            model: model.to_owned(),
-            reasoning_effort: effort,
-            id,
-            name,
-            status: SubagentStatus::Running,
-        })
-    }
-
     pub fn send_message(
         &self,
         from: &str,
@@ -424,21 +247,21 @@ impl SubagentManager {
             return Err(format!("cannot send a message to self (`{from}`)"));
         }
 
-        let from_name = self
+        let mut table = self
             .inner
             .table
             .lock()
-            .expect("subagent table lock poisoned")
-            .slots
-            .iter()
-            .find(|slot| slot.id == from)
-            .and_then(|slot| slot.name.clone());
-        let body = format_agent_message(from, from_name.as_deref(), &content);
+            .expect("subagent table lock poisoned");
+        let name = table
+            .caller(from)?
+            .and_then(|slot| slot.meta.name.as_deref());
+        let body = format_agent_message(from, name, &content);
         let recipient_status = if to == MAIN_AGENT_ID {
             self.inner.push_main_inbox(MainInboxItem { body });
             "notified"
         } else {
-            self.deliver(to, UserMessage::text(body))?;
+            table.deliver(to, UserMessage::text(body))?;
+            self.inner.notify_state_changed();
             SubagentStatus::Running.as_str()
         };
         Ok(SendMessageOutcome {
@@ -449,6 +272,10 @@ impl SubagentManager {
     }
 
     pub fn kill(&self, id: &str) -> Result<KillOutcome, String> {
+        self.kill_from(MAIN_AGENT_ID, id)
+    }
+
+    pub(super) fn kill_from(&self, caller: &str, id: &str) -> Result<KillOutcome, String> {
         let id = id.trim();
         if id.is_empty() {
             return Err("subagent `id` must not be empty".into());
@@ -459,13 +286,15 @@ impl SubagentManager {
                 .table
                 .lock()
                 .expect("subagent table lock poisoned");
-            let Some(slot) = table.slots.iter_mut().find(|slot| slot.id == id) else {
+            table.caller(caller)?;
+            let Some(slot) = table.slots.iter_mut().find(|slot| slot.meta.agent_id == id) else {
                 return Err(format!("unknown subagent `{id}`"));
             };
+            slot.ensure_descendant(caller)?;
             let previous = slot.status;
             if previous == SubagentStatus::Killed {
                 return Ok(KillOutcome {
-                    id: slot.id.clone(),
+                    id: slot.meta.agent_id.clone(),
                     previous_status: previous,
                 });
             }
@@ -622,26 +451,101 @@ impl SubagentManager {
 }
 
 impl SubagentSlot {
-    fn route_notice(&mut self, body: String) -> Option<String> {
-        if self.waiters == 0 {
-            return Some(body);
+    pub(super) fn is_descendant_of(&self, caller: &str) -> bool {
+        caller == MAIN_AGENT_ID
+            || self
+                .meta
+                .ancestors
+                .iter()
+                .any(|ancestor| ancestor == caller)
+    }
+
+    pub(super) fn ensure_descendant(&self, caller: &str) -> Result<(), String> {
+        if self.is_descendant_of(caller) {
+            Ok(())
+        } else {
+            Err(format!(
+                "`{}` is not a descendant of `{caller}`",
+                self.meta.agent_id
+            ))
         }
-        self.deferred_notice = Some(body);
-        None
+    }
+}
+
+impl SubagentTable {
+    pub(super) fn caller(&self, id: &str) -> Result<Option<&SubagentSlot>, String> {
+        if id == MAIN_AGENT_ID {
+            return Ok(None);
+        }
+        self.slots
+            .iter()
+            .find(|slot| slot.meta.agent_id == id && slot.control.is_some())
+            .map(Some)
+            .ok_or_else(|| format!("agent `{id}` is no longer available"))
+    }
+
+    pub(super) fn is_idle_leaf(&self, slot: &SubagentSlot) -> bool {
+        slot.status == SubagentStatus::Idle
+            && !self.slots.iter().any(|other| {
+                other.status != SubagentStatus::Killed
+                    && other.is_descendant_of(&slot.meta.agent_id)
+            })
+    }
+
+    pub(super) fn report_recipient(&self, index: usize) -> &str {
+        self.slots[index]
+            .meta
+            .ancestors
+            .iter()
+            .rev()
+            .find(|ancestor| {
+                self.slots
+                    .iter()
+                    .any(|slot| slot.meta.agent_id == **ancestor && slot.control.is_some())
+            })
+            .map_or(MAIN_AGENT_ID, String::as_str)
     }
 }
 
 impl SubagentManagerInner {
-    pub(super) fn cancel_wait(&self, ids: &[String]) {
-        let mut table = self.table.lock().expect("subagent table lock poisoned");
-        for slot in &mut table.slots {
-            if ids.contains(&slot.id) && slot.waiters > 0 {
-                slot.waiters -= 1;
-                if slot.waiters == 0
-                    && let Some(body) = slot.deferred_notice.take()
-                {
-                    self.push_main_inbox(MainInboxItem { body });
-                }
+    fn route_notice(&self, table: &mut SubagentTable, index: usize, body: String) {
+        let recipient = table.report_recipient(index).to_owned();
+        let slot = &mut table.slots[index];
+        if slot.waiters.contains(&recipient) {
+            slot.deferred_notice = Some((recipient, body));
+        } else if recipient == MAIN_AGENT_ID {
+            self.push_main_inbox(MainInboxItem { body });
+        } else {
+            table
+                .deliver(&recipient, UserMessage::text(body))
+                .expect("live ancestor must accept text under the table lock");
+        }
+    }
+
+    pub(super) fn finish_wait(
+        &self,
+        table: &mut SubagentTable,
+        caller: &str,
+        ids: &[String],
+        delivered: bool,
+    ) {
+        for index in 0..table.slots.len() {
+            let slot = &mut table.slots[index];
+            if !ids.contains(&slot.meta.agent_id) {
+                continue;
+            }
+            if let Some(position) = slot.waiters.iter().position(|id| id == caller) {
+                slot.waiters.swap_remove(position);
+            }
+            if slot
+                .deferred_notice
+                .as_ref()
+                .is_some_and(|(to, _)| to == caller)
+                && let Some((_, body)) = slot.deferred_notice.take()
+                && (!delivered || table.report_recipient(index) != caller)
+            {
+                self.route_notice(table, index, body);
+                self.notify_state_changed();
             }
         }
     }
@@ -655,7 +559,7 @@ impl SubagentManagerInner {
         self.emit(MainSubagentEvent::StateChanged);
     }
 
-    fn push_main_inbox(&self, item: MainInboxItem) {
+    pub(super) fn push_main_inbox(&self, item: MainInboxItem) {
         self.main_inbox
             .lock()
             .expect("main inbox lock poisoned")
@@ -665,7 +569,7 @@ impl SubagentManagerInner {
 
     pub(super) fn on_turn_started(&self, id: &str) {
         let mut table = self.table.lock().expect("subagent table lock poisoned");
-        if let Some(slot) = table.slots.iter_mut().find(|slot| slot.id == id)
+        if let Some(slot) = table.slots.iter_mut().find(|slot| slot.meta.agent_id == id)
             && slot.status != SubagentStatus::Killed
         {
             slot.status = SubagentStatus::Running;
@@ -683,18 +587,16 @@ impl SubagentManagerInner {
         &self,
         id: &str,
         reply: Option<String>,
-        has_more_inbox: bool,
-        messaged_main: bool,
-        messaged_peer: bool,
+        waiting: bool,
+        messaged: &[String],
     ) {
         {
             let mut table = self.table.lock().expect("subagent table lock poisoned");
-            let Some(slot) = table.slots.iter_mut().find(|slot| slot.id == id) else {
+            let Some(index) = table.slots.iter().position(|slot| slot.meta.agent_id == id) else {
                 return;
             };
-            if slot.status == SubagentStatus::Killed {
-                return;
-            }
+            let slot = &mut table.slots[index];
+            let Some(control) = &slot.control else { return };
             slot.turns_completed += 1;
             slot.live_step = LiveStep::default();
             slot.last_worked = slot.turn_started_at.take().map(|start| start.elapsed());
@@ -702,32 +604,38 @@ impl SubagentManagerInner {
             slot.last_error = None;
             slot.last_reply = reply
                 .as_deref()
+                .filter(|_| !waiting)
                 .map(|text| truncate_middle_out(text, MAX_STORED_REPLY_BYTES));
 
-            if !has_more_inbox {
+            if control.inbox_is_empty() {
                 slot.pending = PendingPrompts::default();
-            }
-            let auto_notify = if has_more_inbox {
-                slot.status = SubagentStatus::Running;
-                None
-            } else if messaged_main {
-                slot.status = SubagentStatus::Idle;
-                None
-            } else if messaged_peer {
-                slot.status = SubagentStatus::Waiting;
-                None
+                slot.status = if waiting {
+                    SubagentStatus::Waiting
+                } else {
+                    SubagentStatus::Idle
+                };
             } else {
-                slot.status = SubagentStatus::Idle;
+                slot.status = SubagentStatus::Running;
+            }
+            if !waiting
+                && !messaged
+                    .iter()
+                    .any(|to| to == table.report_recipient(index))
+            {
+                let slot = &table.slots[index];
                 let summary = slot
                     .last_reply
                     .as_deref()
                     .unwrap_or("(completed with no text output)");
-                let body =
-                    format_subagent_event(&slot.id, slot.name.as_deref(), "completed", summary);
-                slot.route_notice(body)
-            };
-            if let Some(body) = auto_notify {
-                self.push_main_inbox(MainInboxItem { body });
+                let hint = table.is_idle_leaf(slot).then_some(CLEANUP_HINT);
+                let body = format_subagent_event(
+                    id,
+                    slot.meta.name.as_deref(),
+                    "completed",
+                    summary,
+                    hint,
+                );
+                self.route_notice(&mut table, index, body);
             }
         }
         self.notify_state_changed();
@@ -735,7 +643,7 @@ impl SubagentManagerInner {
 
     pub(super) fn on_turn_interrupted(&self, id: &str, reply: Option<String>) {
         let mut table = self.table.lock().expect("subagent table lock poisoned");
-        if let Some(slot) = table.slots.iter_mut().find(|slot| slot.id == id)
+        if let Some(slot) = table.slots.iter_mut().find(|slot| slot.meta.agent_id == id)
             && slot.status != SubagentStatus::Killed
         {
             slot.status = SubagentStatus::Interrupted;
@@ -753,9 +661,10 @@ impl SubagentManagerInner {
     pub(super) fn on_turn_failed(&self, id: &str, reason: String) {
         {
             let mut table = self.table.lock().expect("subagent table lock poisoned");
-            let Some(slot) = table.slots.iter_mut().find(|slot| slot.id == id) else {
+            let Some(index) = table.slots.iter().position(|slot| slot.meta.agent_id == id) else {
                 return;
             };
+            let slot = &mut table.slots[index];
             if slot.status == SubagentStatus::Killed {
                 return;
             }
@@ -764,14 +673,9 @@ impl SubagentManagerInner {
             slot.last_worked = slot.turn_started_at.take().map(|start| start.elapsed());
             slot.current_activity = None;
             slot.last_error = Some(reason.clone());
-            if let Some(body) = slot.route_notice(format_subagent_event(
-                &slot.id,
-                slot.name.as_deref(),
-                "failed",
-                &reason,
-            )) {
-                self.push_main_inbox(MainInboxItem { body });
-            }
+            let body =
+                format_subagent_event(id, slot.meta.name.as_deref(), "failed", &reason, None);
+            self.route_notice(&mut table, index, body);
         }
         self.notify_state_changed();
     }

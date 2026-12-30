@@ -289,9 +289,9 @@ impl Session {
     }
     pub fn has_running_subagents(&self) -> bool {
         self.agents.values().any(|a| {
-            a.live.as_ref().is_some_and(|x| {
-                matches!(x.status, SubagentStatus::Running | SubagentStatus::Waiting)
-            })
+            a.live
+                .as_ref()
+                .is_some_and(|x| x.status == SubagentStatus::Running)
         })
     }
     pub fn display_title_for(&self, locale: Locale) -> &str {

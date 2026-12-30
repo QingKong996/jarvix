@@ -1,4 +1,5 @@
 mod goal;
+mod hierarchy;
 mod models;
 use std::{
     collections::{HashMap, VecDeque},
@@ -140,9 +141,7 @@ impl SubagentHost for TestHost {
     fn create_session(
         &self,
         _: &SubagentModel,
-        _: &str,
-        _: &str,
-        _: Option<String>,
+        _: crate::SubagentSessionMeta,
     ) -> Result<Arc<dyn ConversationSession>, CreateSessionError> {
         unreachable!()
     }
@@ -185,7 +184,7 @@ fn test_manager(adapter: Arc<dyn ModelAdapter>) -> SubagentManager {
     .0
 }
 #[tokio::test]
-async fn subagent_tools_forbid_recursive_spawn_and_kill() {
+async fn subagents_can_delegate_and_wait() {
     let seen_tools = Arc::new(Mutex::new(Vec::<String>::new()));
     let capture = Arc::clone(&seen_tools);
     let adapter = RoutedAdapter::shared(vec![(
@@ -211,31 +210,26 @@ async fn subagent_tools_forbid_recursive_spawn_and_kill() {
         .into_iter()
         .map(|tool| tool.definition().name)
         .collect();
-    assert!(main_tool_names.contains(&LIST_AGENT_MODELS_TOOL.to_owned()));
-    assert!(main_tool_names.contains(&SPAWN_SUBAGENT_TOOL.to_owned()));
-    assert!(main_tool_names.contains(&KILL_SUBAGENT_TOOL.to_owned()));
-    assert!(main_tool_names.contains(&SEND_MESSAGE_TOOL.to_owned()));
-    assert!(main_tool_names.contains(&LIST_SUBAGENTS_TOOL.to_owned()));
-    assert!(main_tool_names.contains(&WAIT_SUBAGENT_TOOL.to_owned()));
-    assert!(main_tool_names.contains(&WHITEBOARD_READ_TOOL.to_owned()));
-    assert!(main_tool_names.contains(&WHITEBOARD_APPEND_TOOL.to_owned()));
-    assert!(main_tool_names.contains(&WHITEBOARD_PATCH_TOOL.to_owned()));
-
     manager
         .spawn("inspect tools".into(), None, "test::model", None)
         .unwrap();
     wait_until(Duration::from_secs(2), || !manager.has_running()).await;
 
-    let sub_tools = seen_tools.lock().unwrap().clone();
-    assert!(!sub_tools.contains(&LIST_AGENT_MODELS_TOOL.to_owned()));
-    assert!(!sub_tools.contains(&SPAWN_SUBAGENT_TOOL.to_owned()));
-    assert!(!sub_tools.contains(&KILL_SUBAGENT_TOOL.to_owned()));
-    assert!(sub_tools.contains(&SEND_MESSAGE_TOOL.to_owned()));
-    assert!(sub_tools.contains(&LIST_SUBAGENTS_TOOL.to_owned()));
-    assert!(!sub_tools.contains(&WAIT_SUBAGENT_TOOL.to_owned()));
-    assert!(sub_tools.contains(&WHITEBOARD_READ_TOOL.to_owned()));
-    assert!(sub_tools.contains(&WHITEBOARD_APPEND_TOOL.to_owned()));
-    assert!(sub_tools.contains(&WHITEBOARD_PATCH_TOOL.to_owned()));
+    let sub_tools = seen_tools.lock().unwrap();
+    for tool in [
+        LIST_AGENT_MODELS_TOOL,
+        SPAWN_SUBAGENT_TOOL,
+        KILL_SUBAGENT_TOOL,
+        SEND_MESSAGE_TOOL,
+        LIST_SUBAGENTS_TOOL,
+        WAIT_SUBAGENT_TOOL,
+        WHITEBOARD_READ_TOOL,
+        WHITEBOARD_APPEND_TOOL,
+        WHITEBOARD_PATCH_TOOL,
+    ] {
+        assert!(main_tool_names.iter().any(|name| name == tool), "{tool}");
+        assert!(sub_tools.iter().any(|name| name == tool), "{tool}");
+    }
 }
 
 #[tokio::test]
@@ -279,7 +273,7 @@ async fn explicit_message_to_main_does_not_emit_duplicate_completion_event() {
 }
 
 #[tokio::test]
-async fn peer_message_puts_sender_into_waiting_without_waking_main() {
+async fn waiting_for_a_peer_reply_does_not_wake_main() {
     let release_sa1 = Arc::new(Notify::new());
     let release_sa1_clone = Arc::clone(&release_sa1);
     let release_sa2 = Arc::new(Notify::new());
@@ -301,7 +295,7 @@ async fn peer_message_puts_sender_into_waiting_without_waking_main() {
                         }))
                     }))
                 }),
-                reply_step("waiting for sa-2"),
+                tool_call_step("wait-1", WAIT_SUBAGENT_TOOL, json!({})),
                 tool_call_step(
                     "p3",
                     SEND_MESSAGE_TOOL,
@@ -329,7 +323,7 @@ async fn peer_message_puts_sender_into_waiting_without_waking_main() {
                     SEND_MESSAGE_TOOL,
                     json!({ "to": "sa-1", "content": "here is data" }),
                 ),
-                reply_step("replied to sa-1"),
+                tool_call_step("wait-2", WAIT_SUBAGENT_TOOL, json!({})),
             ],
         ),
     ]);
@@ -477,12 +471,14 @@ async fn wait_all_returns_answers_and_errors_without_duplicate_wakeups() {
             .unwrap()
             .slots
             .iter()
-            .all(|slot| slot.waiters == 1 && slot.current_activity.as_deref() == Some("thinking"))
+            .all(|slot| {
+                slot.waiters.len() == 1 && slot.current_activity.as_deref() == Some("thinking")
+            })
     })
     .await;
     manager
         .inner
-        .on_turn_completed("sa-1", Some("worker answer".into()), false, false, false);
+        .on_turn_completed("sa-1", Some("worker answer".into()), false, &[]);
     manager
         .inner
         .on_turn_failed("sa-2", "worker failure".into());
@@ -513,6 +509,7 @@ async fn wait_all_returns_answers_and_errors_without_duplicate_wakeups() {
     assert!(output.contains("timed_out: false"));
     assert!(output.contains("worker answer"));
     assert!(output.contains("worker failure"));
+    assert!(output.contains(&format!("\nsa-1 · {CLEANUP_HINT}")));
     assert!(!manager.has_pending_main_inbox());
     manager.kill_all();
 }
@@ -531,7 +528,7 @@ async fn wait_any_leaves_other_workers_running_and_timeout_preserves_notificatio
         .spawn("second".into(), None, "test::model", None)
         .unwrap();
     let outcome = manager
-        .wait(None, WaitMode::Any, Duration::from_secs(2))
+        .wait(MAIN_AGENT_ID, None, WaitMode::Any, Duration::from_secs(2))
         .await
         .unwrap();
     assert!(!outcome.timed_out);
@@ -539,7 +536,7 @@ async fn wait_any_leaves_other_workers_running_and_timeout_preserves_notificatio
     assert_eq!(outcome.entries[1].status, SubagentStatus::Running);
     assert!(!manager.has_pending_main_inbox());
     let timeout = manager
-        .wait(None, WaitMode::All, Duration::from_millis(5))
+        .wait(MAIN_AGENT_ID, None, WaitMode::All, Duration::from_millis(5))
         .await
         .unwrap();
     assert!(timeout.timed_out);
@@ -561,7 +558,8 @@ async fn dropping_wait_restores_undelivered_results_and_releases_other_workers()
     manager
         .spawn("second".into(), None, "test::model", None)
         .unwrap();
-    let mut pending = Box::pin(manager.wait(None, WaitMode::All, Duration::from_secs(1)));
+    let mut pending =
+        Box::pin(manager.wait(MAIN_AGENT_ID, None, WaitMode::All, Duration::from_secs(1)));
     assert!(futures_util::poll!(&mut pending).is_pending());
     manager.inner.on_turn_failed("sa-1", "early failure".into());
     assert!(!manager.has_pending_main_inbox());
@@ -569,7 +567,7 @@ async fn dropping_wait_restores_undelivered_results_and_releases_other_workers()
     assert!(manager.take_main_inbox()[0].body.contains("early failure"));
     manager
         .inner
-        .on_turn_completed("sa-2", Some("late answer".into()), false, false, false);
+        .on_turn_completed("sa-2", Some("late answer".into()), false, &[]);
     assert!(manager.take_main_inbox()[0].body.contains("late answer"));
     manager.kill_all();
 }
@@ -581,7 +579,7 @@ async fn wait_validates_ids_and_reports_interruption_and_kill() {
     let timeout = Duration::from_secs(1);
     assert!(
         manager
-            .wait(None, WaitMode::All, timeout)
+            .wait(MAIN_AGENT_ID, None, WaitMode::All, timeout)
             .await
             .unwrap()
             .entries
@@ -592,11 +590,16 @@ async fn wait_validates_ids_and_reports_interruption_and_kill() {
         .unwrap();
     assert!(
         manager
-            .wait(Some(vec!["unknown".into()]), WaitMode::All, timeout)
+            .wait(
+                MAIN_AGENT_ID,
+                Some(vec!["unknown".into()]),
+                WaitMode::All,
+                timeout
+            )
             .await
             .is_err()
     );
-    let mut pending = Box::pin(manager.wait(None, WaitMode::All, timeout));
+    let mut pending = Box::pin(manager.wait(MAIN_AGENT_ID, None, WaitMode::All, timeout));
     assert!(futures_util::poll!(&mut pending).is_pending());
     manager.interrupt_running();
     assert_eq!(
@@ -605,7 +608,12 @@ async fn wait_validates_ids_and_reports_interruption_and_kill() {
     );
     manager.kill_all();
     let outcome = manager
-        .wait(Some(vec!["sa-1".into()]), WaitMode::All, timeout)
+        .wait(
+            MAIN_AGENT_ID,
+            Some(vec!["sa-1".into()]),
+            WaitMode::All,
+            timeout,
+        )
         .await
         .unwrap();
     assert_eq!(outcome.entries[0].status, SubagentStatus::Killed);
@@ -622,6 +630,7 @@ async fn wait_wakes_on_completion_before_its_deadline() {
         .spawn("job".into(), None, "test::model", None)
         .unwrap();
     let mut pending = Box::pin(manager.wait(
+        MAIN_AGENT_ID,
         Some(vec![spawned.id]),
         WaitMode::All,
         Duration::from_secs(30),
@@ -713,7 +722,9 @@ proptest! {
         for (count, active, fail) in steps.into_iter().chain([(0, false, false); 2]) {
             for index in 0..count {
                 let text = format!("message {}\n收到", sent.len());
-                manager.send_message(&format!("sa-{}", index + 1), MAIN_AGENT_ID, text.clone()).unwrap();
+                manager.inner.push_main_inbox(manager::MainInboxItem {
+                    body: format_agent_message(&format!("sa-{}", index + 1), None, &text),
+                });
                 sent.push(text);
             }
             let pending = &sent[delivered.len()..];
@@ -816,11 +827,19 @@ fn collaboration_labels_distinguish_targets_and_include_workspace_instructions()
     let main = main_agent_system_prompt("workspace rules");
     assert!(
         main.contains("workspace rules")
+            && main.contains(WORKER_CLEANUP)
             && main.contains(SPAWN_SUBAGENT_TOOL)
             && main.contains(LIST_AGENT_MODELS_TOOL)
     );
-    let child = subagent_system_prompt("base", "sa-1", None, Some("project rules"));
-    assert!(child.contains("project rules"));
+    let meta = crate::SubagentSessionMeta {
+        parent_session_id: "root".into(),
+        agent_id: "sa-1".into(),
+        ancestors: Vec::new(),
+        name: None,
+        reasoning_effort: None,
+    };
+    let child = subagent_system_prompt("base", &meta, Some("project rules"));
+    assert!(child.contains("project rules") && child.contains(WORKER_CLEANUP));
 }
 
 #[tokio::test]

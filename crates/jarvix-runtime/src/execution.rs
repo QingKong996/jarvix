@@ -54,6 +54,9 @@ impl Conversation {
         let child = self.0.subagent()?;
         Some((&child.agent_id, child.name.as_deref()))
     }
+    pub fn parent_agent_id(&self) -> Option<&str> {
+        self.0.subagent().map(|child| child.parent_agent_id())
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

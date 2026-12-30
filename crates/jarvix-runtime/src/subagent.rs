@@ -105,18 +105,12 @@ impl SubagentHost for LocalSubagentHost {
     fn create_session(
         &self,
         model: &SubagentModel,
-        parent: &str,
-        id: &str,
-        name: Option<String>,
+        meta: jarvix_core::SubagentSessionMeta,
     ) -> Result<Arc<dyn ConversationSession>, CreateSessionError> {
-        match self.store.create_subagent_with_effort(
-            &self.project_id,
-            &model.model,
-            parent,
-            id,
-            name,
-            model.options.reasoning_effort,
-        ) {
+        match self
+            .store
+            .create_subagent_session(&self.project_id, &model.model, meta)
+        {
             Ok(session) => Ok(Arc::new(session)),
             Err(SessionStoreError::Io(error))
                 if error.kind() == std::io::ErrorKind::AlreadyExists =>

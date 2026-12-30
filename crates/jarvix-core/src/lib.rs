@@ -141,6 +141,7 @@ pub(crate) struct CoreState {
     pending_wakeups: Vec<UserMessage>,
     active_turn: Option<Arc<Turn>>,
     accepting_steers: bool,
+    waiting_for_input: bool,
     active_turn_supports_images: bool,
     compacting: bool,
     last_turn_id: u64,
@@ -156,17 +157,21 @@ impl CoreState {
         &mut self,
         close_if_empty: bool,
     ) -> (Vec<UserMessage>, Vec<UserMessage>) {
-        if self.pending_steers.is_empty() && self.pending_wakeups.is_empty() {
-            if close_if_empty {
-                self.accepting_steers = false;
-            }
-            (Vec::new(), Vec::new())
-        } else {
-            (
-                std::mem::take(&mut self.pending_steers),
-                std::mem::take(&mut self.pending_wakeups),
-            )
+        if close_if_empty {
+            self.close_if_no_pending_input();
         }
+        (
+            std::mem::take(&mut self.pending_steers),
+            std::mem::take(&mut self.pending_wakeups),
+        )
+    }
+
+    fn close_if_no_pending_input(&mut self) -> bool {
+        if !self.pending_steers.is_empty() || !self.pending_wakeups.is_empty() {
+            return false;
+        }
+        self.accepting_steers = false;
+        true
     }
 
     pub(crate) fn usage_baseline(&self) -> Option<(TokenUsage, usize)> {
@@ -201,6 +206,7 @@ impl Default for CoreState {
             pending_wakeups: Vec::new(),
             active_turn: None,
             accepting_steers: false,
+            waiting_for_input: false,
             active_turn_supports_images: false,
             compacting: false,
             last_turn_id: 0,
@@ -582,6 +588,7 @@ impl Core {
         let turn = Arc::new(Turn::new(id, events));
         state.active_turn = Some(Arc::clone(&turn));
         state.accepting_steers = true;
+        state.waiting_for_input = false;
         state.active_turn_supports_images = turn_supports_images;
         state.pending_steers.clear();
         state.pending_wakeups.clear();

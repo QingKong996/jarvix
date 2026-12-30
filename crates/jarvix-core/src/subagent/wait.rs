@@ -7,12 +7,12 @@ use serde_json::{Value, json};
 use tokio::time::{self, Instant};
 
 use super::{
-    WAIT_SUBAGENT_TOOL,
+    CLEANUP_HINT, MAIN_AGENT_ID, MAX_AGENT_DEPTH, WAIT_SUBAGENT_TOOL,
     manager::{
         MAX_STORED_REPLY_BYTES, SubagentManager, SubagentManagerInner, SubagentStatus,
         SubagentTable,
     },
-    tools::tool_error,
+    tools::{ManagerRef, tool_error},
 };
 use crate::truncate_middle_out;
 
@@ -51,6 +51,7 @@ pub struct WaitSubagentSnapshot {
     pub id: String,
     pub name: Option<String>,
     pub status: SubagentStatus,
+    pub suggest_cleanup: bool,
     pub current_activity: Option<String>,
     pub turns_completed: u64,
     pub last_reply: Option<String>,
@@ -66,13 +67,20 @@ pub struct WaitOutcome {
 struct WaitGuard {
     inner: Arc<SubagentManagerInner>,
     ids: Vec<String>,
+    caller: String,
     delivered: bool,
 }
 
 impl Drop for WaitGuard {
     fn drop(&mut self) {
         if !self.delivered {
-            self.inner.cancel_wait(&self.ids);
+            let mut table = self
+                .inner
+                .table
+                .lock()
+                .expect("subagent table lock poisoned");
+            self.inner
+                .finish_wait(&mut table, &self.caller, &self.ids, false);
         }
     }
 }
@@ -80,6 +88,7 @@ impl Drop for WaitGuard {
 impl SubagentManager {
     pub(super) async fn wait(
         &self,
+        caller: &str,
         ids: Option<Vec<String>>,
         mode: WaitMode,
         timeout: Duration,
@@ -91,15 +100,17 @@ impl SubagentManager {
                 .table
                 .lock()
                 .expect("subagent table lock poisoned");
-            let ids = resolve_target_ids(&table, ids)?;
+            table.caller(caller)?;
+            let ids = resolve_target_ids(&table, caller, ids)?;
             for slot in &mut table.slots {
-                if ids.contains(&slot.id) {
-                    slot.waiters += 1;
+                if ids.contains(&slot.meta.agent_id) {
+                    slot.waiters.push(caller.to_owned());
                 }
             }
             WaitGuard {
                 inner: Arc::clone(&self.inner),
                 ids,
+                caller: caller.to_owned(),
                 delivered: false,
             }
         };
@@ -113,15 +124,11 @@ impl SubagentManager {
                     .table
                     .lock()
                     .expect("subagent table lock poisoned");
-                let satisfied = is_satisfied(&table, &guard.ids, mode);
+                table.caller(caller)?;
+                let satisfied = is_satisfied(&table, caller, &guard.ids, mode);
                 if satisfied || Instant::now() >= deadline {
-                    let entries = snapshot_targets(&table, &guard.ids);
-                    for slot in &mut table.slots {
-                        if guard.ids.contains(&slot.id) {
-                            slot.deferred_notice = None;
-                            slot.waiters = slot.waiters.saturating_sub(1);
-                        }
-                    }
+                    let entries = snapshot_targets(&table, caller, &guard.ids);
+                    self.inner.finish_wait(&mut table, caller, &guard.ids, true);
                     guard.delivered = true;
                     return Ok(WaitOutcome {
                         timed_out: !satisfied,
@@ -136,6 +143,7 @@ impl SubagentManager {
 
 fn resolve_target_ids(
     table: &SubagentTable,
+    caller: &str,
     ids: Option<Vec<String>>,
 ) -> Result<Vec<String>, String> {
     let Some(raw_ids) = ids else {
@@ -143,12 +151,13 @@ fn resolve_target_ids(
             .slots
             .iter()
             .filter(|slot| {
-                matches!(
-                    slot.status,
-                    SubagentStatus::Running | SubagentStatus::Waiting
-                )
+                slot.is_descendant_of(caller)
+                    && matches!(
+                        slot.status,
+                        SubagentStatus::Running | SubagentStatus::Waiting
+                    )
             })
-            .map(|slot| slot.id.clone())
+            .map(|slot| slot.meta.agent_id.clone())
             .collect();
         if !active.is_empty() {
             return Ok(active);
@@ -156,8 +165,8 @@ fn resolve_target_ids(
         return Ok(table
             .slots
             .iter()
-            .filter(|slot| slot.status != SubagentStatus::Killed)
-            .map(|slot| slot.id.clone())
+            .filter(|slot| slot.is_descendant_of(caller) && slot.status != SubagentStatus::Killed)
+            .map(|slot| slot.meta.agent_id.clone())
             .collect());
     };
 
@@ -171,9 +180,12 @@ fn resolve_target_ids(
         if id.is_empty() {
             return Err("subagent id must not be empty".into());
         }
-        if !table.slots.iter().any(|slot| slot.id == id) {
-            return Err(format!("unknown subagent `{id}`"));
-        }
+        let slot = table
+            .slots
+            .iter()
+            .find(|slot| slot.meta.agent_id == id)
+            .ok_or_else(|| format!("unknown subagent `{id}`"))?;
+        slot.ensure_descendant(caller)?;
         if !resolved.iter().any(|seen| seen == id) {
             resolved.push(id.to_owned());
         }
@@ -181,8 +193,8 @@ fn resolve_target_ids(
     Ok(resolved)
 }
 
-fn is_target_settled(table: &SubagentTable, id: &str) -> bool {
-    let Some(slot) = table.slots.iter().find(|slot| slot.id == id) else {
+fn is_target_settled(table: &SubagentTable, caller: &str, id: &str) -> bool {
+    let Some(slot) = table.slots.iter().find(|slot| slot.meta.agent_id == id) else {
         return true;
     };
     match slot.status {
@@ -190,7 +202,7 @@ fn is_target_settled(table: &SubagentTable, id: &str) -> bool {
         SubagentStatus::Waiting => !table
             .slots
             .iter()
-            .any(|other| other.status == SubagentStatus::Running),
+            .any(|other| other.is_descendant_of(caller) && other.status == SubagentStatus::Running),
         SubagentStatus::Idle
         | SubagentStatus::Failed
         | SubagentStatus::Interrupted
@@ -198,43 +210,65 @@ fn is_target_settled(table: &SubagentTable, id: &str) -> bool {
     }
 }
 
-fn is_satisfied(table: &SubagentTable, ids: &[String], mode: WaitMode) -> bool {
+fn is_satisfied(table: &SubagentTable, caller: &str, ids: &[String], mode: WaitMode) -> bool {
     if ids.is_empty() {
         return true;
     }
     match mode {
-        WaitMode::All => ids.iter().all(|id| is_target_settled(table, id)),
-        WaitMode::Any => ids.iter().any(|id| is_target_settled(table, id)),
+        WaitMode::All => ids.iter().all(|id| is_target_settled(table, caller, id)),
+        WaitMode::Any => ids.iter().any(|id| is_target_settled(table, caller, id)),
     }
 }
 
-fn snapshot_targets(table: &SubagentTable, ids: &[String]) -> Vec<WaitSubagentSnapshot> {
+fn snapshot_targets(
+    table: &SubagentTable,
+    caller: &str,
+    ids: &[String],
+) -> Vec<WaitSubagentSnapshot> {
     ids.iter()
-        .map(|id| match table.slots.iter().find(|slot| slot.id == *id) {
-            Some(slot) => WaitSubagentSnapshot {
-                id: slot.id.clone(),
-                name: slot.name.clone(),
+        .map(|id| {
+            let Some(index) = table
+                .slots
+                .iter()
+                .position(|slot| slot.meta.agent_id == *id)
+            else {
+                return WaitSubagentSnapshot {
+                    id: id.clone(),
+                    name: None,
+                    status: SubagentStatus::Killed,
+                    suggest_cleanup: false,
+                    current_activity: None,
+                    turns_completed: 0,
+                    last_reply: None,
+                    last_error: None,
+                };
+            };
+            let slot = &table.slots[index];
+            WaitSubagentSnapshot {
+                id: slot.meta.agent_id.clone(),
+                name: slot.meta.name.clone(),
                 status: slot.status,
+                suggest_cleanup: table.is_idle_leaf(slot)
+                    && table.report_recipient(index) == caller,
                 current_activity: slot.current_activity.clone(),
                 turns_completed: slot.turns_completed,
                 last_reply: slot.last_reply.clone(),
                 last_error: slot.last_error.clone(),
-            },
-            None => WaitSubagentSnapshot {
-                id: id.clone(),
-                name: None,
-                status: SubagentStatus::Killed,
-                current_activity: None,
-                turns_completed: 0,
-                last_reply: None,
-                last_error: None,
-            },
+            }
         })
         .collect()
 }
 
-pub(super) fn wait_subagent_tool(manager: SubagentManager) -> Arc<dyn Tool> {
-    Arc::new(WaitSubagentTool { manager })
+pub(super) fn wait_subagent_tool(
+    manager: ManagerRef,
+    caller: String,
+    depth: usize,
+) -> Arc<dyn Tool> {
+    Arc::new(WaitSubagentTool {
+        manager,
+        caller,
+        depth,
+    })
 }
 
 #[derive(Deserialize)]
@@ -249,14 +283,35 @@ struct WaitSubagentArgs {
 }
 
 struct WaitSubagentTool {
-    manager: SubagentManager,
+    manager: ManagerRef,
+    caller: String,
+    depth: usize,
 }
 
+const WAIT_FOR_MESSAGE: &str = "Call with {} as your last tool to pause until the next user message, agent message or result. No completion report is sent.";
+const WAIT_FOR_DESCENDANTS: &str = "Wait for descendants to finish, fail, be interrupted or be killed. Returns statuses and results, waiting if all remaining descendants need input, or timed_out if the timeout elapses.";
+
 impl Tool for WaitSubagentTool {
+    fn waits_for_input(&self, arguments: &Value) -> bool {
+        self.caller != MAIN_AGENT_ID && arguments.as_object().is_some_and(|args| args.is_empty())
+    }
+
     fn definition(&self) -> ToolDefinition {
+        if self.depth >= MAX_AGENT_DEPTH {
+            return ToolDefinition {
+                name: WAIT_SUBAGENT_TOOL.into(),
+                description: WAIT_FOR_MESSAGE.into(),
+                parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            };
+        }
+        let description = if self.caller == MAIN_AGENT_ID {
+            WAIT_FOR_DESCENDANTS.to_owned()
+        } else {
+            format!("{WAIT_FOR_MESSAGE} With arguments: {WAIT_FOR_DESCENDANTS}")
+        };
         ToolDefinition {
             name: WAIT_SUBAGENT_TOOL.into(),
-            description: "Wait for one or more subagents to finish (idle), fail, be interrupted, or be killed. If all remaining agents are waiting on peers, returns waiting so you can intervene. Returns their statuses and final replies or errors, or reports timed_out: true if timeout_ms elapses while still running.".into(),
+            description,
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -264,7 +319,7 @@ impl Tool for WaitSubagentTool {
                         "type": "array",
                         "items": { "type": "string" },
                         "minItems": 1,
-                        "description": "Optional list of subagent IDs to wait for; defaults to all currently active subagents"
+                        "description": "Optional list of subagent IDs to wait for; defaults to your active descendants"
                     },
                     "mode": {
                         "type": "string",
@@ -289,6 +344,21 @@ impl Tool for WaitSubagentTool {
         context: ToolContext,
     ) -> BoxFuture<'a, ToolExecution> {
         Box::pin(async move {
+            if self.waits_for_input(&arguments) {
+                return ToolExecution {
+                    output: "Waiting for a message.".into(),
+                    summary: "Waiting for a message".into(),
+                    is_error: false,
+                    images: Vec::new(),
+                };
+            }
+            if self.depth >= MAX_AGENT_DEPTH {
+                return tool_error(
+                    "invalid arguments",
+                    "Only an empty object is allowed at the depth limit",
+                    &context,
+                );
+            }
             let args: WaitSubagentArgs = match serde_json::from_value(arguments) {
                 Ok(args) => args,
                 Err(error) => {
@@ -303,10 +373,13 @@ impl Tool for WaitSubagentTool {
                     &context,
                 );
             }
+            let Some(manager) = self.manager.get() else {
+                return tool_error("wait failed", "subagent manager closed", &context);
+            };
             tokio::select! {
                 biased;
                 _ = context.cancellation().cancelled() => tool_error("cancelled", "subagent wait cancelled", &context),
-                result = self.manager.wait(args.ids, args.mode, Duration::from_millis(timeout_ms)) => match result {
+                result = manager.wait(&self.caller, args.ids, args.mode, Duration::from_millis(timeout_ms)) => match result {
                     Ok(outcome) => format_wait_outcome(&outcome, &context),
                     Err(message) => tool_error("wait failed", message, &context),
                 }
@@ -330,7 +403,11 @@ fn format_wait_outcome(outcome: &WaitOutcome, context: &ToolContext) -> ToolExec
 
     let per_reply_budget =
         (MAX_STORED_REPLY_BYTES / outcome.entries.len().max(1)).clamp(2048, MAX_STORED_REPLY_BYTES);
+    let mut cleanup_ids = Vec::new();
     for item in &outcome.entries {
+        if item.suggest_cleanup {
+            cleanup_ids.push(item.id.as_str());
+        }
         let _ = write!(output, "\n- {}", item.id);
         if let Some(name) = &item.name {
             let _ = write!(output, " ({name})");
@@ -360,6 +437,9 @@ fn format_wait_outcome(outcome: &WaitOutcome, context: &ToolContext) -> ToolExec
         }
     }
 
+    if !cleanup_ids.is_empty() {
+        let _ = write!(output, "\n{} · {CLEANUP_HINT}", cleanup_ids.join(", "));
+    }
     context.emit_output(format!("{output}\n"));
     let any_failed = outcome
         .entries
