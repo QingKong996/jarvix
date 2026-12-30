@@ -485,66 +485,33 @@ fn tool_row(
 fn diff_block(diff: &str) -> AnyElement {
     let t = theme();
     let mut lines = view().flex_col().w_full().gap(px(1.));
-    for line in diff.lines() {
-        let kind = classify_diff_line(line);
-        let row = match kind {
-            DiffLineKind::Added => view()
-                .px(px(6.))
-                .py(px(1.))
-                .rounded(px(3.))
-                .bg(move || t.color(SUCCESS).opacity(0.12))
-                .child(
-                    text(line.to_owned())
-                        .font_family(MONO_FONT)
-                        .text_size(px(12.))
-                        .line_height(px(17.))
-                        .text_color(move || t.color(SUCCESS))
-                        .selectable(true),
-                ),
-            DiffLineKind::Removed => view()
-                .px(px(6.))
-                .py(px(1.))
-                .rounded(px(3.))
-                .bg(move || t.color(DESTRUCTIVE).opacity(0.12))
-                .child(
-                    text(line.to_owned())
-                        .font_family(MONO_FONT)
-                        .text_size(px(12.))
-                        .line_height(px(17.))
-                        .text_color(move || t.color(DESTRUCTIVE))
-                        .selectable(true),
-                ),
-            DiffLineKind::Hunk => view()
-                .px(px(6.))
-                .py(px(1.))
-                .rounded(px(3.))
-                .bg(move || t.color(INFO).opacity(0.10))
-                .child(
-                    text(line.to_owned())
-                        .font_family(MONO_FONT)
-                        .text_size(px(12.))
-                        .line_height(px(17.))
-                        .text_color(move || t.color(INFO))
-                        .selectable(true),
-                ),
-            DiffLineKind::FileHeader => view().px(px(6.)).py(px(2.)).child(
-                text(line.to_owned())
-                    .font_family(MONO_FONT)
-                    .text_size(px(12.))
-                    .font_weight(FontWeight(600))
-                    .text_color(move || t.color(FOREGROUND))
-                    .selectable(true),
-            ),
-            DiffLineKind::Context => view().px(px(6.)).py(px(1.)).child(
-                text(line.to_owned())
-                    .font_family(MONO_FONT)
-                    .text_size(px(12.))
-                    .line_height(px(17.))
-                    .text_color(move || t.color(MUTED_FOREGROUND))
-                    .selectable(true),
-            ),
+    for (kind, content) in diff_runs(diff) {
+        let (color, opacity) = match kind {
+            DiffLineKind::Added => (SUCCESS, 0.12),
+            DiffLineKind::Removed => (DESTRUCTIVE, 0.12),
+            DiffLineKind::Hunk => (INFO, 0.10),
+            DiffLineKind::FileHeader => (FOREGROUND, 0.0),
+            DiffLineKind::Context => (MUTED_FOREGROUND, 0.0),
         };
-        lines = lines.child(row);
+        let header = kind == DiffLineKind::FileHeader;
+        let row =
+            view()
+                .px(px(6.))
+                .py(px(if header { 2. } else { 1. }))
+                .when(opacity > 0.0, |row| {
+                    row.rounded(px(3.))
+                        .bg(move || t.color(color).opacity(opacity))
+                });
+        let label = text(content)
+            .font_family(MONO_FONT)
+            .text_size(px(12.))
+            .text_color(move || t.color(color))
+            .selectable(true);
+        lines = lines.child(row.child(if header {
+            label.font_weight(FontWeight(600))
+        } else {
+            label.line_height(px(17.))
+        }));
     }
     lines.into_element()
 }

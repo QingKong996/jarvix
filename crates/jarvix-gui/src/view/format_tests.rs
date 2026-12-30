@@ -24,6 +24,27 @@ fn classify_diff_lines_recognizes_headers_hunks_and_changes() {
 }
 
 #[test]
+fn diff_runs_join_adjacent_changes_and_keep_patch_boundaries() {
+    use DiffLineKind::*;
+
+    let diff =
+        "A a.ts\r\n+first\r\n+\r\n+  third\r\nM b.ts\n@@\n-old\n-  value\n+new\n keep\n+last\n";
+    assert_eq!(
+        diff_runs(diff).collect::<Vec<_>>(),
+        [
+            (Context, "A a.ts".into()),
+            (Added, "+first\n+\n+  third".into()),
+            (Context, "M b.ts".into()),
+            (Hunk, "@@".into()),
+            (Removed, "-old\n-  value".into()),
+            (Added, "+new".into()),
+            (Context, " keep".into()),
+            (Added, "+last".into()),
+        ]
+    );
+}
+
+#[test]
 fn format_helpers_handle_tokens_utf16_and_queued_slashes() {
     assert_eq!(format_context_usage(0, Some(200_000)), None);
     assert_eq!(

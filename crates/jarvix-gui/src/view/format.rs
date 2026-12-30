@@ -40,6 +40,22 @@ pub(super) fn classify_diff_line(line: &str) -> DiffLineKind {
     }
 }
 
+pub(super) fn diff_runs(diff: &str) -> impl Iterator<Item = (DiffLineKind, String)> {
+    let mut lines = diff.lines().peekable();
+    std::iter::from_fn(move || {
+        let first = lines.next()?;
+        let kind = classify_diff_line(first);
+        let mut content = first.to_owned();
+        if matches!(kind, DiffLineKind::Added | DiffLineKind::Removed) {
+            while let Some(line) = lines.next_if(|line| classify_diff_line(line) == kind) {
+                content.push('\n');
+                content.push_str(line);
+            }
+        }
+        Some((kind, content))
+    })
+}
+
 pub(super) fn truncate_line(text: &str, max_chars: usize) -> String {
     let first = text
         .lines()
