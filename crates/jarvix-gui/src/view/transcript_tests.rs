@@ -333,6 +333,45 @@ fn updating_markdown_keeps_unchanged_blocks_and_handles_reparsing() {
 }
 
 #[test]
+fn streaming_code_keeps_the_header_and_updates_only_changed_chunks() {
+    let (mut core, trigger) = mount();
+    let mut state = fixture("next", 1);
+    replace_reply(&mut state, "```rust\nshort");
+    let first = update(&mut core, trigger, &state);
+    let header = find_text(&first, "rust").unwrap();
+    let short = find_text(&first, "short").unwrap();
+    replace_reply(&mut state, "```rust\nabcde");
+    let edit = update(&mut core, trigger, &state);
+    assert_eq!(find_text(&edit, "abcde"), Some(short));
+
+    let lines = (0..80).map(|i| format!("line {i}\n")).collect::<String>();
+    let previous = (72..80)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    replace_reply(&mut state, &format!("```rust\n{lines}last"));
+    let expanded = update(&mut core, trigger, &state);
+    let kept = find_text(&expanded, &previous).unwrap();
+    let tail = find_text(&expanded, "last").unwrap();
+    replace_reply(&mut state, &format!("```rust\n{lines}last updated\n```"));
+    let changed = update(&mut core, trigger, &state);
+    assert_eq!(find_text(&changed, "last updated"), Some(tail));
+    assert!(find_text(&changed, &previous).is_none());
+    assert!(core.measure(kept).is_some());
+    assert!(core.measure(header).is_some());
+
+    replace_reply(&mut state, "```rust\nshorter\n```");
+    let shrunk = update(&mut core, trigger, &state);
+    assert!(find_text(&shrunk, "shorter").is_some());
+    replace_reply(&mut state, "```js\nnew language");
+    let switched = update(&mut core, trigger, &state);
+    assert!(find_text(&switched, "js").is_some());
+    assert!(find_text(&switched, "new language").is_some());
+    replace_reply(&mut state, "plain text");
+    assert!(find_text(&update(&mut core, trigger, &state), "plain text").is_some());
+}
+
+#[test]
 fn long_fenced_code_renders_only_nearby_lines_in_both_directions() {
     let (mut core, trigger) = mount();
     let mut state = fixture("next", 1);
@@ -502,6 +541,7 @@ fn measure_long_replies() {
     for (case, start, line, lines) in [
         ("short", "", "**通过**，查看 `output`。\n\n", 24),
         ("long", "", "**通过**，查看 `output`。\n\n", 400),
+        ("log", "", "[INFO] task {} completed in 12 ms\n", 1_000),
         (
             "code",
             "```rust\n",

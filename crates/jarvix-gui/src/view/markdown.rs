@@ -1,7 +1,7 @@
 mod parser;
 #[cfg(test)]
 mod tests;
-use super::{INLINE_ROWS, MONO_FONT, dispatch_with_feedback, platform_scroll, scroll_rows};
+use super::{INLINE_ROWS, MONO_FONT, Shared, dispatch_with_feedback, platform_scroll, scroll_rows};
 use crate::{
     hub::Action,
     state::{Block, Locale},
@@ -21,27 +21,64 @@ use nsh_ui::{
 use parser::*;
 use std::{sync::Arc, time::Duration};
 
+#[derive(Default)]
+struct StreamingMarkdown {
+    source: Option<Shared<Block>>,
+    stable: Boundary,
+    blocks: Vec<MdBlock>,
+}
+
+impl StreamingMarkdown {
+    fn read(&mut self, next: Option<Shared<Block>>) -> &[MdBlock] {
+        if self.source == next {
+            return &self.blocks;
+        }
+        let previous = std::mem::replace(&mut self.source, next);
+        let Some(Block::Markdown(src)) = self.source.as_ref().map(|s| s.0.as_ref()) else {
+            self.stable = Boundary::default();
+            self.blocks.clear();
+            return &[];
+        };
+        if let Some(Shared(old)) = previous
+            && let Block::Markdown(old) = old.as_ref()
+            && !src.starts_with(&old[..self.stable.bytes])
+        {
+            self.stable = Boundary::default();
+        }
+        parse_into(src, 0, &mut self.blocks, &mut self.stable);
+        if self.blocks.is_empty() {
+            self.blocks.push(MdBlock::Paragraph(src.clone()));
+        }
+        &self.blocks
+    }
+}
+
 pub(super) fn render_tail(
     source: impl Fn() -> Option<Arc<Block>> + 'static,
     locale: Memo<Locale>,
 ) -> AnyElement {
-    let blocks = computed(move || {
-        let Some(block) = source() else {
-            return Vec::new();
-        };
-        let Block::Markdown(src) = block.as_ref() else {
-            return Vec::new();
-        };
-        let mut blocks = parse_blocks(src);
-        if blocks.is_empty() {
-            blocks.push(MdBlock::Paragraph(src.clone()));
-        }
-        blocks
-    });
-    let count = computed(move || blocks.with(Vec::len));
-    let render = move |index: usize| blocks.with(|items| items.get(index).cloned());
+    let source = computed(move || source().map(Shared));
+    let blocks = stored(StreamingMarkdown::default());
+    let count = computed(move || blocks.with(|cache| cache.read(source.get()).len()));
+    let render =
+        move |index: usize| blocks.with(|cache| cache.read(source.get()).get(index).cloned());
     let cell = move |item: Memo<Option<MdBlock>>| {
+        let language = computed(move || {
+            item.with(|item| match item {
+                Some(MdBlock::CodeBlock { lang, .. }) => Some(lang.clone()),
+                _ => None,
+            })
+        });
         dynamic(move || {
+            if let Some(lang) = language.get() {
+                let code = computed(move || {
+                    item.with(|item| match item {
+                        Some(MdBlock::CodeBlock { code, .. }) => code.clone(),
+                        _ => Arc::default(),
+                    })
+                });
+                return Some(code_block(lang, code, locale.get()));
+            }
             item.get()
                 .map(|block| render_block(block, false, locale.get()))
         })
@@ -87,47 +124,165 @@ fn render_blocks(blocks: Vec<MdBlock>, muted: bool, locale: Locale) -> AnyElemen
     })
 }
 
-fn code_body(code: SharedString) -> AnyElement {
+fn code_body(code: Memo<Arc<str>>) -> AnyElement {
     const CHUNK_LINES: usize = 8;
     const LINE_HEIGHT: f32 = 19.;
     let t = theme();
-    let render = move |chunk: SharedString| {
-        text(chunk)
+    let render = move |chunk: Memo<Arc<str>>| {
+        text(move || chunk.get())
             .font_family(MONO_FONT)
             .text_size(px(13.))
             .line_height(px(LINE_HEIGHT))
             .text_color(move || t.color(FOREGROUND))
             .selectable(true)
     };
-    let mut ends: Vec<_> = code
-        .match_indices('\n')
-        .skip(CHUNK_LINES - 1)
-        .step_by(CHUNK_LINES)
-        .map(|(end, _)| end)
-        .collect();
-    if ends.len() < 8 {
-        return render(code).into_element();
-    }
-    ends.push(code.len());
-    let count = ends.len();
-    let chunk = stored(move |index: usize| {
-        let start = if index == 0 { 0 } else { ends[index - 1] + 1 };
-        let body = &code[start..ends[index]];
-        let lines = body.matches('\n').count() + 1;
-        render(body.to_owned().into()).min_h(px(lines as f32 * LINE_HEIGHT))
+    let ends = computed(move || {
+        code.with(|code| {
+            code.match_indices('\n')
+                .skip(CHUNK_LINES - 1)
+                .step_by(CHUNK_LINES)
+                .map(|(end, _)| end)
+                .chain([code.len()])
+                .collect::<Vec<_>>()
+        })
     });
-    list(count, move |at| {
-        dynamic(move || chunk.with(|chunk| chunk(at.index())))
-    })
-    .viewport(ListViewport::Parent)
-    .w_full()
-    .estimated_item_size(px(CHUNK_LINES as f32 * LINE_HEIGHT))
+    let count = computed(move || ends.with(Vec::len));
+    when(
+        move || count.get() > 8,
+        move || {
+            list(
+                move || count.get(),
+                move |at| {
+                    let chunk = computed(move || {
+                        let index = at.index();
+                        ends.with(|ends| {
+                            let Some(&end) = ends.get(index) else {
+                                return Arc::default();
+                            };
+                            let start = if index == 0 { 0 } else { ends[index - 1] + 1 };
+                            code.with(|code| Arc::<str>::from(&code[start..end]))
+                        })
+                    });
+                    render(chunk).min_h(move || {
+                        let lines = chunk.with(|text| text.matches('\n').count() + 1);
+                        px(lines as f32 * LINE_HEIGHT)
+                    })
+                },
+            )
+            .viewport(ListViewport::Parent)
+            .w_full()
+            .estimated_item_size(px(CHUNK_LINES as f32 * LINE_HEIGHT))
+        },
+    )
+    .otherwise(move || render(code))
     .into_element()
+}
+
+fn code_block(lang: Option<String>, code: Memo<Arc<str>>, locale: Locale) -> AnyElement {
+    let t = theme();
+    let str_tbl = locale.strings();
+    let copied = signal(None::<Arc<str>>);
+    let is_copied = computed(move || {
+        copied.with(|previous| {
+            previous
+                .as_ref()
+                .is_some_and(|previous| code.with(|current| Arc::ptr_eq(previous, current)))
+        })
+    });
+    let copying = signal(false);
+    let copy_gen = signal(0u64);
+    let header_left: AnyElement = match lang {
+        Some(lang) => text(lang)
+            .font_family(MONO_FONT)
+            .text_size(px(12.))
+            .text_color(move || t.color(MUTED_FOREGROUND))
+            .selectable(false)
+            .into_element(),
+        None => view().into_element(),
+    };
+    let copy_btn = button()
+        .variant(ButtonVariant::Ghost)
+        .size(Size::Xs)
+        .loading(move || copying.get())
+        .accessibility_label(move || {
+            Some(SharedString::from(if is_copied.get() {
+                str_tbl.copied
+            } else {
+                str_tbl.copy
+            }))
+        })
+        .on_press(move |_: &_| {
+            let code_for_copy = code.get_untracked();
+            dispatch_with_feedback(
+                copying,
+                Action::CopyText(code_for_copy.to_string()),
+                move || {
+                    copied.set(Some(code_for_copy));
+                    let next = copy_gen.get_untracked().wrapping_add(1);
+                    copy_gen.set(next);
+                    drop(set_timeout(Duration::from_millis(1500), move || {
+                        if copy_gen.try_get() == Some(next) {
+                            copied.try_set(None);
+                        }
+                    }));
+                },
+            );
+        })
+        .child(dynamic(move || {
+            if is_copied.get() {
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        icon()
+                            .name(IconName::Check)
+                            .size(Some(Size::Xs))
+                            .text_color(move || t.color(SUCCESS)),
+                    )
+                    .child(
+                        text(str_tbl.copied)
+                            .text_size(px(12.))
+                            .text_color(move || t.color(SUCCESS)),
+                    )
+                    .into_element()
+            } else {
+                icon()
+                    .name(IconName::Copy)
+                    .size(Some(Size::Xs))
+                    .text_color(move || t.color(MUTED_FOREGROUND))
+                    .into_element()
+            }
+        }));
+
+    view()
+        .flex_col()
+        .w_full()
+        .rounded(move || t.length(RADIUS_MD))
+        .border(move || t.length(BORDER_WIDTH))
+        .border_color(move || t.color(BORDER))
+        .bg(move || t.color(MUTED))
+        .overflow_hidden()
+        .child(
+            view()
+                .px(px(12.))
+                .py(px(4.))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .border_b(move || t.length(BORDER_WIDTH))
+                .border_b_color(move || t.color(BORDER))
+                .selectable(false)
+                .child(header_left)
+                .child(copy_btn),
+        )
+        .child(view().px(px(12.)).py(px(10.)).child(code_body(code)))
+        .into_element()
 }
 
 fn render_block(block: MdBlock, muted: bool, locale: Locale) -> AnyElement {
     let t = theme();
-    let str_tbl = locale.strings();
     match block {
         MdBlock::Heading { level, text: body } => {
             let (size, lh) = match level {
@@ -143,98 +298,7 @@ fn render_block(block: MdBlock, muted: bool, locale: Locale) -> AnyElement {
         }
         MdBlock::Rule => separator().into_element(),
         MdBlock::CodeBlock { lang, code } => {
-            let copied = signal(false);
-            let copying = signal(false);
-            let copy_gen = signal(0u64);
-            let code = SharedString::from(code);
-            let code_for_copy = code.clone();
-            let header_left: AnyElement = match lang {
-                Some(lang) => text(lang)
-                    .font_family(MONO_FONT)
-                    .text_size(px(12.))
-                    .text_color(move || t.color(MUTED_FOREGROUND))
-                    .selectable(false)
-                    .into_element(),
-                None => view().into_element(),
-            };
-            let copy_btn = button()
-                .variant(ButtonVariant::Ghost)
-                .size(Size::Xs)
-                .loading(move || copying.get())
-                .accessibility_label(move || {
-                    Some(SharedString::from(if copied.get() {
-                        str_tbl.copied
-                    } else {
-                        str_tbl.copy
-                    }))
-                })
-                .on_press(move |_: &_| {
-                    dispatch_with_feedback(
-                        copying,
-                        Action::CopyText(code_for_copy.to_string()),
-                        move || {
-                            copied.set(true);
-                            let next = copy_gen.get_untracked().wrapping_add(1);
-                            copy_gen.set(next);
-                            drop(set_timeout(Duration::from_millis(1500), move || {
-                                if copy_gen.try_get() == Some(next) {
-                                    copied.try_set(false);
-                                }
-                            }));
-                        },
-                    );
-                })
-                .child(dynamic(move || {
-                    if copied.get() {
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(
-                                icon()
-                                    .name(IconName::Check)
-                                    .size(Some(Size::Xs))
-                                    .text_color(move || t.color(SUCCESS)),
-                            )
-                            .child(
-                                text(str_tbl.copied)
-                                    .text_size(px(12.))
-                                    .text_color(move || t.color(SUCCESS)),
-                            )
-                            .into_element()
-                    } else {
-                        icon()
-                            .name(IconName::Copy)
-                            .size(Some(Size::Xs))
-                            .text_color(move || t.color(MUTED_FOREGROUND))
-                            .into_element()
-                    }
-                }));
-
-            view()
-                .flex_col()
-                .w_full()
-                .rounded(move || t.length(RADIUS_MD))
-                .border(move || t.length(BORDER_WIDTH))
-                .border_color(move || t.color(BORDER))
-                .bg(move || t.color(MUTED))
-                .overflow_hidden()
-                .child(
-                    view()
-                        .px(px(12.))
-                        .py(px(4.))
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.))
-                        .border_b(move || t.length(BORDER_WIDTH))
-                        .border_b_color(move || t.color(BORDER))
-                        .selectable(false)
-                        .child(header_left)
-                        .child(copy_btn),
-                )
-                .child(view().px(px(12.)).py(px(10.)).child(code_body(code)))
-                .into_element()
+            code_block(lang, computed(move || code.clone()), locale)
         }
         MdBlock::Table { headers, rows } => render_table(headers, rows, muted),
         MdBlock::Quote(inner) => view()

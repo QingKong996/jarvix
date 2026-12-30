@@ -1,4 +1,31 @@
 use super::parser::*;
+use super::{Block, Shared, StreamingMarkdown};
+use std::sync::Arc;
+
+#[test]
+fn streamed_blocks_match_full_parsing_across_edits_and_partial_lines() {
+    let mut cache = StreamingMarkdown::default();
+    for body in [
+        "## 开头\r\n\r\n> quoted\n> text\n\n- item\n  detail\n\nlast",
+        "before\n\n```rust\nfn test() {\n\n}\n```\n\nafter",
+        "before\n\nkey | value\n--- | ---\na | b\n \t\n**done**",
+        "before\n\nparagraph\n\noriginal",
+        "before\n\ndifferent\n\nreplaced",
+        " \n\n \n ",
+    ] {
+        let prefixes = body.char_indices().map(|(i, _)| i);
+        for end in [body.len()].into_iter().chain(prefixes).chain([body.len()]) {
+            let src = &body[..end];
+            let input = Some(Shared(Arc::new(Block::Markdown(src.into()))));
+            let mut expected = parse_blocks(src);
+            if expected.is_empty() {
+                expected.push(MdBlock::Paragraph(src.into()));
+            }
+            assert_eq!(cache.read(input), expected, "{src:?}");
+        }
+    }
+    assert!(cache.read(None).is_empty());
+}
 
 #[test]
 fn parses_headings_lists_quotes_rules_and_fenced_code() {
@@ -231,4 +258,48 @@ fn inline_delimiters_require_content_and_advance_by_complete_characters() {
             MdSpan::Code("x".into()),
         ]
     );
+}
+
+#[test]
+fn bracketed_logs_keep_text_and_markup_after_the_last_complete_link() {
+    assert_eq!(
+        parse_inlines("[](skip) [说明](doc) [INFO] **完成**\n[DEBUG] `x` [pending]("),
+        [
+            MdSpan::Text("[](skip) ".into()),
+            MdSpan::Link {
+                label: "说明".into(),
+                url: "doc".into(),
+            },
+            MdSpan::Text(" [INFO] ".into()),
+            MdSpan::Bold("完成".into()),
+            MdSpan::Text("\n[DEBUG] ".into()),
+            MdSpan::Code("x".into()),
+            MdSpan::Text(" [pending](".into()),
+        ]
+    );
+}
+
+#[test]
+#[ignore = "manual release timing"]
+fn measure_inline_logs() {
+    use std::{hint::black_box, time::Instant};
+
+    let _ = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .try_init();
+    for lines in [32, 1_000, 8_000] {
+        let input = (0..lines)
+            .map(|i| format!("[INFO] task {i} completed in 12 ms\n"))
+            .collect::<String>();
+        let mut samples = Vec::new();
+        for _ in 0..11 {
+            let start = Instant::now();
+            let spans = parse_inlines(black_box(&input));
+            samples.push(start.elapsed().as_nanos());
+            assert!(matches!(&spans[..], [MdSpan::Text(text)] if text == &input));
+        }
+        samples.sort_unstable();
+        tracing::info!(lines, bytes = input.len(), median_ns = samples[5]);
+    }
 }
