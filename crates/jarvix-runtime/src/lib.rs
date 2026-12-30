@@ -29,6 +29,6 @@ pub use workspace::btw::{BTW_SYSTEM_PROMPT, BtwSnapshot};
 pub use workspace::fork::{ForkPoint, ForkResult, is_final_turn_reply};
 pub use workspace::rewind::{RewindEntry, RewindMode, RewindResult};
 mod open;
-pub use open::SessionStart;
+pub use open::{ProjectDefaults, SessionStart};
 mod operations;
 pub use operations::ModelSettings;

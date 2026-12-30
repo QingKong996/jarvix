@@ -42,6 +42,7 @@ pub struct State {
     pub projects: Vec<ProjectRow>,
     pub archived_projects: Vec<ProjectRow>,
     pub sessions: BTreeMap<String, Session>,
+    pub(crate) drafts: BTreeMap<String, Arc<Draft>>,
     pub focused: Option<String>,
     pub(crate) archived: bool,
     pub overlay: Option<Overlay>,
@@ -60,6 +61,7 @@ impl Default for State {
             projects: Vec::new(),
             archived_projects: Vec::new(),
             sessions: BTreeMap::new(),
+            drafts: BTreeMap::new(),
             focused: None,
             archived: false,
             overlay: None,
@@ -80,6 +82,14 @@ pub struct ProjectRow {
     pub read_only_reason: Option<String>,
     pub rows: Arc<Vec<IndexedSession>>,
     pub has_more: bool,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Draft {
+    pub session: Session,
+    pub model_selected: bool,
+    pub cancel_start: bool,
+    pub settings_request: Arc<()>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,6 +182,10 @@ pub struct Drawer {
     pub model: String,
     pub chat: Chat,
     pub confirm_close: bool,
+}
+
+impl Drawer {
+    pub(crate) const DRAFT_ID: u64 = 0;
 }
 
 impl From<BtwSnapshot> for Drawer {
@@ -294,14 +308,36 @@ impl State {
         self.locale.strings()
     }
     pub fn active(&self) -> Option<&Session> {
-        self.sessions.get(self.focused.as_ref()?)
+        self.session(self.focused.as_ref()?)
+    }
+    pub fn session(&self, id: &str) -> Option<&Session> {
+        self.sessions
+            .get(id)
+            .or_else(|| self.drafts.get(id).map(|draft| &draft.session))
+    }
+    pub fn pages(&self) -> impl Iterator<Item = &Session> {
+        self.sessions
+            .values()
+            .chain(self.drafts.values().map(|draft| &draft.session))
+    }
+    pub fn is_draft(&self, id: &str) -> bool {
+        self.drafts.contains_key(id)
+    }
+    pub(crate) fn session_mut(&mut self, id: &str) -> Option<&mut Session> {
+        self.sessions.get_mut(id).or_else(|| {
+            self.drafts
+                .get_mut(id)
+                .map(|draft| &mut Arc::make_mut(draft).session)
+        })
     }
     pub(crate) fn focus(&mut self, id: &str) {
         if let Some(s) = self.sessions.get_mut(id) {
             s.unread = false;
-            self.focused = Some(id.into());
-            self.overlay = None;
+        } else if !self.is_draft(id) {
+            return;
         }
+        self.focused = Some(id.into());
+        self.overlay = None;
     }
     pub(crate) fn route(&mut self, item: IdentifiedEvent) {
         let id = match &item.event {

@@ -1,5 +1,6 @@
 use jarvix_runtime::session_store::{SessionStore, SessionStoreError};
 pub use jarvix_runtime::{
+    ProjectDefaults,
     project::{
         ProjectId, ProjectInfo, Registry, RegistryError, WorkspaceId, clean_path, resolve_path,
     },
@@ -29,6 +30,9 @@ impl Directory {
         crate::Runtime::open_settings(self.0.clone())
             .map(crate::Client::connect)
             .map_err(|error| error.to_string())
+    }
+    pub fn project_defaults(&self, info: &ProjectInfo) -> ProjectDefaults {
+        ProjectDefaults::load(&self.0, info)
     }
     pub fn open() -> Result<Self, SessionStoreError> {
         SessionStore::default_location().map(Self)

@@ -7,9 +7,29 @@ pub(super) struct Launch {
     pub(super) optimistic: std::ops::Range<usize>,
 }
 
+impl Live {
+    pub(super) fn send_prompt(
+        &self,
+        session: &mut Session,
+        draft: Composer,
+        optimistic: std::ops::Range<usize>,
+    ) -> Result {
+        if let Err(error) = self.launches.send(Launch {
+            client: self.client.clone(),
+            draft,
+            optimistic,
+        }) {
+            let launch = error.0;
+            session.rollback(launch.draft, launch.optimistic);
+            return Err("Session closed".into());
+        }
+        Ok(())
+    }
+}
+
 impl Hub {
     fn launch(&mut self, id: &str, draft: Composer) -> Result {
-        let session = self.session(id)?;
+        let session = self.state.sessions.get_mut(id).ok_or("Session closed")?;
         if session.starting || session.main.turn.is_some() || session.compacting {
             return Err("A turn is running".into());
         }
@@ -19,22 +39,21 @@ impl Hub {
         let optimistic = start..log.0.len();
         session.main.composer = Composer::default();
         session.starting = true;
-        let live = &self.clients[id];
-        if let Err(error) = live.launches.send(Launch {
-            client: live.client.clone(),
-            draft,
-            optimistic,
-        }) {
-            let launch = error.0;
-            self.session(id)?.rollback(launch.draft, launch.optimistic);
-            return Err("Session closed".into());
-        }
+        self.clients[id].send_prompt(session, draft, optimistic)?;
         self.publish();
         Ok(())
     }
 
     pub(super) fn command(&mut self, id: &str, command: Command) -> Result {
         use Command::*;
+        if let Some(draft) = self.state.drafts.get_mut(id)
+            && draft.session.starting
+        {
+            if matches!(command, Interrupt | InterruptBtw) {
+                Arc::make_mut(draft).cancel_start = true;
+            }
+            return Ok(());
+        }
         if self.state.focused.as_deref() == Some(id)
             && matches!(
                 command,
@@ -43,15 +62,17 @@ impl Hub {
         {
             self.clear_prediction(Some(id));
         }
-        let client = self.client(id)?;
+        let client = self.clients.get(id).map(|live| live.client.clone());
         let session = self.session(id)?;
+        let client = client.as_ref().ok_or("Send a message first");
         match command {
             Edit { pane, text, cursor } => self.edit(id, pane, text, cursor)?,
             Accept(pane, index) => session.chat_mut(pane)?.composer.accept(index),
             DismissCompletion(pane) => session.chat_mut(pane)?.composer.dismiss_completion(),
             Paste(pane) => self.paste(id, pane, &mut input::DesktopClipboard)?,
             Attach(pane, path) => {
-                let image = load_image_from_path(&client.cwd(), &path)?;
+                let root = session.roots.first().ok_or("No available workspace")?;
+                let image = load_image_from_path(root, &path)?;
                 Arc::make_mut(&mut session.chat_mut(pane)?.composer.attachments)
                     .push(image.content);
             }
@@ -64,11 +85,12 @@ impl Hub {
             Submit(pane) => self.submit(id, pane)?,
             Steer(user) => {
                 let turn = session.main.turn.ok_or("Turn ended")?;
-                client
+                client?
                     .steer(turn, &user.text_body(), user)
                     .map_err(|e| e.to_string())?;
             }
             Interrupt => {
+                let client = client?;
                 session.queued.clear();
                 if session.starting {
                     self.clients
@@ -84,6 +106,7 @@ impl Hub {
                 }
             }
             Respond { request, answers } => {
+                let client = client?;
                 client.respond_ask_user(request, answers)?;
                 session.main.ask = client.pending_ask_user();
             }
@@ -100,12 +123,12 @@ impl Hub {
                 if let Some(text) = session.agent_drafts.get(&agent)
                     && !text.trim().is_empty()
                 {
-                    client.send_to_subagent(&agent, UserMessage::text(text.clone()))?;
+                    client?.send_to_subagent(&agent, UserMessage::text(text.clone()))?;
                     Arc::make_mut(&mut session.agent_drafts).remove(&agent);
                 }
             }
-            SendToSubagent(agent, message) => client.send_to_subagent(&agent, message)?,
-            InterruptSubagents => client.interrupt_subagents(),
+            SendToSubagent(agent, message) => client?.send_to_subagent(&agent, message)?,
+            InterruptSubagents => client?.interrupt_subagents(),
             Slash(action) => {
                 let session = self.session(id)?;
                 if session.running() && action.needs_idle() {
@@ -114,11 +137,12 @@ impl Hub {
                     self.slash(id, action)?;
                 }
             }
-            SetGoal(text) => self.apply_goal_op(id, &client, GoalOp::Set(text), false)?,
-            PauseGoal => self.apply_goal_op(id, &client, GoalOp::Pause, false)?,
-            ClearGoal => self.apply_goal_op(id, &client, GoalOp::Clear, false)?,
+            SetGoal(text) => self.apply_goal_op(id, client?, GoalOp::Set(text), false)?,
+            PauseGoal => self.apply_goal_op(id, client?, GoalOp::Pause, false)?,
+            ClearGoal => self.apply_goal_op(id, client?, GoalOp::Clear, false)?,
             Fork { index, project } => self.fork(id, project, index)?,
             Rewind(checkpoint, mode) => {
+                let client = client?;
                 let result = client.rewind(&checkpoint, mode)?;
                 if let Some(messages) = result.history {
                     session.load_history(&messages);
@@ -135,15 +159,23 @@ impl Hub {
                 session.main.transcript.notice(result.notice);
                 session.apply_goal(client.goal());
                 session.filter = Default::default();
-                library::update_agents(session, &client);
+                library::update_agents(session, client);
                 self.state.overlay = None;
             }
             Title => {
-                client.generate_session_title(id, true)?;
+                client?.generate_session_title(id, true)?;
             }
             OpenBtw => {
                 if session.drawer.is_none() {
-                    session.drawer = Some(client.open_btw()?.into());
+                    session.drawer = Some(match client {
+                        Ok(client) => client.open_btw()?.into(),
+                        Err(_) => Drawer {
+                            id: Drawer::DRAFT_ID,
+                            model: session.model.clone(),
+                            chat: Chat::default(),
+                            confirm_close: false,
+                        },
+                    });
                 }
                 if let Some(drawer) = &mut session.drawer {
                     session.btw_open_seq = session.btw_open_seq.wrapping_add(1);
@@ -152,6 +184,14 @@ impl Hub {
                 self.publish();
             }
             SendBtw(user) => {
+                let client = client?;
+                if let Some(drawer) = &mut session.drawer
+                    && drawer.id == Drawer::DRAFT_ID
+                {
+                    let snapshot = client.open_btw()?;
+                    drawer.id = snapshot.id;
+                    drawer.model = snapshot.model_label;
+                }
                 let optimistic_len = {
                     let chat = session.chat_mut(Pane::Btw)?;
                     let len = chat.transcript.0.len();
@@ -173,7 +213,7 @@ impl Hub {
                 if let Some(drawer) = &session.drawer
                     && let Some(turn) = drawer.chat.turn
                 {
-                    client.interrupt_btw(drawer.id, turn);
+                    client?.interrupt_btw(drawer.id, turn);
                 }
             }
             ConfirmCloseBtw(value) => {
@@ -182,15 +222,22 @@ impl Hub {
                 }
             }
             CloseBtw => {
-                client.close_btw()?;
+                if session
+                    .drawer
+                    .as_ref()
+                    .is_some_and(|d| d.id != Drawer::DRAFT_ID)
+                {
+                    client?.close_btw()?;
+                }
                 session.drawer = None;
                 self.searches.remove(&(id.to_owned(), Pane::Btw));
             }
-            SwitchModel(spec, effort) => self.switch_model(id, &client, &spec, effort)?,
+            SwitchModel(spec, effort) => self.switch_model(id, &spec, effort)?,
         }
         Ok(())
     }
-    fn submit(&mut self, id: &str, pane: Pane) -> Result {
+    pub(super) fn submit(&mut self, id: &str, pane: Pane) -> Result {
+        let is_draft = self.state.is_draft(id);
         let session = self.session(id)?;
         let draft = session.chat_mut(pane)?.composer.clone();
         if draft.text.trim().is_empty() && draft.attachments.is_empty() {
@@ -199,6 +246,21 @@ impl Hub {
         let slash = (pane == Pane::Main)
             .then(|| Slash::parse(&draft.text))
             .flatten();
+        if !draft.attachments.is_empty()
+            && matches!(slash, Some(ref action) if !matches!(action, Slash::Btw(_)))
+        {
+            return Err("This command does not accept images".into());
+        }
+        if is_draft
+            && match &slash {
+                None => true,
+                Some(Slash::Btw(question)) => question.is_some() || !draft.attachments.is_empty(),
+                Some(Slash::Goal(text)) => !matches!(text.as_str(), "" | "pause" | "clear"),
+                _ => false,
+            }
+        {
+            return self.prepare_draft(id, pane, pane == Pane::Main && slash.is_none());
+        }
         let mut record = true;
         let action = if pane == Pane::Btw {
             Command::SendBtw(draft.message())
@@ -214,9 +276,6 @@ impl Hub {
                 Command::OpenBtw
             }
         } else if let Some(slash) = slash {
-            if !draft.attachments.is_empty() {
-                return Err("This command does not accept images".into());
-            }
             record = matches!(
                 slash,
                 Slash::Compact(Some(_)) | Slash::Sessions(Some(_)) | Slash::Goal(_)
@@ -261,12 +320,14 @@ impl Hub {
         Ok(())
     }
     fn slash(&mut self, id: &str, action: Slash) -> Result {
-        let client = self.client(id)?;
         match action {
             Slash::Archive => self.refresh(true)?,
             Slash::Sessions(None) => self.refresh(false)?,
             Slash::Sessions(Some(target)) => self.resume(&target)?,
-            Slash::New => self.create(&client.project_id())?,
+            Slash::New => {
+                let project = self.session(id)?.project.clone();
+                self.open_draft(&project)?;
+            }
             Slash::Exit => self.state.quitting = true,
             Slash::Subagents => {
                 let s = self.session(id)?;
@@ -276,18 +337,22 @@ impl Hub {
             Slash::Fork => {
                 self.state.overlay = Some(Overlay::Fork {
                     session: id.into(),
-                    points: client.list_fork_points(),
+                    points: self.client(id)?.list_fork_points(),
                 })
             }
-            Slash::Goal(args) => self.goal(id, &client, args)?,
+            Slash::Goal(_) if self.state.is_draft(id) => {
+                let notice = self.state.locale.goal_status_notice(None);
+                self.session(id)?.main.transcript.notice(notice);
+            }
+            Slash::Goal(args) => self.goal(id, &self.client(id)?, args)?,
             Slash::Rewind => {
                 self.state.overlay = Some(Overlay::Rewind {
                     session: id.into(),
-                    entries: client.list_checkpoints(),
+                    entries: self.client(id)?.list_checkpoints(),
                 })
             }
             Slash::Compact(focus) => {
-                let rx = client.compact(focus)?;
+                let rx = self.client(id)?.compact(focus)?;
                 self.session(id)?.compacting = true;
                 let tx = self.outgoing.clone();
                 let id = id.to_owned();

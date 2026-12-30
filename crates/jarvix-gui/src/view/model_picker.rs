@@ -27,8 +27,7 @@ enum PickerStep {
 pub(super) fn render(state: Snapshot, session: Stored<String>) -> AnyElement {
     let has_models = computed(move || {
         state.with(|st| {
-            st.sessions
-                .get(&session.get())
+            st.session(&session.get())
                 .and_then(|s| s.models.as_ref())
                 .is_some()
         })
@@ -46,7 +45,7 @@ pub(super) fn render(state: Snapshot, session: Stored<String>) -> AnyElement {
 
         let trigger_info = computed(move || {
             state.with(|st| {
-                let s = st.sessions.get(&session.get())?;
+                let s = st.session(&session.get())?;
                 let choice = s
                     .models
                     .as_ref()
@@ -66,6 +65,12 @@ pub(super) fn render(state: Snapshot, session: Stored<String>) -> AnyElement {
         let trigger = button()
             .variant(ButtonVariant::Ghost)
             .size(Size::Xs)
+            .disabled(move || {
+                state.with(|st| {
+                    let id = session.get();
+                    st.is_draft(&id) && st.session(&id).is_some_and(|s| s.starting)
+                })
+            })
             .max_w(px(260.))
             .child(dynamic(move || {
                 let (name, effort) = trigger_info.get()?;
@@ -227,8 +232,7 @@ fn model_step(
     let t = theme();
     let show_search = computed(move || {
         state.with(|st| {
-            st.sessions
-                .get(&session.get())
+            st.session(&session.get())
                 .and_then(|s| s.models.as_ref())
                 .is_some_and(|snap| snap.models.len() > 6)
         })
@@ -262,7 +266,7 @@ fn model_step(
             let locale = st.locale;
             let str_tbl = locale.strings();
             let sid = session.get();
-            let s = st.sessions.get(&sid)?;
+            let s = st.session(&sid)?;
             let snapshot = s.models.as_ref()?;
             let current_spec = s.model_spec.as_str();
             let current_effort = s.effort;
@@ -409,7 +413,7 @@ fn effort_step(
         let locale = st.locale;
         let str_tbl = locale.strings();
         let sid = session.get();
-        let s = st.sessions.get(&sid)?;
+        let s = st.session(&sid)?;
         let snapshot = s.models.as_ref()?;
         let Some(choice) = snapshot.models.iter().find(|m| m.spec == spec) else {
             if is_effort.get_untracked() {

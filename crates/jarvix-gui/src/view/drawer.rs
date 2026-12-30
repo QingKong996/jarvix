@@ -17,7 +17,7 @@ pub(super) fn body(
     let copied = signal(None);
     let drawer_id = computed({
         let id = id.clone();
-        move || state.with(|st| Some(st.sessions.get(&id)?.drawer.as_ref()?.id))
+        move || state.with(|st| Some(st.session(&id)?.drawer.as_ref()?.id))
     });
     let meta_sid = id.clone();
     let msg_sid = id.clone();
@@ -29,7 +29,7 @@ pub(super) fn body(
             .flex_col()
             .child(dynamic(move || {
                 let st = state.get();
-                let drawer = st.sessions.get(&meta_sid)?.drawer.as_ref()?;
+                let drawer = st.session(&meta_sid)?.drawer.as_ref()?;
                 let running = drawer.chat.turn.is_some();
                 let model = truncate_line(&drawer.model, 36);
                 (!model.is_empty() || running).then(|| {

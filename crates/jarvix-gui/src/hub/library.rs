@@ -27,7 +27,7 @@ impl Hub {
             .find(|p| p.read_only_reason.is_none())
             .map(|p| p.info.project.id.to_string());
         if let Some(pid) = first_writable {
-            return self.create(&pid);
+            return self.open_draft(&pid);
         }
         let latest_any = self
             .state
@@ -79,6 +79,7 @@ impl Hub {
         };
         self.state.projects = self.project_rows(previous, archived)?;
         self.state.archived = archived;
+        self.refresh_drafts();
         let mut errors = vec![];
         for (id, session) in &mut self.state.sessions {
             let client = &self.clients[id].client;
@@ -173,8 +174,7 @@ impl Hub {
             Delete(id) => {
                 let sessions = self
                     .state
-                    .sessions
-                    .values()
+                    .pages()
                     .filter(|s| s.project == id)
                     .collect::<Vec<_>>();
                 if sessions.iter().any(|s| s.busy() || s.syncing) {
@@ -198,7 +198,7 @@ impl Hub {
         }
         self.refresh(self.state.archived)?;
         if let Some(pid) = open_created {
-            self.create(&pid)?;
+            self.open_draft(&pid)?;
         }
         Ok(())
     }
@@ -212,14 +212,6 @@ impl Hub {
             info.primary().into(),
             SessionStart::Project(project.to_owned()),
         )
-    }
-    pub(super) fn create(&mut self, project: &str) -> Result {
-        let client = self.temporary(project)?;
-        self.track(client)?;
-        if self.state.archived {
-            self.refresh(false)?;
-        }
-        Ok(())
     }
     pub(super) fn resume(&mut self, id: &str) -> Result {
         if self.state.sessions.contains_key(id) {
@@ -237,7 +229,7 @@ impl Hub {
         }
         Ok(())
     }
-    fn track(&mut self, client: Client) -> Result {
+    pub(super) fn track(&mut self, client: Client) -> Result {
         let id = client.session_id();
         let project = client.project_id();
         let indexed = self
@@ -297,8 +289,10 @@ impl Hub {
     }
     pub(super) fn forget(&mut self, id: &str) {
         self.clients.remove(id);
-        self.state.sessions.remove(id);
-        self.notify.forget(id);
+        self.state.drafts.remove(id);
+        if self.state.sessions.remove(id).is_some() {
+            self.notify.forget(id);
+        }
         if self.state.focused.as_deref() == Some(id) {
             self.state.focused = None;
             if !matches!(self.state.overlay, Some(Overlay::Settings { .. })) {
@@ -520,6 +514,9 @@ pub(super) fn rebind(session: &mut Session, client: &Client) -> Result {
             drawer.model = snapshot.model_label;
         }
         (None, Some(snapshot)) => session.drawer = Some(snapshot.into()),
+        (Some(drawer), None) if drawer.id == Drawer::DRAFT_ID => {
+            drawer.model.clone_from(&session.model);
+        }
         (_, None) if session.read_only_reason.is_none() => session.drawer = None,
         _ => {}
     }

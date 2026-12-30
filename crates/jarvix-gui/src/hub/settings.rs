@@ -11,8 +11,9 @@ impl Hub {
             .focused
             .as_ref()
             .or_else(|| self.state.sessions.keys().next())
+            && let Some(live) = self.clients.get(id)
         {
-            return self.client(id);
+            return Ok(live.client.clone());
         }
         if let Some(client) = &self.settings_client {
             return Ok(client.clone());
@@ -48,6 +49,22 @@ impl Hub {
         }
     }
 
+    pub(super) fn show_draft_settings(&mut self) -> bool {
+        if matches!(
+            self.state.overlay,
+            Some(Overlay::Settings {
+                tab: SettingsTab::Models | SettingsTab::Skills
+            })
+        ) && let Some(id) = &self.state.focused
+            && let Some(draft) = self.state.drafts.get(id)
+        {
+            self.state.settings.models = draft.session.models.clone();
+            self.state.settings.skills = draft.session.skills.clone();
+            return true;
+        }
+        false
+    }
+
     pub(super) fn reload_others(&mut self, source: &str) -> Result {
         let current = self.settings_client()?;
         let current_id = current.session_id();
@@ -73,6 +90,7 @@ impl Hub {
             errors.push(error);
         }
         self.refresh_settings(&current, false);
+        self.refresh_drafts();
         if errors.is_empty() {
             Ok(())
         } else {
@@ -82,6 +100,9 @@ impl Hub {
 
     pub(super) fn open_settings(&mut self, tab: SettingsTab) -> Result {
         self.state.overlay = Some(Overlay::Settings { tab });
+        if self.show_draft_settings() {
+            return Ok(());
+        }
         if tab == SettingsTab::Archived {
             self.refresh_archived()?;
         }
@@ -93,22 +114,19 @@ impl Hub {
     pub(super) fn switch_model(
         &mut self,
         id: &str,
-        client: &Client,
         spec: &str,
         effort: Option<ReasoningEffort>,
     ) -> Result {
-        let session = self.session(id)?;
-        session.model_spec = spec.to_owned();
-        session.effort = effort;
-        if let Some(choice) = session
-            .models
-            .as_ref()
-            .and_then(|snap| snap.models.iter().find(|m| m.spec == spec))
-        {
-            session.model.clone_from(&choice.display_name);
-            session.context_window = choice.context_window.or(session.context_window);
+        if spec.trim().is_empty() {
+            return Err("model cannot be empty".into());
+        }
+        preview_model(self.session(id)?, spec, effort);
+        if let Some(draft) = self.state.drafts.get_mut(id) {
+            Arc::make_mut(draft).model_selected = true;
+            return Ok(());
         }
         self.publish();
+        let client = self.client(id)?;
         let result = client.switch_session_model(spec, effort);
         let session = self.session(id)?;
         library::apply_model_settings(session, &client.model());
@@ -210,6 +228,7 @@ impl Hub {
                     session.skills = skills.clone();
                 }
                 self.state.settings.skills = skills;
+                self.refresh_drafts();
                 return result;
             }
         };
@@ -218,6 +237,22 @@ impl Hub {
             return Err(error);
         }
         self.reload_others(&id)
+    }
+}
+
+pub(super) fn preview_model(session: &mut Session, spec: &str, effort: Option<ReasoningEffort>) {
+    session.model_spec = spec.to_owned();
+    session.effort = effort;
+    let choice = session
+        .models
+        .as_ref()
+        .and_then(|snap| snap.models.iter().find(|m| m.spec == spec));
+    session.model = choice.map_or_else(|| spec.to_owned(), |m| m.display_name.clone());
+    session.context_window = choice.and_then(|m| m.context_window);
+    if let Some(drawer) = &mut session.drawer
+        && drawer.id == Drawer::DRAFT_ID
+    {
+        drawer.model.clone_from(&session.model);
     }
 }
 
