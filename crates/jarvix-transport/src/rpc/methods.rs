@@ -28,6 +28,8 @@ impl RpcError {
             format!("{operation} failed (HTTP {status})")
         } else if error == "Provider configuration changed during sync"
             || error == config::LAST_SUBAGENT_MODEL
+            || error == config::DUPLICATE_MODEL_ID
+            || error == config::DUPLICATE_PROVIDER_ID
         {
             error.into()
         } else if error.ends_with("has no base_url configured")
@@ -571,13 +573,14 @@ methods! {
     }
     save_provider "provider/save" (self, input: SaveProvider) -> String {
         let id = self.client.save_provider(ProviderDraft {
+            original_id: input.original_provider_id,
             id: input.id,
             name: input.name,
             protocol: input.protocol.into(),
             base_url: input.base_url,
             api_key: input.api_key,
             api_key_env: input.api_key_env,
-        })?;
+        }).map_err(|error| RpcError::model_operation("Saving provider", &error))?;
         self.check_model();
         Ok(id)
     }

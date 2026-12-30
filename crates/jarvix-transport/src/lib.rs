@@ -21,7 +21,8 @@ use std::{error::Error, path::PathBuf, sync::Arc};
 use tokio::sync::{broadcast, oneshot};
 pub mod config {
     pub use jarvix_runtime::config::{
-        ConfigPaths, LAST_SUBAGENT_MODEL, Modality, ModelConfig, ModelCost, PermissionMode,
+        ConfigPaths, DUPLICATE_MODEL_ID, DUPLICATE_PROVIDER_ID, LAST_SUBAGENT_MODEL, Modality,
+        ModelConfig, ModelCost, PermissionMode,
     };
 }
 pub mod models {

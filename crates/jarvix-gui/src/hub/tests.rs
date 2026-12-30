@@ -461,6 +461,7 @@ async fn settings_refresh_all_projects_and_keep_local_models() {
     hub.global_settings(SettingsAction::ProviderModels("shared".into()))
         .unwrap();
     hub.global_settings(SettingsAction::SaveProvider(ProviderDraft {
+        original_id: None,
         id: "shared".into(),
         name: "Shared".into(),
         protocol: ProviderProtocol::Auto,
@@ -780,6 +781,7 @@ async fn open_ready_and_global_settings_work_without_focused_session() {
     empty_hub
         .dispatch(Action::GlobalSettings(SettingsAction::SaveProvider(
             ProviderDraft {
+                original_id: None,
                 id: "custom".into(),
                 name: "Custom".into(),
                 protocol: ProviderProtocol::Auto,

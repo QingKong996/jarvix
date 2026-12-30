@@ -25,6 +25,7 @@ pub(crate) enum ProviderMode {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ProviderFormState {
+    original_id: Option<String>,
     pub(crate) field: usize,
     pub(crate) id: String,
     pub(crate) name: String,
@@ -531,6 +532,7 @@ impl ProviderPicker {
 impl ProviderFormState {
     fn blank() -> Self {
         Self {
+            original_id: None,
             field: 0,
             id: String::new(),
             name: String::new(),
@@ -544,6 +546,7 @@ impl ProviderFormState {
 
     fn from_item(item: &ProviderListItem) -> Self {
         Self {
+            original_id: item.configured.then(|| item.id.clone()),
             field: 4,
             id: item.id.clone(),
             name: item.name.clone(),
@@ -590,6 +593,7 @@ impl ProviderFormState {
 
     fn to_draft(&self) -> ProviderDraft {
         ProviderDraft {
+            original_id: self.original_id.clone(),
             id: self.id.clone(),
             name: self.name.clone(),
             protocol: self.protocol,

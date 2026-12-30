@@ -168,6 +168,7 @@ pub(super) fn render(
                                             form_error.set(None);
                                             settings_providers::save(
                                                 SettingsAction::SaveProvider(ProviderDraft {
+                                                    original_id: initial.original_id.clone(),
                                                     id: pid,
                                                     name: name_sig
                                                         .get_untracked()
