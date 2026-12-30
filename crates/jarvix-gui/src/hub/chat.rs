@@ -387,7 +387,7 @@ impl Hub {
     }
     fn slash(&mut self, id: &str, action: Slash) -> Result {
         match action {
-            Slash::Archive => self.refresh(true)?,
+            Slash::Archive => self.open_settings(SettingsTab::Archived)?,
             Slash::Sessions(None) => self.refresh(false)?,
             Slash::Sessions(Some(target)) => self.resume(&target)?,
             Slash::New => {

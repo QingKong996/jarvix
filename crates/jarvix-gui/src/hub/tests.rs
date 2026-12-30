@@ -850,8 +850,15 @@ async fn archived_tab_isolates_live_projects_and_advances_focus_on_archive() {
     assert_eq!(f.hub.state.focused.as_deref(), Some(first.as_str()));
 
     f.hub
-        .dispatch(Action::OpenSettings(SettingsTab::Archived))
+        .edit(&first, Pane::Main, "/archive".into(), 8)
         .unwrap();
+    f.hub.command(&first, Command::Submit(Pane::Main)).unwrap();
+    assert!(matches!(
+        f.hub.state.overlay,
+        Some(Overlay::Settings {
+            tab: SettingsTab::Archived
+        })
+    ));
     assert!(!f.hub.state.archived);
     assert_eq!(f.hub.state.archived_projects[0].rows[0].summary.id, second);
     assert!(
