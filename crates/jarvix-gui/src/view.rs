@@ -55,9 +55,10 @@ use nsh_ui::{
     AlertVariant, ButtonShape, ButtonVariant, IconName, Size, alert, alert_action, alert_title,
     button,
     labels::Label as UiLabel,
+    spinner,
     theme::{
         provide_theme_scope_with,
-        semantic::{BACKGROUND, CARD, FOREGROUND, SIDEBAR_BORDER},
+        semantic::{BACKGROUND, CARD, FOREGROUND, MUTED_FOREGROUND, SIDEBAR_BORDER},
         theme,
     },
 };
@@ -74,8 +75,8 @@ type ExpandedTools = Signal<BTreeSet<(String, String)>>;
 type PendingDelete = Signal<Option<DeleteConfirm>>;
 type ProjectSet = Signal<BTreeSet<String>>;
 type Preview<T> = Signal<Option<(u64, T)>>;
-type OptimisticFocus = Signal<Option<String>>;
-type OptimisticFilter = Signal<Option<(String, Filter)>>;
+type OptimisticFocus = Preview<String>;
+type OptimisticFilter = Preview<(String, Filter)>;
 type RightWorkbench = Signal<BTreeMap<String, right_panel::SessionTabs>>;
 
 const TITLE_BAR_HEIGHT: f32 = 44.;
@@ -126,6 +127,24 @@ fn preview<T: PartialEq + 'static>(state: Snapshot) -> Preview<T> {
 fn dispatch_preview<T: 'static>(pending: Preview<T>, value: T, action: Action) {
     let sequence = STORE.get().expect("desktop store").dispatch_tracked(action);
     let _ = pending.try_set(Some((sequence, value)));
+}
+
+fn loading(locale: Locale) -> AnyElement {
+    let t = theme();
+    view()
+        .flex_1()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .child(spinner().size(Some(Size::Sm)))
+        .child(
+            text(locale.strings().loading)
+                .text_size(px(13.))
+                .text_color(move || t.color(MUTED_FOREGROUND)),
+        )
+        .into_element()
 }
 
 fn platform_scroll() -> Scroll {
@@ -210,6 +229,7 @@ fn scroll_to_bottom_button(
 fn active_filter(session: &Session, optimistic: OptimisticFilter) -> Filter {
     optimistic
         .get()
+        .map(|(_, value)| value)
         .filter(|(id, _)| id == &session.id)
         .map(|(_, filter)| filter)
         .unwrap_or_else(|| session.filter.clone())
@@ -314,8 +334,8 @@ impl Component for Shell {
         let workbench: RightWorkbench = signal(BTreeMap::new());
         let toggled_projects = signal(BTreeSet::<String>::new());
         let expanded_lists = signal(BTreeSet::<String>::new());
-        let optimistic_focus = signal(None::<String>);
-        let optimistic_filter = signal(None::<(String, Filter)>);
+        let optimistic_focus = preview(state);
+        let optimistic_filter = preview(state);
         drop(spawn(async move {
             while incoming.changed().await.is_ok() {
                 let next = incoming.borrow_and_update().clone();
@@ -323,12 +343,14 @@ impl Component for Shell {
                     desktop::quit();
                     break;
                 }
-                state.with_untracked(|previous| {
-                    workbench.update(|tabs| right_panel::sync_sessions(tabs, previous, &next));
+                batch(|| {
+                    let mut tabs = workbench.get_untracked();
+                    state.with_untracked(|previous| {
+                        right_panel::sync_sessions(&mut tabs, previous, &next)
+                    });
+                    workbench.set(tabs);
+                    state.set(next);
                 });
-                optimistic_focus.set(None);
-                optimistic_filter.set(None);
-                state.set(next);
             }
         }));
         let mut title_bar = TitleBarOptions::default();

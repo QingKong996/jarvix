@@ -18,7 +18,7 @@ impl Hub {
             .max_by_key(|r| r.summary.updated_at)
             .map(|r| r.summary.id.clone());
         if let Some(id) = latest_writable {
-            return self.resume(&id);
+            return self.open_session(&id);
         }
         let first_writable = self
             .state
@@ -37,7 +37,7 @@ impl Hub {
             .max_by_key(|r| r.summary.updated_at)
             .map(|r| r.summary.id.clone());
         if let Some(id) = latest_any {
-            return self.resume(&id);
+            return self.open_session(&id);
         }
         Ok(())
     }
@@ -81,9 +81,8 @@ impl Hub {
         self.state.archived = archived;
         self.refresh_drafts();
         let mut errors = vec![];
-        for (id, session) in &mut self.state.sessions {
-            let client = &self.clients[id].client;
-            if let Err(error) = rebind(session, client) {
+        for id in self.state.sessions.keys().cloned().collect::<Vec<_>>() {
+            if let Err(error) = self.rebind(&id) {
                 errors.push(error);
             }
         }
@@ -213,14 +212,87 @@ impl Hub {
             SessionStart::Project(project.to_owned()),
         )
     }
+    pub(super) fn open_session(&mut self, id: &str) -> Result {
+        if self.state.sessions.contains_key(id) {
+            self.resume(id)?;
+            return self.resume_visible();
+        }
+        self.state.opening = Some(id.to_owned());
+        self.state.overlay = None;
+        self.load_requested_session();
+        Ok(())
+    }
+
+    fn load_requested_session(&mut self) {
+        let Some(id) = self.state.opening.clone() else {
+            return;
+        };
+        if self.loading_session {
+            return;
+        }
+        self.loading_session = true;
+        let directory = self.directory.clone();
+        let tx = self.outgoing.clone();
+        self.jobs.spawn(async move {
+            let result = Self::load_session(directory, id.clone()).await;
+            let _ = tx.send(Update::Opened(id, result));
+        });
+    }
+
+    async fn load_session(directory: Directory, id: String) -> Result<Box<(Client, Session)>> {
+        let start = SessionStart::Resume(Some(id));
+        let client = tokio::task::spawn_blocking(move || directory.client(PathBuf::new(), start))
+            .await
+            .map_err(|error| error.to_string())??;
+        let skills = tokio::task::spawn_blocking(client.prepare_skill_scan());
+        let history = tokio::task::spawn_blocking(move || {
+            let session = Self::read_session(&client)?;
+            Ok::<_, String>((client, session))
+        });
+        let (history, skills) =
+            tokio::try_join!(history, skills).map_err(|error| error.to_string())?;
+        let (client, mut session) = history?;
+        session.skills = Arc::new(skills);
+        Ok(Box::new((client, session)))
+    }
+
+    pub(super) fn finish_open(
+        &mut self,
+        id: &str,
+        result: Result<Box<(Client, Session)>>,
+    ) -> Result {
+        self.loading_session = false;
+        if self.state.opening.as_deref() != Some(id) {
+            drop(result);
+            self.load_requested_session();
+            return Ok(());
+        }
+        let (client, session) = match result {
+            Ok(opened) => *opened,
+            Err(error) => {
+                self.state.cancel_open();
+                self.resume_visible()?;
+                return Err(error);
+            }
+        };
+        if self
+            .state
+            .projects
+            .iter()
+            .any(|p| p.info.project.id.as_str() == session.project)
+        {
+            self.install_session(client, session);
+        } else {
+            self.state.cancel_open();
+        }
+        self.resume_visible()
+    }
+
     pub(super) fn resume(&mut self, id: &str) -> Result {
         if self.state.sessions.contains_key(id) {
             self.state.focus(id);
             self.publish();
-            let client = self.clients[id].client.clone();
-            if let Some(session) = self.state.sessions.get_mut(id) {
-                rebind(session, &client)?;
-            }
+            self.rebind(id)?;
         } else {
             let client = self
                 .directory
@@ -230,25 +302,18 @@ impl Hub {
         Ok(())
     }
     pub(super) fn track(&mut self, client: Client) -> Result {
-        let id = client.session_id();
-        let project = client.project_id();
-        let indexed = self
-            .state
-            .projects
-            .iter()
-            .flat_map(|p| p.rows.iter())
-            .find(|r| r.summary.id == id);
-        let title = indexed.and_then(|r| r.summary.title.clone());
-        let generating = indexed.is_some_and(|r| r.summary.title_generating);
+        let mut session = Self::read_session(&client)?;
+        session.skills = Arc::new(client.list_skills());
+        self.install_session(client, session);
+        Ok(())
+    }
+    fn read_session(client: &Client) -> Result<Session> {
         let model_settings = client.model();
         let models_snap = Arc::new(client.list_models());
-        let skills = Arc::new(client.list_skills());
         let goal = client.goal();
         let mut session = Session {
-            id: id.clone(),
-            project,
-            title,
-            generating,
+            id: client.session_id(),
+            project: client.project_id(),
             roots: client.roots(),
             read_only_reason: client.read_only_reason(),
             main: Chat {
@@ -260,7 +325,6 @@ impl Hub {
             reviewing_turn: goal.reviewing_turn,
             drawer: client.btw_snapshot().map(Drawer::from),
             models: Some(models_snap),
-            skills,
             ..Default::default()
         };
         session.load_history(&client.history_snapshot());
@@ -279,15 +343,67 @@ impl Hub {
             }
         }
         session.agents = Arc::new(agents);
-        update_agents(&mut session, &client);
+        update_agents(&mut session, client);
+        Ok(session)
+    }
+    pub(super) fn rebind(&mut self, id: &str) -> Result {
+        let client = self.client(id)?;
+        let session = self.session(id)?;
+        if session.busy() || session.syncing {
+            return Ok(());
+        }
+        refresh_binding(session, &client)?;
+        self.scan_skills(id)
+    }
+
+    pub(super) fn scan_skills(&mut self, id: &str) -> Result {
+        let live = self.clients.get_mut(id).ok_or("Session closed")?;
+        let session = self.state.sessions.get(id).ok_or("Session closed")?;
+        live.skill_scan = Arc::new(());
+        let request = Arc::downgrade(&live.skill_scan);
+        let previous = session.skills.clone();
+        let scan = live.client.prepare_skill_scan();
+        let tx = self.outgoing.clone();
+        let id = id.to_owned();
+        self.jobs.spawn_blocking(move || {
+            if request.upgrade().is_none() {
+                return;
+            }
+            let entries = scan();
+            if entries != *previous {
+                let _ = tx.send(Update::Skills {
+                    id,
+                    request,
+                    previous,
+                    entries,
+                });
+            }
+        });
+        Ok(())
+    }
+
+    fn install_session(&mut self, client: Client, mut session: Session) {
+        let id = session.id.clone();
+        if let Some(indexed) = self
+            .state
+            .projects
+            .iter()
+            .flat_map(|p| p.rows.iter())
+            .find(|r| r.summary.id == id)
+        {
+            session.title.clone_from(&indexed.summary.title);
+            session.generating = indexed.summary.title_generating;
+        }
         self.state.settings.prompt_prediction = client.prompt_prediction_enabled();
         self.state.settings.permission_mode = client.permission_mode();
         self.subscribe(client);
         self.state.sessions.insert(id.clone(), session);
         self.state.focus(&id);
-        Ok(())
     }
     pub(super) fn forget(&mut self, id: &str) {
+        if self.state.opening.as_deref() == Some(id) {
+            self.state.cancel_open();
+        }
         self.clients.remove(id);
         self.state.drafts.remove(id);
         if self.state.sessions.remove(id).is_some() {
@@ -400,7 +516,7 @@ impl Hub {
                 .next_session_id(project)
                 .or_else(|| self.any_session_id());
             if let Some(next) = next_id {
-                self.resume(&next)?;
+                self.open_session(&next)?;
             }
         }
         Ok(())
@@ -490,24 +606,28 @@ pub(super) fn apply_model_settings(
     session.context_window = settings.compaction.context_window;
 }
 
-pub(super) fn rebind(session: &mut Session, client: &Client) -> Result {
-    if session.busy() || session.syncing {
-        return Ok(());
-    }
+fn refresh_binding(session: &mut Session, client: &Client) -> Result {
     let reloaded = client
         .resume_session_with_reload(&session.id)
         .inspect_err(|error| {
             session.read_only_reason = Some(error.clone());
         })?;
-    session.roots = client.roots();
     session.read_only_reason = client.read_only_reason();
-    session.skills = Arc::new(client.list_skills());
-    session.models = Some(Arc::new(client.list_models()));
+    let model = client.model();
+    if reloaded
+        || session
+            .models
+            .as_ref()
+            .is_none_or(|m| m.roles != model.roles)
+    {
+        session.models = Some(Arc::new(client.list_models()));
+    }
     if reloaded {
+        session.roots = client.roots();
         session.set_fork_points(&client.list_fork_points());
     }
     session.apply_goal(client.goal());
-    apply_model_settings(session, &client.model());
+    apply_model_settings(session, &model);
     match (&mut session.drawer, client.btw_snapshot()) {
         (Some(drawer), Some(snapshot)) => {
             drawer.id = snapshot.id;

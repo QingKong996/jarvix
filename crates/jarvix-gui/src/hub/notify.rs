@@ -67,11 +67,6 @@ impl NotifyTracker {
     }
 }
 
-pub(super) struct EventContext {
-    was_reviewing: bool,
-    turn_applicable: bool,
-}
-
 fn truncate_single_line(text: &str, max_chars: usize) -> String {
     let first = text
         .lines()
@@ -89,12 +84,14 @@ fn truncate_single_line(text: &str, max_chars: usize) -> String {
 impl Hub {
     pub(super) fn is_background_or_unfocused(&self, session_id: &str) -> bool {
         !self.notify.window_focused()
+            || self.state.opening.is_some()
             || matches!(self.state.overlay, Some(Overlay::Settings { .. }))
             || self.state.focused.as_deref() != Some(session_id)
     }
 
     pub(super) fn close_visible_notification(&self) {
         if !self.notify.window_focused()
+            || self.state.opening.is_some()
             || matches!(self.state.overlay, Some(Overlay::Settings { .. }))
         {
             return;
@@ -152,31 +149,11 @@ impl Hub {
             }));
     }
 
-    pub(super) fn before_route(&self, item: &IdentifiedEvent) -> EventContext {
-        let Some(session) = self.state.sessions.get(&item.session_id) else {
-            return EventContext {
-                was_reviewing: false,
-                turn_applicable: false,
-            };
-        };
-        let turn_applicable = match &item.event {
-            Event::Turn(turn) => {
-                session.main.turn.is_none_or(|id| id == turn.turn_id)
-                    || matches!(turn.kind, TurnEventKind::Started)
-            }
-            _ => false,
-        };
-        EventContext {
-            was_reviewing: session.reviewing_turn.is_some(),
-            turn_applicable,
-        }
-    }
-
-    pub(super) fn after_route(&mut self, item: &IdentifiedEvent, ctx: EventContext) {
+    pub(super) fn notify_event(&mut self, item: &IdentifiedEvent) {
         let id = item.session_id.as_str();
-        if !self.state.sessions.contains_key(id) {
+        let Some(session) = self.state.sessions.get(id) else {
             return;
-        }
+        };
         let locale = self.state.locale;
         match &item.event {
             Event::GoalReviewed {
@@ -193,7 +170,7 @@ impl Hub {
             }
             Event::GoalChanged(snapshot) if snapshot.session_id == id => {
                 let entry = self.notify.sessions.entry(id.to_owned()).or_default();
-                if ctx.was_reviewing && snapshot.reviewing_turn.is_none() {
+                if session.reviewing_turn.is_some() && snapshot.reviewing_turn.is_none() {
                     if let Some(goal) = &snapshot.goal
                         && goal.status == GoalStatus::Paused
                         && !entry.suppress_next_idle
@@ -215,33 +192,38 @@ impl Hub {
                 entry.goal_outcome = None;
                 entry.suppress_next_idle = false;
             }
-            Event::Turn(turn) if ctx.turn_applicable => match &turn.kind {
-                TurnEventKind::Started => {
-                    let entry = self.notify.sessions.entry(id.to_owned()).or_default();
-                    entry.goal_outcome = None;
-                    entry.suppress_next_idle = false;
-                    entry.last_ask_id = None;
-                }
-                TurnEventKind::AskUserChanged(Some(prompt)) => {
-                    let entry = self.notify.sessions.entry(id.to_owned()).or_default();
-                    if entry.last_ask_id != Some(prompt.request_id) {
-                        entry.last_ask_id = Some(prompt.request_id);
-                        let first = prompt
-                            .questions
-                            .first()
-                            .map(|q| truncate_single_line(&q.question, 120));
-                        let body = locale.notify_ask_user_body(first.as_deref());
-                        self.push_notification(id, body);
+            Event::Turn(turn)
+                if session.main.turn.is_none_or(|id| id == turn.turn_id)
+                    || matches!(turn.kind, TurnEventKind::Started) =>
+            {
+                match &turn.kind {
+                    TurnEventKind::Started => {
+                        let entry = self.notify.sessions.entry(id.to_owned()).or_default();
+                        entry.goal_outcome = None;
+                        entry.suppress_next_idle = false;
+                        entry.last_ask_id = None;
                     }
-                }
-                TurnEventKind::AskUserChanged(None) => {
-                    let entry = self.notify.sessions.entry(id.to_owned()).or_default();
-                    if entry.last_ask_id.take().is_some() {
-                        self.notify.close(id);
+                    TurnEventKind::AskUserChanged(Some(prompt)) => {
+                        let entry = self.notify.sessions.entry(id.to_owned()).or_default();
+                        if entry.last_ask_id != Some(prompt.request_id) {
+                            entry.last_ask_id = Some(prompt.request_id);
+                            let first = prompt
+                                .questions
+                                .first()
+                                .map(|q| truncate_single_line(&q.question, 120));
+                            let body = locale.notify_ask_user_body(first.as_deref());
+                            self.push_notification(id, body);
+                        }
                     }
+                    TurnEventKind::AskUserChanged(None) => {
+                        let entry = self.notify.sessions.entry(id.to_owned()).or_default();
+                        if entry.last_ask_id.take().is_some() {
+                            self.notify.close(id);
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             Event::Idle(reason) => {
                 let (outcome, suppressed) = {
                     let entry = self.notify.sessions.entry(id.to_owned()).or_default();

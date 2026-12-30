@@ -304,6 +304,9 @@ impl Client {
     pub fn list_skills(&self) -> Vec<SkillEntry> {
         self.runtime.list_skills()
     }
+    pub fn prepare_skill_scan(&self) -> impl FnOnce() -> Vec<SkillEntry> + use<> {
+        self.runtime.prepare_skill_scan()
+    }
     pub fn refresh_skills(&self) -> Arc<[SkillEntry]> {
         self.runtime.refresh_skills()
     }

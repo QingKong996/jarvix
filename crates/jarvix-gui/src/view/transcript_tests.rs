@@ -151,6 +151,22 @@ fn prediction_shows_as_a_placeholder_and_only_captures_tab_while_focused() {
 }
 
 #[test]
+fn opening_a_chat_replaces_the_previous_input_and_restores_it_on_failure() {
+    let (mut core, trigger) = mount();
+    let mut state = fixture("previous", 2);
+    let next = Arc::make_mut(&mut state);
+    next.opening = Some("other".into());
+    let batch = update(&mut core, trigger, &state);
+    assert!(find_text(&batch, state.strings().loading).is_some());
+    let next = Arc::make_mut(&mut state);
+    next.opening = None;
+    next.error = Some("Session unavailable".into());
+    let batch = update(&mut core, trigger, &state);
+    assert!(find_text(&batch, "Session unavailable").is_some());
+    assert!(find_text(&batch, "previous reply 1").is_some());
+}
+
+#[test]
 fn long_sessions_open_at_the_end_and_recycle_rows_when_scrolling() {
     let (mut core, trigger) = mount();
     let mut state = fixture("next", 250);

@@ -13,6 +13,7 @@ use nsh_ui::{
 #[derive(Clone, PartialEq, Eq)]
 enum CenterMode {
     Landing,
+    Loading(Locale),
     EmptyWritable {
         session_id: String,
         heading: String,
@@ -56,6 +57,9 @@ pub(super) fn pane(
     });
     let mode = computed(move || {
         state.with(|st| {
+            if st.opening.is_some() {
+                return CenterMode::Loading(st.locale);
+            }
             let Some(s) = st.active() else {
                 return CenterMode::Landing;
             };
@@ -116,6 +120,7 @@ pub(super) fn pane(
         .child(error_banner(state))
         .child(dynamic(move || match mode.get() {
             CenterMode::Landing => landing_no_session(&state.get()),
+            CenterMode::Loading(locale) => loading(locale),
             CenterMode::EmptyWritable {
                 session_id,
                 heading,
@@ -523,8 +528,11 @@ fn agent_header(
                         .variant(ButtonVariant::Ghost)
                         .size(Size::Xs)
                         .on_press(move |_: &_| {
-                            optimistic_filter.set(Some((sid.clone(), Filter::All)));
-                            dispatch(Action::Session(sid.clone(), Command::Filter(Filter::All)))
+                            dispatch_preview(
+                                optimistic_filter,
+                                (sid.clone(), Filter::All),
+                                Action::Session(sid.clone(), Command::Filter(Filter::All)),
+                            );
                         })
                         .child(text(st.strings().all).selectable(false)),
                 ),

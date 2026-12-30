@@ -91,6 +91,13 @@ impl Store {
 
 enum Update {
     Event(IdentifiedEvent),
+    Opened(String, Result<Box<(Client, Session)>>),
+    Skills {
+        id: String,
+        request: std::sync::Weak<()>,
+        previous: Arc<Vec<SkillEntry>>,
+        entries: Vec<SkillEntry>,
+    },
     DraftDefaults {
         id: String,
         request: Arc<()>,
@@ -114,6 +121,7 @@ struct Live {
     launches: mpsc::UnboundedSender<chat::Launch>,
     cancel_start: bool,
     first_draft: Option<String>,
+    skill_scan: Arc<()>,
     forward: JoinHandle<()>,
 }
 
@@ -132,6 +140,7 @@ pub struct Hub {
     system_locale: Locale,
     clients: HashMap<String, Live>,
     settings_client: Option<Client>,
+    loading_session: bool,
     outgoing: mpsc::UnboundedSender<Update>,
     incoming: mpsc::UnboundedReceiver<Update>,
     snapshots: Option<watch::Sender<Arc<State>>>,
@@ -174,6 +183,7 @@ impl Hub {
             system_locale,
             clients: HashMap::new(),
             settings_client: None,
+            loading_session: false,
             outgoing,
             incoming,
             snapshots: None,
@@ -362,6 +372,7 @@ impl Hub {
                 launches,
                 cancel_start: false,
                 first_draft: None,
+                skill_scan: Arc::new(()),
             },
         );
     }
@@ -378,6 +389,30 @@ impl Hub {
     }
     fn update(&mut self, update: Update) -> Result {
         match update {
+            Update::Opened(id, result) => self.finish_open(&id, result)?,
+            Update::Skills {
+                id,
+                request,
+                previous,
+                entries,
+            } => {
+                if request.upgrade().is_some()
+                    && let Some(session) = self.state.sessions.get_mut(&id)
+                    && Arc::ptr_eq(&session.skills, &previous)
+                {
+                    session.set_skills(Arc::new(entries));
+                    if self.state.focused.as_deref() == Some(&id)
+                        && matches!(
+                            self.state.overlay,
+                            Some(Overlay::Settings {
+                                tab: SettingsTab::Skills
+                            })
+                        )
+                    {
+                        self.state.settings.skills = session.skills.clone();
+                    }
+                }
+            }
             Update::DraftDefaults {
                 id,
                 request,
@@ -440,10 +475,8 @@ impl Hub {
                 ) {
                     self.session(&id)?.queued.clear();
                 }
-                let ctx = self.before_route(&item);
-                let routed = item.clone();
+                self.notify_event(&item);
                 self.state.route(item);
-                self.after_route(&routed, ctx);
                 if agents || idle || drawer_finished {
                     let client = self.client(&id)?;
                     let session = self.session(&id)?;
@@ -455,7 +488,7 @@ impl Hub {
                     }
                     if idle || drawer_finished {
                         session.main.tokens = client.context_tokens();
-                        library::rebind(session, &client)?;
+                        self.rebind(&id)?;
                     }
                     self.run_queue(&id)?;
                     if completed && self.state.focused.as_deref() == Some(&id) {
@@ -491,7 +524,7 @@ impl Hub {
                         s.load_history(&client.history_snapshot());
                         s.main.transcript.notice(notice);
                         s.main.tokens = client.context_tokens();
-                        library::rebind(s, &client)?;
+                        self.rebind(&id)?;
                     }
                     Err(e) => {
                         s.queued.clear();
@@ -552,7 +585,18 @@ impl Hub {
         Ok(())
     }
 
+    fn resume_visible(&mut self) -> Result {
+        self.close_visible_notification();
+        if let Some(active) = self.state.focused.clone() {
+            self.run_queue(&active)?;
+        }
+        Ok(())
+    }
+
     fn open_notification(&mut self, id: &str) {
+        if self.state.opening.as_deref() == Some(id) {
+            return;
+        }
         if let Err(error) = self.resume(id) {
             tracing::debug!(
                 session = id,
@@ -571,13 +615,7 @@ impl Hub {
             Action::More(project) => self.more(&project, false)?,
             Action::MoreArchived(project) => self.more(&project, true)?,
             Action::Project(action) => self.project(action)?,
-            Action::Open(id) => {
-                self.resume(&id)?;
-                self.close_visible_notification();
-                if let Some(active) = self.state.focused.clone() {
-                    self.run_queue(&active)?;
-                }
-            }
+            Action::Open(id) => self.open_session(&id)?,
             Action::New(project) => self.open_draft(&project)?,
             Action::Library {
                 project,
@@ -589,12 +627,10 @@ impl Hub {
             Action::GlobalSettings(action) => self.global_settings(action)?,
             Action::CopyText(text) => input::copy_text(&text)?,
             Action::Overlay(overlay) => {
+                self.state.cancel_open();
                 self.state.overlay = overlay;
                 if self.state.overlay.is_none() {
-                    self.close_visible_notification();
-                    if let Some(active) = self.state.focused.clone() {
-                        self.run_queue(&active)?;
-                    }
+                    self.resume_visible()?;
                 }
             }
             Action::SetLocale(pref) => self.change_prefs(|p| p.locale = pref)?,

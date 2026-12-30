@@ -64,6 +64,8 @@ fn both_locales_provide_non_empty_translations_and_formatters() {
             s.more,
             s.show_more,
             s.generating,
+            s.loading,
+            s.working,
             s.session_actions,
             s.archive,
             s.restore,
