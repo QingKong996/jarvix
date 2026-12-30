@@ -372,10 +372,18 @@ async fn server_sequences_gaps_and_session_changes_and_stops_at_shutdown() {
         .request(&request(6, "model/saveDetail", worker.clone()))
         .unwrap();
     assert_eq!(saved["result"], false);
+    let duplicate = server
+        .request(&request(7, "model/saveDetail", worker.clone()))
+        .unwrap();
+    assert_eq!(
+        duplicate["error"]["message"],
+        crate::config::DUPLICATE_MODEL_ID
+    );
     let mut disabled = worker;
+    disabled["originalModelId"] = json!("worker");
     disabled["subagent"] = json!(false);
     let rejected = server
-        .request(&request(7, "model/saveDetail", disabled))
+        .request(&request(8, "model/saveDetail", disabled))
         .unwrap();
     assert_eq!(
         rejected["error"]["message"],
@@ -444,6 +452,7 @@ async fn saving_and_renaming_models_updates_only_the_selected_model() {
     let client = client(dir.path());
     let provider = client
         .save_provider(crate::models::ProviderDraft {
+            original_id: None,
             id: " Mock ".into(),
             name: "Mock".into(),
             protocol: crate::ProviderProtocol::OpenAi,
@@ -464,6 +473,11 @@ async fn saving_and_renaming_models_updates_only_the_selected_model() {
             .unwrap()
     );
     assert_eq!(client.provider_models(&provider).len(), 2);
+    assert!(
+        client
+            .save_model_detail(&provider, Some("m1"), "m2", Default::default())
+            .is_err()
+    );
     assert_eq!(client.model().spec, "mock::m1");
     assert!(
         client

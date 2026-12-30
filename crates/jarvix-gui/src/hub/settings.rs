@@ -1,6 +1,7 @@
 use super::*;
 use jarvix_transport::{
     ReasoningEffort,
+    config::{DUPLICATE_MODEL_ID, DUPLICATE_PROVIDER_ID},
     models::{ModelRole, ModelsSnapshot},
 };
 
@@ -220,6 +221,14 @@ impl Hub {
 
     pub(super) fn global_settings(&mut self, action: SettingsAction) -> Result {
         use SettingsAction::*;
+        let strings = self.state.strings();
+        if matches!(action, SaveProvider(_) | SaveModel { .. })
+            && self.state.error.as_deref().is_some_and(|error| {
+                error == strings.duplicate_provider_id || error == strings.duplicate_model_id
+            })
+        {
+            self.state.error = None;
+        }
         let previous = self.state.settings.clone();
         self.preview_settings(&action);
         let client = self.settings_client().inspect_err(|_| {
@@ -289,7 +298,11 @@ impl Hub {
         };
         if let Err(error) = result {
             self.state.settings = previous;
-            return Err(error);
+            return Err(match error.as_str() {
+                DUPLICATE_PROVIDER_ID => strings.duplicate_provider_id.into(),
+                DUPLICATE_MODEL_ID => strings.duplicate_model_id.into(),
+                _ => error,
+            });
         }
         self.reload_others(&id)
     }

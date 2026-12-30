@@ -25,6 +25,17 @@ fn role_selectors_use_model_specs_and_only_offer_supported_efforts() {
 }
 
 #[test]
+fn equal_model_names_are_distinguished_by_spec() {
+    let mut snapshot = catalog();
+    let models = &mut Arc::make_mut(&mut snapshot).models;
+    models[0].display_name = "Chat".into();
+    models[1].display_name = "Chat".into();
+    let items = model_select_items(&snapshot);
+    assert_eq!(items[0].title.as_str(), "Chat (local::m0)");
+    assert_eq!(items[1].title.as_str(), "Chat (local::m1)");
+}
+
+#[test]
 fn model_roles_show_the_selected_metadata_and_only_explicit_utility_roles_can_reset() {
     let s = Locale::En.strings();
     for inherited in [true, false] {

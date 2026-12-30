@@ -245,8 +245,21 @@ fn is_auto_protocol(protocol: &ProviderProtocol) -> bool {
 
 pub const LAST_SUBAGENT_MODEL: &str =
     "Allowlist another model before removing the last Subagent model.";
+pub const DUPLICATE_PROVIDER_ID: &str = "This provider ID is already in use.";
+pub const DUPLICATE_MODEL_ID: &str = "This model ID is already in use by this provider.";
 
 impl AppConfig {
+    pub(crate) fn provider_id(&self, id: &str) -> Option<&str> {
+        self.providers
+            .keys()
+            .find(|key| key.eq_ignore_ascii_case(id))
+            .map(String::as_str)
+    }
+
+    pub(crate) fn model_config(&self, provider: &str, id: &str) -> Option<&ModelConfig> {
+        self.providers.get(provider)?.models.get(id)
+    }
+
     pub(crate) fn subagent_models(&self) -> impl Iterator<Item = (&str, &str)> {
         self.providers.iter().flat_map(|(provider, config)| {
             config.models.iter().filter_map(move |(model, detail)| {
@@ -438,7 +451,7 @@ impl ConfigStore {
         })
     }
 
-    fn try_update_global(
+    pub(crate) fn try_update_global(
         &mut self,
         mutate: impl FnOnce(&mut AppConfig) -> Result<(), String>,
     ) -> Result<(), String> {
@@ -455,14 +468,14 @@ impl ConfigStore {
 
     pub(crate) fn update_global_then(
         &mut self,
-        mutate: impl FnOnce(&mut AppConfig),
+        mutate: impl FnOnce(&mut AppConfig) -> Result<(), String>,
         commit: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         let mut previous = None;
         let project_files = self.project_files.clone();
         self.try_update_global(|config| {
             let before = config.clone();
-            mutate(config);
+            mutate(config)?;
             if before.subagent_models().ne(config.subagent_models()) {
                 before.validate_subagent_update(config)?;
                 if !project_files.is_empty() {

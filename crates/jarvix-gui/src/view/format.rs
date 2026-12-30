@@ -198,6 +198,24 @@ pub(super) fn clean_model_name(choice: &ModelChoice) -> String {
     raw.strip_suffix(&suffix).unwrap_or(raw).trim().to_owned()
 }
 
+pub(super) fn model_option_names(models: &[ModelChoice]) -> Vec<String> {
+    let mut counts = std::collections::HashMap::new();
+    for model in models {
+        *counts.entry(clean_model_name(model)).or_insert(0) += 1;
+    }
+    models
+        .iter()
+        .map(|model| {
+            let name = clean_model_name(model);
+            if counts[&name] > 1 {
+                format!("{name} ({})", model.spec)
+            } else {
+                name
+            }
+        })
+        .collect()
+}
+
 pub(super) fn model_meta(choice: &ModelChoice, locale: Locale) -> String {
     let mut parts = Vec::new();
     if let Some(ctx) = choice.context_window {
