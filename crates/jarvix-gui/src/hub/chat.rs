@@ -345,7 +345,7 @@ impl Hub {
             Slash::Fork => {
                 self.state.overlay = Some(Overlay::Fork {
                     session: id.into(),
-                    points: self.client(id)?.list_fork_points(),
+                    points: Arc::new(self.client(id)?.list_fork_points()),
                 })
             }
             Slash::Goal(_) if self.state.is_draft(id) => {
@@ -356,7 +356,7 @@ impl Hub {
             Slash::Rewind => {
                 self.state.overlay = Some(Overlay::Rewind {
                     session: id.into(),
-                    entries: self.client(id)?.list_checkpoints(),
+                    entries: Arc::new(self.client(id)?.list_checkpoints()),
                 })
             }
             Slash::Compact(focus) => {

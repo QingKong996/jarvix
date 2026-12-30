@@ -106,24 +106,30 @@ fn copy_button(
 
 fn fork_button(session: Stored<String>, target: ForkTarget, locale: Memo<Locale>) -> AnyElement {
     let t = theme();
+    let pending = signal(false);
     let label = move || SharedString::from(locale.get().strings().fork);
     button()
         .variant(ButtonVariant::Ghost)
         .size(Size::Xs)
         .icon_only(true)
+        .loading(move || pending.get())
         .disabled(move || target.get().is_none_or(|(_, disabled)| disabled))
         .accessibility_label(move || Some(label()))
         .tooltip(tooltip().delay(Some(200.0)).child(text(label)))
         .text_color(move || t.color(MUTED_FOREGROUND))
         .on_press(move |_: &_| {
             if let Some((index, false)) = target.get_untracked() {
-                dispatch(Action::Session(
-                    session.get(),
-                    Command::Fork {
-                        index: Some(index),
-                        project: None,
-                    },
-                ));
+                dispatch_with_feedback(
+                    pending,
+                    Action::Session(
+                        session.get(),
+                        Command::Fork {
+                            index: Some(index),
+                            project: None,
+                        },
+                    ),
+                    || {},
+                );
             }
         })
         .child(fork_icon(13.))
