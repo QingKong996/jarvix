@@ -2,7 +2,7 @@
 
 ## Why
 
-<!-- What problem does this solve, and who is affected? -->
+<!-- What single problem does this PR solve, and who is affected? -->
 
 ## What
 

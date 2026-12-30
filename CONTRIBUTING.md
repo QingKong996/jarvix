@@ -12,7 +12,9 @@ When reporting a bug, include your OS, Jarvix version or commit, reproduction st
 
 ## Development
 
-See **Quick Start** in `README.md` for setup. Keep each PR focused on one change and target `master`.
+See **Quick Start** in `README.md` for setup. Target `master` for all PRs.
+
+**Each PR must have a single goal.** You can include the implementation, tests, and documentation for that goal in the same PR. Submit independent features, fixes, or refactors in separate PRs.
 
 - Follow the surrounding code style and format Rust code with rustfmt.
 - **Rust unit tests must live in separate files.** Only the test module declaration (e.g. `#[cfg(test)] mod tests;`) belongs in the implementation file. Place unit tests under `src/` in `tests.rs`, `*_tests.rs`, or a `tests/` subdirectory. Place integration tests in the crate’s top-level `tests/` directory.
@@ -77,4 +79,4 @@ Use the headings in the [PR template](.github/PULL_REQUEST_TEMPLATE.md) in any o
 
 In **Performance**, include the workload, command or manual steps, and before/after results under the same conditions. Include units such as ms for latency or MiB for peak memory. For a new path, report an initial baseline. A reproducible manual measurement is sufficient when the benchmarks do not cover the change.
 
-Jarvix uses the PR title for the squash commit.
+Squash and merge each PR using the PR title as the commit subject.

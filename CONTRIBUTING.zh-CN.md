@@ -12,7 +12,9 @@
 
 ## 开发
 
-环境配置见 `README.md` 的 **Quick Start**。每个 PR 聚焦一项改动，目标分支为 `master`。
+环境配置见 `README.md` 的 **Quick Start**。PR 的目标分支为 `master`。
+
+**一个 PR 只做一件事。** 同一目标所需的实现、测试和文档可以放在同一个 PR 中。相互独立的功能、修复或重构必须拆分为不同的 PR。
 
 - 沿用周围代码的风格，并使用 rustfmt 格式化 Rust 代码。
 - **Rust 单元测试必须与实现分文件存放。** 实现文件中只保留测试模块声明，例如 `#[cfg(test)] mod tests;`。单元测试放在 `src/` 下的 `tests.rs`、`*_tests.rs` 或 `tests/` 子目录中，集成测试放在 crate 根目录的 `tests/` 中。
@@ -77,4 +79,4 @@ feat(cli)!: change the default output format
 
 请在 **Performance** 中写明测试负载、执行命令或手动测量步骤，以及相同条件下改动前后的结果。注明单位（如延迟用 ms，峰值内存用 MiB）。新增路径可提供初始基线。基准测试未覆盖的场景可提供可复现的手动测量结果。
 
-Jarvix 使用 PR 标题作为 squash 合并提交的标题。
+使用 squash 方式合并 PR，并将 PR 标题用作合并提交的标题。
