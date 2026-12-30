@@ -66,7 +66,7 @@ fn render_dialog(
     pending_delete: PendingDelete,
 ) -> Option<AnyElement> {
     let latest = state.get_untracked();
-    let title_key = key.clone();
+    let title = title_for(&key, latest.locale);
 
     let body = match key {
         ModalKey::Project(pid) => {
@@ -101,9 +101,8 @@ fn render_dialog(
     };
 
     let content = dialog_content()
-        .child(dialog_header().child(dialog_title().child(dynamic(move || {
-            text(title_for(&title_key, state.get().locale))
-        }))))
+        .child(dialog_header().child(dialog_title().child(text(title))))
+        .child(error_banner(state))
         .child(scroll_area().max_h(px(480.)).child(body));
 
     Some(
