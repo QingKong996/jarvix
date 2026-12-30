@@ -30,11 +30,15 @@ function run(command, ...args) {
     if (status !== 0) process.exit(status ?? 1);
 }
 
-function checkQuality() {
-    run(process.execPath, '--test', 'scripts/tests/contributions.test.mjs', 'scripts/tests/ci-changes.test.mjs');
+function checkStandards() {
     run(process.execPath, 'scripts/check-comments.mjs');
     run(process.execPath, 'scripts/check-arch.mjs');
     run('cargo', 'fmt', '--all', '--', '--check');
+}
+
+function checkQuality() {
+    run(process.execPath, '--test', 'scripts/tests/contributions.test.mjs', 'scripts/tests/ci-changes.test.mjs');
+    checkStandards();
     run(process.execPath, 'scripts/generate-protocol.mjs', '--check');
     run(process.execPath, 'sdk/node_modules/typescript/bin/tsc', '-p', 'sdk');
 }
@@ -49,15 +53,21 @@ function checkPlatform() {
     run(process.execPath, 'scripts/test-sdk.mjs');
 }
 
-const groups = { contributions: checkContributions, quality: checkQuality, platform: checkPlatform, clippy: checkClippy };
+const groups = {
+    local: [checkContributions, checkStandards],
+    full: [checkContributions, checkQuality, checkPlatform],
+    contributions: [checkContributions],
+    quality: [checkQuality],
+    platform: [checkPlatform],
+    clippy: [checkClippy],
+};
 
 try {
-    const { values: { group } } = parseArgs({ options: { group: { type: 'string' } } });
-    if (group !== undefined && !Object.hasOwn(groups, group)) {
+    const { values: { group } } = parseArgs({ options: { group: { type: 'string', default: 'local' } } });
+    if (!Object.hasOwn(groups, group)) {
         throw new Error(`Unknown check group: ${group}. Expected ${Object.keys(groups).join(', ')}.`);
     }
-    const checks = group === undefined ? [checkContributions, checkQuality, checkPlatform] : [groups[group]];
-    for (const check of checks) await check();
+    for (const check of groups[group]) await check();
 } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

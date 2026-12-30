@@ -57,13 +57,13 @@ cargo run --locked -p jarvix-cli
 
 ### Checks
 
-Before opening a pull request, run the [CI checks](.github/workflows/ci.yml) from the repository root.
+Before opening a pull request, run the local checks from the repository root.
 
 ```sh
 node scripts/check.mjs
 ```
 
-The [check script](scripts/check.mjs) validates crate dependencies, comments, formatting, generated files, and TypeScript types. It also runs Clippy and the Rust and SDK test suites.
+By default, the [check script](scripts/check.mjs) validates commit titles, comment limits, architecture rules, and Rust formatting. To run the full suite locally, use `node scripts/check.mjs --group full`. All required [GitHub Actions checks](.github/workflows/ci.yml) must pass before merging.
 
 ## TypeScript SDK
 

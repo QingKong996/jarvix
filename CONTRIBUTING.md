@@ -20,7 +20,9 @@ See **Quick Start** in `README.md` for setup. Keep each PR focused on one change
 - Use comments to explain decisions the code alone cannot convey. Across the repository, at most 0.5% of nonblank source lines may contain comments. Recognized copyright, license, and attribution notices are exempt.
 - Keep crate and module dependencies acyclic. Route CLI and GUI calls to the runtime through `jarvix-transport`. Keep direct access to files, networks, processes, and the environment out of `jarvix-core` and `jarvix-session`.
 
-Before opening a PR, run `node scripts/check.mjs` from the repository root. All checks must pass. Clippy warnings count as errors.
+Before opening a PR, run `node scripts/check.mjs` from the repository root and fix any violations. To run the full suite locally, use `node scripts/check.mjs --group full`.
+
+All required [GitHub Actions checks](.github/workflows/ci.yml) must pass before merging. Clippy warnings count as errors.
 
 ## Benchmarks
 
