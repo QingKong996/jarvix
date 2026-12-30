@@ -366,6 +366,10 @@ impl Core {
         self.current_session().messages()
     }
 
+    pub fn history_snapshot(&self) -> Arc<Vec<Message>> {
+        self.current_session().message_snapshot()
+    }
+
     pub fn replace_history(&self, history: Vec<Message>) -> Result<(), ReplaceHistoryError> {
         let session = {
             let mut state = self.state.lock().expect("core state lock poisoned");

@@ -6,7 +6,7 @@ use crate::{
     workspace::{fork, rewind},
     *,
 };
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 pub struct ModelSettings {
     pub roles: ModelRoles,
@@ -69,6 +69,9 @@ impl Runtime {
     pub fn history(&self) -> Vec<Message> {
         self.core().history()
     }
+    pub fn history_snapshot(&self) -> Arc<Vec<Message>> {
+        self.core().history_snapshot()
+    }
     pub fn children(&self) -> Result<Vec<Conversation>, String> {
         let state = self.state();
         state
@@ -111,7 +114,7 @@ impl Runtime {
         Ok(sessions)
     }
     pub fn list_fork_points(&self) -> Vec<ForkPoint> {
-        fork::list_fork_points(&self.core().history())
+        fork::list_fork_points(&self.history_snapshot())
     }
     pub fn fork_session(&self, message_index: Option<usize>) -> Result<ForkResult, String> {
         let mut state = self.state();

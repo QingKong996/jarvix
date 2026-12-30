@@ -415,7 +415,7 @@ impl Hub {
             Update::Recover(id) => {
                 if let Ok(client) = self.client(&id) {
                     let s = self.session(&id)?;
-                    s.load_history(&client.history());
+                    s.load_history(&client.history_snapshot());
                     s.main.ask = client.pending_ask_user();
                     s.main.turn = client.active_turn();
                     s.apply_goal(client.goal());
@@ -437,7 +437,7 @@ impl Hub {
                 s.compacting = false;
                 match result {
                     Ok(notice) => {
-                        s.load_history(&client.history());
+                        s.load_history(&client.history_snapshot());
                         s.main.transcript.notice(notice);
                         s.main.tokens = client.context_tokens();
                         library::rebind(s, &client)?;

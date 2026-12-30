@@ -250,6 +250,9 @@ impl Client {
     pub fn history(&self) -> Vec<Message> {
         self.runtime.history()
     }
+    pub fn history_snapshot(&self) -> Arc<Vec<Message>> {
+        self.runtime.history_snapshot()
+    }
     pub fn children(&self) -> Result<Vec<Conversation>, String> {
         self.runtime.children()
     }

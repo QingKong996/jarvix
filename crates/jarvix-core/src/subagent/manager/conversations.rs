@@ -176,16 +176,19 @@ impl PendingPrompts {
         self.start
     }
 
-    pub fn append_uncommitted(&self, history: &mut Vec<Message>) {
+    pub fn uncommitted(&self, history: &[Message]) -> &[Arc<UserMessage>] {
         let committed = history
             .iter()
             .skip(self.start)
             .filter(|m| matches!(m, Message::User(_)))
             .count();
+        self.messages.get(committed..).unwrap_or_default()
+    }
+
+    pub fn append_uncommitted(&self, history: &mut Vec<Message>) {
         history.extend(
-            self.messages
+            self.uncommitted(history)
                 .iter()
-                .skip(committed)
                 .map(|m| Message::User((**m).clone())),
         );
     }

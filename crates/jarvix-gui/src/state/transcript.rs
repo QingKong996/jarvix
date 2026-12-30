@@ -170,12 +170,15 @@ impl Transcript {
     }
     pub(crate) fn live(
         messages: &[Message],
-        committed: usize,
+        pending: &[Arc<UserMessage>],
         step: &jarvix_transport::subagent::LiveStep,
     ) -> Self {
         use jarvix_transport::subagent::LiveStepItem::*;
         let mut log = Self::history(messages);
-        if committed == step.committed_len {
+        for message in pending {
+            log.message(message);
+        }
+        if messages.len() == step.committed_len {
             for item in &step.items {
                 match item {
                     Thinking(t) => log.push(Block::Thinking(t.clone())),

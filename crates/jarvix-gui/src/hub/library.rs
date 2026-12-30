@@ -263,7 +263,7 @@ impl Hub {
             skills,
             ..Default::default()
         };
-        session.load_history(&client.history());
+        session.load_history(&client.history_snapshot());
         apply_model_settings(&mut session, &model_settings);
         let mut agents = BTreeMap::new();
         for saved in client.children()? {
@@ -273,7 +273,7 @@ impl Hub {
                     Agent {
                         name: name.unwrap_or(id).to_owned(),
                         live: None,
-                        transcript: Transcript::history(&saved.messages()),
+                        transcript: Transcript::history(&saved.message_snapshot()),
                     },
                 );
             }
@@ -529,10 +529,12 @@ pub(super) fn update_agents(s: &mut Session, client: &Client) {
         agent.live = None;
     }
     for (live, conversation) in client.subagents() {
-        let mut history = conversation.messages();
-        let committed = history.len();
-        live.pending.append_uncommitted(&mut history);
-        let transcript = Transcript::live(&history, committed, &live.live_step);
+        let history = conversation.message_snapshot();
+        let transcript = Transcript::live(
+            &history,
+            live.pending.uncommitted(&history),
+            &live.live_step,
+        );
         agents.insert(
             live.id.clone(),
             Agent {
