@@ -37,6 +37,5 @@ pub fn format_usd(value: f64) -> String {
     if value == 0.0 {
         return "0".into();
     }
-    let raw = format!("{value:.4}");
-    raw.trim_end_matches('0').trim_end_matches('.').to_owned()
+    value.to_string()
 }

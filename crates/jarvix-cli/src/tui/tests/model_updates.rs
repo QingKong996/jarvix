@@ -1,6 +1,23 @@
+use super::super::state::{ModelFormState, model_form::ModelFormOutcome};
 use super::models::sample_snapshot;
 use super::*;
 use std::sync::{Arc, Mutex};
+
+#[test]
+fn editing_a_model_preserves_model_prices() {
+    let choice = &mut sample_snapshot().models[0];
+    choice.cost.as_mut().unwrap().output = Some(0.01234);
+    let mut edit = ModelFormState::from_choice(choice);
+    edit.cost_input = "0.9".into();
+    let ModelFormOutcome::Submit { detail, .. } =
+        edit.handle_key((KeyCode::Enter, Modifiers::NONE))
+    else {
+        panic!("expected edit submit");
+    };
+    let cost = detail.cost.unwrap();
+    assert_eq!(cost.output, Some(0.01234));
+    assert_eq!(cost.cache_read, Some(0.028));
+}
 
 #[test]
 fn refreshed_popup_keeps_the_highlight_when_the_active_model_changes() {
