@@ -19,6 +19,7 @@ async fn two_clients_share_configuration_and_run_independent_turns() {
     let spec = second.model().spec;
     first
         .save_provider(ProviderDraft {
+            original_id: None,
             id: "custom".into(),
             name: "Local".into(),
             protocol: ProviderProtocol::Auto,

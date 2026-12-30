@@ -366,6 +366,8 @@ wire_types! {
     }
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct SaveProvider {
+        #[cfg_attr(feature="codegen",ts(optional=nullable))]
+        pub original_provider_id: Option<String>,
         pub id: String,
         pub name: String,
         pub protocol: Protocol,

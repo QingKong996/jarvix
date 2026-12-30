@@ -199,6 +199,7 @@ fn sync_shares_catalog_and_rejects_results_after_credentials_change() {
     let repo = tempdir().unwrap();
     let mut manager = ModelManager::load(repo.path(), ConfigPaths::default());
     let mut provider = ProviderDraft {
+        original_id: None,
         id: "mock".into(),
         name: "Mock".into(),
         protocol: ProviderProtocol::OpenAi,
@@ -212,6 +213,7 @@ fn sync_shares_catalog_and_rejects_results_after_credentials_change() {
     assert_eq!(job.source.protocol, ProviderProtocol::OpenAi);
     assert!(std::sync::Arc::ptr_eq(&job.catalog, &manager.catalog));
     provider.api_key = "new".into();
+    provider.original_id = Some("mock".into());
     manager.save_provider(provider).unwrap();
     let fetched = FetchedProviderModels {
         source: job.source,
@@ -275,6 +277,7 @@ async fn caches_models_dev_fetches_openai_models_and_updates_router() {
 
     let saved_id = runtime
         .save_provider(ProviderDraft {
+            original_id: None,
             id: "my-relay".into(),
             name: "My Relay".into(),
             protocol: ProviderProtocol::OpenAi,
@@ -422,6 +425,7 @@ fn model_display_name_and_rename_updates_active_model_and_config() {
     assert!(
         manager
             .save_provider(ProviderDraft {
+                original_id: None,
                 id: "bad id".into(),
                 name: String::new(),
                 protocol: ProviderProtocol::Auto,
@@ -433,6 +437,7 @@ fn model_display_name_and_rename_updates_active_model_and_config() {
     );
     let normalized = manager
         .save_provider(ProviderDraft {
+            original_id: None,
             id: "DeepSeek".into(),
             name: "DeepSeek".into(),
             protocol: ProviderProtocol::Auto,
@@ -488,6 +493,62 @@ fn model_display_name_and_rename_updates_active_model_and_config() {
             .save_model_detail("deepseek", None, "   ", ModelConfig::default())
             .is_err()
     );
+}
+
+#[test]
+fn saving_configs_rejects_id_collisions_even_from_a_stale_form_and_allows_shared_names() {
+    let home = tempdir().unwrap();
+    let paths = ConfigPaths {
+        jarvix_home: Some(home.path().into()),
+        ..Default::default()
+    };
+    let mut manager = ModelManager::load(home.path(), paths.clone());
+    let mut stale = ModelManager::load(home.path(), paths);
+    let provider = |id: &str| ProviderDraft {
+        original_id: None,
+        id: id.into(),
+        name: "Relay".into(),
+        protocol: ProviderProtocol::OpenAi,
+        base_url: "https://example.com/v1".into(),
+        api_key: String::new(),
+        api_key_env: String::new(),
+    };
+    let model = ModelConfig {
+        name: Some("Chat".into()),
+        context_window: Some(128_000),
+        ..Default::default()
+    };
+    for id in ["relay", "other"] {
+        manager.save_provider(provider(id)).unwrap();
+        manager
+            .save_model_detail(id, None, "chat", model.clone())
+            .unwrap();
+    }
+    manager
+        .save_model_detail("relay", None, "second", model)
+        .unwrap();
+    manager.select_model("relay::second", None).unwrap();
+    let path = home.path().join("config.toml");
+    let before = fs::read(&path).unwrap();
+    let mut duplicate = provider(" RELAY ");
+    duplicate.base_url.clear();
+    assert_eq!(
+        stale.save_provider(duplicate).unwrap_err(),
+        crate::config::DUPLICATE_PROVIDER_ID
+    );
+    for original in [None, Some("second")] {
+        assert_eq!(
+            stale
+                .save_model_detail("relay", original, " chat ", ModelConfig::default())
+                .unwrap_err(),
+            crate::config::DUPLICATE_MODEL_ID
+        );
+    }
+    assert_eq!(fs::read(path).unwrap(), before);
+    assert_eq!(manager.provider_models("relay").len(), 2);
+    manager
+        .save_model_detail("relay", Some("chat"), "chat", ModelConfig::default())
+        .unwrap();
 }
 
 #[test]

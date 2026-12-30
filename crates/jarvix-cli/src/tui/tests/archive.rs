@@ -775,6 +775,7 @@ fn runtime_tool_finished_syncs_agents_and_save_model_detail_updates_active_only_
     runtime.save_provider(
         &mut chat,
         ProviderDraft {
+            original_id: None,
             id: "custom-p".into(),
             name: "Custom P".into(),
             protocol: ProviderProtocol::OpenAi,

@@ -123,6 +123,7 @@ fn left_list(
                             mode.set(RightPane::ProviderForm {
                                 creating: true,
                                 draft: ProviderDraft {
+                                    original_id: None,
                                     id: String::new(),
                                     name: String::new(),
                                     protocol: ProviderProtocol::Auto,
@@ -364,6 +365,7 @@ fn overview_pane(
 
     let edit_draft = provider
         .map(|p| ProviderDraft {
+            original_id: p.configured.then(|| p.id.clone()),
             id: p.id.clone(),
             name: p.name.clone(),
             protocol: p.protocol,
@@ -372,6 +374,7 @@ fn overview_pane(
             api_key_env: p.api_key_env.clone().unwrap_or_default(),
         })
         .unwrap_or_else(|| ProviderDraft {
+            original_id: None,
             id: provider_id_owned.clone(),
             name: String::new(),
             protocol: ProviderProtocol::Auto,

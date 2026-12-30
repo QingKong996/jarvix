@@ -244,6 +244,7 @@ async fn optimistic_model_switch_and_subagent_toggle_publish_before_sync() {
     let hub = &mut f.hub;
 
     hub.global_settings(SettingsAction::SaveProvider(ProviderDraft {
+        original_id: None,
         id: "opt".into(),
         name: "Opt".into(),
         protocol: ProviderProtocol::Auto,
@@ -476,6 +477,7 @@ async fn provider_selection_survives_refresh_and_is_initialized_only_in_the_prov
     assert!(hub.state.settings.provider.is_none());
     for provider in ["first", "second"] {
         hub.global_settings(SettingsAction::SaveProvider(ProviderDraft {
+            original_id: None,
             id: provider.into(),
             name: provider.into(),
             protocol: ProviderProtocol::Auto,

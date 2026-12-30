@@ -171,6 +171,8 @@ fn both_locales_provide_non_empty_translations_and_formatters() {
             s.api_key,
             s.api_key_env,
             s.provider_id_required,
+            s.duplicate_provider_id,
+            s.duplicate_model_id,
             s.add_model,
             s.edit_model,
             s.model_id,

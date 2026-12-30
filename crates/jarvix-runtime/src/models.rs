@@ -27,8 +27,8 @@ use self::{
     openai::fetch_openai_models,
 };
 use crate::config::{
-    ConfigPaths, ConfigStore, Modality, ModelConfig, ModelCost, PermissionMode, ProviderConfig,
-    RoleConfig,
+    self, ConfigPaths, ConfigStore, Modality, ModelConfig, ModelCost, PermissionMode,
+    ProviderConfig, RoleConfig,
 };
 
 pub const FALLBACK_DEFAULT_MODEL: &str = "deepseek::deepseek-flash";
@@ -64,6 +64,7 @@ pub struct ProviderListItem {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderDraft {
+    pub original_id: Option<String>,
     pub id: String,
     pub name: String,
     pub protocol: ProviderProtocol,
@@ -243,12 +244,7 @@ impl ModelManager {
                 ..ModelOptions::default()
             };
         };
-        let cfg = self
-            .config
-            .effective()
-            .providers
-            .get(provider_id)
-            .and_then(|provider| provider.models.get(model_id));
+        let cfg = self.config.effective().model_config(provider_id, model_id);
         let cat = self
             .catalog
             .providers
@@ -531,7 +527,7 @@ impl ModelManager {
     }
 
     pub fn save_provider(&mut self, draft: ProviderDraft) -> Result<String, String> {
-        let id = draft.id.trim().to_ascii_lowercase();
+        let mut id = draft.id.trim().to_ascii_lowercase();
         if id.is_empty()
             || !id
                 .chars()
@@ -545,13 +541,25 @@ impl ModelManager {
         let api_key_env = clean_opt(&draft.api_key_env);
         let protocol = draft.protocol;
 
-        self.config.update_global(|config| {
+        let existing = self.config.effective().provider_id(&id).map(str::to_owned);
+        self.config.try_update_global(|config| {
+            if let Some(key) = config.provider_id(&id).or(existing.as_deref()) {
+                if !draft
+                    .original_id
+                    .as_deref()
+                    .is_some_and(|old| old.trim().eq_ignore_ascii_case(key))
+                {
+                    return Err(config::DUPLICATE_PROVIDER_ID.into());
+                }
+                id = key.to_owned();
+            }
             let entry = config.providers.entry(id.clone()).or_default();
             entry.name = name;
             entry.protocol = protocol;
             entry.base_url = base_url;
             entry.api_key = api_key;
             entry.api_key_env = api_key_env;
+            Ok(())
         })?;
         self.refresh_router();
         Ok(id)
@@ -583,16 +591,26 @@ impl ModelManager {
         if provider_id.contains("::") {
             return Err("provider ID cannot contain '::'".into());
         }
-        let renamed_from = original_model_id
-            .map(str::trim)
+        let original = original_model_id.map(str::trim);
+        let renamed_from = original
             .filter(|old| !old.is_empty() && *old != model_id)
             .map(ToOwned::to_owned);
         let new_spec = format!("{provider_id}::{model_id}");
         let old_spec = renamed_from
             .as_ref()
             .map(|old| format!("{provider_id}::{old}"));
+        let occupied = self
+            .config
+            .effective()
+            .model_config(&provider_id, &model_id)
+            .is_some();
         self.config.update_global_then(
             |config| {
+                if original != Some(model_id.as_str())
+                    && (occupied || config.model_config(&provider_id, &model_id).is_some())
+                {
+                    return Err(config::DUPLICATE_MODEL_ID.into());
+                }
                 if let Some(old) = &old_spec {
                     if config.model.as_deref().map(str::trim) == Some(old.as_str()) {
                         config.model = Some(new_spec.clone());
@@ -610,6 +628,7 @@ impl ModelManager {
                         .and_then(|model| model.subagent);
                 }
                 provider.models.insert(model_id, detail);
+                Ok(())
             },
             commit,
         )?;

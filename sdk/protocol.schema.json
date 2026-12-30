@@ -1222,6 +1222,12 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "originalProviderId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },

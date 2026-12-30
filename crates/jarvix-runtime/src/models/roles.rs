@@ -77,12 +77,7 @@ impl ModelManager {
             .map(|model| {
                 let reasoning_efforts = split_model_spec(&model)
                     .map(|(provider, id)| {
-                        let cfg = self
-                            .config
-                            .effective()
-                            .providers
-                            .get(provider)
-                            .and_then(|p| p.models.get(id));
+                        let cfg = self.config.effective().model_config(provider, id);
                         let cat = self.catalog.find_model_metadata(provider, id);
                         reasoning(cfg, cat).1
                     })
@@ -119,6 +114,7 @@ impl ModelManager {
                     .entry(model.to_owned())
                     .or_default()
                     .subagent = Some(allowed);
+                Ok(())
             },
             || Ok(()),
         )?;
@@ -153,12 +149,15 @@ impl ModelManager {
             reasoning_effort: effort,
         });
         self.config.update_global_then(
-            |config| match role {
-                ModelRole::Main => {
-                    config.model = spec.map(str::to_owned);
-                    config.reasoning_effort = effort;
+            |config| {
+                match role {
+                    ModelRole::Main => {
+                        config.model = spec.map(str::to_owned);
+                        config.reasoning_effort = effort;
+                    }
+                    ModelRole::Utility => config.utility = binding.clone(),
                 }
-                ModelRole::Utility => config.utility = binding.clone(),
+                Ok(())
             },
             commit,
         )?;

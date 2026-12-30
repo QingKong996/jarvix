@@ -269,14 +269,12 @@ enum ModelRow {
     Choice(usize),
 }
 
-fn model_rows(models: &[ModelChoice], needle: &str) -> Vec<ModelRow> {
+fn model_rows(models: &[ModelChoice], names: &[String], needle: &str) -> Vec<ModelRow> {
     let mut positions = std::collections::HashMap::new();
     let mut groups = Vec::new();
     for (index, choice) in models.iter().enumerate() {
         if !needle.is_empty()
-            && !clean_model_name(choice)
-                .to_ascii_lowercase()
-                .contains(needle)
+            && !names[index].to_ascii_lowercase().contains(needle)
             && !choice.model_id.to_ascii_lowercase().contains(needle)
             && !choice.provider_name.to_ascii_lowercase().contains(needle)
             && !choice.provider_id.to_ascii_lowercase().contains(needle)
@@ -284,7 +282,7 @@ fn model_rows(models: &[ModelChoice], needle: &str) -> Vec<ModelRow> {
             continue;
         }
         let group = positions
-            .entry(choice.provider_name.as_str())
+            .entry(choice.provider_id.as_str())
             .or_insert_with(|| {
                 groups.push(vec![ModelRow::Provider(choice.provider_name.clone())]);
                 groups.len() - 1
@@ -301,6 +299,10 @@ fn model_step(
     on_pick_reasoning: impl Fn(String) + Copy + 'static,
 ) -> AnyElement {
     let t = theme();
+    let option_names = computed(move || {
+        let models = picker.current.get()?.models;
+        Some(Arc::new(model_option_names(&models.0.models)))
+    });
     let search_placeholder = computed(move || {
         picker.current.with(|selection| {
             let s = selection.as_ref()?;
@@ -336,7 +338,8 @@ fn model_step(
             let current_spec = s.spec;
             let current_effort = s.effort;
             let needle = query.get().trim().to_ascii_lowercase();
-            let entries = model_rows(&snapshot.models, &needle);
+            let names = option_names.get()?;
+            let entries = model_rows(&snapshot.models, &names, &needle);
             let results = scroll_area().max_h(px(280.));
             if entries.is_empty() {
                 let empty = view()
@@ -353,7 +356,7 @@ fn model_step(
             }
 
             let rows = scroll_rows(entries, 30., 2., move |index, entry| {
-                let choice = match entry {
+                let at = match entry {
                     ModelRow::Provider(name) => {
                         return text(name)
                             .px(px(8.))
@@ -363,11 +366,12 @@ fn model_step(
                             .text_color(move || t.color(MUTED_FOREGROUND))
                             .into_element();
                     }
-                    ModelRow::Choice(at) => &snapshot.models[at],
+                    ModelRow::Choice(at) => at,
                 };
+                let choice = &snapshot.models[at];
                 let active = choice.spec == current_spec;
                 let reasoning = supports_reasoning(choice);
-                let display = clean_model_name(choice);
+                let display = names[at].clone();
                 let spec = choice.spec.clone();
                 let active_effort_label =
                     (active && reasoning).then(|| locale.effort_label(current_effort));

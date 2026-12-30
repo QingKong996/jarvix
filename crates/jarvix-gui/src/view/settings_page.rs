@@ -649,9 +649,8 @@ fn model_select_items(snapshot: &ModelsSnapshot) -> Vec<SelectItem> {
     snapshot
         .models
         .iter()
-        .map(|m| {
-            SelectItem::new(m.spec.clone(), clean_model_name(m)).group(m.provider_name.clone())
-        })
+        .zip(model_option_names(&snapshot.models))
+        .map(|(m, name)| SelectItem::new(m.spec.clone(), name).group(m.provider_name.clone()))
         .collect()
 }
 

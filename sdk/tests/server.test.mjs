@@ -200,7 +200,7 @@ test('side turns stream separately, accept images, interrupt and restore after r
     assert.equal(before.btw, null);
     assert.equal(await client.btwSnapshot(), null);
     await assert.rejects(client.sendBtwMessage({ text: 'closed' }), e => e.code === ErrorCode.OperationFailed);
-    await client.saveModelDetail({ providerId: 'mock', modelId: 'test', inputModalities: ['text', 'image'] });
+    await client.saveModelDetail({ providerId: 'mock', originalModelId: 'test', modelId: 'test', inputModalities: ['text', 'image'] });
     const changed = nextEvent(client, 'btw/changed');
     const opened = await client.openBtw();
     await changed;
@@ -412,8 +412,7 @@ test('updating the side chat model metadata emits btw/changed', { timeout: 15000
     client.on('model/changed', model => modelChanged.push(model));
     const sideChanged = nextEvent(client, 'btw/changed');
     assert.equal(await client.saveModelDetail({
-        providerId: 'mock',
-        modelId: 'initial',
+        providerId: 'mock', originalModelId: 'initial', modelId: 'initial',
         name: 'Side Vision',
         inputModalities: ['text', 'image'],
     }), false);
@@ -453,7 +452,8 @@ test('changing a provider during sync discards the old endpoint response', { tim
     writeFileSync(path, config);
     const changed = nextEvent(client, 'model/changed');
     await client.saveProvider({
-        id: 'mock', name: 'Mock', protocol: 'openai', apiKey: 'new-key', apiKeyEnv: '',
+        originalProviderId: 'mock', id: 'mock', name: 'Mock', protocol: 'openai',
+        apiKey: 'new-key', apiKeyEnv: '',
         baseUrl: new URL('/replacement/v1', options.env.JARVIX_MODELS_DEV_URL).href,
     });
     assert.equal((await changed).label, 'Reloaded');
