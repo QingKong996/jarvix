@@ -41,11 +41,9 @@ impl Clipboard for DesktopClipboard {
     }
 }
 
-pub(super) fn copy_text(text: &str) -> Result {
+pub(super) fn copy_text(text: String) -> Result {
     let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
-    clipboard
-        .set_text(text.to_owned())
-        .map_err(|e| e.to_string())
+    clipboard.set_text(text).map_err(|e| e.to_string())
 }
 
 pub(super) fn last_prompt(path: Option<&Path>) -> Option<String> {

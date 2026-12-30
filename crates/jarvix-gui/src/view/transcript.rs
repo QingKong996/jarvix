@@ -48,6 +48,7 @@ fn copy_button(
     copied: CopiedMessage,
 ) -> AnyElement {
     let t = theme();
+    let copying = signal(false);
     let is_copied = computed(move || {
         copied.with(|entry| {
             entry.as_ref().is_some_and(|(key, index, _)| {
@@ -64,6 +65,7 @@ fn copy_button(
         .variant(ButtonVariant::Ghost)
         .size(Size::Xs)
         .icon_only(true)
+        .loading(move || copying.get())
         .icon(move || {
             Some(if is_copied.get() {
                 IconName::Check
@@ -86,20 +88,22 @@ fn copy_button(
                 Some((row.index, row.copy_text()?.to_owned()))
             });
             let Some((idx, body)) = target else { return };
-            dispatch(Action::CopyText(body));
-            let next_gen = copied
-                .with_untracked(|entry| entry.as_ref().map_or(0, |(_, _, g)| *g).wrapping_add(1));
             let scope = scope.get();
-            copied.set(Some((scope.clone(), idx, next_gen)));
-            drop(set_timeout(Duration::from_millis(1500), move || {
-                if copied
-                    .try_get()
-                    .flatten()
-                    .is_some_and(|(k, i, g)| i == idx && g == next_gen && k == scope)
-                {
-                    let _ = copied.try_set(None);
-                }
-            }));
+            dispatch_with_feedback(copying, Action::CopyText(body), move || {
+                let next_gen = copied.with_untracked(|entry| {
+                    entry.as_ref().map_or(0, |(_, _, g)| *g).wrapping_add(1)
+                });
+                copied.set(Some((scope.clone(), idx, next_gen)));
+                drop(set_timeout(Duration::from_millis(1500), move || {
+                    if copied
+                        .try_get()
+                        .flatten()
+                        .is_some_and(|(k, i, g)| i == idx && g == next_gen && k == scope)
+                    {
+                        let _ = copied.try_set(None);
+                    }
+                }));
+            });
         })
         .into_element()
 }

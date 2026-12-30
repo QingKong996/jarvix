@@ -1,7 +1,7 @@
 mod parser;
 #[cfg(test)]
 mod tests;
-use super::{INLINE_ROWS, MONO_FONT, dispatch, platform_scroll, scroll_rows};
+use super::{INLINE_ROWS, MONO_FONT, dispatch_with_feedback, platform_scroll, scroll_rows};
 use crate::{
     hub::Action,
     state::{Block, Locale},
@@ -144,6 +144,7 @@ fn render_block(block: MdBlock, muted: bool, locale: Locale) -> AnyElement {
         MdBlock::Rule => separator().into_element(),
         MdBlock::CodeBlock { lang, code } => {
             let copied = signal(false);
+            let copying = signal(false);
             let copy_gen = signal(0u64);
             let code = SharedString::from(code);
             let code_for_copy = code.clone();
@@ -159,6 +160,7 @@ fn render_block(block: MdBlock, muted: bool, locale: Locale) -> AnyElement {
             let copy_btn = button()
                 .variant(ButtonVariant::Ghost)
                 .size(Size::Xs)
+                .loading(move || copying.get())
                 .accessibility_label(move || {
                     Some(SharedString::from(if copied.get() {
                         str_tbl.copied
@@ -167,15 +169,20 @@ fn render_block(block: MdBlock, muted: bool, locale: Locale) -> AnyElement {
                     }))
                 })
                 .on_press(move |_: &_| {
-                    dispatch(Action::CopyText(code_for_copy.to_string()));
-                    copied.set(true);
-                    let next = copy_gen.get_untracked().wrapping_add(1);
-                    copy_gen.set(next);
-                    drop(set_timeout(Duration::from_millis(1500), move || {
-                        if copy_gen.try_get() == Some(next) {
-                            copied.try_set(false);
-                        }
-                    }));
+                    dispatch_with_feedback(
+                        copying,
+                        Action::CopyText(code_for_copy.to_string()),
+                        move || {
+                            copied.set(true);
+                            let next = copy_gen.get_untracked().wrapping_add(1);
+                            copy_gen.set(next);
+                            drop(set_timeout(Duration::from_millis(1500), move || {
+                                if copy_gen.try_get() == Some(next) {
+                                    copied.try_set(false);
+                                }
+                            }));
+                        },
+                    );
                 })
                 .child(dynamic(move || {
                     if copied.get() {
