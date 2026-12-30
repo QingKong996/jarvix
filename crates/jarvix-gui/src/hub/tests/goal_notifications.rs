@@ -127,6 +127,29 @@ async fn goal_slash_completes_runs_while_busy_and_persists_across_reopen() {
 }
 
 #[tokio::test]
+async fn window_focus_closes_notifications_and_only_publishes_when_tracked() {
+    let mut f = Fixture::new();
+    let id = f.session();
+    let (mut store, worker) = f.hub.start();
+    let mut effects = store.take_notifications().unwrap();
+    store.dispatch(Action::SetWindowFocused(false));
+    store.dispatch(Action::SetWindowFocused(true));
+    let closed = tokio::time::timeout(Duration::from_secs(5), effects.recv())
+        .await
+        .unwrap();
+    assert_eq!(closed, Some(NotificationEffect::Close(id)));
+    assert!(!store.state.has_changed().unwrap());
+
+    let sequence = store.dispatch_tracked(Action::SetWindowFocused(false));
+    tokio::time::timeout(Duration::from_secs(5), store.state.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(store.state.borrow().action_sequence, sequence);
+    shutdown(store, worker).await;
+}
+
+#[tokio::test]
 async fn notifications_fire_for_background_unfocused_and_settings_only() {
     let mut f = Fixture::new();
     f.hub

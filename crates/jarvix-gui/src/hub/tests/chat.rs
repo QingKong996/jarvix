@@ -211,7 +211,7 @@ async fn quit_waits_for_each_launch_result_even_with_other_pending_updates() {
         .send(Request {
             sequence: 1,
             action: Action::Quit,
-            reply: None,
+            feedback: Feedback::None,
         })
         .unwrap();
     let mut run = std::pin::pin!(f.hub.run(requests, snapshots));

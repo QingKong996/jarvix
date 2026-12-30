@@ -173,6 +173,34 @@ pub(super) fn test_drawer() -> Drawer {
 }
 
 #[test]
+fn foreground_and_watch_updates_apply_the_same_snapshot_once() {
+    use nsh_core::element::reactive::{Runtime, create_root};
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (owner, (state, tabs, updates)) = create_root(|| {
+        let state = signal_with(Arc::new(State::default()), SignalEquals::Never);
+        let updates = stored(0);
+        effect(move || {
+            state.with(|_| updates.replace(updates.get() + 1));
+        });
+        (state, signal(BTreeMap::new()), updates)
+    });
+    let initial = updates.get();
+    let mut latest = State::default();
+    let session = latest.sessions.entry("chat".into()).or_default();
+    session.id = "chat".into();
+    session.drawer = Some(test_drawer());
+    session.btw_open_seq = 1;
+    let latest = Arc::new(latest);
+    apply_snapshot(state, tabs, latest.clone());
+    assert!(Arc::ptr_eq(&state.get_untracked(), &latest));
+    assert!(right_panel::is_open(tabs, "chat"));
+    apply_snapshot(state, tabs, latest);
+    assert_eq!(updates.get(), initial + 1);
+    owner.dispose();
+}
+
+#[test]
 fn active_filters_and_modal_shortcuts_are_scoped_to_the_active_session() {
     use nsh_core::element::reactive::{Runtime, create_root};
     let runtime = Runtime::default();
