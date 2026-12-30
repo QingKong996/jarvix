@@ -15,6 +15,21 @@ fn context_arc_starts_at_noon_and_clamps_tiny_and_overflowing_usage() {
 }
 
 #[test]
+fn side_chat_takes_focus_when_its_editor_opens() {
+    use crate::view::tests::{mount, state_with_session, test_drawer};
+    use nsh_core::MountItem;
+    let (_, batch) = mount(|| {
+        let mut session = Session::default();
+        session.id = "chat".into();
+        session.drawer = Some(test_drawer());
+        pane(state_with_session(session), "chat".into(), Pane::Btw)
+    });
+    assert!(batch.items.iter().any(|item| matches!(
+        item, MountItem::Input { config, .. } if config.multiline && config.auto_focus
+    )));
+}
+
+#[test]
 fn composer_actions_reflect_turn_state_and_input_availability() {
     use crate::view::tests::{mount, state_with_session};
     use nsh_core::MountItem;

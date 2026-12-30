@@ -4,7 +4,7 @@ use super::{format::*, model_picker, motion, *};
 use jarvix_transport::config::PermissionMode;
 use nsh_core::{
     canvas::LineCap,
-    element::{KeyOptions, on_key_with},
+    element::{KeyOptions, component_ref, on_key_with},
     keymap::When,
 };
 use nsh_ui::{
@@ -280,9 +280,25 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
             });
         }
     });
+    let field = component_ref::<nsh_ui::Textarea>();
+    if pane == Pane::Btw {
+        let open_seq =
+            computed(move || state.with(|st| st.session(&session.get()).map(|s| s.btw_open_seq)));
+        let last_open = stored(open_seq.get_untracked());
+        effect(move || {
+            let seq = open_seq.get();
+            if last_open.replace(seq) != seq
+                && seq.is_some()
+                && let Some(editor) = field.api::<nsh_ui::TextareaApi>()
+            {
+                editor.focus();
+            }
+        });
+    }
     let editor = textarea()
+        .component_ref(&field)
         .variant(InputVariant::Unstyled)
-        .auto_focus(pane == Pane::Main && state.with_untracked(|s| s.is_draft(&session.get())))
+        .auto_focus(pane == Pane::Btw || state.with_untracked(|s| s.is_draft(&session.get())))
         .placeholder(move || Some(placeholder_text.get()))
         .submit_behavior(SubmitBehavior::Submit)
         .disabled(move || read_only.get())
