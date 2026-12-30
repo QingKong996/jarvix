@@ -14,11 +14,18 @@ use std::{
     sync::Arc,
 };
 
+#[derive(Clone)]
+pub struct PendingSteer {
+    pub block: Arc<Block>,
+    user: Arc<UserMessage>,
+    pub label: Arc<str>,
+}
+
 #[derive(Clone, Default)]
 pub struct Chat {
     pub turn: Option<TurnId>,
     pub stopping: bool,
-    pub pending_steers: VecDeque<Arc<str>>,
+    pub pending_steers: VecDeque<PendingSteer>,
     pub transcript: Transcript,
     pub composer: Composer,
     pub ask: Option<ask_user::Prompt>,
@@ -53,7 +60,14 @@ pub struct ToolCard {
 impl Session {
     pub(crate) fn load_history(&mut self, messages: &[Message]) {
         let mut forks = BTreeMap::new();
-        self.main.transcript = Transcript::from_messages(messages, Some(&mut forks));
+        let transcript = Transcript::from_messages(messages, Some(&mut forks));
+        if !self.main.pending_steers.is_empty() {
+            let seen = self.main.transcript.users().count();
+            for block in transcript.users().skip(seen) {
+                self.main.pending_steers.pop_front_if(|p| p.block == *block);
+            }
+        }
+        self.main.transcript = transcript;
         self.fork_indices = Arc::new(forks);
     }
 
@@ -94,7 +108,16 @@ impl Session {
     }
 }
 
+fn display_message(user: &UserMessage) -> String {
+    user.inline_text(|n| format!("[Image {n}]"))
+}
+
 impl Transcript {
+    fn users(&self) -> impl Iterator<Item = &Arc<Block>> {
+        self.0
+            .iter()
+            .filter(|b| matches!(b.as_ref(), Block::User(_)))
+    }
     pub(crate) fn history(messages: &[Message]) -> Self {
         Self::from_messages(messages, None)
     }
@@ -153,7 +176,7 @@ impl Transcript {
         }
     }
     pub(crate) fn message(&mut self, user: &UserMessage) {
-        self.user(user.inline_text(|n| format!("[Image {n}]")));
+        self.user(display_message(user));
     }
     pub(crate) fn user(&mut self, text: String) {
         if let Some(items) = wakeup_parts(&text) {
@@ -266,10 +289,47 @@ impl Transcript {
 }
 
 impl Chat {
+    pub fn queue_steer(&mut self, user: UserMessage) {
+        self.pending_steers.push_back(PendingSteer {
+            label: user
+                .text_body()
+                .trim()
+                .chars()
+                .take(64)
+                .collect::<String>()
+                .into(),
+            block: Arc::new(Block::User(display_message(&user))),
+            user: Arc::new(user),
+        });
+    }
+
+    pub(crate) fn restore_pending_steers(&mut self) {
+        if self.pending_steers.is_empty() {
+            return;
+        }
+        let mut texts = Vec::new();
+        let mut images = Vec::new();
+        for pending in self.pending_steers.drain(..) {
+            texts.push(pending.user.text_body());
+            images.extend(pending.user.images().cloned());
+        }
+        texts.push(std::mem::take(&mut self.composer.text));
+        texts.retain(|text| !text.is_empty());
+        images.extend(self.composer.attachments.iter().cloned());
+        self.composer = Composer {
+            text: texts.join("\n"),
+            attachments: Arc::new(images),
+            ..Default::default()
+        };
+    }
+
     pub(crate) fn apply(&mut self, event: TurnEvent) -> bool {
         use TurnEventKind::*;
         if self.turn.is_some_and(|id| id != event.turn_id) && !matches!(event.kind, Started) {
             return false;
+        }
+        if matches!(event.kind, Exited(_)) {
+            self.restore_pending_steers();
         }
         let log = &mut self.transcript;
         self.retry = None;
@@ -294,8 +354,11 @@ impl Chat {
                 is_error,
             } => log.finish(&call_id, summary, is_error),
             UserSteered(user) => {
-                self.pending_steers.pop_front();
-                log.message(&user);
+                if let Some(pending) = self.pending_steers.pop_front_if(|p| *p.user == user) {
+                    Arc::make_mut(&mut log.0).push(pending.block);
+                } else {
+                    log.message(&user);
+                }
             }
             WakeupDelivered(user) => log.message(&user),
             Retrying {
@@ -317,7 +380,6 @@ impl Chat {
             Exited(reason) => {
                 self.turn = None;
                 self.stopping = false;
-                self.pending_steers.clear();
                 self.ask = None;
                 match reason {
                     TurnExitReason::Cancelled => log.notice("Interrupted"),

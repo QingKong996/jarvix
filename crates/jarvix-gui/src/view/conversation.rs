@@ -60,8 +60,13 @@ pub(super) fn pane(
                 compacting: s.compacting,
                 queued: queued_slash_summary(&s.queued, st.locale),
                 steering: s.main.pending_steers.front().map(|first| {
+                    let label = if first.label.is_empty() {
+                        st.locale.image_chip(1)
+                    } else {
+                        truncate_line(&first.label, 36)
+                    };
                     st.locale
-                        .queued_slash(&truncate_line(first, 36), s.main.pending_steers.len() - 1)
+                        .queued_slash(&label, s.main.pending_steers.len() - 1)
                 }),
                 background_active: s.has_running_subagents()
                     || s.drawer.as_ref().is_some_and(|d| d.chat.turn.is_some()),

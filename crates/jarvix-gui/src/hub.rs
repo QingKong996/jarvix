@@ -511,7 +511,9 @@ impl Hub {
                     s.main.ask = client.pending_ask_user();
                     s.main.turn = client.active_turn();
                     s.main.stopping = false;
-                    s.main.pending_steers.clear();
+                    if s.main.turn.is_none() {
+                        s.main.restore_pending_steers();
+                    }
                     s.apply_goal(client.goal());
                     s.waiting = false;
                     s.main.tokens = client.context_tokens();
