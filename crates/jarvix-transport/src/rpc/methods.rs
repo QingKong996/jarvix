@@ -137,6 +137,8 @@ fn agents(client: &Client) -> Vec<Agent> {
         .into_iter()
         .map(|(a, conversation)| Agent {
             agent_id: a.id,
+            parent_agent_id: a.parent_agent_id,
+            depth: a.depth,
             name: a.name,
             status: a.status.as_str().into(),
             task: a.task_preview,

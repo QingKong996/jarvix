@@ -523,6 +523,14 @@
         "agentId": {
           "type": "string"
         },
+        "parentAgentId": {
+          "type": "string"
+        },
+        "depth": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
         "name": {
           "type": [
             "string",
@@ -550,6 +558,8 @@
       },
       "required": [
         "agentId",
+        "parentAgentId",
+        "depth",
         "status",
         "task",
         "history"

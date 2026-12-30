@@ -16,6 +16,8 @@ fn history(count: usize) -> Arc<Vec<Message>> {
 
 fn running_agent(count: usize) -> SubagentListItem {
     SubagentListItem {
+        parent_agent_id: "main".into(),
+        depth: 2,
         id: "worker".into(),
         name: None,
         status: SubagentStatus::Running,

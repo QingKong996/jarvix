@@ -142,6 +142,8 @@ pub(super) fn test_agent(status: SubagentStatus) -> Agent {
     Agent {
         name: "Helper".into(),
         live: Some(SubagentListItem {
+            parent_agent_id: "main".into(),
+            depth: 2,
             id: "child".into(),
             name: Some("Helper".into()),
             status,

@@ -194,7 +194,11 @@ impl ToolCard {
                     .to_owned(),
             },
             WAIT_SUBAGENT_TOOL => ToolCardKind::WaitSubagent {
-                targets: wait_label(arguments),
+                targets: if arguments.as_object().is_some_and(|args| args.is_empty()) {
+                    String::new()
+                } else {
+                    wait_label(arguments)
+                },
             },
             LIST_SUBAGENTS_TOOL => ToolCardKind::ListSubagents,
             WHITEBOARD_READ_TOOL => ToolCardKind::WhiteboardRead {

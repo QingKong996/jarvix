@@ -550,6 +550,12 @@ impl Turn {
                 };
             }
 
+            let wait_for_input = calls.last().is_some_and(|item| {
+                item.tool
+                    .is_some_and(|tool| tool.waits_for_input(&item.call.arguments))
+            }) && results
+                .iter()
+                .all(|result| matches!(result, Message::ToolResult(item) if !item.is_error));
             let results_len = results.len();
             let mut batch = Vec::with_capacity(2 + unrecorded_systems.len() + results_len);
             batch.extend(pending_user.take());
@@ -596,6 +602,17 @@ impl Turn {
                 history_len,
                 snapshot: snapshot.map(|s| s.tree_hash),
             });
+            if wait_for_input {
+                let mut state = state.lock().expect("core state lock poisoned");
+                if state.close_if_no_pending_input() {
+                    state.waiting_for_input = true;
+                    return TurnOutcome {
+                        reason: TurnExitReason::Completed,
+                        pending_user,
+                        unrecorded_systems,
+                    };
+                }
+            }
         }
     }
 

@@ -74,6 +74,10 @@ pub trait Tool: Send + Sync {
         false
     }
 
+    fn waits_for_input(&self, _arguments: &Value) -> bool {
+        false
+    }
+
     fn requires_image_input(&self) -> bool {
         false
     }

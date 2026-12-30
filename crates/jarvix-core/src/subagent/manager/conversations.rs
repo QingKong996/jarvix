@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::{
     MAX_PREVIEW_CHARS, MainSubagentEvent, SubagentListItem, SubagentManager, SubagentManagerInner,
-    SubagentStatus, preview_single_line,
+    SubagentStatus, SubagentTable, preview_single_line,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -87,7 +87,7 @@ impl SubagentManagerInner {
     fn update_running(&self, id: &str, update: impl FnOnce(&mut super::SubagentSlot)) {
         let changed = {
             let mut table = self.table.lock().expect("subagent table lock poisoned");
-            if let Some(slot) = table.slots.iter_mut().find(|slot| slot.id == id)
+            if let Some(slot) = table.slots.iter_mut().find(|slot| slot.meta.agent_id == id)
                 && slot.status == SubagentStatus::Running
             {
                 update(slot);
@@ -206,7 +206,7 @@ impl SubagentManager {
                 .table
                 .lock()
                 .expect("subagent table lock poisoned");
-            if table.slots.iter().any(|slot| slot.id == id) {
+            if table.slots.iter().any(|slot| slot.meta.agent_id == id) {
                 drop(table);
                 return self.deliver(id, message);
             }
@@ -217,21 +217,7 @@ impl SubagentManager {
             None => None,
         };
         if let Some(saved) = saved {
-            let session = saved.session;
-            let meta = session
-                .subagent()
-                .filter(|m| m.agent_id == id)
-                .ok_or("Invalid subagent session")?;
-            let task = message.text_body();
-            self.start_child(
-                message,
-                task,
-                meta.name.clone(),
-                &saved.model,
-                meta.reasoning_effort,
-                Some(session),
-            )?;
-            Ok(())
+            self.resume_child(saved, id, message)
         } else {
             self.deliver(id, message)
         }
@@ -243,28 +229,7 @@ impl SubagentManager {
             .table
             .lock()
             .expect("subagent table lock poisoned");
-        let Some(target) = table.slots.iter_mut().find(|slot| slot.id == to) else {
-            return Err(format!("unknown subagent `{to}`"));
-        };
-        if target.status == SubagentStatus::Killed {
-            return Err(format!("subagent `{to}` is already killed"));
-        }
-        let Some(control) = target.control.as_ref().map(Arc::clone) else {
-            return Err(format!("subagent `{to}` is no longer available"));
-        };
-
-        if message.has_images() && !target.supports_images {
-            return Err("Subagent model does not support images".into());
-        }
-        if target.status != SubagentStatus::Running {
-            target.pending = PendingPrompts::new(target.session.as_ref(), &message);
-            target.status = SubagentStatus::Running;
-            target.current_activity = Some("starting".into());
-            target.last_error = None;
-        } else {
-            target.pending.messages.push(Arc::new(message.clone()));
-        }
-        control.push_inbox(message);
+        table.deliver(to, message)?;
         drop(table);
         self.inner.notify_state_changed();
         Ok(())
@@ -292,10 +257,12 @@ impl SubagentManager {
             .map(|slot| {
                 (
                     SubagentListItem {
-                        id: slot.id.clone(),
-                        name: slot.name.clone(),
+                        id: slot.meta.agent_id.clone(),
+                        parent_agent_id: slot.meta.parent_agent_id().to_owned(),
+                        depth: slot.meta.depth(),
+                        name: slot.meta.name.clone(),
                         status: slot.status,
-                        is_self: slot.id == requester,
+                        is_self: slot.meta.agent_id == requester,
                         pending: slot.pending.clone(),
                         live_step: slot.live_step.clone(),
                         task_preview: preview_single_line(&slot.task, MAX_PREVIEW_CHARS),
@@ -312,5 +279,33 @@ impl SubagentManager {
                 )
             })
             .collect()
+    }
+}
+
+impl SubagentTable {
+    pub(super) fn deliver(&mut self, to: &str, message: UserMessage) -> Result<(), String> {
+        let Some(target) = self.slots.iter_mut().find(|slot| slot.meta.agent_id == to) else {
+            return Err(format!("unknown subagent `{to}`"));
+        };
+        if target.status == SubagentStatus::Killed {
+            return Err(format!("subagent `{to}` is already killed"));
+        }
+        let Some(control) = target.control.as_ref().map(Arc::clone) else {
+            return Err(format!("subagent `{to}` is no longer available"));
+        };
+
+        if message.has_images() && !target.supports_images {
+            return Err("Subagent model does not support images".into());
+        }
+        if target.status != SubagentStatus::Running {
+            target.pending = PendingPrompts::new(target.session.as_ref(), &message);
+            target.status = SubagentStatus::Running;
+            target.current_activity = Some("starting".into());
+            target.last_error = None;
+        } else {
+            target.pending.messages.push(Arc::new(message.clone()));
+        }
+        control.push_inbox(message);
+        Ok(())
     }
 }

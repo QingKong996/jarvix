@@ -566,19 +566,26 @@ impl SessionStore {
         agent_id: &str,
         name: Option<String>,
     ) -> Result<Session, SessionStoreError> {
-        self.create_subagent_with_effort(project_id, model, parent_id, agent_id, name, None)
+        self.create_subagent_session(
+            project_id,
+            model,
+            SubagentSessionMeta {
+                parent_session_id: parent_id.to_owned(),
+                agent_id: agent_id.to_owned(),
+                ancestors: Vec::new(),
+                name,
+                reasoning_effort: None,
+            },
+        )
     }
 
-    pub(crate) fn create_subagent_with_effort(
+    pub(crate) fn create_subagent_session(
         &self,
         project_id: &ProjectId,
         model: &str,
-        parent_id: &str,
-        agent_id: &str,
-        name: Option<String>,
-        reasoning_effort: Option<jarvix_core::ReasoningEffort>,
+        child: SubagentSessionMeta,
     ) -> Result<Session, SessionStoreError> {
-        let id = format!("{parent_id}--{agent_id}");
+        let id = format!("{}--{}", child.parent_session_id, child.agent_id);
         let path = exact_session_path(&self.dir, &id)?;
         let meta = SessionMeta {
             version: SESSION_VERSION,
@@ -589,12 +596,7 @@ impl SessionStore {
             parent_session_id: None,
             title: None,
             title_source: None,
-            subagent: Some(SubagentSessionMeta {
-                parent_session_id: parent_id.to_owned(),
-                agent_id: agent_id.to_owned(),
-                name,
-                reasoning_effort,
-            }),
+            subagent: Some(child),
         };
         let header = format!("{}\n", serde_json::to_string(&meta)?);
         let _lock = self.lock_sessions(true)?;

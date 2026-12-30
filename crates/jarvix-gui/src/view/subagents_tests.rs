@@ -215,6 +215,8 @@ impl Component for AgentPane {
         for i in 0..16 {
             let id = format!("worker-{i}");
             let live = SubagentListItem {
+                parent_agent_id: "main".into(),
+                depth: 2,
                 id: id.clone(),
                 name: None,
                 status: SubagentStatus::Running,

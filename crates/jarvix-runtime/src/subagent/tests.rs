@@ -1,3 +1,4 @@
+mod hierarchy;
 mod permissions;
 
 use std::{
@@ -758,13 +759,16 @@ async fn saved_workers_can_be_resumed_and_new_workers_skip_occupied_ids() {
     let dir = tempdir().unwrap();
     let store = SessionStore::new(dir.path().join("sessions"), dir.path().join("archive"));
     let child = store
-        .create_subagent_with_effort(
+        .create_subagent_session(
             &store.registry().resolve(dir.path()).unwrap().project.id,
             "mock::saved",
-            "parent",
-            "sa-1",
-            Some("saved".into()),
-            Some(crate::ReasoningEffort::High),
+            jarvix_core::SubagentSessionMeta {
+                parent_session_id: "parent".into(),
+                agent_id: "sa-1".into(),
+                ancestors: Vec::new(),
+                name: Some("saved".into()),
+                reasoning_effort: Some(crate::ReasoningEffort::High),
+            },
         )
         .unwrap();
     child

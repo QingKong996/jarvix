@@ -22,7 +22,7 @@ fn transcript_sources_track_live_children_and_reject_stale_drawers() {
         session.agents = Default::default();
         assert!(source.log(&session).is_none());
         for (status, streaming) in [
-            (SubagentStatus::Waiting, true),
+            (SubagentStatus::Waiting, false),
             (SubagentStatus::Running, true),
             (SubagentStatus::Failed, false),
         ] {

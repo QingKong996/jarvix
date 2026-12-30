@@ -65,7 +65,7 @@ test('real SDK session, live interrupt, tool delegation and resume', { timeout: 
     const options = await fixture(t, (messages, send, res, model, tools) => {
         const worker = messages.some(m => m.role === 'system' && JSON.stringify(m.content).includes('You are subagent'));
         assert.equal(tools.some(tool => tool.function.name === 'ask_user'), !worker);
-        assert.equal(tools.some(tool => tool.function.name === 'list_agent_models'), !worker);
+        assert.ok(tools.some(tool => tool.function.name === 'list_agent_models'));
         if (JSON.stringify(messages.at(-1)).includes('hold-open')) {
             send({ content: 'partial' });
             return;

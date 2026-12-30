@@ -20,6 +20,7 @@ pub use self::{
 };
 
 pub const MAIN_AGENT_ID: &str = "main";
+pub const MAX_AGENT_DEPTH: usize = 5;
 pub const LIST_AGENT_MODELS_TOOL: &str = "list_agent_models";
 pub const SPAWN_SUBAGENT_TOOL: &str = "spawn_subagent";
 pub const SEND_MESSAGE_TOOL: &str = "send_message";
@@ -32,35 +33,47 @@ pub const WHITEBOARD_PATCH_TOOL: &str = "whiteboard_patch";
 
 const AGENT_MESSAGE_PREFIX: &str = "<agent_message ";
 const SUBAGENT_EVENT_PREFIX: &str = "<subagent_event ";
+const WORKER_CLEANUP: &str = "You may terminate any descendant. Clean up workers that report to you, including those whose parent was terminated. \
+    After accepting a result, call `kill_subagent` to free the idle worker's slot before you finish. \
+    Keep it only for concrete follow-up via `send_message`, ongoing work such as a live child or a needed background process, or a user request. \
+    Check `list_subagents` if new work may have arrived.";
+const CLEANUP_HINT: &str = "After review, call `kill_subagent` if still idle and no longer needed.";
 
 pub fn main_agent_system_prompt(base: &str) -> String {
     format!(
         "{base}\n\nCollaboration:\n\
          - Persistent session whiteboard: use `whiteboard_read` (supports optional `start_line`/`end_line`), `whiteboard_append`, and `whiteboard_patch` at any time, even without subagents. If `whiteboard_append` hits the append limit, compact or reorganize entries with `whiteboard_patch`. If `whiteboard_patch` reports a conflict, re-read the whiteboard and retry.\n\
-         - Subagents: use `list_agent_models` to check allowed models and reasoning efforts, `spawn_subagent` to delegate parallel tasks, `wait_subagent` to wait for subagents to finish or fail, `send_message` to communicate with subagents, `list_subagents` to check their status, and `kill_subagent` to terminate them. Subagents run in the background, can message you (`\"main\"`) and each other, share the same whiteboard, and cannot spawn further subagents.\n\
+         - You are `main` at depth 1 of {MAX_AGENT_DEPTH}. Use `list_agent_models` and `spawn_subagent` to delegate work. Workers can delegate up to the depth limit. Use `list_subagents` to see the tree and `send_message` to contact any worker.\n\
+         - Workers automatically report results to their nearest living ancestor. When only waiting for workers, end your turn with a brief progress update. Incoming messages and results resume you automatically. Use `wait_subagent` for a bounded wait on descendants. Review the results before reporting completion.\n\
+         - {WORKER_CLEANUP}\n\
          - Messages wrapped in `<agent_message source=\"subagent\" id=\"...\">` come from subagents rather than the human user."
     )
 }
 
 pub(super) fn subagent_system_prompt(
     base: &str,
-    id: &str,
-    name: Option<&str>,
+    meta: &crate::SubagentSessionMeta,
     agents_prompt: Option<&str>,
 ) -> String {
-    let identity = match name {
+    let id = &meta.agent_id;
+    let identity = match &meta.name {
         Some(label) => format!("{id} ({label})"),
-        None => id.to_owned(),
+        None => id.clone(),
     };
+    let parent = meta.parent_agent_id();
+    let depth = meta.depth();
     let mut out = format!(
         "{base}\n\nSubagent role:\n\
-         - You are subagent `{identity}`. Your parent coordinator ID is `{MAIN_AGENT_ID}`.\n\
+         - You are subagent `{identity}` at depth {depth} of {MAX_AGENT_DEPTH}. Your original parent is `{parent}`.\n\
          - Messages wrapped in `<agent_message source=\"{MAIN_AGENT_ID}\">` come from the main agent, messages wrapped in `<agent_message source=\"subagent\" id=\"...\">` come from another subagent, and unwrapped user messages come directly from the human user.\n\
-         - You cannot spawn or kill subagents.\n\
-         - Use `list_subagents` to see peers, `send_message` to message `{MAIN_AGENT_ID}` or other subagents, and `whiteboard_read` / `whiteboard_append` / `whiteboard_patch` to share durable notes and findings.\n\
-         - If you message a peer and wait for their reply, end your turn after sending the peer message without messaging `{MAIN_AGENT_ID}`.\n\
-         - When reporting your final result or if blocked, send a message to `{MAIN_AGENT_ID}` (or state your final answer clearly at the end of your turn)."
+         - Use `list_subagents` to see the tree, `send_message` to contact `{MAIN_AGENT_ID}` or any other worker across branches and levels, and `whiteboard_read` / `whiteboard_append` / `whiteboard_patch` to share durable findings.\n\
+         - State your final result clearly. It is automatically reported to your parent, skipping terminated ancestors up to `main`.\n\
+         - To wait for an incoming message or result, call `wait_subagent` with {{}} as your last tool. This pauses your work without reporting completion. A user or agent message wakes you."
     );
+    if depth < MAX_AGENT_DEPTH {
+        out.push_str("\n- Use `list_agent_models` and `spawn_subagent` to delegate and `wait_subagent` with IDs or a mode for a bounded wait on descendants.\n- ");
+        out.push_str(WORKER_CLEANUP);
+    }
     if let Some(instructions) = agents_prompt
         && !instructions.trim().is_empty()
     {
@@ -96,13 +109,15 @@ pub(super) fn format_subagent_event(
     from_name: Option<&str>,
     event: &str,
     body: &str,
+    hint: Option<&str>,
 ) -> String {
     let name_attr = match from_name {
         Some(name) => format!(" name={}", encode_attr(name)),
         None => String::new(),
     };
+    let hint_attr = hint.map_or_else(String::new, |hint| format!(" hint={}", encode_attr(hint)));
     format!(
-        "{SUBAGENT_EVENT_PREFIX}from={}{name_attr} event={}>\n{body}\n</subagent_event>",
+        "{SUBAGENT_EVENT_PREFIX}from={}{name_attr} event={}{hint_attr}>\n{body}\n</subagent_event>",
         encode_attr(from_id),
         encode_attr(event)
     )
@@ -224,9 +239,7 @@ pub trait SubagentHost: Send + Sync {
     fn create_session(
         &self,
         model: &SubagentModel,
-        parent: &str,
-        id: &str,
-        name: Option<String>,
+        meta: crate::SubagentSessionMeta,
     ) -> Result<Arc<dyn ConversationSession>, CreateSessionError>;
     fn load_session(&self, parent: &str, id: &str) -> Result<Option<SavedSubagent>, String>;
 }

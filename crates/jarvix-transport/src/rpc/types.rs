@@ -385,6 +385,8 @@ wire_types! {
     #[serde(rename_all = "camelCase")]
     struct Agent {
         pub agent_id: String,
+        pub parent_agent_id: String,
+        pub depth: usize,
         pub name: Option<String>,
         pub status: String,
         pub task: String,

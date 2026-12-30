@@ -133,6 +133,7 @@ fn goal_updates_are_durable_before_publication_and_excluded_from_children() {
     child.subagent = Some(crate::SubagentSessionMeta {
         parent_session_id: "main".into(),
         agent_id: "sa-1".into(),
+        ancestors: Vec::new(),
         name: None,
         reasoning_effort: None,
     });

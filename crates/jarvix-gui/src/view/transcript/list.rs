@@ -32,12 +32,7 @@ impl Source {
                 .agents
                 .get(id)
                 .and_then(|a| a.live.as_ref())
-                .is_some_and(|live| {
-                    matches!(
-                        live.status,
-                        SubagentStatus::Running | SubagentStatus::Waiting
-                    )
-                }),
+                .is_some_and(|live| live.status == SubagentStatus::Running),
             Self::Drawer(_) => session
                 .drawer
                 .as_ref()

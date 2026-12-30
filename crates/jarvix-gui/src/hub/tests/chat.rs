@@ -410,6 +410,8 @@ async fn agent_refresh_drops_stale_live_status_and_preserves_history() {
         name: "Worker".into(),
         transcript: transcript.clone(),
         live: Some(SubagentListItem {
+            parent_agent_id: "main".into(),
+            depth: 2,
             id: "child".into(),
             name: Some("Worker".into()),
             status: SubagentStatus::Waiting,
@@ -425,6 +427,10 @@ async fn agent_refresh_drops_stale_live_status_and_preserves_history() {
         }),
     };
     Arc::make_mut(&mut session.agents).insert("child".into(), agent);
+    assert!(!session.has_running_subagents());
+    assert!(!session.busy());
+    let child = Arc::make_mut(&mut session.agents).get_mut("child").unwrap();
+    child.live.as_mut().unwrap().status = SubagentStatus::Running;
     assert!(session.has_running_subagents());
     assert!(session.busy());
     f.hub

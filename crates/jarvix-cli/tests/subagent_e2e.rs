@@ -134,9 +134,10 @@ context_window = 64000
         .collect();
     assert!(names.contains(&"apply_patch"));
     assert!(names.contains(&"send_message"));
-    assert!(!names.contains(&"spawn_subagent"));
-    assert!(!names.contains(&"list_agent_models"));
-    assert!(!names.contains(&"kill_subagent"));
+    assert!(names.contains(&"spawn_subagent"));
+    assert!(names.contains(&"list_agent_models"));
+    assert!(names.contains(&"kill_subagent"));
+    assert!(names.contains(&"wait_subagent"));
     assert_eq!(summaries, 1);
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert_eq!(stdout.matches("review-complete-731").count(), 1, "{stdout}");

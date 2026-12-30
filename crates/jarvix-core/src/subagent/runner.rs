@@ -13,7 +13,7 @@ use crate::{
 use serde_json::Value;
 use tokio::sync::{Notify, broadcast::error::RecvError};
 
-use super::{MAIN_AGENT_ID, SEND_MESSAGE_TOOL, manager::SubagentManagerInner};
+use super::{SEND_MESSAGE_TOOL, manager::SubagentManagerInner};
 
 pub(super) struct SubagentControl {
     inbox: Mutex<VecDeque<UserMessage>>,
@@ -175,6 +175,8 @@ pub(super) async fn run_subagent_actor(config: ActorConfig) {
         }
 
         mgr.on_turn_started(&id);
+        let session = core.current_session();
+        let history_start = session.message_count();
         let request = TurnRequest::new(model.clone(), prompt.text_body())
             .with_content(prompt.content)
             .with_options(options.clone())
@@ -192,8 +194,7 @@ pub(super) async fn run_subagent_actor(config: ActorConfig) {
         let mut current_step_reply = String::new();
         let mut last_reply = String::new();
         let mut pending_sends: HashMap<String, String> = HashMap::new();
-        let mut messaged_main = false;
-        let mut messaged_peer = false;
+        let mut messaged = Vec::new();
 
         let exit_reason = loop {
             let notified = control.notify.notified();
@@ -259,11 +260,7 @@ pub(super) async fn run_subagent_actor(config: ActorConfig) {
                                 if let Some(to) = pending_sends.remove(&call_id)
                                     && !is_error
                                 {
-                                    if to == MAIN_AGENT_ID {
-                                        messaged_main = true;
-                                    } else {
-                                        messaged_peer = true;
-                                    }
+                                    messaged.push(to);
                                 }
                                 mgr.push_tool_call_finished(&id, &call_id, summary, is_error);
                             }
@@ -283,13 +280,9 @@ pub(super) async fn run_subagent_actor(config: ActorConfig) {
                             }
                             TurnEventKind::WakeupDelivered(_) => {
                                 pending_sends.clear();
-                                messaged_main = false;
-                                messaged_peer = false;
-                                if !current_step_reply.trim().is_empty() {
-                                    last_reply = std::mem::take(&mut current_step_reply);
-                                } else {
-                                    current_step_reply.clear();
-                                }
+                                messaged.clear();
+                                last_reply.clear();
+                                current_step_reply.clear();
                                 mgr.reset_live_step(&id, Some("thinking".into()));
                             }
                             TurnEventKind::Exited(reason) => break reason,
@@ -318,6 +311,16 @@ pub(super) async fn run_subagent_actor(config: ActorConfig) {
         let Some(mgr) = manager.upgrade() else {
             return;
         };
+        if exit_reason == TurnExitReason::Completed
+            && let Some(crate::Message::Assistant(reply)) = session
+                .message_snapshot()
+                .iter()
+                .skip(history_start)
+                .rev()
+                .find(|message| !matches!(message, crate::Message::System(_)))
+        {
+            last_reply = crate::agent::plain_text(reply).collect();
+        }
         let reply_opt = (!last_reply.trim().is_empty()).then_some(last_reply);
         if control.take_interrupt_requested() || exit_reason == TurnExitReason::Cancelled {
             mgr.on_turn_interrupted(&id, reply_opt);
@@ -326,8 +329,12 @@ pub(super) async fn run_subagent_actor(config: ActorConfig) {
 
         match exit_reason {
             TurnExitReason::Completed => {
-                let has_more_inbox = !control.inbox_is_empty();
-                mgr.on_turn_completed(&id, reply_opt, has_more_inbox, messaged_main, messaged_peer);
+                let waiting = core
+                    .state
+                    .lock()
+                    .expect("core state lock poisoned")
+                    .waiting_for_input;
+                mgr.on_turn_completed(&id, reply_opt, waiting, &messaged);
             }
             TurnExitReason::Failed(reason) => {
                 mgr.on_turn_failed(&id, reason);

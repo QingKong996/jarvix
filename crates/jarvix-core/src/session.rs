@@ -19,10 +19,25 @@ pub struct GoalState {
 pub struct SubagentSessionMeta {
     pub parent_session_id: String,
     pub agent_id: String,
+    /// Original ancestors from the first worker to the direct parent. Main is implicit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ancestors: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<crate::ReasoningEffort>,
+}
+
+impl SubagentSessionMeta {
+    pub fn parent_agent_id(&self) -> &str {
+        self.ancestors
+            .last()
+            .map_or(crate::subagent::MAIN_AGENT_ID, String::as_str)
+    }
+
+    pub fn depth(&self) -> usize {
+        self.ancestors.len() + 2
+    }
 }
 use std::sync::{Arc, Mutex};
 
