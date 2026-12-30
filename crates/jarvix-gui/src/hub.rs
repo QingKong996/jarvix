@@ -44,25 +44,31 @@ struct ActionQueue {
 struct Request {
     sequence: u64,
     action: Action,
-    reply: Option<oneshot::Sender<bool>>,
+    feedback: Feedback,
+}
+
+enum Feedback {
+    None,
+    Tracked,
+    Reply(oneshot::Sender<bool>),
 }
 
 impl Store {
     pub fn dispatch(&self, action: Action) {
-        self.enqueue(action, None);
+        self.enqueue(action, Feedback::None);
     }
 
     pub fn dispatch_tracked(&self, action: Action) -> u64 {
-        self.enqueue(action, None)
+        self.enqueue(action, Feedback::Tracked)
     }
 
     pub fn dispatch_with_result(&self, action: Action) -> oneshot::Receiver<bool> {
         let (tx, rx) = oneshot::channel();
-        self.enqueue(action, Some(tx));
+        self.enqueue(action, Feedback::Reply(tx));
         rx
     }
 
-    fn enqueue(&self, action: Action, reply: Option<oneshot::Sender<bool>>) -> u64 {
+    fn enqueue(&self, action: Action, feedback: Feedback) -> u64 {
         let mut queue = self.actions.lock().expect("action queue lock poisoned");
         queue.sequence += 1;
         let sequence = queue.sequence;
@@ -71,7 +77,7 @@ impl Store {
             .send(Request {
                 sequence,
                 action,
-                reply,
+                feedback,
             })
             .is_err()
         {
@@ -226,13 +232,19 @@ impl Hub {
         let mut focused = self.state.focused.clone();
         self.request_prediction();
         loop {
-            let mut reply = None;
+            let mut feedback = Feedback::None;
             let result = tokio::select! {
                 action = actions.recv() => match action {
                     Some(request) => {
                         self.state.action_sequence = request.sequence;
-                        reply = request.reply;
-                        self.dispatch(request.action)
+                        feedback = request.feedback;
+                        let focus_only = matches!(feedback, Feedback::None)
+                            && matches!(request.action, Action::SetWindowFocused(_));
+                        let result = self.dispatch(request.action);
+                        if focus_only && result.is_ok() {
+                            continue;
+                        }
+                        result
                     }
                     None => break,
                 },
@@ -280,7 +292,7 @@ impl Hub {
                 self.clear_prediction(focused.as_deref());
             }
             self.publish();
-            if let Some(reply) = reply {
+            if let Feedback::Reply(reply) = feedback {
                 let _ = reply.send(success);
             }
             if self.state.quitting {

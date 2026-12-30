@@ -49,7 +49,6 @@ use nsh_core::{
         FONT_MONO, FONT_SANS, Root, Tokens, close_notification, desktop, next_notification_press,
         notification_permission, request_notification_permission, show_notification,
     },
-    file_dialog::{FileFilter, OpenDialog},
     notifications::{Notification, NotificationPermission},
     prelude::*,
 };
@@ -331,9 +330,7 @@ fn new_chat_project(state: &State) -> Option<String> {
 
 fn pick_folder(title: &'static str, on_pick: impl FnOnce(PathBuf) + 'static) {
     drop(spawn(async move {
-        if let Ok(Some(paths)) = pick_paths(OpenDialog::folders().title(title)).await
-            && let Some(path) = paths.into_iter().next()
-        {
+        if let Ok(Some(path)) = file_dialog().title(title).open_folder().await {
             on_pick(path);
         }
     }));
@@ -341,11 +338,11 @@ fn pick_folder(title: &'static str, on_pick: impl FnOnce(PathBuf) + 'static) {
 
 fn pick_images(filter_name: &'static str, on_pick: impl FnOnce(Vec<PathBuf>) + 'static) {
     drop(spawn(async move {
-        let dialog = OpenDialog::files().multiple(true).filter(FileFilter::new(
+        let dialog = file_dialog().filter(FileFilter::new(
             filter_name,
             ["png", "jpg", "jpeg", "webp", "gif"],
         ));
-        if let Ok(Some(paths)) = pick_paths(dialog).await
+        if let Ok(paths) = dialog.open_files().await
             && !paths.is_empty()
         {
             on_pick(paths);
@@ -378,6 +375,22 @@ fn translate_ui_label_zh(label: UiLabel) -> Option<SharedString> {
     Some(SharedString::from(translated))
 }
 
+fn apply_snapshot(state: Snapshot, workbench: RightWorkbench, next: Arc<State>) {
+    if state.with_untracked(|current| Arc::ptr_eq(current, &next)) {
+        return;
+    }
+    if next.quitting {
+        desktop::quit();
+        return;
+    }
+    batch(|| {
+        let mut tabs = workbench.get_untracked();
+        state.with_untracked(|previous| right_panel::sync_sessions(&mut tabs, previous, &next));
+        workbench.set(tabs);
+        state.set(next);
+    });
+}
+
 struct Shell;
 
 impl Component for Shell {
@@ -386,7 +399,8 @@ impl Component for Shell {
 
     fn view(_: (), _: Scope<NoEvent>) -> impl IntoElement {
         desktop::set_quit_mode(QuitMode::LastWindowClosed);
-        let mut incoming = STORE.get().expect("desktop store").state.clone();
+        let store = STORE.get().expect("desktop store");
+        let mut incoming = store.state.clone();
         let state = signal_with(incoming.borrow_and_update().clone(), SignalEquals::Never);
         let theme_pref = computed(move || state.with(|s| s.theme_preference));
         provide_context(theme_pref);
@@ -411,18 +425,7 @@ impl Component for Shell {
         drop(spawn(async move {
             while incoming.changed().await.is_ok() {
                 let next = incoming.borrow_and_update().clone();
-                if next.quitting {
-                    desktop::quit();
-                    break;
-                }
-                batch(|| {
-                    let mut tabs = workbench.get_untracked();
-                    state.with_untracked(|previous| {
-                        right_panel::sync_sessions(&mut tabs, previous, &next)
-                    });
-                    workbench.set(tabs);
-                    state.set(next);
-                });
+                apply_snapshot(state, workbench, next);
             }
         }));
         let mut title_bar = TitleBarOptions::default();
@@ -463,12 +466,15 @@ impl Component for Shell {
                     if let Some(ws) = focus_win.state() {
                         let focused = ws.focused && !ws.minimized;
                         if last_focused.replace(Some(focused)) != Some(focused) {
-                            dispatch(Action::SetWindowFocused(focused));
+                            if focused {
+                                let latest = store.state.borrow().clone();
+                                apply_snapshot(state, workbench, latest);
+                            }
+                            store.dispatch(Action::SetWindowFocused(focused));
                         }
                     }
                 });
-                if let Some(mut effects) = STORE.get().expect("desktop store").take_notifications()
-                {
+                if let Some(mut effects) = store.take_notifications() {
                     drop(spawn(async move {
                         while let Some(effect) = effects.recv().await {
                             match effect {

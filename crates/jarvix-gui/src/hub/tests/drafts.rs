@@ -373,7 +373,7 @@ async fn measure_new_session_page() {
     for _ in 0..11 {
         let f = Fixture::new();
         let (mut store, worker) = f.hub.start();
-        store.dispatch(Action::SetWindowFocused(true));
+        store.dispatch_tracked(Action::SetWindowFocused(true));
         store.state.changed().await.unwrap();
         let start = std::time::Instant::now();
         store.dispatch(Action::New(f.project.clone()));
