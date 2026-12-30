@@ -186,3 +186,44 @@ async fn measure_transcript_updates() {
         );
     }
 }
+
+#[tokio::test]
+async fn worker_refresh_bursts_leave_room_for_main_results_and_idle() {
+    let mut f = Fixture::new();
+    let id = f.session();
+    let turn_id = start(&f.hub.client(&id).unwrap());
+    let pending = f.hub.clients[&id].agents_queued.clone();
+    for text in ["first", "second"] {
+        f.hub.session(&id).unwrap().main.turn = Some(turn_id);
+        let (events, rx) = broadcast::channel(1024);
+        let (_launches, requests) = mpsc::unbounded_channel();
+        let (tx, mut updates) = mpsc::unbounded_channel();
+        let send = |event| {
+            let item = IdentifiedEvent {
+                project_id: f.project.clone(),
+                session_id: id.clone(),
+                event,
+            };
+            assert!(events.send(item).is_ok());
+        };
+        for _ in 0..800 {
+            send(Event::SubagentsChanged);
+        }
+        send(Event::Turn(TurnEvent {
+            turn_id,
+            kind: TurnEventKind::TextDelta(text.into()),
+        }));
+        send(Event::Idle(TurnExitReason::Completed));
+        drop(events);
+        Hub::forward_session(id.clone(), rx, requests, tx, pending.clone()).await;
+        assert_eq!(updates.len(), 3);
+        while let Ok(update) = updates.try_recv() {
+            f.hub.update(update).unwrap();
+        }
+        assert!(!f.hub.state.sessions[&id].running());
+    }
+    assert_eq!(
+        *f.hub.state.sessions[&id].main.transcript.0[0],
+        Block::Markdown("firstsecond".into())
+    );
+}

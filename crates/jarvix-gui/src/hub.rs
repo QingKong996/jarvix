@@ -17,7 +17,10 @@ use jarvix_transport::{
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tokio::{
     sync::{broadcast, mpsc, oneshot, watch},
@@ -128,6 +131,7 @@ struct Live {
     first_draft: Option<String>,
     skill_scan: Arc<()>,
     forward: JoinHandle<()>,
+    agents_queued: Arc<AtomicBool>,
 }
 
 impl Drop for Live {
@@ -347,46 +351,66 @@ impl Hub {
 
     fn subscribe(&mut self, client: Client) {
         let id = client.session_id();
-        let tx = self.outgoing.clone();
-        let mut rx = client.subscribe_identified();
-        let (launches, mut requests) = mpsc::unbounded_channel::<chat::Launch>();
-        let source = id.clone();
-        let forward = tokio::spawn(async move {
-            loop {
-                let update = tokio::select! {
-                    Some(launch) = requests.recv() => {
-                        let draft = launch.draft.clone();
-                        let result = tokio::task::spawn_blocking(move || {
-                            launch.client.send_prompt(launch.draft.text, launch.draft.attachments.as_ref().clone())
-                        }).await.map_err(|error| error.to_string()).and_then(|result| result);
-                        Update::Sent(source.clone(), result, draft, launch.optimistic)
-                    }
-                    event = rx.recv() => match event {
-                        Ok(item) => Update::Event(item),
-                        Err(broadcast::error::RecvError::Lagged(count)) => {
-                            tracing::warn!(count, session = source, "Recovering missed session events");
-                            rx = rx.resubscribe();
-                            Update::Recover(source.clone())
-                        }
-                        Err(broadcast::error::RecvError::Closed) => break,
-                    }
-                };
-                if tx.send(update).is_err() {
-                    break;
-                }
-            }
-        });
+        let (launches, requests) = mpsc::unbounded_channel();
+        let agents_queued = Arc::new(AtomicBool::new(false));
+        let forward = tokio::spawn(Self::forward_session(
+            id.clone(),
+            client.subscribe_identified(),
+            requests,
+            self.outgoing.clone(),
+            Arc::clone(&agents_queued),
+        ));
         self.clients.insert(
             id,
             Live {
                 client,
                 forward,
+                agents_queued,
                 launches,
                 first_draft: None,
                 skill_scan: Arc::new(()),
             },
         );
     }
+    async fn forward_session(
+        source: String,
+        mut rx: broadcast::Receiver<IdentifiedEvent>,
+        mut requests: mpsc::UnboundedReceiver<chat::Launch>,
+        tx: mpsc::UnboundedSender<Update>,
+        agents_queued: Arc<AtomicBool>,
+    ) {
+        loop {
+            let update = tokio::select! {
+                Some(launch) = requests.recv() => {
+                    let draft = launch.draft.clone();
+                    let result = tokio::task::spawn_blocking(move || {
+                        launch.client.send_prompt(launch.draft.text, launch.draft.attachments.as_ref().clone())
+                    }).await.map_err(|error| error.to_string()).and_then(|result| result);
+                    Update::Sent(source.clone(), result, draft, launch.optimistic)
+                }
+                event = rx.recv() => match event {
+                    Ok(item) => {
+                        if matches!(item.event, Event::SubagentsChanged)
+                            && agents_queued.swap(true, Ordering::Relaxed)
+                        {
+                            continue;
+                        }
+                        Update::Event(item)
+                    }
+                    Err(broadcast::error::RecvError::Lagged(count)) => {
+                        tracing::warn!(count, session = source, "Recovering missed session events");
+                        rx = rx.resubscribe();
+                        Update::Recover(source.clone())
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            };
+            if tx.send(update).is_err() {
+                break;
+            }
+        }
+    }
+
     fn client(&self, id: &str) -> Result<Client> {
         self.clients
             .get(id)
@@ -464,6 +488,11 @@ impl Hub {
             }
             Update::Event(item) => {
                 let id = item.session_id.clone();
+                let agents = matches!(item.event, Event::SubagentsChanged);
+                if agents && let Some(live) = self.clients.get(&id) {
+                    // Clear before sampling so a change during the refresh schedules another one.
+                    live.agents_queued.store(false, Ordering::Relaxed);
+                }
                 if self
                     .state
                     .sessions
@@ -472,7 +501,6 @@ impl Hub {
                 {
                     return Ok(());
                 }
-                let agents = matches!(item.event, Event::SubagentsChanged);
                 let idle = matches!(item.event, Event::Idle(_));
                 let completed = matches!(item.event, Event::Idle(TurnExitReason::Completed));
                 let drawer_finished = matches!(&item.event, Event::BtwTurn { event, btw_id }
