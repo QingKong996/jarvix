@@ -2373,6 +2373,7 @@ dependencies = [
  "ignore",
  "image",
  "jarvix-transport",
+ "nsh-base",
  "nsh-core",
  "nsh-platform-linux",
  "nsh-platform-macos",

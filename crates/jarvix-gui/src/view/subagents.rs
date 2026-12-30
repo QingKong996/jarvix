@@ -174,9 +174,11 @@ pub(super) fn canvas_view(
     id: String,
     workbench: RightWorkbench,
     optimistic_filter: OptimisticFilter,
-    panel_w: Memo<f32>,
 ) -> AnyElement {
-    let viewport_h = signal(MIN_CANVAS_HEIGHT);
+    let viewport = signal(size(
+        px(f32::from(SidebarWidths::default().right)),
+        px(MIN_CANVAS_HEIGHT),
+    ));
     let canvas_sid = stored(id.clone());
     let inputs = computed(move || {
         state.with(|st| {
@@ -241,19 +243,19 @@ pub(super) fn canvas_view(
                     .flex_1()
                     .min_h(px(0.))
                     .on_layout(move |frame: &Bounds<Points>| {
-                        let h = frame.size.height.0;
-                        if (viewport_h.get_untracked() - h).abs() > 1.0 {
-                            viewport_h.set(h);
+                        if frame.size.width.0 > 0.0 {
+                            viewport.set(frame.size);
                         }
                     })
                     .child(dynamic(move || {
+                        let viewport = viewport.get();
                         graph.with(|graph| {
                             Some(ownership_canvas(
                                 graph.as_ref()?,
                                 workbench,
                                 optimistic_filter,
-                                (panel_w.get() - 1.0).max(300.0),
-                                viewport_h.get(),
+                                viewport.width.0.max(300.0),
+                                viewport.height.0,
                             ))
                         })
                     })),

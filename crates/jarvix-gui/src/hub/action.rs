@@ -28,6 +28,8 @@ pub enum Action {
     SetLocale(LocalePreference),
     SetTheme(ThemePreference),
     SetDesktopNotifications(bool),
+    SetLeftSidebarWidth(u16),
+    SetRightSidebarWidth(u16),
     SetWindowFocused(bool),
     OpenNotification(String),
     DismissError,

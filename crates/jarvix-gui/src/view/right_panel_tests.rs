@@ -173,3 +173,238 @@ fn switching_to_the_cluster_prunes_missing_agents_and_toggles_visibility() {
     sync_sessions(&mut workbench, &before, &state);
     assert_eq!(workbench["chat"].tabs, [RightTab::Cluster]);
 }
+
+pub(super) mod interaction {
+    use super::super::*;
+    use nsh_core::{
+        ApproxTextEngine, Core, EventKind, EventPayload, MountBatch, MountItem, ROOT_ID,
+        TouchEvent, TouchPhase, TouchPoint, element::JsEvent,
+    };
+
+    struct Panel;
+
+    impl Component for Panel {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view(_: (), _: Scope<NoEvent>) -> impl IntoElement {
+            let _ = provide_theme_scope_with(GITHUB_THEME.clone(), || {
+                theme_appearance(ThemePreference::default())
+            });
+            let mut initial = State::default();
+            let sid = String::from("test");
+            initial.focused = Some(sid.clone());
+            let session = initial.sessions.entry(sid.clone()).or_default();
+            session.id = sid.clone();
+            let agents = Arc::make_mut(&mut session.agents);
+            for name in ["builder", "editor", "reviewer", "tester"] {
+                agents.insert(
+                    name.into(),
+                    Agent {
+                        name: name.into(),
+                        live: None,
+                        transcript: Transcript::default(),
+                    },
+                );
+            }
+            let state = signal_with(Arc::new(initial), SignalEquals::Never);
+            let workbench = signal(BTreeMap::new());
+            let thinking = signal(BTreeSet::new());
+            let tools = signal(BTreeSet::new());
+            let filter = signal(None);
+            let sidebar_open = signal(true);
+            right_panel::toggle_sidebar(workbench, &sid);
+            let layout = chat_layout(
+                state,
+                sidebar_open,
+                workbench,
+                view().size_full().label("projects").child(sidebar::pane(
+                    state,
+                    signal(None),
+                    sidebar_open,
+                    signal(BTreeSet::new()),
+                    signal(BTreeSet::new()),
+                    signal(None),
+                )),
+                view().size_full().label("chat").child(conversation::pane(
+                    state,
+                    thinking,
+                    tools,
+                    filter,
+                    sidebar_open,
+                    workbench,
+                )),
+                view()
+                    .size_full()
+                    .label("workbench")
+                    .child(right_panel::pane(state, thinking, tools, filter, workbench)),
+                move |action| {
+                    state.update(|st| {
+                        let widths = &mut Arc::make_mut(st).sidebar_widths;
+                        match action {
+                            Action::SetLeftSidebarWidth(w) => widths.left = w,
+                            Action::SetRightSidebarWidth(w) => widths.right = w,
+                            _ => unreachable!(),
+                        }
+                    });
+                },
+            );
+            view()
+                .size_full()
+                .flex_col()
+                .child(text(move || {
+                    let widths = state.with(|s| s.sidebar_widths);
+                    format!("saved {} {}", widths.left, widths.right)
+                }))
+                .child(view().flex_1().min_h(px(0.)).child(layout))
+        }
+    }
+
+    fn find(batch: &MountBatch, label: &str) -> u32 {
+        batch
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if props.accessibility.label.as_deref() == Some(label) =>
+                {
+                    Some(*id)
+                }
+                MountItem::Text { id, text, .. } if text.text == label => Some(*id),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {label}"))
+    }
+
+    fn press(core: &mut Core<ApproxTextEngine>, id: u32) -> MountBatch {
+        assert!(core.component_event(id, EventKind::Press, &EventPayload::None));
+        layout(core)
+    }
+
+    pub(in crate::view) fn layout(core: &mut Core<ApproxTextEngine>) -> MountBatch {
+        let mut batch = MountBatch::default();
+        for _ in 0..64 {
+            let update = core.commit();
+            let complete = update.is_none();
+            if let Some(update) = update {
+                batch.items.extend(update.items);
+            }
+            let mut events = Vec::new();
+            core.take_events(&mut events);
+            if complete && events.is_empty() {
+                return batch;
+            }
+            for event in events {
+                match event {
+                    JsEvent::Event(id, EventKind::Layout, payload) => {
+                        core.component_event(id, EventKind::Layout, &payload);
+                    }
+                    JsEvent::LayoutListener {
+                        host,
+                        id,
+                        listener,
+                        frame,
+                    } => {
+                        core.component_layout(host, id, &listener, frame);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        panic!("panel layout did not settle");
+    }
+
+    fn drag(core: &mut Core<ApproxTextEngine>, handle: u32, dx: f32) -> MountBatch {
+        let start = core.measure(handle).unwrap().page;
+        let mut batch = MountBatch::default();
+        for (phase, offset, timestamp) in [
+            (TouchPhase::Start, 0., 0.),
+            (TouchPhase::Move, dx, 16.),
+            (TouchPhase::End, dx, 32.),
+        ] {
+            let location = point(px(4. + offset), px(100.));
+            let event = TouchEvent {
+                phase,
+                timestamp,
+                modifiers: Default::default(),
+                activated: None,
+                points: vec![TouchPoint {
+                    id: 1,
+                    target: handle,
+                    path: vec![handle],
+                    page: start + location,
+                    location,
+                    changed: true,
+                    pointer_type: PointerType::Mouse,
+                    pressure: TouchPoint::default_pressure(phase, true),
+                    tilt_x: 0.,
+                    tilt_y: 0.,
+                    coalesced: Vec::new(),
+                    eraser: false,
+                    barrel: false,
+                }],
+            };
+            core.component_event(
+                ROOT_ID,
+                EventKind::Touch,
+                &EventPayload::Touch(Box::new(event)),
+            );
+            batch.items.extend(layout(core).items);
+        }
+        batch
+    }
+
+    fn resize_handles(core: &Core<ApproxTextEngine>, batch: &MountBatch) -> [u32; 2] {
+        let mut handles: Vec<_> = batch
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if props.accessibility.label.as_deref() == Some("Sidebar width") =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .collect();
+        handles.sort_by_key(|id| core.measure(*id).unwrap().page.x.0 as i32);
+        handles.dedup();
+        handles.try_into().unwrap()
+    }
+
+    #[test]
+    fn dragging_each_sidebar_saves_its_width_and_window_resizes_only_limit_the_layout() {
+        let mut core = Core::new(ApproxTextEngine, size(px(1440.), px(800.)));
+        core.mount_root(&Root::of::<Panel>());
+        let batch = layout(&mut core);
+        let panes = ["projects", "chat", "workbench"].map(|label| find(&batch, label));
+        let widths = |core: &Core<ApproxTextEngine>| {
+            panes.map(|id| core.measure(id).unwrap().frame.size.width.0)
+        };
+        let handles = resize_handles(&core, &batch);
+        assert_eq!(widths(&core), [284., 710., 444.]);
+
+        let left = drag(&mut core, handles[0], 42.);
+        find(&left, "saved 326 444");
+        assert_eq!(widths(&core), [326., 668., 444.]);
+        let right = drag(&mut core, handles[1], -68.);
+        find(&right, "saved 326 512");
+        assert_eq!(widths(&core), [326., 600., 512.]);
+
+        core.set_viewport(size(px(1120.), px(800.)));
+        layout(&mut core);
+        assert_eq!(widths(&core), [326., 380., 412.]);
+        core.set_viewport(size(px(1440.), px(800.)));
+        layout(&mut core);
+        assert_eq!(widths(&core), [326., 600., 512.]);
+
+        let collapsed = press(&mut core, find(&batch, "Hide"));
+        assert_eq!(widths(&core)[1], 1113.);
+        press(&mut core, find(&collapsed, "Agent cluster"));
+        assert_eq!(widths(&core), [326., 600., 512.]);
+        let collapsed = press(&mut core, find(&batch, "Hide sidebar"));
+        assert_eq!(widths(&core)[1], 927.);
+        press(&mut core, find(&collapsed, "Show sidebar"));
+        assert_eq!(widths(&core), [326., 600., 512.]);
+    }
+}
