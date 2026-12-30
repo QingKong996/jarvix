@@ -7,6 +7,8 @@ fn streamed_blocks_match_full_parsing_across_edits_and_partial_lines() {
     let mut cache = StreamingMarkdown::default();
     for body in [
         "## 开头\r\n\r\n> quoted\n> text\n\n- item\n  detail\n\nlast",
+        "- 中文\r\n  更多\r\n\t说明\r\n  - nested\r\n1. next\r\n2. last\nend",
+        "x|y\r\n-|-\r\na|b\r\nc\\|d|e\r\n# 结尾\n- one\n- two",
         "before\n\n```rust\nfn test() {\n\n}\n```\n\nafter",
         "before\n\nkey | value\n--- | ---\na | b\n \t\n**done**",
         "before\n\nparagraph\n\noriginal",

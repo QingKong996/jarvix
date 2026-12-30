@@ -12,6 +12,7 @@ use nsh_ui::{
     components::table::{TABLE_CELL_PADDING_X, TABLE_CELL_PADDING_Y},
     icon, separator, table, table_body, table_head, table_header, table_row,
     theme::{
+        Theme,
         semantic::{
             BORDER, BORDER_WIDTH, CARD, FOREGROUND, MUTED, MUTED_FOREGROUND, RADIUS_MD, SUCCESS,
         },
@@ -53,54 +54,140 @@ impl StreamingMarkdown {
     }
 }
 
+#[derive(Clone, PartialEq)]
+enum TailBlock {
+    Code(Option<String>),
+    Table(Vec<String>),
+    List { ordered: bool },
+    Other(MdBlock),
+}
+
+#[derive(Clone, Copy)]
+struct Tail {
+    source: Memo<Option<Shared<Block>>>,
+    blocks: Stored<StreamingMarkdown>,
+}
+
+impl Tail {
+    fn with<R>(self, read: impl FnOnce(&[MdBlock]) -> R) -> R {
+        let source = self.source.get();
+        self.blocks.with(|cache| read(cache.read(source)))
+    }
+
+    fn block(self, index: usize) -> Option<TailBlock> {
+        self.with(|blocks| {
+            Some(match blocks.get(index)? {
+                MdBlock::CodeBlock { lang, .. } => TailBlock::Code(lang.clone()),
+                MdBlock::Table { headers, .. } => TailBlock::Table(headers.clone()),
+                MdBlock::List { ordered, .. } => TailBlock::List { ordered: *ordered },
+                block => TailBlock::Other(block.clone()),
+            })
+        })
+    }
+
+    fn rows<T: Clone + PartialEq + 'static>(
+        self,
+        index: usize,
+        height: f32,
+        gap: f32,
+        rows: fn(&MdBlock) -> &[T],
+        render: impl Fn(usize, T) -> AnyElement + Copy + 'static,
+    ) -> AnyElement {
+        let count = computed(move || {
+            self.with(|blocks| blocks.get(index).map_or(0, |block| rows(block).len()))
+        });
+        streaming_rows(
+            count,
+            height,
+            gap,
+            move |row| self.with(|blocks| rows(blocks.get(index)?).get(row).cloned()),
+            render,
+        )
+    }
+}
+
 pub(super) fn render_tail(
     source: impl Fn() -> Option<Arc<Block>> + 'static,
     locale: Memo<Locale>,
 ) -> AnyElement {
-    let source = computed(move || source().map(Shared));
-    let blocks = stored(StreamingMarkdown::default());
-    let count = computed(move || blocks.with(|cache| cache.read(source.get()).len()));
-    let render =
-        move |index: usize| blocks.with(|cache| cache.read(source.get()).get(index).cloned());
-    let cell = move |item: Memo<Option<MdBlock>>| {
-        let language = computed(move || {
-            item.with(|item| match item {
-                Some(MdBlock::CodeBlock { lang, .. }) => Some(lang.clone()),
-                _ => None,
-            })
-        });
-        dynamic(move || {
-            if let Some(lang) = language.get() {
+    let t = theme();
+    let tail = Tail {
+        source: computed(move || source().map(Shared)),
+        blocks: stored(StreamingMarkdown::default()),
+    };
+    let count = computed(move || tail.with(|blocks| blocks.len()));
+    streaming_rows(
+        count,
+        48.,
+        8.,
+        move |index| tail.block(index),
+        move |index, block| match block {
+            TailBlock::Code(lang) => {
                 let code = computed(move || {
-                    item.with(|item| match item {
+                    tail.with(|blocks| match blocks.get(index) {
                         Some(MdBlock::CodeBlock { code, .. }) => code.clone(),
                         _ => Arc::default(),
                     })
                 });
-                return Some(code_block(lang, code, locale.get()));
+                code_block(lang, code, locale.get())
             }
-            item.get()
-                .map(|block| render_block(block, false, locale.get()))
-        })
+            TailBlock::Table(headers) => {
+                let body = tail.rows(
+                    index,
+                    30.,
+                    0.,
+                    |block| match block {
+                        MdBlock::Table { rows, .. } => rows,
+                        _ => &[],
+                    },
+                    move |_, cells| render_table_row(t, cells, false),
+                );
+                render_table(t, headers, body, false)
+            }
+            TailBlock::List { ordered } => tail.rows(
+                index,
+                24.,
+                4.,
+                |block| match block {
+                    MdBlock::List { items, .. } => items,
+                    _ => &[],
+                },
+                move |i, item| render_list_item(t, i, item, ordered, false),
+            ),
+            TailBlock::Other(block) => render_block(block, false, locale.get()),
+        },
+    )
+}
+
+fn streaming_rows<T: Clone + PartialEq + 'static>(
+    count: Memo<usize>,
+    height: f32,
+    gap: f32,
+    get: impl Fn(usize) -> Option<T> + Copy + 'static,
+    render: impl Fn(usize, T) -> AnyElement + Copy + 'static,
+) -> AnyElement {
+    let row = move |index| get(index).map(|item| (index, item));
+    let cell = move |item: Memo<Option<(usize, T)>>| {
+        dynamic(move || item.get().map(|(index, value)| render(index, value)))
     };
     when(
         move || count.get() > INLINE_ROWS,
         move || {
             list(
                 move || count.get(),
-                move |at| cell(computed(move || render(at.index()))),
+                move |at| cell(computed(move || row(at.index()))),
             )
             .viewport(ListViewport::Parent)
             .w_full()
-            .estimated_item_size(px(48.))
-            .row_gap(px(8.))
+            .estimated_item_size(px(height))
+            .row_gap(px(gap))
         },
     )
     .otherwise(move || {
-        view().flex_col().gap(px(8.)).w_full().child(each(
+        view().flex_col().gap(px(gap)).w_full().child(each(
             move || (0..count.get()).collect::<Vec<_>>(),
             |i| *i,
-            move |i, _| cell(computed(move || render(i.get()))),
+            move |i, _| cell(computed(move || row(i.get()))),
         ))
     })
     .into_element()
@@ -291,16 +378,21 @@ fn render_block(block: MdBlock, muted: bool, locale: Locale) -> AnyElement {
                 3 => (16., 25.),
                 _ => (15., 24.),
             };
-            render_inline_text(body, px(size), px(lh), true, muted).into_element()
+            render_inline_text(t, body, px(size), px(lh), true, muted).into_element()
         }
         MdBlock::Paragraph(body) => {
-            render_inline_text(body, px(15.), px(24.), false, muted).into_element()
+            render_inline_text(t, body, px(15.), px(24.), false, muted).into_element()
         }
         MdBlock::Rule => separator().into_element(),
         MdBlock::CodeBlock { lang, code } => {
             code_block(lang, computed(move || code.clone()), locale)
         }
-        MdBlock::Table { headers, rows } => render_table(headers, rows, muted),
+        MdBlock::Table { headers, rows } => {
+            let body = scroll_rows(rows, 30., 0., move |_, cells| {
+                render_table_row(t, cells, muted)
+            });
+            render_table(t, headers, body, muted)
+        }
         MdBlock::Quote(inner) => view()
             .flex_col()
             .pl(px(12.))
@@ -309,60 +401,71 @@ fn render_block(block: MdBlock, muted: bool, locale: Locale) -> AnyElement {
             .child(render_blocks(inner, true, locale))
             .into_element(),
         MdBlock::List { ordered, items } => scroll_rows(items, 24., 4., move |idx, item| {
-            let marker = if ordered {
-                SharedString::from(format!("{}.", idx + 1))
-            } else {
-                SharedString::from("•")
-            };
-            view()
-                .flex_row()
-                .items_start()
-                .pl(px(4.))
-                .gap(px(8.))
-                .child(
-                    text(marker)
-                        .text_size(px(14.))
-                        .line_height(px(24.))
-                        .text_color(move || t.color(MUTED_FOREGROUND))
-                        .selectable(false),
-                )
-                .child(
-                    render_inline_text(item, px(15.), px(24.), false, muted)
-                        .flex_1()
-                        .min_w(px(0.)),
-                )
-                .into_element()
+            render_list_item(t, idx, item, ordered, muted)
         }),
     }
 }
 
-fn render_table(headers: Vec<String>, body: Vec<Vec<String>>, muted: bool) -> AnyElement {
-    let t = theme();
+fn render_list_item(
+    t: Theme,
+    index: usize,
+    item: String,
+    ordered: bool,
+    muted: bool,
+) -> AnyElement {
+    let marker = if ordered {
+        SharedString::from(format!("{}.", index + 1))
+    } else {
+        SharedString::from("•")
+    };
+    view()
+        .flex_row()
+        .items_start()
+        .pl(px(4.))
+        .gap(px(8.))
+        .child(
+            text(marker)
+                .text_size(px(14.))
+                .line_height(px(24.))
+                .text_color(move || t.color(MUTED_FOREGROUND))
+                .selectable(false),
+        )
+        .child(
+            render_inline_text(t, item, px(15.), px(24.), false, muted)
+                .flex_1()
+                .min_w(px(0.)),
+        )
+        .into_element()
+}
+
+fn render_table_row(t: Theme, cells: Vec<String>, muted: bool) -> AnyElement {
+    let mut tr = table_row();
+    for cell in cells {
+        tr = tr.child(
+            render_inline_text(t, cell, px(13.), px(20.), false, muted)
+                .role(AccessibilityRole::Cell)
+                .flex_1()
+                .min_w(px(0.))
+                .self_center()
+                .px(move || t.length(TABLE_CELL_PADDING_X))
+                .py(move || t.length(TABLE_CELL_PADDING_Y)),
+        );
+    }
+    tr.into_element()
+}
+
+fn render_table(t: Theme, headers: Vec<String>, body: AnyElement, muted: bool) -> AnyElement {
     let min_width = (headers.len() as f32) * 110.0;
     let mut head_row = table_row();
     for cell in headers {
         head_row = head_row.child(
             table_head()
                 .label_class(Some(SharedString::from("whitespace-normal")))
-                .child(render_inline_text(cell, px(13.), px(20.), false, muted)),
+                .child(render_inline_text(t, cell, px(13.), px(20.), false, muted)),
         );
     }
 
-    let body = table_body().child(scroll_rows(body, 30., 0., move |_, cells| {
-        let mut tr = table_row();
-        for cell in cells {
-            tr = tr.child(
-                render_inline_text(cell, px(13.), px(20.), false, muted)
-                    .role(AccessibilityRole::Cell)
-                    .flex_1()
-                    .min_w(px(0.))
-                    .self_center()
-                    .px(move || t.length(TABLE_CELL_PADDING_X))
-                    .py(move || t.length(TABLE_CELL_PADDING_Y)),
-            );
-        }
-        tr.into_element()
-    }));
+    let body = table_body().child(body);
 
     view()
         .w_full()
@@ -388,8 +491,14 @@ fn render_table(headers: Vec<String>, body: Vec<Vec<String>>, muted: bool) -> An
         .into_element()
 }
 
-fn render_inline_text(src: String, size: Points, lh: Points, bold: bool, muted: bool) -> Text {
-    let t = theme();
+fn render_inline_text(
+    t: Theme,
+    src: String,
+    size: Points,
+    lh: Points,
+    bold: bool,
+    muted: bool,
+) -> Text {
     let (prefix, spans) = match src.find(['`', '*', '_', '~', '[']) {
         Some(start) => (src[..start].to_owned(), parse_inlines(&src[start..])),
         None => (src, Vec::new()),
