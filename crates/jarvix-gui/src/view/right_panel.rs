@@ -158,9 +158,10 @@ pub(super) fn sync_sessions(
     previous: &State,
     next: &State,
 ) {
-    workbench.retain(|id, _| next.sessions.contains_key(id));
-    for (id, session) in &next.sessions {
-        let before = previous.sessions.get(id);
+    workbench.retain(|id, _| next.session(id).is_some());
+    for session in next.pages() {
+        let id = &session.id;
+        let before = previous.session(id);
         if session.drawer.is_some() && before.map_or(0, |s| s.btw_open_seq) != session.btw_open_seq
         {
             workbench
@@ -252,7 +253,7 @@ pub(super) fn pane(
                         .text_color(move || t.color(SIDEBAR_FOREGROUND))
                         .child(dynamic(move || {
                             let st = state.get();
-                            let s = st.sessions.get(&header_sid)?;
+                            let s = st.session(&header_sid)?;
                             let entry = workbench.with(|map| map.get(&header_sid).cloned())?;
                             Some(tab_bar(
                                 state,
@@ -484,8 +485,7 @@ fn handle_tab_close(state: Snapshot, workbench: RightWorkbench, sid: &str, tab: 
     match tab {
         RightTab::Btw => {
             let needs_confirm = state.with_untracked(|st| {
-                st.sessions
-                    .get(sid)
+                st.session(sid)
                     .and_then(|s| s.drawer.as_ref())
                     .map(|d| !d.chat.transcript.0.is_empty() || d.chat.turn.is_some())
             });

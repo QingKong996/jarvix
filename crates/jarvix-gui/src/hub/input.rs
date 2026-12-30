@@ -123,8 +123,9 @@ impl Hub {
         if self.state.settings.prompt_prediction
             && let Some(session) = self.state.active()
             && session.can_predict()
+            && let Some(live) = self.clients.get(&session.id)
         {
-            self.prediction = Some(self.clients[&session.id].client.predict_prompt());
+            self.prediction = Some(live.client.predict_prompt());
         }
     }
 
@@ -162,6 +163,13 @@ impl Hub {
         {
             let query = menu.query.clone();
             let roots = s.roots.clone();
+            let project = self.state.drafts.get(id).and_then(|draft| {
+                self.state
+                    .projects
+                    .iter()
+                    .find(|row| row.info.project.id.as_str() == draft.session.project)
+                    .map(|row| row.info.clone())
+            });
             let tx = self.outgoing.clone();
             let id = id.to_owned();
             let (mut cancelled, interest) = tokio::sync::oneshot::channel();
@@ -172,6 +180,7 @@ impl Hub {
                     _ = tokio::time::sleep(std::time::Duration::from_millis(90)) => {}
                 }
                 let result = tokio::task::spawn_blocking(move || {
+                    let roots = project.map_or(roots, |info| info.live_paths());
                     let items = files(&roots, &query, || cancelled.is_closed());
                     if !cancelled.is_closed() {
                         let _ = tx.send(Update::Files {

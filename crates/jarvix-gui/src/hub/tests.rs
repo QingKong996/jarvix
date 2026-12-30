@@ -1,8 +1,10 @@
+mod drafts;
 mod goal_notifications;
 mod optimistic;
 
 use super::input::{Clipboard, Paste};
 use super::*;
+use drafts::wait_for_defaults;
 use jarvix_transport::{
     ProviderProtocol, SessionStart, TurnEvent, TurnEventKind, UserMessage,
     ask_user::Prompt,
@@ -40,11 +42,18 @@ impl Fixture {
         }
     }
     fn session(&mut self) -> String {
-        self.hub
-            .dispatch(Action::New(self.project.clone()))
-            .unwrap();
-        self.hub.state.focused.clone().unwrap()
+        live_session(&mut self.hub, &self.project)
     }
+}
+
+fn live_session(hub: &mut Hub, project: &str) -> String {
+    let client = hub
+        .directory
+        .client(PathBuf::new(), SessionStart::Project(project.into()))
+        .unwrap();
+    let id = client.session_id();
+    hub.track(client).unwrap();
+    id
 }
 
 fn add_project(hub: &mut Hub, root: &TempDir, name: &str) -> String {
@@ -129,8 +138,7 @@ async fn identified_background_events_route_by_both_ids_without_switching_focus(
     let second = f.session();
     let root = tempdir().unwrap();
     let other = add_project(&mut f.hub, &root, "Other");
-    f.hub.create(&other).unwrap();
-    let third = f.hub.state.focused.clone().unwrap();
+    let third = live_session(&mut f.hub, &other);
     let turn_id = start(&f.hub.client(&first).unwrap());
     let event = |kind| Event::Turn(TurnEvent { turn_id, kind });
     let send = |hub: &mut Hub, project: &str, session: &str, event| {
@@ -450,8 +458,7 @@ async fn settings_refresh_all_projects_and_keep_local_models() {
     let root = tempdir().unwrap();
     let other = add_project(&mut f.hub, &root, "Other");
     let hub = &mut f.hub;
-    hub.create(&other).unwrap();
-    let third = hub.state.focused.clone().unwrap();
+    let third = live_session(hub, &other);
     hub.command(&second, Command::SwitchModel("local::only".into(), None))
         .unwrap();
     hub.state.focus(&first);
@@ -540,7 +547,7 @@ async fn project_mutations_rebind_missing_primary_and_preserve_workspace_files()
     hub.refresh(false).unwrap();
     assert!(hub.state.projects[0].read_only_reason.is_some());
     assert!(hub.state.sessions[&id].read_only_reason.is_some());
-    assert!(hub.create(&project).is_err());
+    assert!(hub.open_draft(&project).is_err());
     assert!(
         hub.command(&id, Command::SwitchModel("test".into(), None))
             .is_err()
@@ -802,8 +809,9 @@ async fn open_ready_and_global_settings_work_without_focused_session() {
         }))
         .unwrap();
     assert!(empty_hub.state.focused.is_some());
-    let opened = empty_hub.state.focused.clone().unwrap();
-    assert!(empty_hub.state.sessions[&opened].models.is_some());
+    wait_for_defaults(&mut empty_hub).await;
+    assert!(empty_hub.clients.is_empty());
+    assert!(empty_hub.state.active().unwrap().models.is_some());
     let mode = jarvix_transport::config::PermissionMode::FullAccess;
     empty_hub
         .dispatch(Action::GlobalSettings(SettingsAction::SetPermissionMode(
@@ -818,6 +826,7 @@ async fn open_ready_and_global_settings_work_without_focused_session() {
     .unwrap();
     fresh.open_ready().unwrap();
     assert!(fresh.state.focused.is_some());
+    wait_for_defaults(&mut fresh).await;
     assert_eq!(fresh.state.settings.permission_mode, mode);
 }
 

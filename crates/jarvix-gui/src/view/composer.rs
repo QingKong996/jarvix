@@ -36,8 +36,7 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
         if pane != Pane::Main {
             return 0.0;
         }
-        st.sessions
-            .get(&session.get())
+        st.session(&session.get())
             .and_then(|s| context_usage_ratio(s.main.tokens, s.context_window))
             .unwrap_or(0.0)
     });
@@ -48,8 +47,7 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
             return;
         }
         let next_ratio = state.with(|st| {
-            st.sessions
-                .get(&session.get())
+            st.session(&session.get())
                 .and_then(|s| context_usage_ratio(s.main.tokens, s.context_window))
                 .unwrap_or(0.0)
         });
@@ -68,7 +66,7 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
     let draft = computed(move || {
         state
             .with(|s| {
-                let current = s.sessions.get(&session.get())?;
+                let current = s.session(&session.get())?;
                 match pane {
                     Pane::Main => Some(current.main.composer.clone()),
                     Pane::Btw => current.drawer.as_ref().map(|d| d.chat.composer.clone()),
@@ -79,9 +77,9 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
 
     let read_only = computed(move || {
         state.with(|s| {
-            s.sessions
-                .get(&session.get())
-                .is_some_and(|cur| cur.read_only_reason.is_some())
+            s.session(&session.get()).is_some_and(|cur| {
+                cur.read_only_reason.is_some() || (cur.starting && s.is_draft(&cur.id))
+            })
         })
     });
 
@@ -91,7 +89,7 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
             return None;
         }
         let st = state.get();
-        let s = st.sessions.get(&session.get())?;
+        let s = st.session(&session.get())?;
         let id = s.recipient()?;
         Some(s.agents.get(id).map_or(id, |a| &a.name).to_owned())
     });
@@ -207,6 +205,7 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
     });
     let editor = textarea()
         .variant(InputVariant::Unstyled)
+        .auto_focus(pane == Pane::Main && state.with_untracked(|s| s.is_draft(&session.get())))
         .placeholder(move || Some(placeholder_text.get()))
         .submit_behavior(SubmitBehavior::Submit)
         .disabled(move || read_only.get())
@@ -299,7 +298,7 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
                 }
             }
             let can_submit = state.with_untracked(|st| {
-                let Some(s) = st.sessions.get(&session.get()) else {
+                let Some(s) = st.session(&session.get()) else {
                     return false;
                 };
                 match pane {
@@ -317,7 +316,7 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
 
     let interrupt_subagents = computed(move || {
         let st = state.get();
-        let s = st.sessions.get(&session.get())?;
+        let s = st.session(&session.get())?;
         match pane {
             Pane::Main => Some(s.has_running_subagents()),
             Pane::Btw => s.drawer.as_ref().map(|_| false),
@@ -436,7 +435,7 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
 
     let action = computed(move || {
         let st = state.get();
-        let s = st.sessions.get(&session.get())?;
+        let s = st.session(&session.get())?;
         let running = match pane {
             Pane::Main => s.running(),
             Pane::Btw => s.drawer.as_ref()?.chat.turn.is_some(),
@@ -482,7 +481,7 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
     });
     let context = computed(move || {
         let st = state.get();
-        let s = st.sessions.get(&session.get())?;
+        let s = st.session(&session.get())?;
         Some((s.main.tokens, s.context_window))
     });
 

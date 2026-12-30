@@ -1,5 +1,6 @@
 mod action;
 mod chat;
+mod drafts;
 mod input;
 mod library;
 mod notify;
@@ -51,6 +52,12 @@ impl Store {
 
 enum Update {
     Event(IdentifiedEvent),
+    DraftDefaults {
+        id: String,
+        request: Arc<()>,
+        defaults: Box<jarvix_transport::directory::ProjectDefaults>,
+    },
+    Prepared(drafts::FirstSend, Result<drafts::Prepared>),
     Sent(String, Result<TurnId>, Composer, std::ops::Range<usize>),
     Recover(String),
     Compacted(String, Result<String>),
@@ -67,6 +74,7 @@ struct Live {
     client: Client,
     launches: mpsc::UnboundedSender<chat::Launch>,
     cancel_start: bool,
+    first_draft: Option<String>,
     forward: JoinHandle<()>,
 }
 
@@ -228,7 +236,12 @@ impl Hub {
                 .sessions
                 .values()
                 .filter(|session| session.starting)
-                .count();
+                .count()
+                + self
+                    .clients
+                    .values()
+                    .filter(|live| live.first_draft.is_some())
+                    .count();
             while starting > 0 {
                 if let Some(Update::Sent(id, result, _, _)) = self.incoming.recv().await {
                     if let Ok(turn) = result {
@@ -297,6 +310,7 @@ impl Hub {
                 forward,
                 launches,
                 cancel_start: false,
+                first_draft: None,
             },
         );
     }
@@ -308,23 +322,40 @@ impl Hub {
     }
     fn session(&mut self, id: &str) -> Result<&mut Session> {
         self.state
-            .sessions
-            .get_mut(id)
+            .session_mut(id)
             .ok_or_else(|| "Session closed".into())
     }
     fn update(&mut self, update: Update) -> Result {
         match update {
+            Update::DraftDefaults {
+                id,
+                request,
+                defaults,
+            } => {
+                self.apply_draft_defaults(&id, &request, *defaults);
+            }
+            Update::Prepared(first, result) => self.finish_draft(first, result)?,
             Update::Sent(id, result, draft, optimistic) => {
                 let live = self.clients.get_mut(&id).ok_or("Session closed")?;
-                let cancel = std::mem::take(&mut live.cancel_start);
-                let session = self.state.sessions.get_mut(&id).ok_or("Session closed")?;
+                let first = live.first_draft.take();
                 let turn = match result {
                     Ok(turn) => turn,
                     Err(error) => {
-                        session.rollback(draft, optimistic);
+                        live.cancel_start = false;
+                        if first.is_some() {
+                            self.clients.remove(&id);
+                        }
+                        self.session(first.as_deref().unwrap_or(&id))?
+                            .rollback(draft, optimistic);
                         return Err(error);
                     }
                 };
+                if let Some(first) = first {
+                    self.promote_draft(&first, &id)?;
+                }
+                let live = self.clients.get_mut(&id).ok_or("Session closed")?;
+                let cancel = std::mem::take(&mut live.cancel_start);
+                let session = self.state.sessions.get_mut(&id).ok_or("Session closed")?;
                 session.starting = false;
                 session.main.turn = Some(turn);
                 if cancel {
@@ -433,7 +464,7 @@ impl Hub {
                 query,
                 items,
             } => {
-                if let Some(s) = self.state.sessions.get_mut(&id)
+                if let Some(s) = self.state.session_mut(&id)
                     && let Ok(chat) = s.chat_mut(pane)
                     && let Some(menu) = &mut chat.composer.completion
                     && menu.prefix == '@'
@@ -485,7 +516,7 @@ impl Hub {
                     self.run_queue(&active)?;
                 }
             }
-            Action::New(project) => self.create(&project)?,
+            Action::New(project) => self.open_draft(&project)?,
             Action::Library {
                 project,
                 session,

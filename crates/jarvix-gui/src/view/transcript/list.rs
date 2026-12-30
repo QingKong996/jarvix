@@ -81,7 +81,7 @@ pub(in crate::view) fn messages(
     let source = stored(source);
     let log = move || {
         let st = state.get();
-        let s = st.sessions.get(&id.get())?;
+        let s = st.session(&id.get())?;
         source.with(|src| src.log(s).cloned())
     };
     let count = computed(move || log().map_or(0, |log| log.0.len()));
@@ -107,8 +107,7 @@ pub(in crate::view) fn messages(
     let locale = computed(move || state.with(|st| st.locale));
     let fork_disabled = computed(move || {
         let st = state.get();
-        st.sessions
-            .get(&id.get())
+        st.session(&id.get())
             .is_none_or(|s| s.busy() || s.syncing || s.read_only_reason.is_some())
     });
     let mut rows = list(
@@ -117,7 +116,7 @@ pub(in crate::view) fn messages(
             let row = computed(move || {
                 let index = at.index();
                 let st = state.get();
-                let s = st.sessions.get(&id.get())?;
+                let s = st.session(&id.get())?;
                 let blocks = &source.with(|src| src.log(s))?.0;
                 let block = blocks.get(index)?.clone();
                 let compact =
@@ -166,7 +165,7 @@ pub(in crate::view) fn messages(
                                 .then_some(row.index)
                         })?;
                         let st = state.get();
-                        let target = *st.sessions.get(&id.get())?.fork_indices.get(&index)?;
+                        let target = *st.session(&id.get())?.fork_indices.get(&index)?;
                         Some((target, fork_disabled.get()))
                     });
                     view()
@@ -228,7 +227,7 @@ pub(in crate::view) fn messages(
     }
     let retry = computed(move || {
         let st = state.get();
-        let s = st.sessions.get(&id.get())?;
+        let s = st.session(&id.get())?;
         source.with(|src| match src {
             Source::Main | Source::Child(_) => s.main.retry.clone(),
             Source::Drawer(_) => s.drawer.as_ref()?.chat.retry.clone(),

@@ -1,12 +1,13 @@
 use crate::{
     agents::{AgentsDirs, AgentsTracker},
     checkpoint::CheckpointManager,
+    config::PermissionMode,
     execution::Runtime,
-    models::ModelManager,
+    models::{ModelManager, ModelsSnapshot},
     project::ProjectInfo,
     session_store::SessionStore,
     shell::ShellPolicy,
-    skills::{SkillsDirs, SkillsTracker},
+    skills::{SkillEntry, SkillsDirs, SkillsTracker},
     subagent::{
         SubagentModelContext, WhiteboardLimits, main_agent_system_prompt,
         open_subagents_with_policy, open_whiteboard, project_tools,
@@ -15,11 +16,13 @@ use crate::{
 };
 use chrono::Utc;
 use jarvix_adapter::GenaiAdapter;
-use jarvix_core::{ConversationSession, Core, ModelAdapter, ReasoningEffort, ask_user::AskUser};
+use jarvix_core::{
+    ConversationSession, Core, Message, ModelAdapter, ReasoningEffort, ask_user::AskUser,
+};
 use jarvix_session::Session;
 use std::{
     error::Error,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -28,6 +31,48 @@ pub enum SessionStart {
     OneShot,
     Resume(Option<String>),
     Project(String),
+}
+
+pub struct ProjectDefaults {
+    pub models: ModelsSnapshot,
+    pub skills: Vec<SkillEntry>,
+    pub roots: Vec<PathBuf>,
+    pub permission_mode: PermissionMode,
+    pub prompt_prediction: bool,
+}
+
+impl ProjectDefaults {
+    pub fn load(store: &SessionStore, info: &ProjectInfo) -> Self {
+        let home = store.registry().home;
+        let roots = info.live_paths();
+        let models = ModelManager::for_project(&roots, home.clone());
+        let skills = project_skills(info, &home, &roots, &[]);
+        Self {
+            models: models.snapshot(&models.default_model(None)),
+            skills: skills.list_entries(),
+            roots,
+            permission_mode: models.permission_mode(),
+            prompt_prediction: models.prompt_prediction_enabled(),
+        }
+    }
+}
+
+fn project_skills(
+    info: &ProjectInfo,
+    home: &Path,
+    roots: &[PathBuf],
+    history: &[Message],
+) -> SkillsTracker {
+    let mut skills = SkillsTracker::from_history(
+        info.primary().to_owned(),
+        SkillsDirs {
+            jarvix_home: Some(home.to_owned()),
+            ..SkillsDirs::default_locations()
+        },
+        history,
+    );
+    skills.set_roots(roots.to_vec());
+    skills
 }
 
 enum SessionSource {
@@ -257,17 +302,9 @@ fn bind(
         },
         &history,
     );
-    let mut skills = SkillsTracker::from_history(
-        cwd.clone(),
-        SkillsDirs {
-            jarvix_home: Some(home.clone()),
-            ..SkillsDirs::default_locations()
-        },
-        &history,
-    );
+    let skills = project_skills(&info, &home, &roots, &history);
     drop(history);
     agents.set_roots(roots.clone());
-    skills.set_roots(roots.clone());
     let checkpoints = Arc::new(Mutex::new(CheckpointManager::for_project(&info, &home)));
     let adapter: Arc<dyn ModelAdapter> = Arc::new(GenaiAdapter::with_router(models.router())?);
     let mut core = Core::new(adapter.clone()).with_session(session.clone());

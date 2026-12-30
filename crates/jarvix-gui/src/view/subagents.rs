@@ -180,7 +180,7 @@ pub(super) fn canvas_view(
                     })
                     .child(dynamic(move || {
                         let st = state.get();
-                        let s = st.sessions.get(&canvas_sid)?;
+                        let s = st.session(&canvas_sid)?;
                         let canvas_w = (panel_w.get() - 1.0).max(300.0);
                         Some(ownership_canvas(
                             s,
@@ -194,7 +194,7 @@ pub(super) fn canvas_view(
             )
             .child(dynamic(move || {
                 let st = state.get();
-                let s = st.sessions.get(&stop_sid)?;
+                let s = st.session(&stop_sid)?;
                 if !s.has_running_subagents() {
                     return None;
                 }
