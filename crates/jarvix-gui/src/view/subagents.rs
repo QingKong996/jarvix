@@ -158,7 +158,26 @@ pub(super) fn canvas_view(
     panel_w: Memo<f32>,
 ) -> AnyElement {
     let viewport_h = signal(MIN_CANVAS_HEIGHT);
-    let canvas_sid = id.clone();
+    let canvas_sid = stored(id.clone());
+    let graph = computed(move || {
+        state.with(|st| {
+            let session = st.session(&canvas_sid.get())?;
+            Some((
+                st.locale,
+                session.model.clone(),
+                session.starting || session.main.turn.is_some() || session.compacting,
+                session.filter.clone(),
+                Shared(session.agents.clone()),
+            ))
+        })
+    });
+    let interrupt = computed(move || {
+        state.with(|st| {
+            st.session(&canvas_sid.get())?
+                .has_running_subagents()
+                .then_some(st.strings().interrupt_subagents)
+        })
+    });
     let stop_sid = id;
 
     motion::enter_fade(
@@ -179,12 +198,13 @@ pub(super) fn canvas_view(
                         }
                     })
                     .child(dynamic(move || {
-                        let st = state.get();
-                        let s = st.session(&canvas_sid)?;
+                        let (locale, _, _, _, _) = graph.get()?;
+                        let st = state.get_untracked();
+                        let s = st.session(&canvas_sid.get())?;
                         let canvas_w = (panel_w.get() - 1.0).max(300.0);
                         Some(ownership_canvas(
                             s,
-                            st.locale,
+                            locale,
                             workbench,
                             optimistic_filter,
                             canvas_w,
@@ -193,12 +213,8 @@ pub(super) fn canvas_view(
                     })),
             )
             .child(dynamic(move || {
-                let st = state.get();
-                let s = st.session(&stop_sid)?;
-                if !s.has_running_subagents() {
-                    return None;
-                }
-                let label = st.strings().interrupt_subagents;
+                let label = interrupt.get()?;
+                let pending = signal(false);
                 let sid = stop_sid.clone();
                 Some(
                     view()
@@ -213,11 +229,13 @@ pub(super) fn canvas_view(
                                 .icon_only(true)
                                 .icon(Some(IconName::OctagonX))
                                 .accessibility_label(label)
+                                .loading(move || pending.get())
                                 .on_press(move |_: &_| {
-                                    dispatch(Action::Session(
-                                        sid.clone(),
-                                        Command::InterruptSubagents,
-                                    ))
+                                    dispatch_with_feedback(
+                                        pending,
+                                        Action::Session(sid.clone(), Command::InterruptSubagents),
+                                        || {},
+                                    )
                                 }),
                         ),
                 )
@@ -427,7 +445,7 @@ fn ownership_canvas(
         let sid = session.id.clone();
         let aid = agent_id.clone();
 
-        let status_indicator = agent_indicator(Some(agent));
+        let status_indicator = agent_indicator(agent.live.as_ref().map(|live| live.status));
 
         let meta_line = agent
             .live
@@ -504,8 +522,8 @@ fn ownership_canvas(
     container.into_element()
 }
 
-pub(super) fn agent_indicator(agent: Option<&Agent>) -> AnyElement {
-    match agent.and_then(|a| a.live.as_ref()).map(|live| live.status) {
+pub(super) fn agent_indicator(status: Option<SubagentStatus>) -> AnyElement {
+    match status {
         Some(SubagentStatus::Running) => spinner().size(Some(Size::Xs)).into_element(),
         Some(status) => subagent_dot(status),
         None => muted_dot(),

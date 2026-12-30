@@ -22,6 +22,18 @@ pub(super) fn body(
 
     let header_sid = sid.clone();
     let header_aid = agent_id.clone();
+    let header = computed(move || {
+        state.with(|st| {
+            let agent = st.sessions.get(&header_sid)?.agents.get(&header_aid)?;
+            let status = agent.live.as_ref().map(|live| live.status);
+            let meta = agent
+                .live
+                .as_ref()
+                .map(|live| subagent_meta(live, st.locale))
+                .unwrap_or_else(|| st.strings().status_idle.to_owned());
+            Some((agent.name.clone(), status, meta))
+        })
+    });
     let read_only = computed({
         let sid = sid.clone();
         move || {
@@ -47,7 +59,11 @@ pub(super) fn body(
             })
         }
     });
+    let editing: Preview<String> = preview(state);
     let draft_value = computed(move || {
+        if let Some((_, text)) = editing.get() {
+            return text;
+        }
         state.with(|st| {
             st.sessions
                 .get(&draft_session.get())
@@ -58,11 +74,16 @@ pub(super) fn body(
     });
 
     let submit_message = move || {
-        if !read_only.get_untracked() {
-            dispatch(Action::Session(
-                draft_session.get(),
-                Command::SubmitAgentDraft(draft_agent.get()),
-            ));
+        if !read_only.get_untracked() && draft_value.with_untracked(|text| !text.trim().is_empty())
+        {
+            dispatch_preview(
+                editing,
+                String::new(),
+                Action::Session(
+                    draft_session.get(),
+                    Command::SubmitAgentDraft(draft_agent.get()),
+                ),
+            );
         }
     };
 
@@ -77,16 +98,21 @@ pub(super) fn body(
         .on_focus(move || focused.set(true))
         .on_blur(move || focused.set(false))
         .on_change(move |value: &String| {
-            dispatch(Action::Session(
-                draft_session.get(),
-                Command::EditAgentDraft(draft_agent.get(), value.clone()),
-            ));
+            dispatch_preview(
+                editing,
+                value.clone(),
+                Action::Session(
+                    draft_session.get(),
+                    Command::EditAgentDraft(draft_agent.get(), value.clone()),
+                ),
+            );
         })
         .on_submit(move |_: &String| submit_message());
 
     let submit_on_press = submit_message;
     let send_label = computed(move || state.with(|st| st.strings().send));
-    let send_disabled = computed(move || read_only.get() || draft_value.get().trim().is_empty());
+    let send_disabled =
+        computed(move || read_only.get() || draft_value.with(|s| s.trim().is_empty()));
 
     motion::enter_fade(
         view()
@@ -95,16 +121,8 @@ pub(super) fn body(
             .w_full()
             .flex_col()
             .child(dynamic(move || {
-                let st = state.get();
-                let s = st.sessions.get(&header_sid)?;
-                let agent = s.agents.get(&header_aid)?;
-                let str_tbl = st.strings();
-                let indicator = subagents::agent_indicator(Some(agent));
-                let meta = agent
-                    .live
-                    .as_ref()
-                    .map(|live| subagent_meta(live, st.locale))
-                    .unwrap_or_else(|| str_tbl.status_idle.to_owned());
+                let (name, status, meta) = header.get()?;
+                let indicator = subagents::agent_indicator(status);
                 Some(
                     view()
                         .w_full()
@@ -116,7 +134,7 @@ pub(super) fn body(
                         .border_b(px(1.))
                         .border_b_color(move || t.color(BORDER).opacity(0.6))
                         .child(indicator)
-                        .child(text(agent.name.clone()).text_size(px(14.)).truncate())
+                        .child(text(name).text_size(px(14.)).truncate())
                         .child(
                             text(meta)
                                 .text_size(px(12.))

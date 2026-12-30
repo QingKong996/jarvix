@@ -1,4 +1,5 @@
 use super::{drawer, format::*, motion, subagent_tab, subagents, *};
+use jarvix_transport::subagent::SubagentStatus;
 use nsh_ui::{
     IconName, TabsListOverflow, TabsVariant, dropdown_menu, dropdown_menu_item,
     dropdown_menu_separator, spinner, tabs, tabs_close, tabs_list, tabs_trigger,
@@ -10,6 +11,16 @@ use nsh_ui::{
 use std::collections::BTreeMap;
 
 pub(super) const PANEL_WIDTH: f32 = 444.0;
+
+#[derive(PartialEq, Eq)]
+struct TabHeader {
+    id: String,
+    locale: Locale,
+    running: bool,
+    drawer_running: bool,
+    drawer_has_messages: bool,
+    agents: Arc<BTreeMap<String, (String, Option<SubagentStatus>)>>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum RightTab {
@@ -223,7 +234,38 @@ pub(super) fn pane(
         let t = theme();
         let win = win.clone();
         let (sid, active_tab) = active_panel.get()?;
+        let agent_sid = sid.clone();
+        let agents =
+            computed(move || state.with(|st| Some(Shared(st.session(&agent_sid)?.agents.clone()))));
+        let labels = computed(move || {
+            let Shared(agents) = agents.get()?;
+            Some(Arc::new(
+                agents
+                    .iter()
+                    .map(|(id, agent)| {
+                        let status = agent.live.as_ref().map(|live| live.status);
+                        (id.clone(), (agent.name.clone(), status))
+                    })
+                    .collect::<BTreeMap<_, _>>(),
+            ))
+        });
         let header_sid = sid.clone();
+        let header = computed(move || {
+            state.with(|st| {
+                let s = st.session(&header_sid)?;
+                Some(TabHeader {
+                    id: header_sid.clone(),
+                    locale: st.locale,
+                    running: s.has_running_subagents(),
+                    drawer_running: s.drawer.as_ref().is_some_and(|d| d.chat.turn.is_some()),
+                    drawer_has_messages: s
+                        .drawer
+                        .as_ref()
+                        .is_some_and(|d| !d.chat.transcript.0.is_empty()),
+                    agents: labels.get()?,
+                })
+            })
+        });
         let win_header = win.clone();
 
         let content: AnyElement = match active_tab {
@@ -252,17 +294,11 @@ pub(super) fn pane(
                         .bg(move || t.color(SIDEBAR))
                         .text_color(move || t.color(SIDEBAR_FOREGROUND))
                         .child(dynamic(move || {
-                            let st = state.get();
-                            let s = st.session(&header_sid)?;
-                            let entry = workbench.with(|map| map.get(&header_sid).cloned())?;
-                            Some(tab_bar(
-                                state,
-                                s,
-                                st.locale,
-                                &entry,
-                                workbench,
-                                win_header.clone(),
-                            ))
+                            header.with(|header| {
+                                let s = header.as_ref()?;
+                                let entry = workbench.with(|map| map.get(&s.id).cloned())?;
+                                Some(tab_bar(state, s, &entry, workbench, win_header.clone()))
+                            })
                         }))
                         .child(content),
                 ),
@@ -272,14 +308,13 @@ pub(super) fn pane(
 
 fn tab_bar(
     state: Snapshot,
-    s: &Session,
-    locale: Locale,
+    s: &TabHeader,
     entry: &SessionTabs,
     workbench: RightWorkbench,
     win: desktop::WindowRef,
 ) -> AnyElement {
     let t = theme();
-    let str_tbl = locale.strings();
+    let str_tbl = s.locale.strings();
     let sid = s.id.clone();
     let collapse_sid = sid.clone();
     let active_key = entry
@@ -303,7 +338,7 @@ fn tab_bar(
 
         let trigger = match tab {
             RightTab::Cluster => {
-                let running = s.has_running_subagents();
+                let running = s.running;
                 let pulse = motion::pulse_running();
                 trigger
                     .text_value(Some(SharedString::from(str_tbl.agent_cluster)))
@@ -331,11 +366,8 @@ fn tab_bar(
                     )
             }
             RightTab::Btw => {
-                let running = s.drawer.as_ref().is_some_and(|d| d.chat.turn.is_some());
-                let has_messages = s
-                    .drawer
-                    .as_ref()
-                    .is_some_and(|d| !d.chat.transcript.0.is_empty());
+                let running = s.drawer_running;
+                let has_messages = s.drawer_has_messages;
                 trigger
                     .text_value(Some(SharedString::from("Btw")))
                     .when(running, |tr| tr.child(spinner().size(Some(Size::Xs))))
@@ -357,10 +389,10 @@ fn tab_bar(
             RightTab::Subagent(agent_id) => {
                 let agent = s.agents.get(agent_id);
                 let full_name = agent
-                    .map(|a| a.name.clone())
+                    .map(|(name, _)| name.clone())
                     .unwrap_or_else(|| agent_id.clone());
                 let label = truncate_line(&full_name, 16);
-                let indicator = subagents::agent_indicator(agent);
+                let indicator = subagents::agent_indicator(agent.and_then(|(_, status)| *status));
                 trigger
                     .text_value(Some(SharedString::from(full_name)))
                     .child(indicator)
@@ -419,10 +451,10 @@ fn tab_bar(
 
     if !s.agents.is_empty() {
         add_menu = add_menu.child(dropdown_menu_separator());
-        for (aid, agent) in s.agents.iter() {
+        for (aid, (name, status)) in s.agents.iter() {
             let open_sid = sid.clone();
             let open_aid = aid.clone();
-            let indicator = subagents::agent_indicator(Some(agent));
+            let indicator = subagents::agent_indicator(*status);
             add_menu = add_menu.child(
                 dropdown_menu_item()
                     .on_select(move || {
@@ -434,7 +466,7 @@ fn tab_bar(
                             .items_center()
                             .gap(px(8.))
                             .child(indicator)
-                            .child(text(truncate_line(&agent.name, 26))),
+                            .child(text(truncate_line(name, 26))),
                     ),
             );
         }
