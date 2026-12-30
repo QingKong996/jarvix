@@ -25,7 +25,7 @@ pub(super) fn skills_tab(state: Snapshot) -> AnyElement {
         }
 
         let mut list = view().flex_col().w_full().gap(px(8.));
-        for (idx, entry) in entries.iter().enumerate() {
+        for entry in entries {
             let checked = entry.enabled;
             let mut head = view()
                 .flex_row()
@@ -57,6 +57,7 @@ pub(super) fn skills_tab(state: Snapshot) -> AnyElement {
             }
 
             let switch_label = entry.name.clone();
+            let entry = entry.clone();
             list = list.child(
                 card_surface(view())
                     .w_full()
@@ -73,14 +74,11 @@ pub(super) fn skills_tab(state: Snapshot) -> AnyElement {
                             .size(Size::Sm)
                             .accessibility_label(SharedString::from(switch_label))
                             .on_change(move |next: &bool| {
-                                let mut updated = state
-                                    .with_untracked(|cur| cur.settings.skills.as_ref().clone());
-                                if let Some(item) = updated.get_mut(idx) {
-                                    item.enabled = *next;
-                                    dispatch(Action::GlobalSettings(SettingsAction::ApplySkills(
-                                        updated,
-                                    )));
-                                }
+                                let mut updated = entry.clone();
+                                updated.enabled = *next;
+                                dispatch(Action::GlobalSettings(SettingsAction::ApplySkills(
+                                    vec![updated],
+                                )));
                             }),
                     ),
             );

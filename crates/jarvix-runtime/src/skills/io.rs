@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 use yaml_rust2::{Yaml, YamlLoader};
 
-use super::{DiscoveredSkill, ParsedSkillEvent, SkillChange, SkillInvocation, SkillsDirs};
+use super::{DiscoveredSkill, ParsedSkillEvent, SkillChange, SkillInvocation};
+use crate::project::config_file::{read_source, write_atomic};
 
 const SKILL_FILENAME: &str = "SKILL.md";
 const BLOCK_OPEN: &str = "<skills_update>\n";
@@ -372,46 +373,26 @@ fn load_openai_allow_implicit(skill_dir: &Path) -> Option<bool> {
     parse_yaml_bool(&doc["policy"]["allow_implicit_invocation"])
 }
 
-pub(super) fn load_disabled(dirs: &SkillsDirs) -> HashSet<String> {
-    let Some(path) = dirs.state_file() else {
-        return HashSet::new();
+pub(super) fn load_disabled(path: &Path) -> Result<(Option<String>, HashSet<String>), String> {
+    let Some(source) = read_source(path)? else {
+        return Ok((None, HashSet::new()));
     };
-    if !path.is_file() {
-        return HashSet::new();
-    }
-    match fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<PersistedSkillState>(&raw).ok())
-    {
-        Some(state) => state.disabled.into_iter().collect(),
-        None => {
-            warn!("skipping unreadable skill state {}", path.display());
-            HashSet::new()
-        }
-    }
+    let state: PersistedSkillState = serde_json::from_str(&source)
+        .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
+    Ok((Some(source), state.disabled.into_iter().collect()))
 }
 
-pub(super) fn save_disabled(dirs: &SkillsDirs, disabled: &HashSet<String>) {
-    let Some(path) = dirs.state_file() else {
-        return;
-    };
-    if let Some(parent) = path.parent()
-        && let Err(error) = fs::create_dir_all(parent)
-    {
-        warn!("failed to create {}: {error}", parent.display());
-        return;
-    }
+pub(super) fn save_disabled(
+    path: &Path,
+    source: Option<&str>,
+    disabled: &HashSet<String>,
+) -> Result<(), String> {
     let mut names: Vec<String> = disabled.iter().cloned().collect();
     names.sort();
     let payload = PersistedSkillState { disabled: names };
-    match serde_json::to_string_pretty(&payload) {
-        Ok(json) => {
-            if let Err(error) = fs::write(&path, format!("{json}\n")) {
-                warn!("failed to save {}: {error}", path.display());
-            }
-        }
-        Err(error) => warn!("failed to serialize skill state: {error}"),
-    }
+    let json = serde_json::to_string_pretty(&payload).map_err(|error| error.to_string())?;
+    write_atomic(path, source, &format!("{json}\n"))
+        .map_err(|error| format!("failed to save {}: {error}", path.display()))
 }
 
 fn encode_json_str(value: &str) -> String {

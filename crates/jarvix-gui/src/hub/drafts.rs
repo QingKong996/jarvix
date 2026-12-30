@@ -125,7 +125,7 @@ impl Hub {
         let draft = Arc::make_mut(draft);
         let session = &mut draft.session;
         session.roots = defaults.roots;
-        session.skills = Arc::new(defaults.skills);
+        session.set_skills(Arc::new(defaults.skills));
         let main = &defaults.models.roles.main;
         let (spec, effort) = if draft.model_selected {
             (session.model_spec.clone(), session.effort)
@@ -134,17 +134,6 @@ impl Hub {
         };
         session.models = Some(Arc::new(defaults.models));
         settings::preview_model(session, &spec, effort);
-        let composer = &mut session.main.composer;
-        if let Some(menu) = &composer.completion
-            && menu.prefix == '$'
-        {
-            composer.edit(
-                composer.text.clone(),
-                menu.range.end,
-                Pane::Main,
-                &session.skills,
-            );
-        }
         if self.state.focused.as_deref() == Some(id) {
             self.state.settings.permission_mode = defaults.permission_mode;
             self.state.settings.prompt_prediction = defaults.prompt_prediction;
@@ -248,7 +237,7 @@ impl Hub {
         let mut session = draft.session.clone();
         session.id = real.into();
         if let Some(skills) = live.client.synced_skills() {
-            session.skills = Arc::new(skills.to_vec());
+            session.set_skills(Arc::new(skills.to_vec()));
         }
         self.state.sessions.insert(real.into(), session);
         self.complete_draft(id, real);
