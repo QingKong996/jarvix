@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum MdBlock {
     Heading {
@@ -6,7 +8,7 @@ pub(super) enum MdBlock {
     },
     CodeBlock {
         lang: Option<String>,
-        code: String,
+        code: Arc<str>,
     },
     Table {
         headers: Vec<String>,
@@ -36,14 +38,39 @@ pub(super) fn parse_blocks(src: &str) -> Vec<MdBlock> {
 }
 
 fn parse_nested_blocks(src: &str, depth: usize) -> Vec<MdBlock> {
-    if depth >= 32 {
-        return vec![MdBlock::Paragraph(src.to_owned())];
-    }
-    let mut lines = src.lines().peekable();
     let mut blocks = Vec::new();
+    parse_into(src, depth, &mut blocks, &mut Boundary::default());
+    blocks
+}
+
+#[derive(Default)]
+pub(super) struct Boundary {
+    pub(super) bytes: usize,
+    blocks: usize,
+}
+
+pub(super) fn parse_into(
+    src: &str,
+    depth: usize,
+    blocks: &mut Vec<MdBlock>,
+    stable: &mut Boundary,
+) {
+    if depth >= 32 {
+        blocks.push(MdBlock::Paragraph(src.to_owned()));
+        return;
+    }
+    blocks.truncate(stable.blocks);
+    let mut lines = src[stable.bytes..].lines().peekable();
     while let Some(line) = lines.next() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
+            // Only blank lines consumed outside fences can seal the preceding blocks.
+            if let Some(&next) = lines.peek() {
+                *stable = Boundary {
+                    bytes: next.as_ptr() as usize - src.as_ptr() as usize,
+                    blocks: blocks.len(),
+                };
+            }
             continue;
         }
         if let Some((ch, len, lang)) = parse_fence_open(trimmed) {
@@ -52,7 +79,10 @@ fn parse_nested_blocks(src: &str, depth: usize) -> Vec<MdBlock> {
                 .take_while(|line| !is_fence_close(line.trim(), ch, len))
                 .collect::<Vec<_>>()
                 .join("\n");
-            blocks.push(MdBlock::CodeBlock { lang, code });
+            blocks.push(MdBlock::CodeBlock {
+                lang,
+                code: code.into(),
+            });
         } else if is_rule(trimmed) {
             blocks.push(MdBlock::Rule);
         } else if let Some((level, text)) = parse_heading(trimmed) {
@@ -125,7 +155,6 @@ fn parse_nested_blocks(src: &str, depth: usize) -> Vec<MdBlock> {
             blocks.push(MdBlock::Paragraph(para.join("\n")));
         }
     }
-    blocks
 }
 
 fn quote_body(line: &str) -> &str {
@@ -212,23 +241,32 @@ fn parse_list_item(line: &str) -> Option<(bool, &str)> {
     None
 }
 
-pub(super) fn parse_inlines(mut src: &str) -> Vec<MdSpan> {
+pub(super) fn parse_inlines(src: &str) -> Vec<MdSpan> {
+    // Bracketed logs can contain thousands of '[' with no complete link ahead.
+    let last_link = src
+        .rsplit_once(')')
+        .and_then(|(prefix, _)| prefix.rfind("]("))
+        .unwrap_or(0);
     let mut out = Vec::new();
-    let mut plain = String::new();
-    while let Some(ch) = src.chars().next() {
-        if let Some((span, rest)) = inline_span(src, ch) {
-            if !plain.is_empty() {
-                out.push(MdSpan::Text(std::mem::take(&mut plain)));
-            }
-            out.push(span);
-            src = rest;
-        } else {
-            plain.push(ch);
-            src = &src[ch.len_utf8()..];
+    let mut plain_start = 0;
+    for (index, byte) in src.bytes().enumerate() {
+        if index < plain_start || !matches!(byte, b'`' | b'~' | b'*' | b'_' | b'[') {
+            continue;
         }
+        if byte == b'[' && index >= last_link {
+            continue;
+        }
+        let Some((span, rest)) = inline_span(&src[index..], char::from(byte)) else {
+            continue;
+        };
+        if index > plain_start {
+            out.push(MdSpan::Text(src[plain_start..index].to_owned()));
+        }
+        out.push(span);
+        plain_start = src.len() - rest.len();
     }
-    if !plain.is_empty() {
-        out.push(MdSpan::Text(plain));
+    if plain_start < src.len() {
+        out.push(MdSpan::Text(src[plain_start..].to_owned()));
     }
     out
 }
