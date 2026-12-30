@@ -39,6 +39,7 @@ pub enum NotificationEffect {
 
 #[derive(Clone)]
 pub struct State {
+    pub action_sequence: u64,
     pub projects: Vec<ProjectRow>,
     pub archived_projects: Vec<ProjectRow>,
     pub sessions: BTreeMap<String, Session>,
@@ -58,6 +59,7 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            action_sequence: 0,
             projects: Vec::new(),
             archived_projects: Vec::new(),
             sessions: BTreeMap::new(),

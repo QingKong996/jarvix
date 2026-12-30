@@ -21,6 +21,8 @@ mod settings_page;
 mod settings_provider_form;
 mod settings_providers;
 mod settings_tabs;
+#[cfg(test)]
+mod settings_tests;
 mod sidebar;
 mod subagent_tab;
 mod subagents;
@@ -71,6 +73,7 @@ type ExpandedThinking = Signal<BTreeSet<(String, usize)>>;
 type ExpandedTools = Signal<BTreeSet<(String, String)>>;
 type PendingDelete = Signal<Option<DeleteConfirm>>;
 type ProjectSet = Signal<BTreeSet<String>>;
+type Preview<T> = Signal<Option<(u64, T)>>;
 type OptimisticFocus = Signal<Option<String>>;
 type OptimisticFilter = Signal<Option<(String, Filter)>>;
 type RightWorkbench = Signal<BTreeMap<String, right_panel::SessionTabs>>;
@@ -104,6 +107,25 @@ pub(super) fn root(store: Store) -> Root {
 
 fn dispatch(action: Action) {
     STORE.get().expect("desktop store").dispatch(action);
+}
+
+fn preview<T: PartialEq + 'static>(state: Snapshot) -> Preview<T> {
+    let pending = signal(None::<(u64, T)>);
+    effect(move || {
+        if pending.with(|entry| {
+            entry
+                .as_ref()
+                .is_some_and(|(sequence, _)| state.with(|s| s.action_sequence >= *sequence))
+        }) {
+            pending.set(None);
+        }
+    });
+    pending
+}
+
+fn dispatch_preview<T: 'static>(pending: Preview<T>, value: T, action: Action) {
+    let sequence = STORE.get().expect("desktop store").dispatch_tracked(action);
+    let _ = pending.try_set(Some((sequence, value)));
 }
 
 fn platform_scroll() -> Scroll {

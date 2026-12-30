@@ -141,6 +141,8 @@ impl Hub {
         use SettingsAction::*;
         let settings = &mut self.state.settings;
         match action {
+            SetPromptPrediction(enabled) => settings.prompt_prediction = *enabled,
+            SetPermissionMode(mode) => settings.permission_mode = *mode,
             ApplySkills(entries) => {
                 settings.skills = toggled_skills(&settings.skills, entries);
             }
@@ -173,10 +175,12 @@ impl Hub {
 
     pub(super) fn global_settings(&mut self, action: SettingsAction) -> Result {
         use SettingsAction::*;
-        let client = self.settings_client()?;
-        let id = client.session_id();
         let previous = self.state.settings.clone();
         self.preview_settings(&action);
+        let client = self.settings_client().inspect_err(|_| {
+            self.state.settings = previous.clone();
+        })?;
+        let id = client.session_id();
         let result = match action {
             SetPromptPrediction(enabled) => client.save_prompt_prediction(enabled),
             SetPermissionMode(mode) => client.save_permission_mode(mode),

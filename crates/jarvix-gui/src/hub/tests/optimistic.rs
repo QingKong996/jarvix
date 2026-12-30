@@ -51,6 +51,37 @@ async fn skill_switch_rolls_back_and_preserves_other_projects_preferences_on_ret
 }
 
 #[tokio::test]
+async fn a_failed_preferences_write_rolls_back_before_the_action_reply() {
+    let mut f = Fixture::new();
+    let file = f.home.path().join("blocked");
+    fs::write(&file, "occupied").unwrap();
+    f.hub.prefs = Some(file.join("gui.json"));
+    let (store, worker) = f.hub.start();
+    let reply = store.dispatch_with_result(Action::SetTheme(ThemePreference::Dark));
+    assert!(!reply.await.unwrap());
+    {
+        let state = store.state.borrow();
+        assert!(
+            state
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("Cannot save GUI preferences")
+        );
+        assert_eq!(state.theme_preference, ThemePreference::System);
+    }
+    assert!(
+        store
+            .dispatch_with_result(Action::DismissError)
+            .await
+            .unwrap()
+    );
+    assert!(store.state.borrow().error.is_none());
+    store.dispatch(Action::Quit);
+    worker.await.unwrap();
+}
+
+#[tokio::test]
 async fn prompt_predictions_stay_out_of_submissions_until_accepted() {
     let mut f = Fixture::new();
     let id = f.session();
