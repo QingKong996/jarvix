@@ -24,6 +24,12 @@ pub(super) enum RightPane {
     ModelForm(ModelFormDraft),
 }
 
+pub(super) fn save(action: SettingsAction, saving: Signal<bool>, mode: Signal<RightPane>) {
+    dispatch_with_feedback(saving, Action::GlobalSettings(action), move || {
+        mode.try_set(RightPane::Overview);
+    });
+}
+
 pub(super) fn render(state: Snapshot, mode: Signal<RightPane>) -> AnyElement {
     let t = theme();
     let provider_filter = signal(String::new());
@@ -56,6 +62,25 @@ fn left_list(
     form_error: Signal<Option<String>>,
 ) -> AnyElement {
     let initial_strings = state.get_untracked().strings();
+    let models = computed(move || state.with(|st| st.settings.models.clone().map(Shared)));
+    let selecting = preview(state);
+    let selected = computed(move || {
+        selecting
+            .get()
+            .map(|(_, value)| value)
+            .or_else(|| state.with(|st| st.settings.provider.clone()))
+    });
+    let select_provider = move |id: String| {
+        form_error.set(None);
+        mode.set(RightPane::Overview);
+        if selected.get_untracked().as_ref() != Some(&id) {
+            dispatch_preview(
+                selecting,
+                id.clone(),
+                Action::GlobalSettings(SettingsAction::ProviderModels(id)),
+            );
+        }
+    };
     view()
         .w(px(260.))
         .flex_shrink_0()
@@ -104,67 +129,57 @@ fn left_list(
                                 },
                             });
                         })
-                        .child(dynamic(move || text(state.get().strings().new_item))),
+                        .child(text(initial_strings.new_item)),
                 ),
         )
         .child(scroll_area().flex_1().min_h(px(0.)).child(dynamic(move || {
             let t = theme();
-            let st = state.get();
-            let str_tbl = st.strings();
-            let snapshot = st.settings.models.as_ref()?;
-            let selected_id = st.settings.provider.as_deref();
+            let str_tbl = initial_strings;
+            let Shared(snapshot) = models.get()?;
             let needle = filter.get().trim().to_ascii_lowercase();
-
-            let matches = |p: &ProviderListItem| {
-                needle.is_empty()
-                    || p.id.to_ascii_lowercase().contains(&needle)
-                    || p.name.to_ascii_lowercase().contains(&needle)
-            };
-
-            let configured: Vec<&ProviderListItem> = snapshot
-                .providers
-                .iter()
-                .filter(|p| (p.configured || p.has_credentials) && matches(p))
-                .collect();
-            let available: Vec<&ProviderListItem> = snapshot
-                .providers
-                .iter()
-                .filter(|p| !p.configured && !p.has_credentials && matches(p))
-                .collect();
-
-            let mut list = view().flex_col().gap(px(3.)).pr(px(4.));
-            if !configured.is_empty() {
-                list = list.child(
-                    text(str_tbl.configured)
-                        .px(px(8.))
-                        .text_size(px(12.))
-                        .text_color(move || t.color(MUTED_FOREGROUND)),
-                );
-                for p in configured {
-                    list = list.child(provider_row(
-                        p,
-                        selected_id == Some(p.id.as_str()),
-                        mode,
-                        form_error,
-                    ));
+            let mut configured = Vec::new();
+            let mut available = Vec::new();
+            for (index, provider) in snapshot.providers.iter().enumerate() {
+                if !needle.is_empty()
+                    && !provider.id.to_ascii_lowercase().contains(&needle)
+                    && !provider.name.to_ascii_lowercase().contains(&needle)
+                {
+                    continue;
+                }
+                if provider.configured || provider.has_credentials {
+                    configured.push(index);
+                } else {
+                    available.push(index);
                 }
             }
+
+            let section = |items| {
+                let snapshot = snapshot.clone();
+                scroll_rows(items, 56., 3., move |_, index: usize| {
+                    provider_row(&snapshot.providers[index], selected, select_provider)
+                })
+            };
+            let mut list = view().flex_col().gap(px(3.)).pr(px(4.));
+            if !configured.is_empty() {
+                list = list
+                    .child(
+                        text(str_tbl.configured)
+                            .px(px(8.))
+                            .text_size(px(12.))
+                            .text_color(move || t.color(MUTED_FOREGROUND)),
+                    )
+                    .child(section(configured));
+            }
             if !available.is_empty() {
-                list = list.child(
-                    text(str_tbl.available)
-                        .px(px(8.))
-                        .pt(px(8.))
-                        .text_size(px(12.))
-                        .text_color(move || t.color(MUTED_FOREGROUND)),
-                );
-                for p in available {
-                    list = list.child(provider_row(
-                        p,
-                        selected_id == Some(p.id.as_str()),
-                        mode,
-                        form_error,
-                    ));
-                }
+                list = list
+                    .child(
+                        text(str_tbl.available)
+                            .px(px(8.))
+                            .pt(px(8.))
+                            .text_size(px(12.))
+                            .text_color(move || t.color(MUTED_FOREGROUND)),
+                    )
+                    .child(section(available));
             }
             Some(list)
         })))
@@ -173,12 +188,13 @@ fn left_list(
 
 fn provider_row(
     item: &ProviderListItem,
-    selected: bool,
-    mode: Signal<RightPane>,
-    form_error: Signal<Option<String>>,
+    current: Memo<Option<String>>,
+    on_select: impl Fn(String) + 'static,
 ) -> AnyElement {
     let t = theme();
     let pid = item.id.clone();
+    let key = pid.clone();
+    let selected = computed(move || current.with(|id| id.as_ref() == Some(&key)));
     let has_credentials = item.has_credentials;
     let configured = item.configured;
     let display = if item.name.trim().is_empty() {
@@ -213,27 +229,27 @@ fn provider_row(
             .rounded(move || t.length(RADIUS_MD))
             .border(px(1.))
             .border_color(move || {
-                if selected {
+                if selected.get() {
                     t.color(BORDER)
                 } else {
                     t.color(BORDER).opacity(0.0)
                 }
             })
             .cursor_pointer()
-            .when(selected, |v| {
-                v.bg(move || t.color(ACCENT))
-                    .text_color(move || t.color(ACCENT_FOREGROUND))
+            .style_when(
+                move || selected.get(),
+                |v| {
+                    v.bg(move || t.color(ACCENT))
+                        .text_color(move || t.color(ACCENT_FOREGROUND))
+                },
+            )
+            .hover(move |v| {
+                v.bg(move || {
+                    t.color(ACCENT)
+                        .opacity(if selected.get() { 1.0 } else { 0.55 })
+                })
             })
-            .when(!selected, |v| {
-                v.hover(move |s| s.bg(move || t.color(ACCENT).opacity(0.55)))
-            })
-            .on_press(move || {
-                form_error.set(None);
-                mode.set(RightPane::Overview);
-                dispatch(Action::GlobalSettings(SettingsAction::ProviderModels(
-                    pid.clone(),
-                )));
-            })
+            .on_press(move || on_select(pid.clone()))
             .child(
                 view()
                     .flex_col()
@@ -279,8 +295,23 @@ fn right_pane(
     mode: Signal<RightPane>,
     form_error: Signal<Option<String>>,
 ) -> AnyElement {
+    let selection = computed(move || {
+        state.with(|st| {
+            (
+                st.settings.provider.clone(),
+                st.settings.models.clone().map(Shared),
+            )
+        })
+    });
+    let provider = computed(move || {
+        let (id, models) = selection.get();
+        let id = id?;
+        let Shared(models) = models?;
+        let details = models.providers.iter().find(|p| p.id == id).cloned();
+        Some((id, details))
+    });
     dynamic(move || match mode.get() {
-        RightPane::Overview => overview_pane(state, model_filter, mode, form_error),
+        RightPane::Overview => overview_pane(state, provider.get(), model_filter, mode, form_error),
         RightPane::ProviderForm { creating, draft } => {
             settings_provider_form::render(state, creating, draft, mode, form_error)
         }
@@ -291,18 +322,16 @@ fn right_pane(
 
 fn overview_pane(
     state: Snapshot,
+    selection: Option<(String, Option<ProviderListItem>)>,
     model_filter: Signal<String>,
     mode: Signal<RightPane>,
     form_error: Signal<Option<String>>,
 ) -> AnyElement {
     let t = theme();
-    let st = state.get();
+    let st = state.get_untracked();
     let locale = st.locale;
     let str_tbl = locale.strings();
-    let Some(snapshot) = st.settings.models.as_ref() else {
-        return view().into_element();
-    };
-    let Some(provider_id) = st.settings.provider.as_deref() else {
+    let Some((provider_id_owned, details)) = selection else {
         return view()
             .p(px(28.))
             .child(
@@ -312,8 +341,7 @@ fn overview_pane(
             )
             .into_element();
     };
-    let provider = snapshot.providers.iter().find(|p| p.id == provider_id);
-    let provider_id_owned = provider_id.to_owned();
+    let provider = details.as_ref();
     let display_name = provider
         .map(|p| {
             if p.name.trim().is_empty() {
@@ -366,7 +394,7 @@ fn overview_pane(
             button()
                 .variant(ButtonVariant::Ghost)
                 .size(Size::Xs)
-                .loading(st.settings.syncing)
+                .loading(move || state.with(|st| st.settings.syncing))
                 .on_press(move |_: &_| {
                     dispatch(Action::GlobalSettings(SettingsAction::SyncProvider(
                         sync_provider.clone(),
@@ -416,94 +444,132 @@ fn overview_pane(
         );
     }
 
-    let needle = model_filter.get().trim().to_ascii_lowercase();
-    let filtered: Vec<_> = st
-        .settings
-        .choices
-        .iter()
-        .filter(|m| {
-            needle.is_empty()
-                || m.model_id.to_ascii_lowercase().contains(&needle)
-                || m.display_name.to_ascii_lowercase().contains(&needle)
-        })
-        .collect();
+    let choices = computed(move || state.with(|st| Shared(st.settings.choices.clone())));
+    let filtered = computed(move || {
+        let needle = model_filter.get().trim().to_ascii_lowercase();
+        let Shared(choices) = choices.get();
+        choices
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| {
+                needle.is_empty()
+                    || m.model_id.to_ascii_lowercase().contains(&needle)
+                    || m.display_name.to_ascii_lowercase().contains(&needle)
+            })
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>()
+    });
+    let count = computed(move || filtered.with(Vec::len));
 
-    let rows_el = if filtered.is_empty() {
-        text(str_tbl.no_models)
-            .text_size(px(14.))
-            .text_color(move || t.color(MUTED_FOREGROUND))
-            .into_element()
-    } else {
-        let mut group = view().flex_col().w_full().gap(px(8.));
-        for choice in filtered {
-            let meta = model_meta(choice, locale);
-            let toggle_provider = choice.provider_id.clone();
-            let toggle_model = choice.model_id.clone();
-            let choice_for_edit = choice.clone();
+    let rows_el = when(
+        move || count.get() == 0,
+        move || {
+            text(str_tbl.no_models)
+                .text_size(px(14.))
+                .text_color(move || t.color(MUTED_FOREGROUND))
+        },
+    )
+    .otherwise(move || {
+        list(
+            move || count.get(),
+            move |at| {
+                let choice = computed(move || {
+                    let index = filtered.with(|items| items.get(at.index()).copied())?;
+                    choices.with(|Shared(models)| models.get(index).cloned())
+                });
+                let details = computed(move || {
+                    let choice = choice.get()?;
+                    let meta = model_meta(&choice, locale);
+                    Some((choice.provider_id, choice.model_id, meta))
+                });
+                dynamic(move || {
+                    let (toggle_provider, toggle_model, meta) = details.get()?;
+                    let checked = preview(state);
+                    let allowed = computed(move || {
+                        checked.get().map(|(_, value)| value).unwrap_or_else(|| {
+                            choice.with(|item| item.as_ref().is_some_and(|item| item.subagent))
+                        })
+                    });
 
-            let mut info = view().flex_col().gap(px(2.)).flex_1().min_w(px(0.)).child(
-                text(choice.model_id.clone())
-                    .font_family(MONO_FONT)
-                    .text_size(px(14.))
-                    .truncate(),
-            );
-            if !meta.is_empty() {
-                info = info.child(
-                    text(meta)
-                        .font_family(MONO_FONT)
-                        .text_size(px(12.))
-                        .text_color(move || t.color(MUTED_FOREGROUND))
-                        .truncate(),
-                );
-            }
+                    let mut info = view().flex_col().gap(px(2.)).flex_1().min_w(px(0.)).child(
+                        text(toggle_model.clone())
+                            .font_family(MONO_FONT)
+                            .text_size(px(14.))
+                            .truncate(),
+                    );
+                    if !meta.is_empty() {
+                        info = info.child(
+                            text(meta)
+                                .font_family(MONO_FONT)
+                                .text_size(px(12.))
+                                .text_color(move || t.color(MUTED_FOREGROUND))
+                                .truncate(),
+                        );
+                    }
 
-            group = group.child(
-                card_surface(view())
-                    .w_full()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .px(px(14.))
-                    .py(px(10.))
-                    .child(info)
-                    .child(
-                        view()
+                    Some(
+                        card_surface(view())
+                            .w_full()
                             .flex_row()
                             .items_center()
+                            .justify_between()
                             .gap(px(8.))
+                            .px(px(14.))
+                            .py(px(10.))
+                            .child(info)
                             .child(
-                                switch()
-                                    .size(Size::Xs)
-                                    .checked(choice.subagent)
-                                    .on_change(move |allowed: &bool| {
-                                        dispatch(Action::GlobalSettings(
-                                            SettingsAction::AllowSubagent {
-                                                provider: toggle_provider.clone(),
-                                                model: toggle_model.clone(),
-                                                allowed: *allowed,
-                                            },
-                                        ))
-                                    })
-                                    .child(text(str_tbl.subagent)),
-                            )
-                            .child(
-                                button()
-                                    .variant(ButtonVariant::Ghost)
-                                    .size(Size::Xs)
-                                    .on_press(move |_: &_| {
-                                        form_error.set(None);
-                                        mode.set(RightPane::ModelForm(
-                                            ModelFormDraft::from_choice(&choice_for_edit),
-                                        ));
-                                    })
-                                    .child(text(str_tbl.edit)),
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        switch()
+                                            .size(Size::Xs)
+                                            .checked(move || allowed.get())
+                                            .on_change(move |allowed: &bool| {
+                                                dispatch_preview(
+                                                    checked,
+                                                    *allowed,
+                                                    Action::GlobalSettings(
+                                                        SettingsAction::AllowSubagent {
+                                                            provider: toggle_provider.clone(),
+                                                            model: toggle_model.clone(),
+                                                            allowed: *allowed,
+                                                        },
+                                                    ),
+                                                )
+                                            })
+                                            .child(text(str_tbl.subagent)),
+                                    )
+                                    .child(
+                                        button()
+                                            .variant(ButtonVariant::Ghost)
+                                            .size(Size::Xs)
+                                            .on_press(move |_: &_| {
+                                                let Some(mut current) = choice.get_untracked()
+                                                else {
+                                                    return;
+                                                };
+                                                current.subagent = allowed.get_untracked();
+                                                form_error.set(None);
+                                                mode.set(RightPane::ModelForm(
+                                                    ModelFormDraft::from_choice(&current),
+                                                ));
+                                            })
+                                            .child(text(str_tbl.edit)),
+                                    ),
                             ),
-                    ),
-            );
-        }
-        group.into_element()
-    };
+                    )
+                })
+            },
+        )
+        .w_full()
+        .flex_1()
+        .min_h(px(0.))
+        .estimated_item_size(px(60.))
+        .row_gap(px(8.))
+        .scrollbar(true)
+    });
 
     view()
         .flex_col()
@@ -520,11 +586,6 @@ fn overview_pane(
                 .value(move || Some(SharedString::from(model_filter.get())))
                 .on_change(move |v: &String| model_filter.set(v.clone())),
         )
-        .child(
-            scroll_area()
-                .flex_1()
-                .min_h(px(0.))
-                .child(view().px(px(2.)).pt(px(1.)).pb(px(6.)).child(rows_el)),
-        )
+        .child(rows_el)
         .into_element()
 }
