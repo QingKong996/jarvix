@@ -42,7 +42,7 @@ jobs:
         run: node scripts/ci-changes.mjs
 
   contributions:
-    name: Contributions & Version
+    name: Contributions
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
@@ -63,21 +63,6 @@ jobs:
 
       - name: Check contributions
         run: node scripts/check.mjs --group contributions
-
-      - name: Preview next version
-        if: github.event_name == 'pull_request'
-        env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-        run: |
-          version=$(node scripts/version.mjs --base "$PR_BASE_SHA" --title="$PR_TITLE")
-          printf 'Next version: `%s`\n' "$version" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Report current version
-        if: github.event_name == 'push'
-        run: |
-          version=$(node scripts/version.mjs)
-          printf 'Version: `%s`\n' "$version" >> "$GITHUB_STEP_SUMMARY"
 
   quality:
     name: Quality
