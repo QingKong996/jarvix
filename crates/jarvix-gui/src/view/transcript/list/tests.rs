@@ -70,9 +70,8 @@ fn fork_actions_belong_only_to_the_main_transcript_and_follow_write_access() {
         let (_, batch) = mount(move || {
             let mut s = Session::default();
             s.id = "chat".into();
-            s.main.transcript = Transcript(Arc::new(vec![Arc::new(Block::Markdown(
-                "Main answer".into(),
-            ))]));
+            s.main.transcript =
+                Transcript::from(vec![Arc::new(Block::Markdown("Main answer".into()))]);
             s.fork_indices = Arc::new(BTreeMap::from([(0, 1)]));
             s.read_only_reason = read_only.then(|| "missing".into());
             s.syncing = syncing;
@@ -208,11 +207,11 @@ fn copy_feedback_follows_the_source_and_index_and_skips_the_streaming_tail() {
     ] {
         let (core, batch) = mount(move || {
             let mut agent = test_agent(SubagentStatus::Running);
-            agent.transcript = Transcript(Arc::new(vec![
+            agent.transcript = Transcript::from(vec![
                 Arc::new(Block::Markdown("first".into())),
                 Arc::new(Block::User("continue".into())),
                 Arc::new(Block::Markdown("in progress".into())),
-            ]));
+            ]);
             let mut session = Session::default();
             session.id = "chat".into();
             session.agents = Arc::new(BTreeMap::from([("child".into(), agent)]));
@@ -256,11 +255,11 @@ fn scroll_to_bottom_appears_only_when_more_than_forty_points_away() {
     let (mut core, batch) = mount(|| {
         let mut session = Session::default();
         session.id = "chat".into();
-        session.main.transcript = Transcript(Arc::new(
+        session.main.transcript = Transcript::from(
             (0..24)
                 .map(|i| Arc::new(Block::User(format!("message {i}"))))
-                .collect(),
-        ));
+                .collect::<Vec<_>>(),
+        );
         messages(
             state_with_session(session),
             "chat".into(),
@@ -309,12 +308,12 @@ fn only_consecutive_activity_rows_use_compact_spacing() {
     let (core, batch) = mount(|| {
         let mut session = Session::default();
         session.id = "chat".into();
-        session.main.transcript = Transcript(Arc::new(vec![
+        session.main.transcript = Transcript::from(vec![
             Arc::new(Block::Markdown("answer".into())),
             Arc::new(Block::Thinking("why".into())),
             Arc::new(Block::Tool(tool())),
             Arc::new(Block::Markdown("done".into())),
-        ]));
+        ]);
         messages(
             state_with_session(session),
             "chat".into(),

@@ -3,6 +3,7 @@ mod drafts;
 mod goal_notifications;
 mod navigation;
 mod optimistic;
+mod streaming;
 
 use super::input::{Clipboard, Paste};
 use super::*;
@@ -217,7 +218,8 @@ fn saved_and_live_agent_filters_preserve_the_main_target() {
     let mut agents = BTreeMap::new();
     for name in ["saved", "running"] {
         let log = Transcript::live(
-            &[],
+            None,
+            &Arc::default(),
             &[],
             &LiveStep {
                 committed_len: 0,

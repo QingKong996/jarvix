@@ -650,24 +650,10 @@ fn refresh_binding(session: &mut Session, client: &Client) -> Result {
 }
 
 pub(super) fn update_agents(s: &mut Session, client: &Client) {
-    let agents = Arc::make_mut(&mut s.agents);
-    for agent in agents.values_mut() {
-        agent.live = None;
-    }
-    for (live, conversation) in client.subagents() {
-        let history = conversation.message_snapshot();
-        let transcript = Transcript::live(
-            &history,
-            live.pending.uncommitted(&history),
-            &live.live_step,
-        );
-        agents.insert(
-            live.id.clone(),
-            Agent {
-                name: live.name.clone().unwrap_or_else(|| live.id.clone()),
-                live: Some(live),
-                transcript,
-            },
-        );
-    }
+    s.update_agents(
+        client
+            .subagents()
+            .into_iter()
+            .map(|(live, conversation)| (live, conversation.message_snapshot())),
+    );
 }

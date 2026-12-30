@@ -10,7 +10,10 @@ mod tests;
 
 impl Session {
     pub(crate) fn set_fork_points(&mut self, points: &[ForkPoint]) {
-        self.fork_indices = Arc::new(assistant_fork_indices(&self.main.transcript.0, points));
+        self.fork_indices = Arc::new(assistant_fork_indices(
+            self.main.transcript.committed(),
+            points,
+        ));
     }
 }
 

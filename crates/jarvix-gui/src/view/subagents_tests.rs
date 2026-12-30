@@ -1,4 +1,6 @@
-use super::subagents::*;
+use super::{subagents::*, tests::text_id, *};
+use jarvix_transport::subagent::{SubagentListItem, SubagentStatus};
+use nsh_core::{ApproxTextEngine, Core, EventKind, EventPayload, MountBatch};
 
 fn rects_overlap(a: NodeRect, b: NodeRect) -> bool {
     a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
@@ -189,4 +191,121 @@ fn agent_graph_fits_the_panel_and_paints_active_edges_above_idle_edges() {
         let tab = press(&mut core, &batch, "Worker A");
         assert!(text_id(&tab, "Agent answer").is_some());
     }
+}
+
+struct AgentPane;
+
+impl Component for AgentPane {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view(_: (), _: Scope<NoEvent>) -> impl IntoElement {
+        let _ = provide_theme_scope_with(GITHUB_THEME.clone(), || {
+            theme_appearance(ThemePreference::default())
+        });
+        let mut initial = State::default();
+        let session = initial.sessions.entry("chat".into()).or_default();
+        session.id = "chat".into();
+        for i in 0..16 {
+            let id = format!("worker-{i}");
+            let live = SubagentListItem {
+                id: id.clone(),
+                name: None,
+                status: SubagentStatus::Running,
+                is_self: false,
+                task_preview: String::new(),
+                pending: Default::default(),
+                live_step: Default::default(),
+                current_activity: Some("responding".into()),
+                turns_completed: 0,
+                last_worked: None,
+                last_reply_preview: None,
+                last_error: None,
+            };
+            Arc::make_mut(&mut session.agents).insert(
+                id.clone(),
+                Agent {
+                    name: id,
+                    live: Some(live),
+                    transcript: Transcript::default(),
+                },
+            );
+        }
+        let state = signal_with(Arc::new(initial), SignalEquals::Never);
+        let update = move |activity: bool| {
+            let mut next = state.get_untracked();
+            let session = Arc::make_mut(&mut next).sessions.get_mut("chat").unwrap();
+            let agent = Arc::make_mut(&mut session.agents)
+                .get_mut("worker-0")
+                .unwrap();
+            if activity {
+                agent.live.as_mut().unwrap().current_activity = Some("checking files".into());
+            } else {
+                Arc::make_mut(&mut agent.transcript.0)
+                    .push(Arc::new(Block::Markdown("more".into())));
+            }
+            state.set(next);
+        };
+        view()
+            .size_full()
+            .flex_col()
+            .child(text("reply").on_press(move || update(false)))
+            .child(text("activity").on_press(move || update(true)))
+            .child(canvas_view(
+                state,
+                "chat".into(),
+                signal(BTreeMap::new()),
+                signal(None),
+                computed(|| 444.),
+            ))
+    }
+}
+
+fn mount_agent_pane() -> (Core<ApproxTextEngine>, MountBatch) {
+    let mut core = Core::new(ApproxTextEngine, size(px(444.), px(800.)));
+    core.mount_root(&Root::of::<AgentPane>());
+    let initial = core.commit().unwrap();
+    (core, initial)
+}
+
+#[test]
+fn streaming_keeps_agent_nodes_mounted_and_activity_changes_refresh_labels() {
+    let (mut core, initial) = mount_agent_pane();
+    let worker = text_id(&initial, "worker-0").unwrap();
+    let reply = text_id(&initial, "reply").unwrap();
+    let activity = text_id(&initial, "activity").unwrap();
+    assert!(core.component_event(reply, EventKind::Press, &EventPayload::None));
+    let batch = core.commit().unwrap_or_default();
+    assert!(core.measure(worker).is_some());
+    assert!(text_id(&batch, "worker-0").is_none());
+    assert!(core.component_event(activity, EventKind::Press, &EventPayload::None));
+    assert!(text_id(&core.commit().unwrap(), "checking files").is_some());
+}
+
+#[test]
+#[ignore = "manual release timing"]
+fn measure_agent_graph() {
+    let _ = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .try_init();
+    let (mut core, initial) = mount_agent_pane();
+    let reply = text_id(&initial, "reply").unwrap();
+    let before = core.work_counts();
+    let mut samples = Vec::new();
+    for _ in 0..51 {
+        let start = std::time::Instant::now();
+        assert!(core.component_event(reply, EventKind::Press, &EventPayload::None));
+        let batch = core.commit().unwrap_or_default();
+        samples.push(start.elapsed().as_nanos());
+        drop(batch);
+    }
+    samples.sort_unstable();
+    let work = core.work_counts().since(before);
+    tracing::info!(
+        median_ns = samples[25],
+        p95_ns = samples[48],
+        items = work.mount_items,
+        layouts = work.layouts
+    );
 }

@@ -252,7 +252,8 @@ impl Hub {
                 match result {
                     Ok(turn) => chat.turn = Some(turn),
                     Err(error) => {
-                        Arc::make_mut(&mut chat.transcript.0).truncate(optimistic_len);
+                        let end = chat.transcript.0.len();
+                        Arc::make_mut(&mut chat.transcript.0).drain(optimistic_len..end);
                         return Err(error);
                     }
                 }

@@ -103,9 +103,7 @@ pub(in crate::view) fn messages(
             if let Some(start) = previous.replace(Some(end))
                 && start < end
                 && blocks.get_untracked().is_some_and(|Shared(log)| {
-                    log[start..end]
-                        .iter()
-                        .any(|b| matches!(b.as_ref(), Block::User(_)))
+                    (start..end).any(|i| matches!(log[i].as_ref(), Block::User(_)))
                 })
             {
                 pinned.set(true);
