@@ -205,9 +205,9 @@ fn model_form_draft_round_trips_and_validates() {
         reasoning_efforts: vec![ReasoningEffort::Low, ReasoningEffort::High],
         input_modalities: vec![Modality::Text, Modality::Image],
         cost: Some(ModelCost {
-            input: Some(2.5),
-            output: Some(10.0),
-            cache_read: Some(0.25),
+            input: Some(0.01234),
+            output: Some(1.23456789),
+            cache_read: Some(0.0000025),
         }),
     };
     assert_eq!(clean_model_name(&choice), "GPT 5");
@@ -257,7 +257,7 @@ fn model_form_draft_round_trips_and_validates() {
         cfg.input_modalities,
         Some(vec![Modality::Text, Modality::Image, Modality::Pdf])
     );
-    assert_eq!(cfg.cost.as_ref().and_then(|c| c.cache_read), Some(0.25));
+    assert_eq!(cfg.cost, choice.cost);
 
     draft.model_id = "   ".into();
     assert!(draft.to_config(Locale::En).is_err());
