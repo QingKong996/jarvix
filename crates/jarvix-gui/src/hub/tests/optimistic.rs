@@ -511,6 +511,7 @@ async fn failed_agent_submit_preserves_the_session_draft() {
     Arc::make_mut(&mut hub.session(&first).unwrap().agents).insert(
         "gone".into(),
         Agent {
+            parent_agent_id: "main".into(),
             name: "Agent".into(),
             live: None,
             transcript: Transcript::default(),

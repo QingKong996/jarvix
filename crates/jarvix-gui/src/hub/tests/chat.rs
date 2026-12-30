@@ -407,6 +407,7 @@ async fn agent_refresh_drops_stale_live_status_and_preserves_history() {
     let mut transcript = Transcript::default();
     transcript.user("work".into());
     let agent = Agent {
+        parent_agent_id: "main".into(),
         name: "Worker".into(),
         transcript: transcript.clone(),
         live: Some(SubagentListItem {

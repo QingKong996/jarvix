@@ -79,6 +79,7 @@ fn session_tabs_prune_missing_subagents_without_closing_other_tabs() {
     agents.insert(
         "alive".into(),
         Agent {
+            parent_agent_id: "main".into(),
             name: "Alive".into(),
             live: None,
             transcript: Transcript::default(),
@@ -145,6 +146,7 @@ fn switching_to_the_cluster_prunes_missing_agents_and_toggles_visibility() {
     session.agents = std::sync::Arc::new(BTreeMap::from([(
         "child".into(),
         Agent {
+            parent_agent_id: "main".into(),
             name: "Child".into(),
             live: None,
             transcript: Transcript::default(),
@@ -176,6 +178,8 @@ fn switching_to_the_cluster_prunes_missing_agents_and_toggles_visibility() {
 
 pub(super) mod interaction {
     use super::super::*;
+    use jarvix_transport::subagent::{SubagentListItem, SubagentStatus};
+    use nsh_core::animation::Animator;
     use nsh_core::{
         ApproxTextEngine, Core, EventKind, EventPayload, MountBatch, MountItem, ROOT_ID,
         TouchEvent, TouchPhase, TouchPoint, element::JsEvent,
@@ -201,6 +205,7 @@ pub(super) mod interaction {
                 agents.insert(
                     name.into(),
                     Agent {
+                        parent_agent_id: "main".into(),
                         name: name.into(),
                         live: None,
                         transcript: Transcript::default(),
@@ -249,9 +254,61 @@ pub(super) mod interaction {
                     });
                 },
             );
+            let worker_sid = sid.clone();
             view()
                 .size_full()
                 .flex_col()
+                .child(text("toggle worker").on_press(move || {
+                    state.update(|st| {
+                        let session = Arc::make_mut(st).sessions.get_mut(&worker_sid).unwrap();
+                        session.starting = !session.starting;
+                        let worker = Arc::make_mut(&mut session.agents)
+                            .get_mut("builder")
+                            .unwrap();
+                        worker.live = Some(SubagentListItem {
+                            id: "builder".into(),
+                            parent_agent_id: "main".into(),
+                            depth: 2,
+                            name: Some(worker.name.clone()),
+                            status: if session.starting {
+                                SubagentStatus::Running
+                            } else {
+                                SubagentStatus::Idle
+                            },
+                            is_self: false,
+                            task_preview: String::new(),
+                            pending: Default::default(),
+                            live_step: Default::default(),
+                            current_activity: None,
+                            turns_completed: 0,
+                            last_worked: None,
+                            last_reply_preview: None,
+                            last_error: None,
+                        });
+                    });
+                    workbench.update(|tabs| {
+                        let entry = tabs.get_mut(&worker_sid).unwrap();
+                        entry.open_tab(right_panel::RightTab::Subagent("builder".into()));
+                        entry.open_tab(right_panel::RightTab::Cluster);
+                    });
+                }))
+                .child(text("stream").on_press(move || {
+                    let previous = state.get_untracked();
+                    let mut next = previous.as_ref().clone();
+                    let session = next.sessions.get_mut(&sid).unwrap();
+                    Arc::make_mut(&mut session.main.transcript.0)
+                        .push(Arc::new(Block::Markdown("more output".into())));
+                    let worker = Arc::make_mut(&mut session.agents)
+                        .get_mut("builder")
+                        .unwrap();
+                    if let Some(live) = &mut worker.live {
+                        live.current_activity = Some("thinking".into());
+                        Arc::make_mut(&mut worker.transcript.0)
+                            .push(Arc::new(Block::Thinking("more thought".into())));
+                    }
+                    workbench.update(|tabs| right_panel::sync_sessions(tabs, &previous, &next));
+                    state.set(Arc::new(next));
+                }))
                 .child(text(move || {
                     let widths = state.with(|s| s.sidebar_widths);
                     format!("saved {} {}", widths.left, widths.right)
@@ -370,6 +427,100 @@ pub(super) mod interaction {
         handles.sort_by_key(|id| core.measure(*id).unwrap().page.x.0 as i32);
         handles.dedup();
         handles.try_into().unwrap()
+    }
+
+    #[test]
+    fn cluster_spinners_keep_turning_through_stream_updates_without_hover() {
+        let mut core = Core::new(ApproxTextEngine, size(px(1440.), px(800.)));
+        core.mount_root(&Root::of::<Panel>());
+        let initial = layout(&mut core);
+        let toggle = find(&initial, "toggle worker");
+        let stream = find(&initial, "stream");
+        let panel_x = core.measure(find(&initial, "workbench")).unwrap().page.x;
+        let started = press(&mut core, toggle);
+        let mut animator = Animator::default();
+        for item in initial.items.iter().chain(&started.items) {
+            animator.apply(item);
+        }
+        let spinners: BTreeSet<_> = started
+            .items
+            .iter()
+            .filter_map(|item| {
+                let MountItem::ViewProps { id, props } = item else {
+                    return None;
+                };
+                (props.accessibility.label.as_deref() == Some("Loading")
+                    && core.measure(*id).is_some_and(|m| m.page.x >= panel_x))
+                .then_some(*id)
+            })
+            .collect();
+        assert_eq!(spinners.len(), 3, "main card, worker card and worker tab");
+        animator.tick_frame(0.);
+        let mut transforms = BTreeMap::new();
+        for frame in 0..120 {
+            if (1..60).contains(&frame) {
+                let update = press(&mut core, stream);
+                if frame == 1 {
+                    find(&update, "thinking");
+                }
+                for item in &update.items {
+                    animator.apply(item);
+                }
+            }
+            assert!(animator.wants_frames(|id| spinners.contains(&id)));
+            animator.tick_frame(f64::from(frame + 1) / 60.);
+            let mut next = BTreeMap::new();
+            animator.write_dirty(Some, |id, values, _| {
+                if spinners.contains(&id) {
+                    next.insert(id, values.transform);
+                }
+            });
+            assert_eq!(next.len(), spinners.len(), "frame {frame}: {next:?}");
+            for (id, previous) in &transforms {
+                assert_ne!(next[id], *previous, "spinner {id} stalled at frame {frame}");
+            }
+            transforms = next;
+        }
+        for item in &press(&mut core, toggle).items {
+            animator.apply(item);
+        }
+        assert!(!animator.wants_frames(|id| spinners.contains(&id)));
+    }
+
+    #[test]
+    fn dragging_the_cluster_reflows_all_four_curves_with_the_cards() {
+        use nsh_core::canvas::{CanvasOp, Num, PathOp};
+        let curve_rows = |batch: &MountBatch| {
+            batch
+                .items
+                .iter()
+                .rev()
+                .find_map(|item| {
+                    let MountItem::Canvas { drawing, .. } = item else {
+                        return None;
+                    };
+                    let mut rows = BTreeMap::new();
+                    for op in &drawing.ops {
+                        if let CanvasOp::Path(PathOp::CubicTo([_, _, _, _, _, Num::Const(y)])) = op
+                        {
+                            *rows.entry(*y as i32).or_insert(0) += 1;
+                        }
+                    }
+                    (!rows.is_empty()).then(|| rows.into_values().collect::<Vec<_>>())
+                })
+                .unwrap()
+        };
+        let mut core = Core::new(ApproxTextEngine, size(px(1960.), px(800.)));
+        core.mount_root(&Root::of::<Panel>());
+        let initial = layout(&mut core);
+        let [_, right] = resize_handles(&core, &initial);
+        assert_eq!(curve_rows(&initial), [2, 2]);
+        let wide = drag(&mut core, right, -846.);
+        find(&wide, "saved 284 1290");
+        assert_eq!(curve_rows(&wide), [4]);
+        let narrow = drag(&mut core, right, 970.);
+        find(&narrow, "saved 284 320");
+        assert_eq!(curve_rows(&narrow), [1, 1, 1, 1]);
     }
 
     #[test]

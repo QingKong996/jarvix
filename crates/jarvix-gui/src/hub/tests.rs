@@ -232,6 +232,7 @@ fn saved_and_live_agent_filters_preserve_the_main_target() {
         agents.insert(
             name.into(),
             Agent {
+                parent_agent_id: "main".into(),
                 name: name.into(),
                 live: None,
                 transcript: log,

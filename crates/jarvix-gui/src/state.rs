@@ -167,6 +167,7 @@ pub enum Filter {
 
 #[derive(Clone)]
 pub struct Agent {
+    pub parent_agent_id: String,
     pub name: String,
     pub live: Option<SubagentListItem>,
     pub transcript: Transcript,
