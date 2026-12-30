@@ -77,4 +77,4 @@ Use the headings in the [PR template](.github/PULL_REQUEST_TEMPLATE.md) in any o
 
 In **Performance**, include the workload, command or manual steps, and before/after results under the same conditions. Include units such as ms for latency or MiB for peak memory. For a new path, report an initial baseline. A reproducible manual measurement is sufficient when the benchmarks do not cover the change.
 
-Jarvix uses the PR title for the squash commit. A breaking change increments the major version and resets minor and patch to zero. All other merges increment the patch version.
+Jarvix uses the PR title for the squash commit.

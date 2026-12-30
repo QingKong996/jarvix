@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -129,11 +129,7 @@ function cleanupAfterMerge(prNumber, branch, base) {
         runInherit('git', ['branch', '-D', branch]);
     }
 
-    const version = execFileSync(process.execPath, ['scripts/version.mjs'], {
-        cwd: repoRoot,
-        encoding: 'utf8',
-    }).trim();
-    console.log(`\nDone. Merged PR #${prNumber} into ${base} (current version: ${version}).`);
+    console.log(`\nDone. Merged PR #${prNumber} into ${base}.`);
 }
 
 async function main() {

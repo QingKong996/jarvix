@@ -77,4 +77,4 @@ feat(cli)!: change the default output format
 
 请在 **Performance** 中写明测试负载、执行命令或手动测量步骤，以及相同条件下改动前后的结果。注明单位（如延迟用 ms，峰值内存用 MiB）。新增路径可提供初始基线。基准测试未覆盖的场景可提供可复现的手动测量结果。
 
-Jarvix 使用 PR 标题作为 squash 合并提交的标题。破坏性变更会使主版本号加一，次版本号和补丁版本号归零。其他合并会使补丁版本号加一。
+Jarvix 使用 PR 标题作为 squash 合并提交的标题。
