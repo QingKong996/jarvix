@@ -81,7 +81,7 @@ fn left_list(
             );
         }
     };
-    view()
+    let sidebar = view()
         .w(px(260.))
         .flex_shrink_0()
         .h_full()
@@ -131,58 +131,65 @@ fn left_list(
                         })
                         .child(text(initial_strings.new_item)),
                 ),
-        )
-        .child(scroll_area().flex_1().min_h(px(0.)).child(dynamic(move || {
-            let t = theme();
-            let str_tbl = initial_strings;
-            let Shared(snapshot) = models.get()?;
-            let needle = filter.get().trim().to_ascii_lowercase();
-            let mut configured = Vec::new();
-            let mut available = Vec::new();
-            for (index, provider) in snapshot.providers.iter().enumerate() {
-                if !needle.is_empty()
-                    && !provider.id.to_ascii_lowercase().contains(&needle)
-                    && !provider.name.to_ascii_lowercase().contains(&needle)
-                {
-                    continue;
-                }
-                if provider.configured || provider.has_credentials {
-                    configured.push(index);
-                } else {
-                    available.push(index);
-                }
+        );
+    let groups = move |needle: &str| {
+        let t = theme();
+        let str_tbl = initial_strings;
+        let Shared(snapshot) = models.get()?;
+        let mut configured = Vec::new();
+        let mut available = Vec::new();
+        for (index, provider) in snapshot.providers.iter().enumerate() {
+            if !needle.is_empty()
+                && !provider.id.to_ascii_lowercase().contains(needle)
+                && !provider.name.to_ascii_lowercase().contains(needle)
+            {
+                continue;
             }
+            if provider.configured || provider.has_credentials {
+                configured.push(index);
+            } else {
+                available.push(index);
+            }
+        }
 
-            let section = |items| {
-                let snapshot = snapshot.clone();
-                scroll_rows(items, 56., 3., move |_, index: usize| {
-                    provider_row(&snapshot.providers[index], selected, select_provider)
-                })
-            };
-            let mut list = view().flex_col().gap(px(3.)).pr(px(4.));
-            if !configured.is_empty() {
-                list = list
-                    .child(
-                        text(str_tbl.configured)
-                            .px(px(8.))
-                            .text_size(px(12.))
-                            .text_color(move || t.color(MUTED_FOREGROUND)),
-                    )
-                    .child(section(configured));
-            }
-            if !available.is_empty() {
-                list = list
-                    .child(
-                        text(str_tbl.available)
-                            .px(px(8.))
-                            .pt(px(8.))
-                            .text_size(px(12.))
-                            .text_color(move || t.color(MUTED_FOREGROUND)),
-                    )
-                    .child(section(available));
-            }
-            Some(list)
-        })))
+        let section = |items| {
+            let snapshot = snapshot.clone();
+            scroll_rows(items, 56., 3., move |_, index: usize| {
+                provider_row(&snapshot.providers[index], selected, select_provider)
+            })
+        };
+        let mut list = view().flex_col().gap(px(3.)).pr(px(4.));
+        if !configured.is_empty() {
+            list = list
+                .child(
+                    text(str_tbl.configured)
+                        .px(px(8.))
+                        .text_size(px(12.))
+                        .text_color(move || t.color(MUTED_FOREGROUND)),
+                )
+                .child(section(configured));
+        }
+        if !available.is_empty() {
+            list = list
+                .child(
+                    text(str_tbl.available)
+                        .px(px(8.))
+                        .pt(px(8.))
+                        .text_size(px(12.))
+                        .text_color(move || t.color(MUTED_FOREGROUND)),
+                )
+                .child(section(available));
+        }
+        Some(list)
+    };
+    sidebar
+        .child(dynamic(move || {
+            let needle = filter.get().trim().to_ascii_lowercase();
+            scroll_area()
+                .flex_1()
+                .min_h(px(0.))
+                .child(dynamic(move || groups(&needle)))
+        }))
         .into_element()
 }
 
@@ -460,6 +467,7 @@ fn overview_pane(
             .collect::<Vec<_>>()
     });
     let count = computed(move || filtered.with(Vec::len));
+    let model_list = element_ref();
 
     let rows_el = when(
         move || count.get() == 0,
@@ -563,6 +571,7 @@ fn overview_pane(
                 })
             },
         )
+        .element_ref(&model_list)
         .w_full()
         .flex_1()
         .min_h(px(0.))
@@ -584,7 +593,10 @@ fn overview_pane(
                 .size(Size::Sm)
                 .placeholder(str_tbl.filter_models)
                 .value(move || Some(SharedString::from(model_filter.get())))
-                .on_change(move |v: &String| model_filter.set(v.clone())),
+                .on_change(move |v: &String| {
+                    model_filter.set(v.clone());
+                    model_list.scroll_to_offset(px(0.), false);
+                }),
         )
         .child(rows_el)
         .into_element()

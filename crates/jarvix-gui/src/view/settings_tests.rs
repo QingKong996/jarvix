@@ -63,7 +63,16 @@ fn text_id(batch: &MountBatch, name: &str) -> Option<u32> {
     })
 }
 
-fn scroll_to_end(core: &mut Core<ApproxTextEngine>, initial: &MountBatch) -> MountBatch {
+enum ScrollTarget {
+    Area,
+    List,
+}
+
+fn scroll_to_end(
+    core: &mut Core<ApproxTextEngine>,
+    initial: &MountBatch,
+    target: ScrollTarget,
+) -> MountBatch {
     let (id, end) = initial
         .items
         .iter()
@@ -74,7 +83,8 @@ fn scroll_to_end(core: &mut Core<ApproxTextEngine>, initial: &MountBatch) -> Mou
             };
             let viewport = core.measure(*id)?.frame.size;
             let end = size.height.0 - viewport.height.0;
-            (end > 0. && core.list_scroll_position(*id).is_none()).then_some((*id, end))
+            let is_list = core.list_scroll_position(*id).is_some();
+            (end > 0. && is_list == matches!(target, ScrollTarget::List)).then_some((*id, end))
         })
         .unwrap();
     core.set_scroll_offset(id, point(px(0.), px(end)), u32::MAX);
@@ -92,7 +102,7 @@ fn background_turn_updates_keep_skill_controls_mounted() {
     assert!(!batch.items.iter().any(
         |item| matches!(item, MountItem::Text { text, .. } if text.text.starts_with("skill-"))
     ));
-    let bottom = scroll_to_end(&mut core, &initial);
+    let bottom = scroll_to_end(&mut core, &initial, ScrollTarget::Area);
     assert!(text_id(&bottom, "skill-59").is_some());
 }
 
@@ -216,7 +226,7 @@ fn check_filter(
 }
 
 #[test]
-fn model_catalog_recycles_rows_and_filters_to_the_correct_model() {
+fn model_catalog_shows_provider_and_model_matches_after_scrolling() {
     let mut core = Core::new(ApproxTextEngine, size(px(1240.), px(800.)));
     core.mount_root(&Root::of::<CatalogPane>());
     let batch = core.commit().unwrap();
@@ -225,15 +235,23 @@ fn model_catalog_recycles_rows_and_filters_to_the_correct_model() {
     assert!(text_id(&batch, "model-0").is_some());
     assert!(text_id(&batch, "model-1999").is_none());
     assert!(core.node_count() < 2_000);
-    let bottom = scroll_to_end(&mut core, &batch);
+    let bottom = scroll_to_end(&mut core, &batch, ScrollTarget::Area);
     assert!(text_id(&bottom, "Provider 499").is_some());
     let strings = Locale::default().strings();
     check_filter(
         &mut core,
         &batch,
+        strings.filter,
+        &[("Provider 124", "Provider 124"), ("", "Provider 2")],
+    );
+    let bottom = scroll_to_end(&mut core, &batch, ScrollTarget::List);
+    assert!(text_id(&bottom, "model-1999").is_some());
+    check_filter(
+        &mut core,
+        &batch,
         strings.filter_models,
         &[
-            ("model-1999", "model-1999"),
+            ("model-1771", "model-1771"),
             ("model-1555", "model-1555"),
             ("absent", strings.no_models),
             ("", "model-0"),
@@ -284,7 +302,7 @@ fn model_picker_shows_filtered_results_after_scrolling_to_the_last_model() {
     let batch = core.commit().unwrap();
     assert!(text_id(&batch, "Model 1").is_some());
     assert!(text_id(&batch, "Model 1999").is_none());
-    let bottom = scroll_to_end(&mut core, &batch);
+    let bottom = scroll_to_end(&mut core, &batch, ScrollTarget::Area);
     assert!(text_id(&bottom, "Model 1999").is_some());
     let strings = Locale::default().strings();
     check_filter(
