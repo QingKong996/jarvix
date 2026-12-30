@@ -30,6 +30,51 @@ fn side_chat_takes_focus_when_its_editor_opens() {
 }
 
 #[test]
+fn long_model_names_fit_between_permissions_and_send_in_a_narrow_composer() {
+    use crate::view::tests::{catalog, mount, state_with_session, text_id};
+    use nsh_core::MountItem;
+    const NAME: &str = "Relay-Long-Context-256K-Preview-Instruct-Experimental-2026-12-30";
+    for width in [332., 435.] {
+        let (core, batch) = mount(move || {
+            let mut models = catalog();
+            Arc::make_mut(&mut models).models[0].display_name = NAME.into();
+            let mut session = Session::default();
+            session.id = "chat".into();
+            session.model_spec = "local::m0".into();
+            session.models = Some(models);
+            session.effort = Some(jarvix_transport::ReasoningEffort::High);
+            let state = state_with_session(session);
+            state.update(|st| Arc::make_mut(st).locale = Locale::ZhCn);
+            view()
+                .w(px(width))
+                .child(pane(state, "chat".into(), Pane::Main))
+                .into_element()
+        });
+        let labels = Locale::ZhCn.strings();
+        let send = batch
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props, .. }
+                    if props.accessibility.label.as_deref() == Some(labels.send) =>
+                {
+                    core.measure(*id)
+                }
+                _ => None,
+            })
+            .unwrap();
+        let permission = core
+            .measure(text_id(&batch, labels.auto_review).unwrap())
+            .unwrap();
+        let name = core.measure(text_id(&batch, NAME).unwrap()).unwrap();
+        assert!(name.frame.size.width.0 > 0.);
+        assert!(permission.page.x.0 + permission.frame.size.width.0 <= name.page.x.0);
+        assert!(name.page.x.0 + name.frame.size.width.0 <= send.page.x.0);
+        assert!(send.page.x.0 + send.frame.size.width.0 <= width);
+    }
+}
+
+#[test]
 fn composer_actions_reflect_turn_state_and_input_availability() {
     use crate::view::tests::{mount, state_with_session};
     use nsh_core::MountItem;

@@ -570,6 +570,7 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
 
     let toolbar = view()
         .flex_row()
+        .w_full()
         .items_center()
         .gap(px(6.))
         .child(attachments_button)
@@ -589,7 +590,7 @@ pub(super) fn pane(state: Snapshot, id: String, pane: Pane) -> AnyElement {
                     Some(context_ring(tokens, window, ring_end, tip))
                 }))
         })
-        .child(primary_button);
+        .child(view().flex_shrink_0().child(primary_button));
 
     view()
         .flex_col()
