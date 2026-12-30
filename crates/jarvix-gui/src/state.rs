@@ -112,11 +112,11 @@ pub enum Overlay {
     Project(String),
     Fork {
         session: String,
-        points: Vec<ForkPoint>,
+        points: Arc<Vec<ForkPoint>>,
     },
     Rewind {
         session: String,
-        entries: Vec<RewindEntry>,
+        entries: Arc<Vec<RewindEntry>>,
     },
     Settings {
         tab: SettingsTab,
