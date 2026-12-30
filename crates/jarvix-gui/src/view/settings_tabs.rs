@@ -11,80 +11,101 @@ use nsh_ui::{
 const RESTORE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>"#;
 
 pub(super) fn skills_tab(state: Snapshot) -> AnyElement {
-    dynamic(move || {
-        let t = theme();
-        let st = state.get();
-        let str_tbl = st.strings();
-        let entries = st.settings.skills.as_ref();
-
-        if entries.is_empty() {
-            return text(str_tbl.no_skills)
+    let t = theme();
+    let entries = computed(move || state.with(|st| Shared(st.settings.skills.clone())));
+    let count = computed(move || entries.with(|Shared(items)| items.len()));
+    let no_skills = state.get_untracked().strings().no_skills;
+    when(
+        move || count.get() == 0,
+        move || {
+            text(no_skills)
                 .text_size(px(14.))
                 .text_color(move || t.color(MUTED_FOREGROUND))
-                .into_element();
-        }
-
-        let mut list = view().flex_col().w_full().gap(px(8.));
-        for entry in entries {
-            let checked = entry.enabled;
-            let mut head = view()
-                .flex_row()
-                .items_center()
-                .gap(px(6.))
-                .child(text(entry.name.clone()).text_size(px(14.)));
-            if let Some(hint) = &entry.argument_hint {
-                head = head.child(
-                    text(hint.clone())
-                        .font_family(MONO_FONT)
-                        .text_size(px(12.))
-                        .text_color(move || t.color(MUTED_FOREGROUND)),
-                );
-            }
-
-            let mut info = view()
-                .flex_col()
-                .gap(px(2.))
-                .flex_1()
-                .min_w(px(0.))
-                .child(head);
-            if !entry.description.trim().is_empty() {
-                info = info.child(
-                    text(truncate_line(&entry.description, 96))
-                        .text_size(px(13.))
-                        .text_color(move || t.color(MUTED_FOREGROUND))
-                        .truncate(),
-                );
-            }
-
-            let switch_label = entry.name.clone();
-            let entry = entry.clone();
-            list = list.child(
-                card_surface(view())
-                    .w_full()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(16.))
-                    .px(px(16.))
-                    .py(px(12.))
-                    .child(info)
-                    .child(
-                        switch()
-                            .checked(checked)
-                            .size(Size::Sm)
-                            .accessibility_label(SharedString::from(switch_label))
-                            .on_change(move |next: &bool| {
-                                let mut updated = entry.clone();
-                                updated.enabled = *next;
-                                dispatch(Action::GlobalSettings(SettingsAction::ApplySkills(
-                                    vec![updated],
-                                )));
-                            }),
-                    ),
-            );
-        }
-
-        list.into_element()
+        },
+    )
+    .otherwise(move || {
+        list(
+            move || count.get(),
+            move |at| {
+                let item =
+                    computed(move || entries.with(|Shared(items)| items.get(at.index()).cloned()));
+                let details = computed(move || {
+                    let entry = item.get()?;
+                    Some((entry.name, entry.argument_hint, entry.description))
+                });
+                dynamic(move || {
+                    let (name, hint, description) = details.get()?;
+                    let checked = preview(state);
+                    let mut head = view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(text(name.clone()).text_size(px(14.)));
+                    if let Some(hint) = hint {
+                        head = head.child(
+                            text(hint)
+                                .font_family(MONO_FONT)
+                                .text_size(px(12.))
+                                .text_color(move || t.color(MUTED_FOREGROUND)),
+                        );
+                    }
+                    let mut info = view()
+                        .flex_col()
+                        .gap(px(2.))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(head);
+                    if !description.trim().is_empty() {
+                        info = info.child(
+                            text(truncate_line(&description, 96))
+                                .text_size(px(13.))
+                                .text_color(move || t.color(MUTED_FOREGROUND))
+                                .truncate(),
+                        );
+                    }
+                    Some(
+                        card_surface(view())
+                            .w_full()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(16.))
+                            .px(px(16.))
+                            .py(px(12.))
+                            .child(info)
+                            .child(
+                                switch()
+                                    .checked(move || {
+                                        checked.get().map(|(_, value)| value).unwrap_or_else(|| {
+                                            item.with(|entry| {
+                                                entry.as_ref().is_some_and(|entry| entry.enabled)
+                                            })
+                                        })
+                                    })
+                                    .size(Size::Sm)
+                                    .accessibility_label(SharedString::from(name))
+                                    .on_change(move |next: &bool| {
+                                        let Some(mut entry) = item.get_untracked() else {
+                                            return;
+                                        };
+                                        entry.enabled = *next;
+                                        dispatch_preview(
+                                            checked,
+                                            *next,
+                                            Action::GlobalSettings(SettingsAction::ApplySkills(
+                                                vec![entry],
+                                            )),
+                                        );
+                                    }),
+                            ),
+                    )
+                })
+            },
+        )
+        .viewport(ListViewport::Parent)
+        .w_full()
+        .estimated_item_size(px(64.))
+        .row_gap(px(8.))
     })
     .into_element()
 }

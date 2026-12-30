@@ -25,16 +25,19 @@ impl Hub {
 
     fn refresh_settings(&mut self, client: &Client, ensure_provider: bool) {
         let models = Arc::new(client.list_models());
-        let skills = Arc::new(client.list_skills());
         if let Some(session) = self.state.sessions.get_mut(&client.session_id()) {
             library::apply_model_settings(session, &client.model());
             session.models = Some(models.clone());
-            session.skills = skills.clone();
         }
         let settings = &mut self.state.settings;
         settings.prompt_prediction = client.prompt_prediction_enabled();
         settings.permission_mode = client.permission_mode();
-        if ensure_provider && settings.provider.is_none() {
+        if ensure_provider
+            && !models
+                .providers
+                .iter()
+                .any(|item| Some(&item.id) == settings.provider.as_ref())
+        {
             settings.provider = models
                 .providers
                 .iter()
@@ -43,9 +46,10 @@ impl Hub {
                 .map(|p| p.id.clone());
         }
         settings.models = Some(models);
-        settings.skills = skills;
         if let Some(provider) = &settings.provider {
             settings.choices = Arc::new(client.provider_models(provider));
+        } else {
+            settings.choices = Default::default();
         }
     }
 
@@ -60,6 +64,7 @@ impl Hub {
         {
             self.state.settings.models = draft.session.models.clone();
             self.state.settings.skills = draft.session.skills.clone();
+            self.state.settings.loading = draft.session.models.is_none();
             return true;
         }
         false
@@ -104,11 +109,50 @@ impl Hub {
         if self.show_draft_settings() {
             return Ok(());
         }
+        if matches!(tab, SettingsTab::Models | SettingsTab::Skills)
+            && let Some(session) = self
+                .state
+                .focused
+                .as_ref()
+                .and_then(|id| self.state.sessions.get(id))
+        {
+            self.state.settings.models = session.models.clone();
+            self.state.settings.skills = session.skills.clone();
+        }
+        self.state.settings.loading = match tab {
+            SettingsTab::Archived => self.state.archived_projects.is_empty(),
+            SettingsTab::Providers => {
+                self.state.settings.provider.is_none() || self.state.settings.models.is_none()
+            }
+            SettingsTab::Models | SettingsTab::Skills => self.state.settings.models.is_none(),
+            SettingsTab::General => false,
+        };
+        self.publish();
+        let result = self.load_settings(tab);
+        self.state.settings.loading = false;
+        result
+    }
+
+    fn load_settings(&mut self, tab: SettingsTab) -> Result {
         if tab == SettingsTab::Archived {
-            self.refresh_archived()?;
+            return self.refresh_archived();
         }
         let client = self.settings_client()?;
-        self.refresh_settings(&client, tab == SettingsTab::Providers);
+        self.state.settings.prompt_prediction = client.prompt_prediction_enabled();
+        self.state.settings.permission_mode = client.permission_mode();
+        match tab {
+            SettingsTab::Skills => {
+                let id = client.session_id();
+                if self.state.focused.as_deref() == Some(&id) {
+                    return self.scan_skills(&id);
+                }
+                self.state.settings.skills = Arc::new(client.list_skills());
+            }
+            SettingsTab::Models | SettingsTab::Providers => {
+                self.refresh_settings(&client, tab == SettingsTab::Providers);
+            }
+            _ => {}
+        }
         Ok(())
     }
 
