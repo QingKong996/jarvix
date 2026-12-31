@@ -29,6 +29,7 @@ enum CenterMode {
 #[derive(Clone, PartialEq, Eq)]
 struct Header {
     session_id: String,
+    right_open: bool,
     working: bool,
     compacting: bool,
     queued: Option<String>,
@@ -50,6 +51,7 @@ pub(super) fn pane(
         state.with(|st| {
             let active = st.active().map(|s| Header {
                 session_id: s.id.clone(),
+                right_open: right_panel::is_open(workbench, &s.id),
                 working: s.starting
                     || (s.main.turn.is_some()
                         && s.main.ask.is_none()
@@ -122,18 +124,7 @@ pub(super) fn pane(
                 let (locale, active) = title_bar.get();
                 let show_expand = !sidebar_open.get();
                 match active {
-                    Some(s) => {
-                        let right_open = right_panel::is_open(workbench, &s.session_id);
-                        header(
-                            s,
-                            locale,
-                            show_expand,
-                            sidebar_open,
-                            right_open,
-                            workbench,
-                            win.clone(),
-                        )
-                    }
+                    Some(s) => header(s, locale, show_expand, sidebar_open, workbench, win.clone()),
                     None => landing_header(locale, show_expand, sidebar_open, win.clone()),
                 }
             }
@@ -309,7 +300,6 @@ fn header(
     locale: Locale,
     show_expand: bool,
     sidebar_open: Signal<bool>,
-    right_open: bool,
     workbench: RightWorkbench,
     win: desktop::WindowRef,
 ) -> AnyElement {
@@ -381,7 +371,7 @@ fn header(
         })
         .pr(move || {
             px(12.)
-                + if right_open {
+                + if s.right_open {
                     px(0.)
                 } else {
                     win.title_bar().right
@@ -393,7 +383,7 @@ fn header(
         .gap(px(8.))
         .window_drag(true)
         .child(left)
-        .when(!right_open, |v| {
+        .when(!s.right_open, |v| {
             v.child(
                 view()
                     .relative()

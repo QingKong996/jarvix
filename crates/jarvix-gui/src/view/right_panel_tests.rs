@@ -587,4 +587,34 @@ pub(super) mod interaction {
             assert!(core.measure(id).is_some());
         }
     }
+
+    #[test]
+    fn streaming_keeps_the_new_tab_menu_open_and_header_buttons_live() {
+        for action in ["Close", "Hide"] {
+            let mut core = Core::new(ApproxTextEngine, size(px(1240.), px(800.)));
+            core.mount_root(&Root::of::<Panel>());
+            let batch = layout(&mut core);
+            let stream = find(&batch, "stream");
+            let add = find(&batch, "New tab");
+            let button = find(&batch, action);
+            let menu = press(&mut core, add);
+            let btw = find(&menu, "Btw");
+            press(&mut core, stream);
+            for id in [add, button, btw] {
+                assert!(core.measure(id).is_some(), "lost interactive node {id}");
+            }
+            press(&mut core, add);
+            let collapsed = press(&mut core, button);
+            assert!(core.measure(add).is_none());
+            let reopen = find(&collapsed, "Agent cluster");
+            press(&mut core, stream);
+            assert!(
+                core.measure(reopen).is_some(),
+                "streaming replaced the panel toggle after {action}"
+            );
+            let opened = press(&mut core, reopen);
+            let add = find(&opened, "New tab");
+            assert!(core.measure(add).is_some());
+        }
+    }
 }
