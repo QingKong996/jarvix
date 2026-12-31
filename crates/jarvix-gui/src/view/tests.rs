@@ -140,6 +140,7 @@ pub(super) fn catalog() -> Arc<ModelsSnapshot> {
 
 pub(super) fn test_agent(status: SubagentStatus) -> Agent {
     Agent {
+        parent_agent_id: "main".into(),
         name: "Helper".into(),
         live: Some(SubagentListItem {
             parent_agent_id: "main".into(),

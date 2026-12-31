@@ -1,4 +1,4 @@
-use super::{format::*, motion, subagents, transcript, *};
+use super::{motion, subagents, transcript, *};
 use nsh_ui::{
     ButtonShape, InputVariant, textarea,
     theme::{
@@ -20,18 +20,11 @@ pub(super) fn body(
     let draft_session = stored(sid.clone());
     let draft_agent = stored(agent_id.clone());
 
-    let header_sid = sid.clone();
-    let header_aid = agent_id.clone();
+    let info = subagents::agent_info(state, &sid, &agent_id);
     let header = computed(move || {
-        state.with(|st| {
-            let agent = st.sessions.get(&header_sid)?.agents.get(&header_aid)?;
-            let status = agent.live.as_ref().map(|live| live.status);
-            let meta = agent
-                .live
-                .as_ref()
-                .map(|live| subagent_meta(live, st.locale))
-                .unwrap_or_else(|| st.strings().status_idle.to_owned());
-            Some((agent.name.clone(), status, meta))
+        info.with(|agent| {
+            let agent = agent.as_ref()?;
+            Some((agent.name.clone(), agent.status))
         })
     });
     let read_only = computed({
@@ -121,7 +114,7 @@ pub(super) fn body(
             .w_full()
             .flex_col()
             .child(dynamic(move || {
-                let (name, status, meta) = header.get()?;
+                let (name, status) = header.get()?;
                 let indicator = subagents::agent_indicator(status);
                 Some(
                     view()
@@ -136,10 +129,14 @@ pub(super) fn body(
                         .child(indicator)
                         .child(text(name).text_size(px(14.)).truncate())
                         .child(
-                            text(meta)
-                                .text_size(px(12.))
-                                .text_color(move || t.color(MUTED_FOREGROUND))
-                                .truncate(),
+                            text(move || {
+                                info.with(|a| {
+                                    a.as_ref().map(|a| a.meta.clone()).unwrap_or_default()
+                                })
+                            })
+                            .text_size(px(12.))
+                            .text_color(move || t.color(MUTED_FOREGROUND))
+                            .truncate(),
                         ),
                 )
             }))

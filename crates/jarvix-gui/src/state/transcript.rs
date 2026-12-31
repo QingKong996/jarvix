@@ -86,6 +86,7 @@ impl Session {
             agents.insert(
                 live.id.clone(),
                 Agent {
+                    parent_agent_id: live.parent_agent_id.clone(),
                     name: live.name.clone().unwrap_or_else(|| live.id.clone()),
                     live: Some(live),
                     transcript,
@@ -97,6 +98,7 @@ impl Session {
                 agents.insert(
                     id.clone(),
                     Agent {
+                        parent_agent_id: saved.parent_agent_id.clone(),
                         name: saved.name.clone(),
                         live: None,
                         transcript: saved.transcript.clone(),

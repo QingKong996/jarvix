@@ -330,6 +330,7 @@ impl Hub {
                     id.into(),
                     Agent {
                         name: name.unwrap_or(id).to_owned(),
+                        parent_agent_id: saved.parent_agent_id().unwrap_or("main").to_owned(),
                         live: None,
                         transcript: Transcript::history(&saved.message_snapshot()),
                     },

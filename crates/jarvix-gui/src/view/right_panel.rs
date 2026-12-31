@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 struct TabHeader {
     id: String,
     locale: Locale,
+    entry: SessionTabs,
     running: bool,
     drawer_running: bool,
     drawer_has_messages: bool,
@@ -245,6 +246,7 @@ pub(super) fn pane(
                 Some(TabHeader {
                     id: header_sid.clone(),
                     locale: st.locale,
+                    entry: workbench.with(|map| map.get(&header_sid).cloned())?,
                     running: s.has_running_subagents(),
                     drawer_running: s.drawer.as_ref().is_some_and(|d| d.chat.turn.is_some()),
                     drawer_has_messages: s
@@ -271,9 +273,7 @@ pub(super) fn pane(
                 .text_color(move || t.color(SIDEBAR_FOREGROUND))
                 .child(dynamic(move || {
                     header.with(|header| {
-                        let s = header.as_ref()?;
-                        let entry = workbench.with(|map| map.get(&s.id).cloned())?;
-                        Some(tab_bar(s, &entry, workbench, win_header.clone()))
+                        Some(tab_bar(header.as_ref()?, workbench, win_header.clone()))
                     })
                 }))
                 .child(content),
@@ -281,13 +281,9 @@ pub(super) fn pane(
     })
 }
 
-fn tab_bar(
-    s: &TabHeader,
-    entry: &SessionTabs,
-    workbench: RightWorkbench,
-    win: desktop::WindowRef,
-) -> AnyElement {
+fn tab_bar(s: &TabHeader, workbench: RightWorkbench, win: desktop::WindowRef) -> AnyElement {
     let t = theme();
+    let entry = &s.entry;
     let str_tbl = s.locale.strings();
     let sid = s.id.clone();
     let collapse_sid = sid.clone();

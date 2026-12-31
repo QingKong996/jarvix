@@ -8,106 +8,79 @@ fn rects_overlap(a: NodeRect, b: NodeRect) -> bool {
 
 #[test]
 fn graph_layout_positions_nodes_without_overlap_and_matches_anchors() {
-    for count in [0, 1, 2, 3, 6] {
-        let layout = graph_layout(443.0, count);
-        assert_eq!(layout.children.len(), count);
-        assert_eq!(layout.edges.len(), count);
-        assert!(layout.main.x >= 0.0);
-        assert!(layout.main.x + layout.main.w <= layout.width);
-        assert!(layout.height >= 320.0);
-
-        let main_bottom = layout.main.bottom_center();
-        for (i, child) in layout.children.iter().enumerate() {
-            assert!(child.x >= 0.0);
-            assert!(child.x + child.w <= layout.width);
-            assert!(child.y + child.h <= layout.height);
-            assert!(!rects_overlap(layout.main, *child));
-            for other in &layout.children[i + 1..] {
-                assert!(!rects_overlap(*child, *other));
+    for width in [
+        300., 320., 431., 432., 444., 648., 864., 1080., 1290., 1296., 1920.,
+    ] {
+        for count in 0..=16 {
+            let layout = graph_layout(width, count);
+            assert_eq!(layout.children.len(), count);
+            assert_eq!(layout.edges.len(), count);
+            assert_eq!(layout.main.top_center().0, width / 2.);
+            assert!(layout.height >= 320.);
+            let stacked = width < 432. && count > 1;
+            let anchor = if stacked {
+                layout.main.left_center()
+            } else {
+                layout.main.bottom_center()
+            };
+            assert_eq!(layout.anchor, anchor);
+            for row in layout.children.chunk_by(|a, b| a.y == b.y) {
+                let last = row.last().unwrap();
+                assert_eq!(row[0].x + last.x + last.w, width);
             }
-            assert_eq!(layout.edges[i].from, main_bottom);
-            assert_eq!(layout.edges[i].to, child.top_center());
+            for (i, child) in layout.children.iter().enumerate() {
+                assert_eq!(child.w, 192.);
+                assert!(child.x > 0. && child.x + child.w < width);
+                assert!(child.y + child.h <= layout.height);
+                assert!(!rects_overlap(layout.main, *child));
+                let edge = layout.edges[i];
+                assert_eq!(edge.from.0, edge.c1.0);
+                assert!(edge.from.1 < edge.c1.1 && edge.c1.1 < edge.to.1);
+                if stacked {
+                    assert_eq!(edge.to, child.left_center());
+                    assert_eq!(edge.c2.1, edge.to.1);
+                    assert!(edge.from.0 > 0. && edge.from.0 < anchor.0);
+                } else {
+                    assert_eq!(edge.from.0, anchor.0);
+                    assert_eq!(edge.to, child.top_center());
+                    assert_eq!(edge.c2.0, edge.to.0);
+                    assert!(edge.from.1 < edge.c2.1 && edge.c2.1 < edge.to.1);
+                }
+                for previous in &layout.children[..i] {
+                    assert!(!rects_overlap(*previous, *child));
+                    if previous.y < child.y {
+                        assert!(previous.y + previous.h < edge.from.1);
+                        assert!(edge.from.0 < previous.x || edge.from.0 > previous.x + previous.w);
+                    }
+                }
+            }
         }
     }
-
-    let three = graph_layout(443.0, 3);
-    assert!(three.edges[0].trunk_y.is_none());
-    assert!(three.edges[1].trunk_y.is_none());
-    assert!(three.edges[2].trunk_y.is_some());
-    assert!((three.children[2].top_center().0 - three.main.bottom_center().0).abs() < 0.01);
 }
 
 #[test]
-fn graph_centres_each_row_and_routes_branches_in_the_gap_above_it() {
-    let one = graph_layout(460., 1);
-    assert_eq!(
-        one.main,
-        NodeRect {
-            x: 128.,
-            y: 30.,
-            w: 204.,
-            h: 54.
-        }
-    );
-    assert_eq!(
-        one.children,
-        [NodeRect {
-            x: 128.,
-            y: 138.,
-            w: 204.,
-            h: 64.
-        }]
-    );
-    assert_eq!(one.height, 320.);
-    assert_eq!(
-        one.edges[0],
-        EdgeGeometry {
-            from: (230., 84.),
-            to: (230., 138.),
-            trunk_y: None,
-            c1: (230., 111.),
-            c2: (230., 111.),
-        }
-    );
-    let grid = graph_layout(460., 5);
-    assert_eq!(grid.height, 426.);
-    for (i, (x, y)) in [
-        (22., 138.),
-        (238., 138.),
-        (22., 232.),
-        (238., 232.),
-        (130., 326.),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        assert_eq!(
-            grid.children[i],
-            NodeRect {
-                x,
-                y,
-                w: 200.,
-                h: 64.
-            }
-        );
-    }
-    assert_eq!(
-        grid.edges[1],
-        EdgeGeometry {
-            from: (230., 84.),
-            to: (338., 138.),
-            trunk_y: None,
-            c1: (230., 111.),
-            c2: (338., 111.),
-        }
-    );
-    let edge = grid.edges[2];
-    assert_eq!(edge.from, (230., 84.));
-    assert_eq!(edge.to, (122., 232.));
-    assert_eq!(edge.trunk_y, Some(212.5));
-    assert_eq!(edge.c1, (230., 222.25));
-    assert_eq!(edge.c2.0, 122.);
-    assert!((edge.c2.1 - 221.275).abs() < 0.001);
+fn wide_rows_fan_out_symmetrically_and_wrapped_rows_share_the_space() {
+    let rows = |width, count| {
+        graph_layout(width, count)
+            .children
+            .chunk_by(|a, b| a.y == b.y)
+            .map(<[_]>::len)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rows(320., 4), [1, 1, 1, 1]);
+    assert_eq!(rows(444., 4), [2, 2]);
+    assert_eq!(rows(648., 3), [3]);
+    assert_eq!(rows(864., 5), [2, 3]);
+    assert_eq!(rows(1080., 7), [4, 3]);
+    assert_eq!(rows(1290., 4), [4]);
+    assert_eq!(rows(1440., 16), [6, 6, 4]);
+
+    let layout = graph_layout(1290., 4);
+    let edges = &layout.edges;
+    assert_eq!(edges[0].from, edges[3].from);
+    assert_eq!(edges[1].from, edges[2].from);
+    assert!(edges[0].from.1 < edges[1].from.1);
+    assert!(edges[1].to.1 - edges[1].from.1 >= 60.);
 }
 
 #[test]
@@ -130,11 +103,12 @@ fn agent_graph_fits_the_panel_and_paints_active_edges_above_idle_edges() {
         canvas::{CanvasOp, Num, PathOp},
     };
 
-    for width in [320., 380., 444.] {
+    for (width, starting) in [(320., false), (380., true), (444., false)] {
         let (mut core, mut batch) = mount(move || {
             let mut session = Session::default();
             session.id = "s".into();
             session.model = "Base".into();
+            session.starting = starting;
             let agents = Arc::make_mut(&mut session.agents);
             for (id, status) in [
                 ("A", SubagentStatus::Running),
@@ -162,7 +136,9 @@ fn agent_graph_fits_the_panel_and_paints_active_edges_above_idle_edges() {
         });
         let settled = super::right_panel_tests::interaction::layout(&mut core);
         batch.items.extend(settled.items);
-        assert!(text_id(&batch, "Base").is_some());
+        let subtitle = if starting { "Base" } else { "waiting" };
+        assert!(text_id(&batch, subtitle).is_some());
+        assert_eq!(text_id(&batch, "Base").is_some(), starting);
         let (canvas, drawing) = batch
             .items
             .iter()
@@ -193,7 +169,7 @@ fn agent_graph_fits_the_panel_and_paints_active_edges_above_idle_edges() {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        assert_eq!(widths, [1.25, 1.75, 1.5]);
+        assert!(widths.ends_with(&[1.25, 1.5, 1.75]), "{widths:?}");
         let tab = press(&mut core, &batch, "Worker A");
         assert!(text_id(&tab, "Agent answer").is_some());
     }
@@ -233,6 +209,7 @@ impl Component for AgentPane {
             Arc::make_mut(&mut session.agents).insert(
                 id.clone(),
                 Agent {
+                    parent_agent_id: "main".into(),
                     name: id,
                     live: Some(live),
                     transcript: Transcript::default(),
