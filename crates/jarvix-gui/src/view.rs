@@ -327,9 +327,9 @@ fn new_chat_project(state: &State) -> Option<String> {
         .filter(|p| p.read_only_reason.is_none());
     let target = writable
         .clone()
-        .find(|p| Some(p.info.project.id.as_str()) == active)
+        .find(|p| Some(p.id.as_str()) == active)
         .or_else(|| writable.next())?;
-    Some(target.info.project.id.to_string())
+    Some(target.id.clone())
 }
 
 fn pick_folder(title: &'static str, on_pick: impl FnOnce(PathBuf) + 'static) {
@@ -338,6 +338,16 @@ fn pick_folder(title: &'static str, on_pick: impl FnOnce(PathBuf) + 'static) {
             on_pick(path);
         }
     }));
+}
+
+fn add_project(title: &'static str, mode: InteractionMode) {
+    pick_folder(title, move |path| {
+        dispatch(Action::Project(ProjectAction::Create {
+            mode,
+            path,
+            name: None,
+        }))
+    })
 }
 
 fn pick_images(filter_name: &'static str, on_pick: impl FnOnce(Vec<PathBuf>) + 'static) {

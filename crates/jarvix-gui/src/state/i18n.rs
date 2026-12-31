@@ -1,6 +1,6 @@
 mod strings;
 use jarvix_transport::{
-    GoalState, GoalStatus, ReasoningEffort, RewindMode,
+    GoalState, GoalStatus, InteractionMode, ReasoningEffort, RewindMode,
     checkpoint::{CheckpointKind, DiffSummary},
     subagent::SubagentStatus,
 };
@@ -92,6 +92,13 @@ impl Locale {
         match self {
             Self::En => &EN,
             Self::ZhCn => &ZH_CN,
+        }
+    }
+
+    pub fn mode_label(self, mode: InteractionMode) -> &'static str {
+        match mode {
+            InteractionMode::Delegation => self.strings().delegation_mode,
+            InteractionMode::Normal => self.strings().normal_mode,
         }
     }
 

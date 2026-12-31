@@ -1,8 +1,8 @@
 pub struct Strings {
     pub project: &'static str,
-    pub projects: &'static str,
+    pub delegation_mode: &'static str,
+    pub normal_mode: &'static str,
     pub add_project: &'static str,
-    pub no_projects: &'static str,
     pub project_settings: &'static str,
     pub open_folder: &'static str,
     pub new_chat: &'static str,
@@ -187,9 +187,9 @@ pub struct Strings {
 
 pub(super) const EN: Strings = Strings {
     project: "Project",
-    projects: "Projects",
+    delegation_mode: "Delegation",
+    normal_mode: "Normal",
     add_project: "Add project",
-    no_projects: "No projects",
     project_settings: "Project settings",
     open_folder: "Open folder",
     new_chat: "New chat",
@@ -374,9 +374,9 @@ pub(super) const EN: Strings = Strings {
 
 pub(super) const ZH_CN: Strings = Strings {
     project: "项目",
-    projects: "项目",
+    delegation_mode: "委托模式",
+    normal_mode: "普通模式",
     add_project: "添加项目",
-    no_projects: "暂无项目",
     project_settings: "项目设置",
     open_folder: "打开文件夹",
     new_chat: "新对话",

@@ -43,6 +43,9 @@ impl Runtime {
         Ok(())
     }
 
+    pub fn mode(&self) -> InteractionMode {
+        self.state().store.mode()
+    }
     pub fn project_id(&self) -> String {
         self.state().session.meta().project_id.to_string()
     }

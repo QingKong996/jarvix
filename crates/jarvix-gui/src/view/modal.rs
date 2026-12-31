@@ -70,10 +70,7 @@ fn render_dialog(
 
     let body = match key {
         ModalKey::Project(pid) => {
-            let project = latest
-                .projects
-                .iter()
-                .find(|p| p.info.project.id.as_str() == pid)?;
+            let project = latest.projects.iter().find(|p| p.id == pid)?;
             project::render(
                 state,
                 pid,

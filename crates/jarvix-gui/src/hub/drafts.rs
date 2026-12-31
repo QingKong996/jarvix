@@ -22,7 +22,7 @@ impl Prepared {
         let session = &draft.session;
         let client = directory.client(
             PathBuf::new(),
-            SessionStart::Project(session.project.clone()),
+            SessionStart::Project(local_id(&session.project).to_owned()),
         )?;
         if draft.model_selected {
             client.switch_session_model(&session.model_spec, session.effort)?;
@@ -33,18 +33,22 @@ impl Prepared {
     }
 }
 
+fn draft_id(project: &str) -> String {
+    scoped_id(id_mode(project), &format!("draft:{}", local_id(project)))
+}
+
 impl Hub {
     pub(super) fn open_draft(&mut self, project: &str) -> Result {
         let row = self
             .state
             .projects
             .iter()
-            .find(|row| row.info.project.id.as_str() == project)
+            .find(|row| row.id == project)
             .ok_or("Unknown project")?;
         if let Some(reason) = &row.read_only_reason {
             return Err(reason.clone());
         }
-        let id = format!("draft:{project}");
+        let id = draft_id(project);
         if !self.state.is_draft(&id) {
             let info = row.info.clone();
             let session = Session {
@@ -75,7 +79,7 @@ impl Hub {
             .projects
             .iter()
             .filter_map(|row| {
-                let id = format!("draft:{}", row.info.project.id);
+                let id = draft_id(&row.id);
                 let draft = self.state.drafts.get_mut(&id)?;
                 Arc::make_mut(draft)
                     .session
@@ -97,7 +101,7 @@ impl Hub {
         draft.session.roots = vec![info.primary().to_owned()];
         let request = Arc::new(());
         draft.settings_request = request.clone();
-        let directory = self.directory.clone();
+        let directory = self.directory.for_mode(id_mode(id));
         let id = id.to_owned();
         let tx = self.outgoing.clone();
         self.jobs.spawn_blocking(move || {
@@ -164,7 +168,7 @@ impl Hub {
         let draft = self.state.drafts[id].clone();
         self.publish();
         let tx = self.outgoing.clone();
-        let directory = self.directory.clone();
+        let directory = self.directory.for_mode(id_mode(id));
         self.jobs.spawn(async move {
             let result = tokio::task::spawn_blocking(move || Prepared::open(directory, &draft))
                 .await
@@ -200,7 +204,7 @@ impl Hub {
             return result.map(|_| ());
         }
         let Prepared { client, models } = result?;
-        let real = client.session_id();
+        let real = session_key(&client);
         if self.state.focused.as_ref() == Some(&id) {
             self.state.settings.permission_mode = client.permission_mode();
             self.state.settings.prompt_prediction = client.prompt_prediction_enabled();

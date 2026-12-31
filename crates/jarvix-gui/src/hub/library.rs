@@ -1,5 +1,8 @@
 use super::*;
-use jarvix_transport::SessionStart;
+use jarvix_transport::{
+    SessionStart,
+    directory::{IndexedSession, Registry},
+};
 use std::collections::BTreeMap;
 
 const PAGE: u32 = 40;
@@ -25,7 +28,7 @@ impl Hub {
             .projects
             .iter()
             .find(|p| p.read_only_reason.is_none())
-            .map(|p| p.info.project.id.to_string());
+            .map(|p| p.id.clone());
         if let Some(pid) = first_writable {
             return self.open_draft(&pid);
         }
@@ -44,24 +47,23 @@ impl Hub {
 
     fn project_rows(&self, previous: &[ProjectRow], archived: bool) -> Result<Vec<ProjectRow>> {
         let mut projects = Vec::new();
-        for info in self
-            .directory
-            .registry()
-            .list()
-            .map_err(|e| e.to_string())?
-        {
-            let limit = previous
-                .iter()
-                .find(|p| p.info.project.id == info.project.id)
-                .map_or(PAGE, |p| PAGE.max(p.rows.len() as u32));
-            let mut row = ProjectRow {
-                read_only_reason: info.read_only_reason(),
-                info,
-                rows: Default::default(),
-                has_more: false,
-            };
-            load_rows(&self.directory, &mut row, archived, limit)?;
-            projects.push(row);
+        for mode in MODES {
+            let directory = self.directory.for_mode(mode);
+            for info in directory.registry().list().map_err(|e| e.to_string())? {
+                let id = scoped_id(mode, info.project.id.as_str());
+                let limit = previous
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map_or(PAGE, |p| PAGE.max(p.rows.len() as u32));
+                let (rows, has_more) = session_rows(&directory, &id, archived, limit, 0)?;
+                projects.push(ProjectRow {
+                    id,
+                    read_only_reason: info.read_only_reason(),
+                    info,
+                    rows: Arc::new(rows),
+                    has_more,
+                });
+            }
         }
         Ok(projects)
     }
@@ -103,14 +105,12 @@ impl Hub {
         };
         let row = Arc::make_mut(projects)
             .iter_mut()
-            .find(|p| p.info.project.id.as_str() == project)
+            .find(|p| p.id.as_str() == project)
             .ok_or("Unknown project")?;
-        let mut next = self
-            .directory
-            .sessions(project, archived, PAGE + 1, row.rows.len() as u32)
-            .map_err(|e| e.to_string())?;
-        row.has_more = next.len() > PAGE as usize;
-        next.truncate(PAGE as usize);
+        let directory = self.directory.for_mode(id_mode(project));
+        let (next, has_more) =
+            session_rows(&directory, project, archived, PAGE, row.rows.len() as u32)?;
+        row.has_more = has_more;
         for item in next {
             if !row.rows.iter().any(|r| r.summary.id == item.summary.id) {
                 Arc::make_mut(&mut row.rows).push(item);
@@ -119,17 +119,23 @@ impl Hub {
         Ok(())
     }
 
+    fn registry(&self, project: &str) -> Registry {
+        self.directory.for_mode(id_mode(project)).registry()
+    }
+
     pub(super) fn project(&mut self, action: ProjectAction) -> Result {
         use ProjectAction::*;
-        let registry = self.directory.registry();
         let mut open_created = None;
         match action {
-            Create { path, name } => {
-                let created = registry
+            Create { mode, path, name } => {
+                let created = self
+                    .directory
+                    .for_mode(mode)
+                    .registry()
                     .create(&path, name.as_deref())
                     .map_err(|e| e.to_string())?;
                 self.state.overlay = None;
-                open_created = Some(created.project.id.to_string());
+                open_created = Some(scoped_id(mode, created.project.id.as_str()));
             }
             Rename {
                 project,
@@ -140,28 +146,33 @@ impl Hub {
                 if workspace.is_none() {
                     if let Some(row) = Arc::make_mut(&mut self.state.projects)
                         .iter_mut()
-                        .find(|p| p.info.project.id.as_str() == project)
+                        .find(|p| p.id.as_str() == project)
                     {
                         row.info.project.name.clone_from(&name);
                     }
                     self.publish();
                 }
-                if let Err(error) = registry.rename(&project, workspace.as_deref(), &name) {
+                if let Err(error) =
+                    self.registry(&project)
+                        .rename(local_id(&project), workspace.as_deref(), &name)
+                {
                     self.state.projects = prev_projects;
                     return Err(error.to_string());
                 }
             }
             Add { project, path } => {
-                registry.add(&project, &path).map_err(|e| e.to_string())?;
+                self.registry(&project)
+                    .add(local_id(&project), &path)
+                    .map_err(|e| e.to_string())?;
             }
             Remove { project, workspace } => {
-                registry
-                    .remove(&project, &workspace)
+                self.registry(&project)
+                    .remove(local_id(&project), &workspace)
                     .map_err(|e| e.to_string())?;
             }
             Repoint { project, path } => {
-                registry
-                    .repoint(&project, &path)
+                self.registry(&project)
+                    .repoint(local_id(&project), &path)
                     .map_err(|e| e.to_string())?;
             }
             Delete(id) => {
@@ -173,7 +184,9 @@ impl Hub {
                 if sessions.iter().any(|s| s.busy() || s.syncing) {
                     return Err("Project has active work".into());
                 }
-                registry.delete(&id).map_err(|e| e.to_string())?;
+                self.registry(&id)
+                    .delete(local_id(&id))
+                    .map_err(|e| e.to_string())?;
                 for session in sessions
                     .into_iter()
                     .map(|s| s.id.clone())
@@ -196,12 +209,13 @@ impl Hub {
         Ok(())
     }
     fn temporary(&self, project: &str) -> Result<Client> {
-        let info = self
-            .directory
+        let directory = self.directory.for_mode(id_mode(project));
+        let project = local_id(project);
+        let info = directory
             .registry()
             .get(project)
             .map_err(|e| e.to_string())?;
-        self.directory.client(
+        directory.client(
             info.primary().into(),
             SessionStart::Project(project.to_owned()),
         )
@@ -225,7 +239,7 @@ impl Hub {
             return;
         }
         self.loading_session = true;
-        let directory = self.directory.clone();
+        let directory = self.directory.for_mode(id_mode(&id));
         let tx = self.outgoing.clone();
         self.jobs.spawn(async move {
             let result = Self::load_session(directory, id.clone()).await;
@@ -234,7 +248,7 @@ impl Hub {
     }
 
     async fn load_session(directory: Directory, id: String) -> Result<Box<(Client, Session)>> {
-        let start = SessionStart::Resume(Some(id));
+        let start = SessionStart::Resume(Some(local_id(&id).to_owned()));
         let client = tokio::task::spawn_blocking(move || directory.client(PathBuf::new(), start))
             .await
             .map_err(|error| error.to_string())??;
@@ -273,7 +287,7 @@ impl Hub {
             .state
             .projects
             .iter()
-            .any(|p| p.info.project.id.as_str() == session.project)
+            .any(|p| p.id.as_str() == session.project)
         {
             self.install_session(client, session);
         } else {
@@ -282,15 +296,29 @@ impl Hub {
         self.resume_visible()
     }
 
+    pub(super) fn resume_query(&mut self, mode: InteractionMode, query: &str) -> Result {
+        let id = scoped_id(mode, query);
+        if !query.contains('/') && self.state.sessions.contains_key(&id) {
+            return self.resume(&id);
+        }
+        let resolved = self
+            .directory
+            .for_mode(mode)
+            .resolve_session_id(query)
+            .map_err(|e| e.to_string())?;
+        self.resume(&scoped_id(mode, &resolved))
+    }
+
     pub(super) fn resume(&mut self, id: &str) -> Result {
         if self.state.sessions.contains_key(id) {
             self.state.focus(id);
             self.publish();
             self.rebind(id)?;
         } else {
-            let client = self
-                .directory
-                .client(PathBuf::new(), SessionStart::Resume(Some(id.to_owned())))?;
+            let client = self.directory.for_mode(id_mode(id)).client(
+                PathBuf::new(),
+                SessionStart::Resume(Some(local_id(id).to_owned())),
+            )?;
             self.track(client)?;
         }
         Ok(())
@@ -306,8 +334,8 @@ impl Hub {
         let models_snap = Arc::new(client.list_models());
         let goal = client.goal();
         let mut session = Session {
-            id: client.session_id(),
-            project: client.project_id(),
+            id: session_key(client),
+            project: scoped_id(client.mode(), &client.project_id()),
             roots: client.roots(),
             read_only_reason: client.read_only_reason(),
             main: Chat {
@@ -413,6 +441,9 @@ impl Hub {
         self.searches.retain(|(session, _), _| session != id);
     }
     pub(super) fn library(&mut self, project: &str, id: &str, operation: LibraryAction) -> Result {
+        if id_mode(project) != id_mode(id) {
+            return Err("Session belongs to another mode".into());
+        }
         if let Some(s) = self.state.sessions.get(id)
             && (s.busy() || s.syncing)
         {
@@ -425,7 +456,7 @@ impl Hub {
                 self.state.removing = Some(id.into());
                 if let Some(row) = Arc::make_mut(&mut self.state.projects)
                     .iter_mut()
-                    .find(|p| p.info.project.id.as_str() == project)
+                    .find(|p| p.id.as_str() == project)
                 {
                     Arc::make_mut(&mut row.rows).retain(|r| r.summary.id != id);
                 }
@@ -452,7 +483,7 @@ impl Hub {
             LibraryAction::Restore | LibraryAction::DeleteArchived => {
                 if let Some(row) = Arc::make_mut(&mut self.state.archived_projects)
                     .iter_mut()
-                    .find(|p| p.info.project.id.as_str() == project)
+                    .find(|p| p.id.as_str() == project)
                 {
                     Arc::make_mut(&mut row.rows).retain(|r| r.summary.id != id);
                 }
@@ -472,10 +503,13 @@ impl Hub {
         ] {
             if let Some(row) = Arc::make_mut(projects)
                 .iter_mut()
-                .find(|row| row.info.project.id.as_str() == project)
+                .find(|row| row.id == project)
             {
                 let limit = PAGE.max(row.rows.len() as u32);
-                load_rows(&self.directory, row, archived, limit)?;
+                let directory = self.directory.for_mode(id_mode(project));
+                let (rows, has_more) = session_rows(&directory, project, archived, limit, 0)?;
+                row.rows = Arc::new(rows);
+                row.has_more = has_more;
             }
         }
         if was_focused && matches!(operation, LibraryAction::Archive | LibraryAction::Delete) {
@@ -494,28 +528,29 @@ impl Hub {
             Some(live) => live.client.clone(),
             None => self.temporary(project)?,
         };
-        if client.project_id() != project {
+        if client.project_id() != local_id(project) {
             return Err("Session belongs to another project".into());
         }
+        let raw_id = local_id(id);
         match operation {
-            LibraryAction::Archive => client.archive_session(id).map(|_| ()),
-            LibraryAction::Restore => client.restore_session(id),
+            LibraryAction::Archive => client.archive_session(raw_id).map(|_| ()),
+            LibraryAction::Restore => client.restore_session(raw_id),
             LibraryAction::Delete => {
-                match client.delete_session(id) {
+                match client.delete_session(raw_id) {
                     Ok(_) => Ok(()),
                     Err(_)
                         if self.state.sessions.get(id).is_some_and(|s| {
                             s.main.transcript.0.is_empty() && s.drawer.is_none()
                         }) && client
                             .list_sessions()
-                            .is_ok_and(|rows| rows.iter().all(|r| r.id != id)) =>
+                            .is_ok_and(|rows| rows.iter().all(|r| r.id != raw_id)) =>
                     {
                         Ok(())
                     }
                     Err(err) => Err(err),
                 }
             }
-            LibraryAction::DeleteArchived => client.delete_archived_session(id),
+            LibraryAction::DeleteArchived => client.delete_archived_session(raw_id),
         }
     }
 
@@ -532,7 +567,7 @@ impl Hub {
         self.state
             .projects
             .iter()
-            .find(|p| p.info.project.id.as_str() == project)
+            .find(|p| p.id.as_str() == project)
             .and_then(|p| p.rows.first())
             .map(|r| r.summary.id.clone())
     }
@@ -579,13 +614,17 @@ impl Hub {
         if self.session(id)?.busy() || self.session(id)?.syncing {
             return Err("Session has active work".into());
         }
+        let mode = client.mode();
         let result = match target {
-            Some(project) => client.fork_to_project(&project, index)?,
+            Some(project) if id_mode(&project) != mode => {
+                return Err("Cannot fork across modes".into());
+            }
+            Some(project) => client.fork_to_project(local_id(&project), index)?,
             None => client.fork_session(index)?,
         };
         self.forget(id);
         self.track(client)?;
-        self.session(&result.session_id)?
+        self.session(&scoped_id(mode, &result.session_id))?
             .main
             .transcript
             .notice(result.notice);
@@ -593,14 +632,27 @@ impl Hub {
     }
 }
 
-fn load_rows(directory: &Directory, row: &mut ProjectRow, archived: bool, limit: u32) -> Result {
+fn session_rows(
+    directory: &Directory,
+    project: &str,
+    archived: bool,
+    limit: u32,
+    offset: u32,
+) -> Result<(Vec<IndexedSession>, bool)> {
     let mut rows = directory
-        .sessions(row.info.project.id.as_str(), archived, limit + 1, 0)
+        .sessions(local_id(project), archived, limit + 1, offset)
         .map_err(|e| e.to_string())?;
-    row.has_more = rows.len() > limit as usize;
+    let has_more = rows.len() > limit as usize;
     rows.truncate(limit as usize);
-    row.rows = Arc::new(rows);
-    Ok(())
+    if directory.mode() == InteractionMode::Delegation {
+        for row in &mut rows {
+            row.summary.id = scoped_id(directory.mode(), &row.summary.id);
+            if let Some(parent) = &mut row.summary.parent_session_id {
+                *parent = scoped_id(directory.mode(), parent);
+            }
+        }
+    }
+    Ok((rows, has_more))
 }
 
 pub(super) fn apply_model_settings(
@@ -615,7 +667,7 @@ pub(super) fn apply_model_settings(
 
 fn refresh_binding(session: &mut Session, client: &Client) -> Result {
     let reloaded = client
-        .resume_session_with_reload(&session.id)
+        .resume_session_with_reload(local_id(&session.id))
         .inspect_err(|error| {
             session.read_only_reason = Some(error.clone());
         })?;

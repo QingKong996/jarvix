@@ -9,15 +9,17 @@ use crate::{
     shell::ShellPolicy,
     skills::{SkillEntry, SkillsDirs, SkillsTracker},
     subagent::{
-        SubagentModelContext, WhiteboardLimits, main_agent_system_prompt,
-        open_subagents_with_policy, open_whiteboard, project_tools,
+        SubagentModelContext, main_agent_prompt_for_mode, open_subagents_with_policy,
+        project_tools, session_whiteboard,
     },
+    view_image::VIEW_IMAGE_TOOL,
     workspace::RuntimeState,
 };
 use chrono::Utc;
 use jarvix_adapter::GenaiAdapter;
 use jarvix_core::{
-    ConversationSession, Core, Message, ModelAdapter, ReasoningEffort, ask_user::AskUser,
+    ConversationSession, Core, InteractionMode, Message, ModelAdapter, ReasoningEffort,
+    ask_user::AskUser,
 };
 use jarvix_session::Session;
 use std::{
@@ -43,7 +45,7 @@ pub struct ProjectDefaults {
 
 impl ProjectDefaults {
     pub fn load(store: &SessionStore, info: &ProjectInfo) -> Self {
-        let home = store.registry().home;
+        let home = store.home().to_owned();
         let roots = info.live_paths();
         let models = ModelManager::for_project(&roots, home.clone());
         let skills = project_skills(info, &home, &roots, &[]);
@@ -124,7 +126,7 @@ impl Runtime {
     }
 
     pub fn open_settings(store: SessionStore) -> Result<Self, Box<dyn Error>> {
-        let home = store.registry().home;
+        let home = store.home().to_owned();
         let models = ModelManager::for_project(&[], home.clone());
         let project_id = crate::project::ProjectId::try_from("settings".to_owned())?;
         let session = Arc::new(Session::new(
@@ -248,7 +250,7 @@ fn bind(
     effort: Option<ReasoningEffort>,
     ask: Option<Arc<AskUser>>,
 ) -> Result<(Arc<Core>, RuntimeState), Box<dyn Error>> {
-    let home = store.registry().home;
+    let home = store.home().to_owned();
     let cwd = info.primary().to_owned();
     let readonly = info.read_only_reason().is_some();
     let roots = info.live_paths();
@@ -305,7 +307,11 @@ fn bind(
     let skills = project_skills(&info, &home, &roots, &history);
     drop(history);
     agents.set_roots(roots.clone());
-    let checkpoints = Arc::new(Mutex::new(CheckpointManager::for_project(&info, &home)));
+    let checkpoints = Arc::new(Mutex::new(CheckpointManager::for_project_in(
+        &info,
+        &home,
+        store.data_home(),
+    )));
     let adapter: Arc<dyn ModelAdapter> = Arc::new(GenaiAdapter::with_router(models.router())?);
     let mut core = Core::new(adapter.clone()).with_session(session.clone());
     let mut state = RuntimeState::new(
@@ -320,11 +326,7 @@ fn bind(
     state.effort = reasoning_effort;
     state.writer = writer;
     if !readonly {
-        let whiteboard = Arc::new(open_whiteboard(
-            Some(home.join("whiteboards")),
-            state.session.id(),
-            WhiteboardLimits::default(),
-        ));
+        let whiteboard = Arc::new(session_whiteboard(&state.store, state.session.id()));
         let model_ctx = SubagentModelContext {
             models: state.models.subagent_models(&model),
             agents_prompt: state.agents.current_instructions(),
@@ -339,10 +341,16 @@ fn bind(
             state.session.id(),
             Some(policy.clone()),
         );
-        let environment = project_tools(&roots, Some(policy.clone()));
+        let mode = state.store.mode();
+        let mut environment = project_tools(&roots, Some(policy.clone()));
+        if mode == InteractionMode::Delegation {
+            environment
+                .tools
+                .retain(|tool| tool.definition().name == VIEW_IMAGE_TOOL);
+        }
         state.shell_policy = Some(policy);
         core = core
-            .with_system(main_agent_system_prompt(&environment.system_prompt))
+            .with_system(main_agent_prompt_for_mode(&environment.system_prompt, mode))
             .with_tools(environment.tools)
             .with_tools(subagents.main_tools())
             .with_step_hook(move || {

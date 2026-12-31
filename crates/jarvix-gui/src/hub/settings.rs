@@ -26,7 +26,7 @@ impl Hub {
 
     fn refresh_settings(&mut self, client: &Client, ensure_provider: bool) {
         let models = Arc::new(client.list_models());
-        if let Some(session) = self.state.sessions.get_mut(&client.session_id()) {
+        if let Some(session) = self.state.sessions.get_mut(&session_key(client)) {
             library::apply_model_settings(session, &client.model());
             session.models = Some(models.clone());
         }
@@ -73,7 +73,7 @@ impl Hub {
 
     pub(super) fn reload_others(&mut self, source: &str) -> Result {
         let current = self.settings_client()?;
-        let current_id = current.session_id();
+        let current_id = session_key(&current);
         let mut errors = Vec::new();
         for (id, live) in &self.clients {
             let client = &live.client;
@@ -90,7 +90,7 @@ impl Hub {
             }
         }
         if let Some(client) = &self.settings_client
-            && source != client.session_id()
+            && source != session_key(client)
             && let Err(error) = client.reload_models()
         {
             errors.push(error);
@@ -143,7 +143,7 @@ impl Hub {
         self.state.settings.permission_mode = client.permission_mode();
         match tab {
             SettingsTab::Skills => {
-                let id = client.session_id();
+                let id = session_key(&client);
                 if self.state.focused.as_deref() == Some(&id) {
                     return self.scan_skills(&id);
                 }
@@ -234,7 +234,7 @@ impl Hub {
         let client = self.settings_client().inspect_err(|_| {
             self.state.settings = previous.clone();
         })?;
-        let id = client.session_id();
+        let id = session_key(&client);
         let result = match action {
             SetPromptPrediction(enabled) => client.save_prompt_prediction(enabled),
             SetPermissionMode(mode) => client.save_permission_mode(mode),

@@ -186,7 +186,7 @@ impl Hub {
                 self.state
                     .projects
                     .iter()
-                    .find(|row| row.info.project.id.as_str() == draft.session.project)
+                    .find(|row| row.id == draft.session.project)
                     .map(|row| row.info.clone())
             });
             let tx = self.outgoing.clone();

@@ -33,8 +33,10 @@ fn capture_skips_missing_workspaces_and_private_state_directories() {
     let project = root.join("project");
     let home = root.join("home");
     let sessions = home.join("sessions");
+    let delegated = home.join("delegation").join("sessions");
     fs::create_dir(&project).unwrap();
     fs::create_dir_all(&sessions).unwrap();
+    fs::create_dir_all(&delegated).unwrap();
     fs::write(sessions.join("private.jsonl"), "private").unwrap();
     let mut manager = CheckpointManager::with_roots(project, root.join("checkpoints"));
     let expected = manager.roots.clone();
@@ -43,6 +45,7 @@ fn capture_skips_missing_workspaces_and_private_state_directories() {
         ("missing", root.join("missing")),
         ("home", home),
         ("sessions", sessions),
+        ("delegated", delegated),
     ] {
         manager
             .roots

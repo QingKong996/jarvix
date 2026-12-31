@@ -7,11 +7,11 @@ use jarvix_runtime::Runtime;
 pub use jarvix_runtime::{
     AssistantContent, BtwSnapshot, CompactError, CompactionConfig, CompactionKind,
     CompactionOutcome, Conversation, Event, ForkPoint, ForkResult, GoalSnapshot, GoalState,
-    GoalStatus, GoalVerdict, IdentifiedEvent, ImageContent, Message, ModelOptions, ModelSettings,
-    PromptPrediction, ProviderProtocol, ReasoningEffort, RewindEntry, RewindMode, RewindResult,
-    SessionStart, SteerError, TURN_CANCELLED_NOTICE, TextContent, TurnEvent, TurnEventKind,
-    TurnExitReason, TurnId, UserContent, UserMessage, ask_user, is_compaction_summary,
-    is_final_turn_reply,
+    GoalStatus, GoalVerdict, IdentifiedEvent, ImageContent, InteractionMode, Message, ModelOptions,
+    ModelSettings, PromptPrediction, ProviderProtocol, ReasoningEffort, RewindEntry, RewindMode,
+    RewindResult, SessionStart, SteerError, TURN_CANCELLED_NOTICE, TextContent, TurnEvent,
+    TurnEventKind, TurnExitReason, TurnId, UserContent, UserMessage, ask_user,
+    is_compaction_summary, is_final_turn_reply,
 };
 #[cfg(feature = "codegen")]
 pub use rpc::protocol;
@@ -222,6 +222,9 @@ impl Client {
         focus: Option<String>,
     ) -> Result<oneshot::Receiver<Result<CompactionOutcome, CompactError>>, String> {
         self.runtime.compact(focus)
+    }
+    pub fn mode(&self) -> InteractionMode {
+        self.runtime.mode()
     }
     pub fn project_id(&self) -> String {
         self.runtime.project_id()

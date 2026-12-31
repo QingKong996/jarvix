@@ -1,5 +1,6 @@
 mod index;
 mod io;
+mod location;
 pub mod migrate;
 use crate::project::ProjectId;
 pub use index::IndexedSession;
@@ -7,7 +8,6 @@ pub use index::IndexedSession;
 mod tests;
 
 use std::{
-    env,
     fs::{self, OpenOptions},
     io::{self as stdio, Write},
     path::{Path, PathBuf},
@@ -15,7 +15,7 @@ use std::{
 };
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use jarvix_core::{GoalState, Message};
+use jarvix_core::{GoalState, InteractionMode, Message};
 use jarvix_session::{
     SESSION_VERSION, Session, SessionCheckpoint, SessionMeta, SessionPersistence,
     SubagentSessionMeta,
@@ -30,10 +30,7 @@ use self::io::{
     replay_history_until_checkpoint, resolve_session_path,
 };
 
-const SESSIONS_SUBDIR: &str = "sessions";
-const ARCHIVE_SUBDIR: &str = "archive";
 const JARVIX_DIR: &str = ".jarvix";
-const JARVIX_HOME_ENV: &str = "JARVIX_HOME";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -407,6 +404,8 @@ impl SessionPersistence for JsonlPersistence {
 
 #[derive(Debug, Clone)]
 pub struct SessionStore {
+    home: PathBuf,
+    mode: InteractionMode,
     dir: PathBuf,
     archive_dir: PathBuf,
     writer: Option<(String, std::sync::Weak<crate::project::FileLock>)>,
@@ -421,23 +420,6 @@ pub(crate) fn entry_exists(path: &Path) -> stdio::Result<bool> {
 }
 
 impl SessionStore {
-    pub fn default_location() -> Result<Self, SessionStoreError> {
-        let base = resolve_store_base(env::var_os(JARVIX_HOME_ENV), env::home_dir())?;
-        let base = crate::project::clean_path(&std::path::absolute(base)?);
-        Ok(Self::new(
-            base.join(SESSIONS_SUBDIR),
-            base.join(ARCHIVE_SUBDIR),
-        ))
-    }
-
-    pub fn new(dir: PathBuf, archive_dir: PathBuf) -> Self {
-        Self {
-            dir,
-            archive_dir,
-            writer: None,
-        }
-    }
-
     pub(crate) fn writer(&self, id: &str) -> stdio::Result<Arc<crate::project::FileLock>> {
         if let Some((owner, lease)) = &self.writer
             && owner == id
@@ -646,6 +628,10 @@ impl SessionStore {
 
     pub fn open(&self, id_or_prefix: &str) -> Result<Session, SessionStoreError> {
         read_session_file(self, &self.active_path(id_or_prefix)?)
+    }
+
+    pub fn resolve_session_id(&self, id_or_prefix: &str) -> Result<String, SessionStoreError> {
+        Ok(self.resume_meta(id_or_prefix)?.id)
     }
 
     pub(crate) fn resume_meta(&self, id_or_prefix: &str) -> Result<SessionMeta, SessionStoreError> {
