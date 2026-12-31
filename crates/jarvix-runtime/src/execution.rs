@@ -428,6 +428,13 @@ impl Runtime {
     pub fn interrupt_subagents(&self) {
         self.state().interrupt_subagents()
     }
+    pub fn whiteboard_snapshot(&self) -> Arc<str> {
+        let state = self.state();
+        if let Some(manager) = &state.subagents {
+            return manager.whiteboard().snapshot();
+        }
+        subagent::session_whiteboard(&state.store, state.session.id()).snapshot()
+    }
     pub fn subagents(&self) -> Vec<(SubagentListItem, Conversation)> {
         self.state()
             .subagents

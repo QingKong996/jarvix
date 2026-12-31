@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 fn right_tab_key_round_trips_all_variants() {
     for tab in [
         RightTab::Cluster,
+        RightTab::Whiteboard,
         RightTab::Btw,
         RightTab::Subagent("worker-1".into()),
     ] {
@@ -254,6 +255,7 @@ pub(super) mod interaction {
                     });
                 },
             );
+            let board_sid = sid.clone();
             let worker_sid = sid.clone();
             view()
                 .size_full()
@@ -290,6 +292,12 @@ pub(super) mod interaction {
                         let entry = tabs.get_mut(&worker_sid).unwrap();
                         entry.open_tab(right_panel::RightTab::Subagent("builder".into()));
                         entry.open_tab(right_panel::RightTab::Cluster);
+                    });
+                }))
+                .child(text("write board").on_press(move || {
+                    state.update(|st| {
+                        let session = Arc::make_mut(st).sessions.get_mut(&board_sid).unwrap();
+                        session.whiteboard = "# Team plan\n\nReview finished".into();
                     });
                 }))
                 .child(text("stream").on_press(move || {
@@ -557,5 +565,26 @@ pub(super) mod interaction {
         assert_eq!(widths(&core)[1], 927.);
         press(&mut core, find(&collapsed, "Show sidebar"));
         assert_eq!(widths(&core), [326., 600., 512.]);
+    }
+
+    #[test]
+    fn whiteboard_opens_from_the_menu_and_updates_independently_of_chat() {
+        let mut core = Core::new(ApproxTextEngine, size(px(1240.), px(800.)));
+        core.mount_root(&Root::of::<Panel>());
+        let batch = layout(&mut core);
+        let menu = press(&mut core, find(&batch, "New tab"));
+        let whiteboard = find(&menu, "Whiteboard");
+        press(&mut core, find(&batch, "stream"));
+        let opened = press(&mut core, whiteboard);
+        let empty = find(&opened, "Whiteboard is empty");
+        let add = find(&opened, "New tab");
+        let updated = press(&mut core, find(&batch, "write board"));
+        assert!(core.measure(empty).is_none());
+        let heading = find(&updated, "Team plan");
+        let body = find(&updated, "Review finished");
+        press(&mut core, find(&batch, "stream"));
+        for id in [heading, body, add] {
+            assert!(core.measure(id).is_some());
+        }
     }
 }

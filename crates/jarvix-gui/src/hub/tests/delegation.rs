@@ -100,6 +100,11 @@ async fn identical_stored_ids_route_events_and_deletes_to_their_own_mode() {
     for path in ["state.sqlite", &file] {
         fs::copy(home.join(path), data.join(path)).unwrap();
     }
+    for (dir, note) in [(home, "personal"), (data.as_path(), "shared")] {
+        let boards = dir.join("whiteboards");
+        fs::create_dir_all(&boards).unwrap();
+        fs::write(boards.join(format!("{normal}.md")), note).unwrap();
+    }
     hub.refresh(false).unwrap();
     let delegated = scoped_id(Delegation, &normal);
     let project = scoped_id(Delegation, &f.project);
@@ -107,6 +112,8 @@ async fn identical_stored_ids_route_events_and_deletes_to_their_own_mode() {
     assert!(hub.state.active().unwrap().drawer.is_none());
     hub.resume(&normal).unwrap();
     assert!(hub.state.active().unwrap().drawer.is_some());
+    assert_eq!(&*hub.state.sessions[&normal].whiteboard, "personal");
+    assert_eq!(&*hub.state.sessions[&delegated].whiteboard, "shared");
     assert_eq!(hub.clients.len(), 2);
     hub.update(Update::Event(scope_event(
         Delegation,
