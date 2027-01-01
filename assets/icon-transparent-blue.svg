@@ -1,12 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="Jarvix">
   <title>Jarvix</title>
-  <g id="side-A" fill="#095AE8" transform="matrix(0.8841 0.5104 -0.8841 0.5104 128 24)">
-    <path d="M0 0H96V96H72V60H24V96H0Z M24 24V36H72V24Z M36 72H60V96H36Z"/>
-  </g>
-  <g id="side-J" fill="#095AE8" transform="matrix(0.8841 0.5104 0 1.0208 37.9334 82)">
-    <path d="M0 0H24V24H0Z M36 0H96V96H0V36H24V72H72V24H36Z M36 36H60V60H36Z"/>
-  </g>
-  <g id="side-R" fill="#095AE8" transform="matrix(0.8841 -0.5104 0 1.0208 133.1961 131)">
-    <path d="M0 0H96V60H60V72H96V96H36V60H24V96H0Z M24 24V36H72V24Z"/>
-  </g>
+  <path fill="#2C333E" d="M34 72 124 20 214 72V176L124 228 34 176 124 124Z"/>
+  <path fill="#808A9A" d="M34 72 124 20 214 72 124 124Z"/>
+  <path fill="#4C5461" d="M124 124 214 72V176L124 228Z M26 86 92 124 26 162 46 124Z"/>
 </svg>
